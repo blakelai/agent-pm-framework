@@ -114,9 +114,7 @@ pub(crate) fn authored(path: &str) -> bool {
 }
 pub fn check_bundle(root: &Path) -> Result<Profile> {
     ensure!(root.is_dir(), "OKF bundle must be a directory");
-    let workspace = Workspace {
-        root: root.canonicalize()?,
-    };
+    let workspace = Workspace::at(root.canonicalize()?);
     let mut paths = vec![];
     for entry in walkdir::WalkDir::new(&workspace.root).follow_links(false) {
         let entry = entry?;

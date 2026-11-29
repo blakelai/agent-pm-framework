@@ -13,7 +13,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-fn normalized(path: &Path) -> Result<PathBuf> {
+pub(crate) fn normalized(path: &Path) -> Result<PathBuf> {
     let mut result = PathBuf::new();
     for part in path.components() {
         match part {
@@ -69,7 +69,7 @@ fn encode(text: &str) -> String {
     }
     out
 }
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     let mut out = vec![];
     let mut i = 0;
     let b = text.as_bytes();
@@ -276,9 +276,7 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
     }
     fs::create_dir_all(output.parent().context("Missing export parent")?)?;
     let stage = tempfile::tempdir_in(output.parent().unwrap())?;
-    let bundle = Workspace {
-        root: stage.path().to_owned(),
-    };
+    let bundle = Workspace::at(stage.path().to_owned());
     for (source, dest) in &mapping {
         if concepts.contains(source) {
             continue;

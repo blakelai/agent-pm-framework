@@ -117,9 +117,7 @@ fn put_note(w: &Workspace, path: &str, meta: Value, body: &str) -> Result<()> {
     put(w, path, note(meta, body)?.as_bytes())
 }
 fn read(root: &Path, relative: &str) -> Result<Vec<u8>> {
-    let w = Workspace {
-        root: root.to_owned(),
-    };
+    let w = Workspace::at(root.to_owned());
     let path = w.path(relative)?;
     let meta = fs::symlink_metadata(&path)?;
     ensure!(
@@ -162,7 +160,7 @@ fn manifest(root: &Path) -> Result<(Manifest, String)> {
     let bytes = read(root, "manifest.json")?;
     let m: Manifest = serde_json::from_slice(&bytes)?;
     ensure!(
-        m.format == FORMAT && m.synthetic && matches!(m.fixture_version, 1..=4),
+        m.format == FORMAT && m.synthetic && matches!(m.fixture_version, 1..=5),
         "Unsupported evaluation manifest"
     );
     ensure!(
@@ -179,9 +177,7 @@ fn manifest(root: &Path) -> Result<(Manifest, String)> {
     Ok((m, hash(&bytes)))
 }
 fn save(root: &Path, report: &Report) -> Result<()> {
-    let w = Workspace {
-        root: root.to_owned(),
-    };
+    let w = Workspace::at(root.to_owned());
     let mut body = format!(
         "# Synthetic Agent evaluation\n\nCase: `{}`. State: `{}`. Mechanical outcome: `{:?}`. Semantic review: `{:?}`.\n\n{}\n\n## Mechanical observations\n\n| Check | Outcome | Evidence |\n|---|---|---|\n",
         report.case_id,
@@ -270,9 +266,7 @@ fn prepare_local(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
     }
-    let w = Workspace {
-        root: dir.path().join("vault"),
-    };
+    let w = Workspace::at(dir.path().join("vault"));
     fs::create_dir(&w.root)?;
     fixtures::seed(source, &w)?;
     let prompt = fixtures::populate(dir.path(), &w, &case.id, language)?;
@@ -290,7 +284,7 @@ fn prepare_local(
     let m = Manifest {
         format: FORMAT.into(),
         case,
-        fixture_version: 4,
+        fixture_version: 5,
         application_version: env!("CARGO_PKG_VERSION").into(),
         runner_sha256: runner_hash()?,
         synthetic: true,
@@ -300,9 +294,7 @@ fn prepare_local(
         inputs: inventory(dir.path())?,
         stages: stage_plan,
     };
-    let root = Workspace {
-        root: dir.path().to_owned(),
-    };
+    let root = Workspace::at(dir.path().to_owned());
     put_note(
         &root,
         "Task.md",
@@ -510,9 +502,9 @@ pub async fn run(
     let error = result.err().map(|e| e.to_string());
     report.state = "finished".into();
     report.finished_at = Some(chrono::Utc::now().to_rfc3339());
-    report.session_status = Some(session.status.clone());
+    report.session_status = Some(session.status);
     report.usage = Some(crate::budget::summary(Some(&ledger)));
-    let files = Workspace { root: root.clone() };
+    let files = Workspace::at(root.clone());
     for (path, bytes) in [
         ("Session.json", serde_json::to_vec_pretty(&session)?),
         ("Actions.json", serde_json::to_vec_pretty(&calls)?),

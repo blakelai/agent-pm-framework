@@ -1,4 +1,5 @@
 //! Operator-only recovery. Private runtime configuration is outside the archived scope.
+use crate::retention::archive as retained;
 use crate::storage::{check_database, snapshot_database};
 use crate::workspace::{Workspace, WorkspaceLock, hash};
 use anyhow::{Context, Result, ensure};
@@ -15,6 +16,7 @@ use walkdir::WalkDir;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 const FORMAT: &str = "pm-vault-backup-v1";
+const RETENTION_FORMAT: &str = "pm-vault-backup-v2";
 const SCOPE: &str = "project-knowledge-v1";
 const MANIFEST: &str = "manifest.json";
 const RUNTIME: &str = ".pm-agent/runtime.sqlite3";
@@ -99,7 +101,7 @@ fn safe_path(path: &str) -> Result<()> {
     );
     Ok(())
 }
-fn included(path: &str) -> bool {
+pub(crate) fn included(path: &str) -> bool {
     let components: Vec<_> = path.split('/').collect();
     ROOTS.contains(&components[0])
         || (components.len() == 1 && (path.ends_with(".md") || path.ends_with(".canvas")))
@@ -107,7 +109,7 @@ fn included(path: &str) -> bool {
         || path == "tools/README.md"
         || path.starts_with("tools/locales/")
 }
-fn inventory(workspace: &Workspace) -> Result<Vec<String>> {
+fn inventory(workspace: &Workspace, sessions: bool) -> Result<Vec<String>> {
     let mut paths = vec![];
     for entry in WalkDir::new(&workspace.root)
         .follow_links(false)
@@ -154,6 +156,9 @@ fn inventory(workspace: &Workspace) -> Result<Vec<String>> {
             "Backup exceeds the file-count limit"
         );
     }
+    if sessions {
+        paths.extend(retained::private_files(workspace)?);
+    }
     paths.sort();
     ensure!(
         REQUIRED.iter().all(|p| paths.iter().any(|v| v == p)),
@@ -181,18 +186,22 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     );
     Ok(bytes)
 }
+fn private_record(path: &str) -> bool {
+    path == RUNTIME || retained::private_path(path)
+}
+
 fn report(path: PathBuf, manifest: &Manifest, sessions: bool) -> Report {
     Report {
         path,
         files: manifest
             .files
             .iter()
-            .filter(|e| sessions || e.path != RUNTIME)
+            .filter(|e| sessions || !private_record(&e.path))
             .count(),
         bytes: manifest
             .files
             .iter()
-            .filter(|e| sessions || e.path != RUNTIME)
+            .filter(|e| sessions || !private_record(&e.path))
             .map(|e| e.bytes)
             .sum(),
         includes_sessions: sessions,
@@ -221,6 +230,7 @@ pub(crate) fn create_locked(
     cancel: &CancellationToken,
 ) -> Result<Report> {
     lock.verify(workspace)?;
+    crate::scenarios::require_no_pending_apply(workspace)?;
     cancelled(cancel)?;
     let parent = output
         .parent()
@@ -240,7 +250,7 @@ pub(crate) fn create_locked(
         !output.try_exists()? && fs::symlink_metadata(&output).is_err(),
         "Backup output already exists"
     );
-    let paths = inventory(workspace)?;
+    let paths = inventory(workspace, include_sessions)?;
     let temporary = NamedTempFile::new_in(&parent)?;
     private(temporary.path(), false)?;
     let mut zip = ZipWriter::new(temporary.reopen()?);
@@ -248,7 +258,12 @@ pub(crate) fn create_locked(
         .compression_method(zip::CompressionMethod::Deflated)
         .unix_permissions(0o600);
     let mut manifest = Manifest {
-        format: FORMAT.into(),
+        format: if paths.iter().any(|p| retained::private_path(p)) {
+            RETENTION_FORMAT
+        } else {
+            FORMAT
+        }
+        .into(),
         scope: SCOPE.into(),
         app_version: env!("CARGO_PKG_VERSION").into(),
         created_at: chrono::Utc::now().to_rfc3339(),
@@ -298,7 +313,7 @@ pub(crate) fn create_locked(
     zip.finish()?.sync_all()?;
     // External editors do not honor the process lock. Detect changed bytes and inventory before publishing.
     ensure!(
-        paths == inventory(workspace)?,
+        paths == inventory(workspace, include_sessions)?,
         "Project files changed during backup; retry with editors paused"
     );
     for entry in manifest.files.iter().filter(|e| e.path != RUNTIME) {
@@ -395,7 +410,8 @@ fn manifest(zip: &mut ZipArchive<File>) -> Result<Manifest> {
     }
     let manifest: Manifest = serde_json::from_slice(&read_entry(zip, MANIFEST, MAX_MANIFEST)?)?;
     ensure!(
-        manifest.format == FORMAT && manifest.scope == SCOPE,
+        (manifest.format == FORMAT || manifest.format == RETENTION_FORMAT)
+            && manifest.scope == SCOPE,
         "Unsupported backup format or scope; no automatic migration is available"
     );
     ensure!(
@@ -409,7 +425,11 @@ fn manifest(zip: &mut ZipArchive<File>) -> Result<Manifest> {
     for entry in &manifest.files {
         safe_path(&entry.path)?;
         ensure!(
-            included(&entry.path) || (manifest.includes_sessions && entry.path == RUNTIME),
+            included(&entry.path)
+                || (manifest.includes_sessions
+                    && (entry.path == RUNTIME
+                        || manifest.format == RETENTION_FORMAT
+                            && retained::private_path(&entry.path))),
             "Path is outside the backup scope: {}",
             entry.path
         );
@@ -464,8 +484,13 @@ fn verify(
             "Backup integrity mismatch: {}",
             entry.path
         );
+        if retained::private_path(&entry.path) {
+            retained::verify(&entry.path, &bytes, true)?;
+        } else if entry.path.starts_with(&format!("{}/", retained::PUBLIC)) {
+            retained::verify(&entry.path, &bytes, false)?;
+        }
         if let Some((root, sessions)) = destination {
-            if entry.path == RUNTIME && !sessions {
+            if private_record(&entry.path) && !sessions {
                 continue;
             }
             let path = root.join(&entry.path);
