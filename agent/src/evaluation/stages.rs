@@ -202,9 +202,7 @@ pub fn save_evidence(
         .filter(|d| KINDS.contains(&d.kind.as_str()) && !d.path.starts_with("80_Templates/"))
         .map(|d| Ok((d.path.clone(), w.read(&d.path)?)))
         .collect::<Result<_>>()?;
-    let files = Workspace {
-        root: root.to_owned(),
-    };
+    let files = Workspace::at(root.to_owned());
     for (name, bytes) in [
         ("Session.json", serde_json::to_vec_pretty(session)?),
         ("Actions.json", serde_json::to_vec_pretty(calls)?),

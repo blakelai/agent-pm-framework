@@ -75,6 +75,51 @@ Milestone 11 adds local context checkpoints before replaying long conversations.
 
 Milestone 12 compares alternative batch sprint assignments against one pinned planning input set. The CLI creates and inspects simulations. F5 → S opens saved alternatives in the TUI and supports a separate application review and confirmation. Local fixtures exercise dependency and capacity differences, stale review rejection, audit failure rollback and interrupted batch recovery. An isolated terminal session compared alternatives, reviewed a two-PBI swap, and applied it with Ctrl+S. [Planning scenarios](Planning-View.md#compare-planning-scenarios)
 
+## Milestone 13 — Large-Vault retrieval and retention
+
+The three phases implement shared incremental retrieval, reviewed knowledge consolidation, and operator-reviewed retention of shared Run notes and private sessions. Chat compaction continues to preserve accepted history and the tool ledger. [Long-session replay](Session-Limits.md#long-session-replay) · [Runtime storage](Storage-Migrations.md)
+
+### 13a — Implemented and benchmarked
+
+The Agent, terminal and local CLI search one rebuildable catalog per open workspace. Refresh checks file metadata and parses changed Markdown. Queries rank stable IDs, paths and titles, apply context, type and lifecycle filters, and verify the selected page against current bytes. Operators can request historical notes and Run records explicitly or pin an immutable snapshot by path and SHA-256. The authoritative PM checks retain their full scope. [Operator guide and tool contract](Automatic-Refresh.md#searching-a-large-vault)
+
+The ignored Rust benchmark creates 1k, 10k and 50k synthetic Vaults and compares a frozen copy of the original full-scan algorithm with the production tool on the same files. Twenty two-call tasks per size search for a Chinese substring, a code identifier, an ID or a title and read the required source. It measures local search latency and serialized result bytes, checks the cold and one-edit read counts, and resolves the pinned snapshot after the active note changes. Run it with `cargo test --locked --test retrieval_benchmark -- --ignored --nocapture`. The performance targets apply to a warmed process at 10k notes. Provider token usage requires a separate provider observation.
+
+Local macOS arm64 run, 2026-11-28, Rust debug test profile. Times are milliseconds. The paired control and indexed search used the same files and tasks. Each incremental refresh followed a single edit and reread one note.
+
+| Authored notes | Full scan P95 | Indexed P95 | Cold catalog | One-edit refresh | Median bytes per task, full / indexed |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 65.61 | 4.36 | 70.79 | 4.25 | 4,505.5 / 1,417.5 |
+| 10,000 | 755.74 | 45.62 | 728.48 | 43.80 | 4,505.5 / 1,418 |
+| 50,000 | 6,331.71 | 357.27 | 6,166.06 | 279.54 | 4,505.5 / 1,418.5 |
+
+At 10k notes the warm P95 fell 94.0% and median result bytes fell 68.5%. A warm index scan read zero unchanged note bodies. Returning a page still rereads each selected file for its hash, and the task reads its chosen source. The synthetic notes are short. Disk enumeration, query text and note sizes affect elapsed time.
+
+### 13b — Implemented reviewed knowledge consolidation
+
+The Agent lists candidates on demand. Operators use the local CLI to preview and confirm a canonical path, exact source versions, draft text, incoming references and baseline locators. One atomic publication records the review and changes the current search projection. Identical content and unambiguous explicit replacements share a result. Notes with overlapping or conflicting claims remain separately discoverable alongside the draft summary. Stale or competing reviews fall back to individual sources. [Commands and retrieval behavior](Automatic-Refresh.md#reviewing-duplicate-and-superseded-knowledge)
+
+The disposable procurement pilot exercised discovery, review, retry, search and invalidation with six identical handouts. Current hits changed from six to one and the compact JSON response fell from 1,203 to 391 UTF-8 bytes. History returned all seven notes including the summary. Editing one handout restored six individual hits. All 118 pre-existing Markdown hashes matched immediately after publication, the version-pinned requirement remained readable, and the pilot Vault passed native validation. The regression suite covers conflicting numerical claims, ambiguous replacement, expanded groups, changed inbound links, immutable baseline locators and tampered summaries.
+
+At each of 1k, 10k and 50k notes the consolidation benchmark checked the same duplicate group, confirmed one current and three historical results, read a pinned baseline file by SHA-256, and restored the two individual results after an input change. Reproduce with `cargo test --locked --test retrieval_benchmark measure_reviewed_consolidation -- --ignored --nocapture`.
+
+### 13c — Implemented reviewed Run and session retention
+
+The operator can preview age, count and byte policies separately for active Runs, active sessions and each cold archive. A confirmed hash binds the selected versions and destinations. Monthly shared index pages preserve Run IDs, outcomes and archive links. Completed sessions retain their raw payloads, checkpoints, approvals and ordered tool outcomes in private verified units. Held evidence and remaining pressure appear in the preview. [Retention commands and recovery](Backup-and-Restore.md#reviewed-history-retention)
+
+In the disposable procurement fixture, the CLI archived 624,715 logical session bytes and kept 671 bytes of held sessions and ledger evidence. The runtime database and sidecars went from 684,032 to 28,672 bytes after compaction. The optional private backup restored the exact session payload, timestamp and ordered calls, including the reconciled outcome. Project-only restoration preserved the privacy boundary. A stage-scoped batch indexed 103 older Runs on two pages and kept the newest Run and the other stage active. Run cases also cover referenced Markdown paths, stale expiry reviews and exact restoration. A separate copy of the procurement pilot archived two of three additional review Runs and kept the canvas-linked Run at its original path. All 112 pre-existing Markdown files retained their hashes, native Vault validation passed, and restoring a Run reproduced its SHA-256. Recovery tests exercise interrupted publication and recovery after a committed SQLite removal. Reproduce the operator cases with `cargo test --locked --test retention -- --nocapture` and journal tests with `cargo test --locked --lib retention::tests`.
+
+### Proposed acceptance checks
+
+Use synthetic Vaults with 1,000, 10,000 and 50,000 notes, including Traditional Chinese, code identifiers, exact duplicates, similar but conflicting records, historical versions and pinned audit evidence. Compare the same dataset and tasks before and after each phase, and treat these thresholds as initial engineering targets.
+
+- At 10,000 notes, reduce warm-search p95 latency by at least 50% and median retrieval result bytes per benchmark task by at least 30% against the measured baseline. Report cold build and incremental update times separately. Track reported provider tokens separately from local bytes.
+- All pinned versions resolve with matching hashes. The fixture's required active sources remain discoverable. Superseded or duplicate material appears as one reviewed result in the default search scope and remains accessible through history lookup.
+- An edit, rename, deletion or interrupted refresh never publishes an obsolete match as current. Stale consolidation previews and ambiguous canonical versions require a fresh review.
+- After cleanup, eligible active history stays within configured bounds, held records remain accessible, and archive corruption, interruption and restore are exercised. Verify that restored session IDs, hashes and tool outcomes match the original evidence.
+
+Use the 13a catalog and measured retrieval costs for consolidation and Run selection. Establish restore compatibility before enabling retention by policy.
+
 ## Next engineering work
 
 1. Extend [delivery workflows](Delivery-Workflows.md) after real-project evaluation: multi-baseline or non-requirement release contracts, cost aggregation, explicit history migration and richer evidence navigation. Existing forms and scheduling are described in [Editing](Editing.md) and [Planning view](Planning-View.md). A calendar-duration model needs separate requirements for turning person-days into task dates.

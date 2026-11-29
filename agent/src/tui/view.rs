@@ -6,6 +6,7 @@ use super::{
     tool_display,
     transcript::{self, Kind, Transcript},
 };
+use crate::retrieval::{Query, Snapshot};
 use crate::{provider::Usage, runtime::Session, skills::Catalog, workspace::Document};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -37,7 +38,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected original and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked original, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Click the conversation without leaving the input or pausing following. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text; Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no input, attachment or clipboard read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Up/Down at the first/last input line recalls history and restores the draft.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search TEXT, /stage prd, /language [TAG|auto], /pm plan, /sessions, /resume ID, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected original and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked original, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Click the conversation without leaving the input or pausing following. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text; Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no input, attachment or clipboard read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Up/Down at the first/last input line recalls history and restores the draft.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /sessions, /resume ID, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -172,11 +173,13 @@ pub struct App {
     pub(super) delivery: Option<super::delivery::Delivery>,
     pub(super) planner: Option<super::planner::Planner>,
     pub(super) form: Option<super::form::Form>,
-    pub docs: Vec<Document>,
+    pub docs: Snapshot,
     pub tab: usize,
     pub selected: usize,
     pub scroll: usize,
     pub filter: String,
+    filtered_paths: Vec<String>,
+    query: Query,
     pub input: Editor,
     pub(super) attachments: Vec<crate::chat_images::Image>,
     pub(super) clipboard_pending: bool,
@@ -223,7 +226,7 @@ pub struct App {
     editor_offset: usize,
 }
 impl App {
-    pub fn new(docs: Vec<Document>) -> Self {
+    pub fn new(docs: impl Into<Snapshot>) -> Self {
         Self {
             recovery: None,
             inspector: None,
@@ -232,11 +235,13 @@ impl App {
             materials: None,
             planner: None,
             form: None,
-            docs,
+            docs: docs.into(),
             tab: 0,
             selected: 0,
             scroll: 0,
             filter: String::new(),
+            filtered_paths: vec![],
+            query: Query::default(),
             input: Editor::default(),
             attachments: vec![],
             clipboard_pending: false,
@@ -286,9 +291,12 @@ impl App {
         self.visible_in(self.tab)
     }
     fn visible_in(&self, tab: usize) -> Vec<&Document> {
-        self.docs
-            .iter()
-            .filter(|d| tab == 0 || !d.path.starts_with("80_Templates/"))
+        let docs: Box<dyn Iterator<Item = &Document>> = if self.filter.is_empty() {
+            Box::new(self.docs.iter())
+        } else {
+            Box::new(self.filtered_paths.iter().filter_map(|p| self.docs.get(p)))
+        };
+        docs.filter(|d| tab == 0 || !d.path.starts_with("80_Templates/"))
             .filter(|d| match tab {
                 1 => d.kind == "brd" || d.path.starts_with("04_Requirements/BRD"),
                 2 => {
@@ -307,21 +315,49 @@ impl App {
                         || d.path.contains("Status")
                 }
                 9 => d.path.starts_with("08_Verification"),
-                10 => d.path.starts_with("90_Agent/Runs"),
+                10 => crate::retrieval::is_run(d),
                 _ => true,
             })
-            .filter(|d| {
-                self.filter.is_empty()
-                    || format!("{} {} {}", d.path, d.title, d.body)
-                        .to_lowercase()
-                        .contains(&self.filter.to_lowercase())
+            .skip(if self.filter.is_empty() {
+                0
+            } else {
+                self.query.offset
+            })
+            .take(if self.filter.is_empty() {
+                usize::MAX
+            } else {
+                self.query.page_size().expect("validated search")
             })
             .collect()
     }
     pub fn selected_path(&self) -> Option<String> {
         self.visible().get(self.selected).map(|d| d.path.clone())
     }
-    pub(super) fn replace_documents(&mut self, docs: Vec<Document>) {
+    pub(super) fn set_filter(&mut self, text: &str) -> anyhow::Result<()> {
+        self.query = Query::terminal(text)?;
+        self.filter = text.to_owned();
+        self.refresh_filter();
+        self.selected = 0;
+        let displayed = self.visible().len();
+        self.status = format!(
+            "Search returned {displayed} in this category at offset {}. Use --offset to page or /search to clear.",
+            self.query.offset
+        );
+        Ok(())
+    }
+    fn refresh_filter(&mut self) {
+        self.filtered_paths.clear();
+        if self.filter.is_empty() {
+            return;
+        }
+        self.filtered_paths = self
+            .docs
+            .matches(&self.query)
+            .into_iter()
+            .map(|d| d.path.clone())
+            .collect();
+    }
+    pub(super) fn replace_documents(&mut self, docs: impl Into<Snapshot>) {
         let selected = self.selected_path();
         let bookmarks = self
             .bookmarks
@@ -334,7 +370,8 @@ impl App {
                 )
             })
             .collect::<Vec<_>>();
-        self.docs = docs;
+        self.docs = docs.into();
+        self.refresh_filter();
         self.selected = selected
             .as_ref()
             .and_then(|path| self.visible().iter().position(|d| &d.path == path))
@@ -1949,7 +1986,10 @@ impl App {
         let title = self
             .visible()
             .get(self.selected)
-            .map(|d| d.title.clone())
+            .map(|d| match self.docs.review_state(&d.path) {
+                Some(state) => format!("Summary ({state}) · {}", d.title),
+                None => d.title.clone(),
+            })
             .unwrap_or("No documents".into());
         let block = Block::default()
             .borders(Borders::ALL)
@@ -2299,7 +2339,7 @@ fn icon(doc: &Document) -> &'static str {
         "release" => "🚀 ",
         "benefit" => "📈 ",
         "test_case" | "testcase" | "test_run" => "✅ ",
-        "agent_run" | "Skill" => "🤖 ",
+        "agent_run" | "agent_run_index" | "Skill" => "🤖 ",
         "context" | "term" | "glossary" => "📚 ",
         "system" | "system_analysis" => "🏗️ ",
         _ => "📄 ",
@@ -2763,6 +2803,33 @@ mod tests {
         })
     }
     #[test]
+    fn browse_search_pages_only_matching_category_rows_and_rechecks_after_refresh() {
+        let doc = |path: &str, kind: &str| Document {
+            path: path.into(),
+            kind: kind.into(),
+            title: path.into(),
+            id: None,
+            hash: String::new(),
+            metadata: serde_json::json!({"contexts":["billing"]}),
+            body: "付款  duration_days".into(),
+        };
+        let mut app = App::new(vec![
+            doc("02_Domain/A.md", "design"),
+            doc("04_Requirements/B.md", "prd"),
+            doc("04_Requirements/C.md", "prd"),
+        ]);
+        app.category(2);
+        app.set_filter("--context billing --limit 1 --offset 1 付款  duration_days")
+            .unwrap();
+        assert_eq!(app.selected_path().as_deref(), Some("04_Requirements/C.md"));
+        assert!(app.set_filter("--limit 0 付款").is_err());
+        assert_eq!(app.selected_path().as_deref(), Some("04_Requirements/C.md"));
+        app.replace_documents(vec![doc("04_Requirements/B.md", "prd")]);
+        assert!(app.visible().is_empty());
+        app.set_filter("--type prd 付款").unwrap();
+        assert_eq!(app.selected_path().as_deref(), Some("04_Requirements/B.md"));
+    }
+    #[test]
     fn refresh_preserves_document_identity_category_bookmarks_and_chat_reading_state() {
         let doc = |id: &str| Document {
             path: format!("04_Requirements/BRD/{id}.md"),
@@ -2819,7 +2886,7 @@ mod tests {
     fn inspection_entry_requires_a_record_preserves_drafts_and_is_browse_only() {
         let mut a = App::new(vec![]);
         assert_eq!(key(&mut a, KeyCode::F(8)), Command::None);
-        a.docs.push(Document {
+        a.replace_documents(vec![Document {
             path: "04_Requirements/REQ-TEST.md".into(),
             title: "Synthetic".into(),
             kind: "requirement".into(),
@@ -2827,7 +2894,7 @@ mod tests {
             hash: "fixture".into(),
             metadata: serde_json::json!({}),
             body: "# Synthetic".into(),
-        });
+        }]);
         a.input.insert("Unsent draft 中文");
         let request = crate::inspection::Request {
             id: "REQ-TEST".into(),
@@ -2893,9 +2960,7 @@ mod tests {
     #[test]
     fn form_takes_focus_above_materials_and_preserves_chat_draft() {
         let dir = tempfile::tempdir().unwrap();
-        let w = crate::workspace::Workspace {
-            root: dir.path().into(),
-        };
+        let w = crate::workspace::Workspace::at(dir.path().into());
         crate::workspace::atomic_write(&w.path("00_Governance/Settings.md").unwrap(),crate::workspace::note(serde_json::json!({"type":"project_settings","title":"Settings","language":"en","document_language":"en","agent_language":"en"}),"# Settings").unwrap().as_bytes()).unwrap();
         let mut a = App::new(vec![]);
         a.input.insert("Unsent 中文 draft");

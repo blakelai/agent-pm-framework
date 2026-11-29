@@ -25,9 +25,7 @@ fn write(w: &Workspace, path: &str, text: &str) {
 
 fn fixture() -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
-    let w = Workspace {
-        root: dir.path().to_owned(),
-    };
+    let w = Workspace::at(dir.path().to_owned());
     put(
         &w,
         "00_Governance/Project.md",

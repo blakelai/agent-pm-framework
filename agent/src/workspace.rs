@@ -63,6 +63,7 @@ const FOLDERS: &[&str] = &[
 #[derive(Clone, Debug)]
 pub struct Workspace {
     pub root: PathBuf,
+    pub(crate) catalog: std::sync::Arc<std::sync::Mutex<crate::retrieval::Catalog>>,
 }
 /// Shared ownership of one process-level writer lock, including background recovery work.
 #[derive(Clone)]
@@ -86,6 +87,16 @@ impl Drop for WriterLease {
 }
 impl WorkspaceLock {
     pub fn acquire(workspace: &Workspace) -> Result<Self> {
+        let lock = Self::retention(workspace)?;
+        ensure!(
+            !workspace
+                .path(crate::retention::archive::PENDING)?
+                .try_exists()?,
+            "Interrupted retention operation; run retention recover"
+        );
+        Ok(lock)
+    }
+    pub(crate) fn retention(workspace: &Workspace) -> Result<Self> {
         let state = workspace.path(".pm-agent")?;
         fs::create_dir_all(&state)?;
         #[cfg(unix)]
@@ -156,6 +167,13 @@ pub fn note(meta: Value, body: &str) -> Result<String> {
 }
 
 impl Workspace {
+    /// Path guard for a staging directory or a synthetic workspace without a project marker.
+    pub fn at(root: PathBuf) -> Self {
+        Self {
+            root,
+            catalog: Default::default(),
+        }
+    }
     pub fn open(root: &Path) -> Result<Self> {
         let root = root.canonicalize().with_context(|| format!("Cannot resolve Vault directory\nPath: {}\nCheck --vault and the directory from which pm-agent was started.", root.display()))?;
         ensure!(
@@ -163,7 +181,7 @@ impl Workspace {
             "Expected an Agent PM workspace containing 00_Governance/Project.md\nVault: {}\nCheck --vault before changing project files.",
             root.display()
         );
-        Ok(Self { root })
+        Ok(Self::at(root))
     }
     pub fn path(&self, relative: &str) -> Result<PathBuf> {
         let rel = Path::new(relative);
@@ -230,6 +248,17 @@ impl Workspace {
     }
     pub fn documents(&self) -> Result<Vec<Document>> {
         let mut documents = vec![];
+        self.visit_documents(|path, _| {
+            documents.push(self.load_document(path)?);
+            Ok(())
+        })?;
+        documents.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(documents)
+    }
+    pub(crate) fn visit_documents(
+        &self,
+        mut visit: impl FnMut(String, &walkdir::DirEntry) -> Result<()>,
+    ) -> Result<()> {
         for entry in WalkDir::new(&self.root)
             .follow_links(false)
             .into_iter()
@@ -242,6 +271,9 @@ impl Workspace {
                             || e.file_type().is_file()
                     } else {
                         let relative = e.path().strip_prefix(&self.root).unwrap();
+                        if relative == Path::new(crate::retention::archive::PUBLIC) {
+                            return false;
+                        }
                         if relative.starts_with("agent") || relative.starts_with("tests") {
                             GUIDES.contains(&relative.to_string_lossy().as_ref())
                         } else {
@@ -267,10 +299,14 @@ impl Workspace {
                 .strip_prefix(&self.root)?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let text = self.read(&relative)?;
-            let (metadata, body) = if matches!(relative.as_str(), "index.md" | "log.md")
-                && !text.starts_with("---\n")
-            {
+            visit(relative, &e)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn load_document(&self, relative: String) -> Result<Document> {
+        let text = self.read(&relative)?;
+        let (metadata, body) =
+            if matches!(relative.as_str(), "index.md" | "log.md") && !text.starts_with("---\n") {
                 (json!({"type":"Navigation","title":relative}), text.clone())
             } else {
                 match parse_note(&text) {
@@ -282,22 +318,19 @@ impl Workspace {
                     Err(error) => return Err(error).with_context(|| relative.clone()),
                 }
             };
-            documents.push(Document {
-                title: metadata["title"]
-                    .as_str()
-                    .or(metadata["name"].as_str())
-                    .unwrap_or(&relative)
-                    .into(),
-                kind: metadata["type"].as_str().unwrap_or("Skill").into(),
-                id: metadata["id"].as_str().map(String::from),
-                hash: hash(text.as_bytes()),
-                metadata,
-                body,
-                path: relative,
-            });
-        }
-        documents.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(documents)
+        Ok(Document {
+            title: metadata["title"]
+                .as_str()
+                .or(metadata["name"].as_str())
+                .unwrap_or(&relative)
+                .into(),
+            kind: metadata["type"].as_str().unwrap_or("Skill").into(),
+            id: metadata["id"].as_str().map(String::from),
+            hash: hash(text.as_bytes()),
+            metadata,
+            body,
+            path: relative,
+        })
     }
     pub fn language(&self) -> Result<String> {
         let path = "00_Governance/Settings.md";
@@ -334,7 +367,8 @@ impl Workspace {
         citations: &[Value],
     ) -> Result<String> {
         ensure!(
-            DRAFT_ROOTS.iter().any(|p| relative.starts_with(p)),
+            DRAFT_ROOTS.iter().any(|p| relative.starts_with(p))
+                && !Path::new(relative).starts_with(crate::consolidation::ROOT),
             "Agent writes are restricted to project drafts under: {}. Choose a permitted Markdown path; use PM tools for controlled operations.",
             DRAFT_ROOTS.join(", ")
         );

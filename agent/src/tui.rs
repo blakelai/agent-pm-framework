@@ -68,15 +68,14 @@ impl Drop for InputModes {
 }
 pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock) -> Result<()> {
     lock.verify(&workspace)?;
-    let mut app = App::new(workspace.documents()?);
+    let mut app = App::new(crate::retrieval::refresh(&workspace, false)?.0);
     if let Ok(catalog) = Catalog::discover(&workspace) {
         app.update_skills(&catalog);
     }
     if let Ok(config) = Config::load(&config_path) {
         app.model = config.active()?.model.clone();
     }
-    let mut store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
-    store.reindex(&app.docs)?;
+    let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
     let mut monitor = refresh::Monitor::new(&workspace, &app.docs);
     let mut terminal = ratatui::init();
     let _modes = InputModes;
@@ -128,7 +127,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                 }
             },
             Some((request, result)) = refresh_rx.recv() => {
-                dirty |= monitor.finish(&request, result, &mut app, &mut store);
+                dirty |= monitor.finish(&request, result, &mut app);
             },
             Some((ticket, result)) = inspect_rx.recv() => {
                 inspection_running = false;
@@ -185,7 +184,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                 }
                 app.finish_steering();
-                refresh(&workspace,&mut app,&mut store);
+                refresh::manual(&workspace,&mut app,false);
                 if exit_when_idle && !failed { break; }
                 exit_when_idle = false;
             },
@@ -216,7 +215,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         else { break; }
                     },
                     Command::Cancel=>{cancellation.cancel();app.progress.cancel();app.status="Cancelling — waiting for the operation outcome".into();},
-                    Command::Refresh=>refresh(&workspace,&mut app,&mut store),
+                    Command::Refresh=>refresh::manual(&workspace,&mut app,true),
                     Command::Open(target)=>{
                         let result=if target.starts_with("https://") || target.starts_with("http://") {open_document(PathBuf::from(target))} else {workspace.path(&target).and_then(open_document)};
                         if let Err(e)=result {app.notice(&format!("Error: Open document\n{}", crate::diagnostics::format_error(&e)));}
@@ -261,7 +260,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Command::ApplyScenario{comparison,scenario,review}=>{
                         let result=crate::scenarios::apply(&workspace,&lock,&comparison,&scenario,&review);
-                        if result.is_ok() { refresh(&workspace,&mut app,&mut store); }
+                        if result.is_ok() { refresh::manual(&workspace,&mut app,false); }
                         if let Some(panel)=app.planner.as_mut().and_then(|p|p.scenarios.as_mut()) {
                             panel.result(match result {
                                 Ok(value)=>value["warning"].as_str().map(String::from).unwrap_or_else(|| format!("Applied reviewed assignments · {}",value["audit_path"].as_str().unwrap_or_default())),
@@ -327,7 +326,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                     },
                     Command::CloseInspection=>app.inspector=None,
-                    Command::Read(path)=>{refresh(&workspace,&mut app,&mut store);app.read_document(&path);},
+                    Command::Read(path)=>{refresh::manual(&workspace,&mut app,false);app.read_document(&path);},
                     Command::Schedule{path,hash,sprint}=>match crate::schedule::propose(&workspace,&path,&hash,sprint) {
                         Ok(edit)=>{
                             let reviewed=edit.preview(&workspace);
@@ -364,7 +363,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         match result {
                             Some(Ok(saved))=>{
                                 app.form=None;
-                                refresh(&workspace,&mut app,&mut store);
+                                refresh::manual(&workspace,&mut app,false);
                                 app.status=saved.warning.unwrap_or_else(||format!("Saved {} · audit {} · /pm plan refreshes forecasts",saved.path,saved.audit_path.unwrap_or_default()));
                                 if !app.visible().iter().any(|d|d.path==saved.path) {app.tab=0;app.filter.clear();}
                                 app.selected=app.visible().iter().position(|d|d.path==saved.path).unwrap_or(0);
@@ -422,10 +421,6 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
     }
     Ok(())
 }
-fn refresh(workspace: &Workspace, app: &mut App, store: &mut Store) {
-    refresh::manual(workspace, app, store);
-}
-
 fn open_document(path: PathBuf) -> Result<()> {
     let executable = if cfg!(target_os = "macos") {
         "open"
@@ -708,8 +703,7 @@ fn dispatch(
         return Ok(None);
     }
     if let Some(query) = input.strip_prefix("/search ") {
-        app.filter = query.trim().into();
-        app.selected = 0;
+        app.set_filter(query.trim())?;
         return Ok(None);
     }
     if input == "/search" {
@@ -960,9 +954,7 @@ mod tests {
     #[test]
     fn approval_snapshot_rejects_changed_calls_and_denial_needs_no_configuration() {
         let dir = tempfile::tempdir().unwrap();
-        let w = Workspace {
-            root: dir.path().to_owned(),
-        };
+        let w = Workspace::at(dir.path().to_owned());
         let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let mut session:Session=serde_json::from_value(serde_json::json!({"id":"fixture","status":"waiting_approval","provider_fingerprint":"fixture","history":[],"pending":[{"id":"tool","name":"mcp_missing_tool","arguments":"{}"}],"questions":[],"last_output":"","error":null,"stage":"workflow"})).unwrap();
         let mut app = App::new(vec![]);

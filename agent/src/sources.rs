@@ -61,7 +61,7 @@ fn scoped(root: &Path, raw: &str) -> Result<PathBuf> {
     if raw == "." {
         return Ok(root.into());
     }
-    Workspace { root: root.into() }.path(raw)
+    Workspace::at(root.into()).path(raw)
 }
 pub(crate) fn bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let mut file = fs::File::open(path)?;

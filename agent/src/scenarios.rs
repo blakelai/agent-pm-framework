@@ -675,9 +675,7 @@ mod tests {
     #[test]
     fn recovery_rolls_back_partial_writes_and_keeps_a_committed_batch() {
         let fixture = tempfile::tempdir().unwrap();
-        let w = Workspace {
-            root: fixture.path().to_owned(),
-        };
+        let w = Workspace::at(fixture.path().to_owned());
         let lock = WorkspaceLock::acquire(&w).unwrap();
         let audit = note(
             json!({"type":"agent_run","title":"Synthetic","language":"en"}),

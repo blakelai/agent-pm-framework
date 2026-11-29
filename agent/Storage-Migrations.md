@@ -6,7 +6,7 @@ language: "en"
 
 # Runtime storage versions and migration
 
-PM Agent versions the private SQLite database at `.pm-agent/runtime.sqlite3`. This database stores saved conversations, tool calls and a rebuildable document index. Project Markdown, source originals, approved baselines, provider settings and business record formats are outside this migration.
+PM Agent versions the private SQLite database at `.pm-agent/runtime.sqlite3`. This database stores saved conversations and tool calls. Schema v1 retains its legacy document projection for backup and migration compatibility. Current Agent and terminal searches build their catalog in memory from Vault files. Project Markdown, source originals, approved baselines, provider settings and business record formats are outside this migration.
 
 ## Inspect and migrate
 
@@ -53,4 +53,4 @@ Keep the original Vault and database for diagnosis. Do not overlay an active dat
 3. Run `storage inspect` on the new Vault. A pre-migration snapshot reports legacy state. Run `storage migrate` to adopt it with this version, preserving the original snapshot.
 4. Review restored sessions and reconcile unknown external tool outcomes before resuming. Restoring or migrating does not authorize replaying a tool call.
 
-`pm-vault-backup-v1` archives accept recognized legacy or version 1 runtime snapshots. Restore checks compatibility and preserves the archived version; migration occurs only when an operator migrates or opens that restored runtime. Unknown future versions fail before publishing a restored Vault with sessions. No arbitrary historical format, downgrade, automatic retention policy or document-format migration is supported.
+Both `pm-vault-backup-v1` and `pm-vault-backup-v2` accept recognized legacy or version 1 runtime snapshots. Version 2 also carries verified private session archives. Restore checks compatibility and preserves the archived version; migration occurs only when an operator migrates or opens that restored runtime. Unknown future versions fail before publishing a restored Vault with sessions. No arbitrary historical format, downgrade, automatic retention policy or document-format migration is supported.

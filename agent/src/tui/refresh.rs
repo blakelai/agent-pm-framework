@@ -1,9 +1,10 @@
 //! Single-flight, read-only polling of local knowledge and its review inputs.
 use super::App;
 use crate::{
-    delivery, records, schedule,
-    store::Store,
-    workspace::{self, Document, Workspace},
+    delivery, records,
+    retrieval::{self, Snapshot},
+    schedule,
+    workspace::{self, Workspace},
 };
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, time::Duration};
@@ -36,10 +37,11 @@ pub struct Request {
     generation: u64,
     views: Views,
     previous: Option<String>,
+    rebuild: bool,
 }
 pub struct Update {
     signature: String,
-    docs: Vec<Document>,
+    docs: Snapshot,
     planning: Option<schedule::Snapshot>,
     delivery: Option<delivery::Snapshot>,
     questions: Option<crate::clarification::Snapshot>,
@@ -53,7 +55,7 @@ pub struct Monitor {
     signature: Option<String>,
 }
 impl Monitor {
-    pub fn new(w: &Workspace, docs: &[Document]) -> Self {
+    pub fn new(w: &Workspace, docs: &Snapshot) -> Self {
         Self {
             generation: 0,
             running: false,
@@ -71,6 +73,7 @@ impl Monitor {
         Some(Request {
             generation: self.generation,
             views,
+            rebuild: false,
             previous: if retry { None } else { self.signature.clone() },
         })
     }
@@ -79,7 +82,6 @@ impl Monitor {
         request: &Request,
         result: Result<Option<Update>>,
         app: &mut App,
-        store: &mut Store,
     ) -> bool {
         self.running = false;
         if request.generation != self.generation || request.views != Views::of(app) {
@@ -88,28 +90,19 @@ impl Monitor {
         match result {
             Ok(None) => false,
             Ok(Some(update)) => {
-                // Do not acknowledge a failed index; the next poll must retry it.
-                let signature = update.signature.clone();
-                match apply(update, app, store) {
-                    Ok(()) => {
-                        self.signature = Some(signature);
-                        true
-                    }
-                    Err(e) => {
-                        self.signature = None;
-                        unavailable(format!("{e:#}"), app, store)
-                    }
-                }
+                self.signature = Some(update.signature.clone());
+                apply(update, app);
+                true
             }
             Err(e) => {
                 self.signature = None;
-                unavailable(format!("{e:#}"), app, store)
+                unavailable(format!("{e:#}"), app)
             }
         }
     }
 }
 
-fn fingerprint(w: &Workspace, docs: &[Document]) -> Result<String> {
+fn fingerprint(w: &Workspace, docs: &Snapshot) -> Result<String> {
     let mut hashes: BTreeMap<String, String> = docs
         .iter()
         .map(|d| (d.path.clone(), d.hash.clone()))
@@ -167,7 +160,7 @@ fn fingerprint(w: &Workspace, docs: &[Document]) -> Result<String> {
 }
 
 pub fn scan(w: &Workspace, request: &Request) -> Result<Option<Update>> {
-    let docs = w.documents()?;
+    let docs = retrieval::refresh(w, request.rebuild)?.0;
     let signature = fingerprint(w, &docs)?;
     if request.previous.as_deref() == Some(&signature) {
         return Ok(None);
@@ -185,7 +178,7 @@ pub fn scan(w: &Workspace, request: &Request) -> Result<Option<Update>> {
     // A changing tree cannot be represented as one fresh display snapshot.
     // This is an optimistic check, not a filesystem transaction or an attestation.
     ensure!(
-        fingerprint(w, &w.documents()?)? == signature,
+        fingerprint(w, &retrieval::refresh(w, false)?.0)? == signature,
         "Project files changed during refresh; retrying automatically"
     );
     Ok(Some(Update {
@@ -198,23 +191,22 @@ pub fn scan(w: &Workspace, request: &Request) -> Result<Option<Update>> {
     }))
 }
 
-pub fn manual(w: &Workspace, app: &mut App, store: &mut Store) {
+pub fn manual(w: &Workspace, app: &mut App, rebuild: bool) {
     let request = Request {
         generation: 0,
         views: Views::of(app),
         previous: None,
+        rebuild,
     };
     let result = scan(w, &request)
-        .and_then(|update| apply(update.context("Missing refresh snapshot")?, app, store));
+        .and_then(|update| update.context("Missing refresh snapshot"))
+        .map(|update| apply(update, app));
     if let Err(e) = result {
-        unavailable(format!("{e:#}"), app, store);
+        unavailable(format!("{e:#}"), app);
     }
 }
 
-fn apply(update: Update, app: &mut App, store: &mut Store) -> Result<()> {
-    store
-        .reindex(&update.docs)
-        .context("Document index refresh failed")?;
+fn apply(update: Update, app: &mut App) {
     app.replace_documents(update.docs);
     app.refresh_error = None;
     app.refresh_status = format!("Files checked at {}", records::timestamp());
@@ -236,10 +228,9 @@ fn apply(update: Update, app: &mut App, store: &mut Store) -> Result<()> {
     if let Some(inspector) = &mut app.inspector {
         inspector.invalidate();
     }
-    Ok(())
 }
 
-fn unavailable(problem: String, app: &mut App, store: &mut Store) -> bool {
+fn unavailable(problem: String, app: &mut App) -> bool {
     if app.refresh_error.as_deref() == Some(&problem) {
         return false;
     }
@@ -254,11 +245,7 @@ fn unavailable(problem: String, app: &mut App, store: &mut Store) -> bool {
     if let Some(inspector) = &mut app.inspector {
         inspector.invalidate();
     }
-    let index_error = store.reindex(&[]).err();
-    app.refresh_error = Some(match index_error {
-        Some(e) => format!("{problem}; index unavailable: {e}"),
-        None => problem.clone(),
-    });
+    app.refresh_error = Some(problem.clone());
     if let Some(planner) = &mut app.planner {
         planner.replace(schedule::Snapshot {
             loaded_at: records::timestamp(),
@@ -307,29 +294,36 @@ mod tests {
         )
         .unwrap();
     }
-    fn fixture() -> (tempfile::TempDir, Workspace, App, Store, Monitor) {
+    fn fixture() -> (tempfile::TempDir, Workspace, App, Monitor) {
         let dir = tempfile::tempdir().unwrap();
         workspace::atomic_write(&dir.path().join("00_Governance/Project.md"),
             workspace::note(json!({"id":"PROJECT-TEST","type":"project","title":"Synthetic project","language":"en"}), "# Fixture").unwrap().as_bytes()).unwrap();
         let w = Workspace::open(dir.path()).unwrap();
         put(&w, "04_Requirements/TEST.md", "# Original");
-        let app = App::new(w.documents().unwrap());
-        let mut store = Store::open(&dir.path().join(".pm-agent/runtime.sqlite3")).unwrap();
-        store.reindex(&app.docs).unwrap();
+        let app = App::new(retrieval::refresh(&w, false).unwrap().0);
         let monitor = Monitor::new(&w, &app.docs);
-        (dir, w, app, store, monitor)
+        (dir, w, app, monitor)
     }
-    fn poll(w: &Workspace, app: &mut App, store: &mut Store, monitor: &mut Monitor) -> bool {
+    fn paths(app: &App, query: &str) -> Vec<String> {
+        app.docs
+            .matches(
+                &crate::retrieval::Query::terminal(&format!("--scope history {query}")).unwrap(),
+            )
+            .into_iter()
+            .map(|d| d.path.clone())
+            .collect()
+    }
+    fn poll(w: &Workspace, app: &mut App, monitor: &mut Monitor) -> bool {
         let request = monitor
             .request(Views::of(app), app.refresh_error.is_some())
             .unwrap();
         let result = scan(w, &request);
-        monitor.finish(&request, result, app, store)
+        monitor.finish(&request, result, app)
     }
     #[test]
     fn content_hashes_detect_same_size_time_atomic_replacement_rename_and_delete() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
-        assert!(!poll(&w, &mut app, &mut store, &mut monitor));
+        let (_dir, w, mut app, mut monitor) = fixture();
+        assert!(!poll(&w, &mut app, &mut monitor));
         let path = w.path("04_Requirements/TEST.md").unwrap();
         let before = std::fs::metadata(&path).unwrap();
         put(&w, "04_Requirements/TEST.md", "# Modified");
@@ -340,30 +334,21 @@ mod tests {
             .set_times(std::fs::FileTimes::new().set_modified(before.modified().unwrap()))
             .unwrap();
         assert_eq!(before.len(), std::fs::metadata(&path).unwrap().len());
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
-        assert_eq!(
-            store.search("Modified").unwrap(),
-            vec!["04_Requirements/TEST.md"]
-        );
+        assert!(poll(&w, &mut app, &mut monitor));
+        assert_eq!(paths(&app, "Modified"), vec!["04_Requirements/TEST.md"]);
         std::fs::rename(&path, w.path("04_Requirements/MOVED.md").unwrap()).unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
-        assert_eq!(
-            store.search("Modified").unwrap(),
-            vec!["04_Requirements/MOVED.md"]
-        );
+        assert!(poll(&w, &mut app, &mut monitor));
+        assert_eq!(paths(&app, "Modified"), vec!["04_Requirements/MOVED.md"]);
         std::fs::remove_file(w.path("04_Requirements/MOVED.md").unwrap()).unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
-        assert!(store.search("Modified").unwrap().is_empty());
+        assert!(poll(&w, &mut app, &mut monitor));
+        assert!(paths(&app, "Modified").is_empty());
         put(&w, "04_Requirements/NEW.md", "# Created");
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
-        assert_eq!(
-            store.search("Created").unwrap(),
-            vec!["04_Requirements/NEW.md"]
-        );
+        assert!(poll(&w, &mut app, &mut monitor));
+        assert_eq!(paths(&app, "Created"), vec!["04_Requirements/NEW.md"]);
     }
     #[test]
     fn runtime_and_raw_assets_do_not_trigger_refresh_but_baselines_and_locales_do() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         for path in [
             ".git/HEAD",
             ".pm-agent/config.toml",
@@ -372,24 +357,25 @@ mod tests {
         ] {
             workspace::atomic_write(&w.path(path).unwrap(), b"Synthetic ignored data").unwrap();
         }
-        store
+        crate::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+            .unwrap()
             .save("fixture", &json!({"input":"Unsent synthetic data"}))
             .unwrap();
-        assert!(!poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(!poll(&w, &mut app, &mut monitor));
         for path in [
             "00_Governance/Baselines/BASE-TEST/manifest.json",
             "00_Governance/Baselines/BASE-TEST/files/REQ-TEST.md",
             "tools/locales/en.json",
         ] {
             workspace::atomic_write(&w.path(path).unwrap(), b"Synthetic changed input").unwrap();
-            assert!(poll(&w, &mut app, &mut store, &mut monitor));
+            assert!(poll(&w, &mut app, &mut monitor));
             assert!(!app.docs.iter().any(|d| d.path == path));
         }
-        assert!(!poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(!poll(&w, &mut app, &mut monitor));
     }
     #[test]
     fn unreadable_documents_clear_display_and_index_then_recover_without_restarting() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         app.planner = Some(Planner::new(schedule::Snapshot::load(&w)));
         app.delivery = Some(Delivery::new(delivery::Snapshot::load(&w)));
         app.input.insert("Unsaved 中文 draft");
@@ -399,7 +385,7 @@ mod tests {
             b"---\ntype: [unfinished",
         )
         .unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         assert!(app.docs.is_empty());
         assert!(
             app.refresh_error
@@ -407,8 +393,8 @@ mod tests {
                 .unwrap()
                 .contains("04_Requirements/TEST.md")
         );
-        assert!(store.search("Original").unwrap().is_empty());
-        assert!(!poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(retrieval::refresh(&w, false).is_err());
+        assert!(!poll(&w, &mut app, &mut monitor));
         assert_eq!(app.input.text, "Unsaved 中文 draft");
         assert_eq!(app.output, transcript);
         for (width, height) in [(1, 1), (20, 6), (100, 24)] {
@@ -417,36 +403,33 @@ mod tests {
             t.draw(|f| app.draw(f)).unwrap();
         }
         put(&w, "04_Requirements/TEST.md", "# Original");
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         assert!(app.refresh_error.is_none());
-        assert_eq!(
-            store.search("Original").unwrap(),
-            vec!["04_Requirements/TEST.md"]
-        );
+        assert_eq!(paths(&app, "Original"), vec!["04_Requirements/TEST.md"]);
     }
     #[test]
     fn single_flight_rejects_superseded_reads_and_manual_failure_can_recover_same_bytes() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         let request = monitor.request(Views::of(&app), false).unwrap();
         assert!(monitor.request(Views::of(&app), false).is_none());
         put(&w, "04_Requirements/TEST.md", "# Old result");
         let old = scan(&w, &request);
         put(&w, "04_Requirements/TEST.md", "# Current result");
-        manual(&w, &mut app, &mut store);
+        manual(&w, &mut app, true);
         monitor.invalidate();
-        assert!(!monitor.finish(&request, old, &mut app, &mut store));
+        assert!(!monitor.finish(&request, old, &mut app));
         assert!(app.docs.iter().any(|d| d.body.contains("Current result")));
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         workspace::atomic_write(&w.path("04_Requirements/TEST.md").unwrap(), b"unfinished")
             .unwrap();
-        manual(&w, &mut app, &mut store);
+        manual(&w, &mut app, true);
         put(&w, "04_Requirements/TEST.md", "# Current result");
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         assert!(app.refresh_error.is_none());
     }
     #[test]
     fn auxiliary_symlinks_and_oversized_inputs_are_not_read() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         let large = w
             .path("00_Governance/Baselines/BASE-TEST/manifest.json")
             .unwrap();
@@ -457,7 +440,7 @@ mod tests {
             .unwrap()
             .set_len(workspace::MAX_FILE + 1)
             .unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         assert!(app.refresh_error.as_ref().unwrap().contains("2 MiB"));
         std::fs::remove_file(large).unwrap();
         #[cfg(unix)]
@@ -465,16 +448,16 @@ mod tests {
             let outside = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(w.root.join("tools")).unwrap();
             std::os::unix::fs::symlink(outside.path(), w.root.join("tools/locales")).unwrap();
-            assert!(poll(&w, &mut app, &mut store, &mut monitor));
+            assert!(poll(&w, &mut app, &mut monitor));
             assert!(app.refresh_error.as_ref().unwrap().contains("Symlinks"));
             std::fs::remove_file(w.root.join("tools/locales")).unwrap();
         }
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         assert!(app.refresh_error.is_none());
     }
     #[test]
     fn changed_inputs_recalculate_open_planning_and_delivery_without_writing_reports() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         for (path, metadata, body) in [
             (
                 "00_Governance/Settings.md",
@@ -512,7 +495,7 @@ mod tests {
         .unwrap();
         app.planner = Some(Planner::new(schedule::Snapshot::load(&w)));
         app.delivery = Some(Delivery::new(delivery::Snapshot::load(&w)));
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         put(
             &w,
             "06_Delivery/People.md",
@@ -537,13 +520,13 @@ mod tests {
                 .next_gate
                 .contains("owner")
         );
-        assert!(monitor.finish(&request, Ok(Some(update)), &mut app, &mut store));
+        assert!(monitor.finish(&request, Ok(Some(update)), &mut app));
         assert!(!w.root.join("06_Delivery/Plan-Report.md").exists());
         assert!(!w.root.join("90_Agent/Runs").exists());
     }
     #[test]
     fn file_change_invalidates_inspection_and_its_outstanding_worker() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         let request = crate::inspection::Request {
             id: "PROJECT-TEST".into(),
             target: crate::inspection::Target::Impact,
@@ -552,7 +535,7 @@ mod tests {
         inspector.start(request.clone(), 1);
         app.inspector = Some(inspector);
         put(&w, "04_Requirements/TEST.md", "# Changed input");
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         let inspector = app.inspector.as_mut().unwrap();
         assert!(inspector.ticket.is_none());
         assert!(!inspector.finish(1, crate::inspection::load(&w, &request)));
@@ -560,7 +543,7 @@ mod tests {
     }
     #[test]
     fn cited_answer_changes_refresh_questions() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         workspace::atomic_write(&w.path("07_Decisions/QUESTION-TEST.md").unwrap(),workspace::note(serde_json::json!({"type":"question","id":"QUESTION-TEST","title":"Synthetic question","clarification_schema":"clarification-v1","workflow_status":"open","blocking_scope":"project","affected_ids":[],"affected_paths":[],"answer_path":"01_Sources/Assets/USER-test.txt"}),"# Missing source").unwrap().as_bytes()).unwrap();
         workspace::atomic_write(
             &w.path("01_Sources/Assets/USER-test.txt").unwrap(),
@@ -570,18 +553,18 @@ mod tests {
         app.questions = Some(super::super::questions::Questions::new(
             crate::clarification::Snapshot::load(&w),
         ));
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         workspace::atomic_write(
             &w.path("01_Sources/Assets/USER-test.txt").unwrap(),
             b"Changed fixture input",
         )
         .unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
-        assert!(!poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
+        assert!(!poll(&w, &mut app, &mut monitor));
     }
     #[test]
     fn material_metadata_poll_invalidates_outstanding_checks_and_recovers() {
-        let (_dir, w, mut app, mut store, mut monitor) = fixture();
+        let (_dir, w, mut app, mut monitor) = fixture();
         app.input.insert("Unsaved 中文 draft");
         let path = "01_Sources/Notes/SRC-TEST.md";
         let text=workspace::note(serde_json::json!({"id":"SRC-TEST","type":"source","title":"Synthetic","language":"en","asset":"01_Sources/Assets/one.txt","sha256":workspace::hash(b"one"),"review_status":"pending","extraction_status":"text_extracted"}),"# Source").unwrap();
@@ -590,7 +573,7 @@ mod tests {
         app.materials = Some(super::super::materials::Materials::new(
             crate::materials::Catalog::load(&w),
         ));
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         app.materials.as_mut().unwrap().start(4);
         let report = crate::materials::inspect(&w, "SRC-TEST");
         workspace::atomic_write(
@@ -598,15 +581,15 @@ mod tests {
             format!("{text}\nChanged note").as_bytes(),
         )
         .unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         let panel = app.materials.as_mut().unwrap();
         assert!(!panel.finish(4, report));
         assert!(panel.report.is_none());
         workspace::atomic_write(&w.path(path).unwrap(), b"---\ntype: [bad").unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         assert!(app.materials.as_ref().unwrap().catalog.problem.is_some());
         workspace::atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
-        assert!(poll(&w, &mut app, &mut store, &mut monitor));
+        assert!(poll(&w, &mut app, &mut monitor));
         assert_eq!(app.materials.as_ref().unwrap().catalog.entries.len(), 1);
         assert_eq!(app.input.text, "Unsaved 中文 draft");
     }

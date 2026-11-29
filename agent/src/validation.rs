@@ -567,7 +567,7 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
             let repo = records.by_id(&format!("REPO-{repo_id}"))?;
             let root = repository_root(w, repo)?;
             let relative = records::string(m, "source_path")?;
-            let current = Workspace { root }.path(&relative)?;
+            let current = Workspace::at(root).path(&relative)?;
             if file_hash(&current)? != m["source_sha256"] {
                 findings.add(
                     if verified { "ERROR" } else { "WARN" },

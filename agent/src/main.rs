@@ -49,6 +49,20 @@ enum Command {
     Tui,
     /// List project records as JSON, without contacting a model.
     Scan,
+    /// Build the local retrieval catalog and report Vault size by document type.
+    Catalog,
+    /// Discover, preview and apply reviewed knowledge summaries.
+    Consolidate {
+        #[command(subcommand)]
+        action: ConsolidateAction,
+    },
+    /// Review, archive, expire or restore execution history locally.
+    Retention {
+        #[command(subcommand)]
+        action: pm_agent::retention::Action,
+    },
+    /// Query authored Vault documents locally and return one verified page.
+    Search(pm_agent::retrieval::Query),
     /// Show durable Agent sessions.
     Sessions,
     /// Inspect operator limits and saved session usage without a model or MCP connection.
@@ -97,6 +111,21 @@ enum Command {
         last: bool,
     },
 }
+#[derive(Subcommand)]
+enum ConsolidateAction {
+    /// List duplicate, overlapping, replaced and retired notes in bounded pages.
+    List(pm_agent::consolidation::Listing),
+    /// Show the draft, source versions, incoming references and review hash.
+    Preview(pm_agent::consolidation::Selection),
+    /// Publish the previewed draft and its retrieval decision atomically.
+    Apply {
+        #[command(flatten)]
+        selection: pm_agent::consolidation::Selection,
+        #[arg(long)]
+        expect: String,
+    },
+}
+
 #[derive(Subcommand)]
 enum ScenarioAction {
     /// Compare assignment alternatives and save a pinned local simulation.
@@ -355,6 +384,32 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let workspace = Workspace::open(&cli.vault)?;
+    let catalog_report = match &cli.command {
+        Some(Command::Retention { action }) => Some(pm_agent::retention::run(&workspace, action)?),
+        Some(Command::Consolidate { action }) => {
+            use pm_agent::consolidation;
+            Some(match action {
+                ConsolidateAction::List(options) => consolidation::list(&workspace, options)?,
+                ConsolidateAction::Preview(selection) => {
+                    serde_json::to_value(consolidation::preview(&workspace, selection)?)?
+                }
+                ConsolidateAction::Apply { selection, expect } => {
+                    let lock = WorkspaceLock::acquire(&workspace)?;
+                    consolidation::apply(&workspace, &lock, selection, expect)?
+                }
+            })
+        }
+        Some(Command::Catalog) => {
+            let (snapshot, files_read) = pm_agent::retrieval::refresh(&workspace, true)?;
+            Some(snapshot.stats(&workspace, files_read)?)
+        }
+        Some(Command::Search(options)) => Some(pm_agent::retrieval::search(&workspace, options)?),
+        _ => None,
+    };
+    if let Some(report) = catalog_report {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if let Some(Command::Storage { command }) = &cli.command {
         let path = workspace.path(".pm-agent/runtime.sqlite3")?;
         let report = match command {
@@ -443,6 +498,12 @@ async fn main() -> Result<()> {
                 "TUI requires a terminal; use scan or chat for noninteractive access"
             );
             tui::run(workspace, config_path, lock).await?;
+        }
+        Command::Catalog
+        | Command::Search(_)
+        | Command::Retention { .. }
+        | Command::Consolidate { .. } => {
+            unreachable!("Catalog reads are dispatched before opening runtime state")
         }
         Command::Scan => {
             println!("{}", serde_json::to_string_pretty(&workspace.documents()?)?);

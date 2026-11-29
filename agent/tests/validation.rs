@@ -254,9 +254,7 @@ fn authoring_profile_includes_guides_but_excludes_raw_private_and_skill_adapters
 #[test]
 fn application_instruction_exception_is_exact_and_does_not_weaken_bundle_validation() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace = Workspace {
-        root: dir.path().to_owned(),
-    };
+    let workspace = Workspace::at(dir.path().to_owned());
     fs::create_dir_all(dir.path().join("agent/nested")).unwrap();
     for path in [
         "AGENTS.md",

@@ -24,9 +24,7 @@ fn put(w: &Workspace, path: &str, metadata: Value, body: &str) {
 
 fn fixture() -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
-    let w = Workspace {
-        root: dir.path().to_path_buf(),
-    };
+    let w = Workspace::at(dir.path().to_path_buf());
     put(
         &w,
         "00_Governance/Project.md",

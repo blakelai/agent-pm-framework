@@ -15,6 +15,8 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub(super) fn action(call: &Call) -> String {
     let args = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     match call.name.as_str() {
+        "query_documents_v2" => "Find project documents".into(),
+        "list_consolidation_candidates" => "Find notes for consolidation review".into(),
         "list_documents" => "List project documents".into(),
         "search_documents" => format!("Search documents by keyword “{}”", text(&args, "query")),
         "list_source_files" => {
@@ -108,6 +110,16 @@ pub(super) fn present(call: &Call, state: &str, result: Option<&str>) -> Present
                 }
                 body.push_str(&count_label);
                 body.push('\n');
+                body.push_str(&describe_result(value));
+            }
+            "query_documents_v2" if value["documents"].is_array() => {
+                let rows = value["documents"].as_array().unwrap();
+                preview = format!(
+                    "{} of {} documents\n{}",
+                    rows.len(),
+                    value["total"],
+                    names(rows)
+                );
                 body.push_str(&describe_result(value));
             }
             "list_source_files" if !failed(value) => {

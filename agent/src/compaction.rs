@@ -663,9 +663,7 @@ mod tests {
     #[test]
     fn saved_checkpoint_rejects_a_changed_archived_prefix() {
         let fixture = tempfile::tempdir().unwrap();
-        let workspace = Workspace {
-            root: fixture.path().to_owned(),
-        };
+        let workspace = Workspace::at(fixture.path().to_owned());
         let mut session: Session = serde_json::from_value(json!({
             "id":"synthetic","status":"ready","provider_fingerprint":"fixture","history":[
                 {"role":"user","content":"First message"},
