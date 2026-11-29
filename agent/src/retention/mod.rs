@@ -2,9 +2,13 @@
 pub(crate) mod archive;
 mod index;
 mod policy;
+use crate::store::{
+    Store,
+    history::{HistoryReader, SessionExport},
+};
 use crate::workspace::{self, Workspace, WorkspaceLock, hash};
 use anyhow::{Context, Result, ensure};
-use archive::{Locator, Unit};
+use archive::Locator;
 use chrono::{NaiveDate, Utc};
 use policy::{Plan, Policy, Scope};
 use serde::{Deserialize, Serialize};
@@ -110,12 +114,14 @@ fn copy_unit(
     w: &Workspace,
     loc: &Locator,
     session: bool,
-    db: Option<&rusqlite::Connection>,
+    db: Option<&HistoryReader>,
 ) -> Result<()> {
     let path = w.path(&loc.path(session))?;
     if !path.try_exists()? {
         let bytes = if session {
-            let unit = Unit::load(db.context("Missing active database")?, &loc.id)?
+            let unit = db
+                .context("Missing active database")?
+                .export(&loc.id)?
                 .context("Missing live session and archive")?;
             serde_json::to_vec(&unit)?
         } else {
@@ -140,7 +146,7 @@ fn apply_journal(w: &Workspace, j: &Journal) -> Result<Value> {
     if !scope.expires() {
         archive::discard_partial(w, session)?;
         let db = if session {
-            archive::open_read(w)?
+            HistoryReader::open(&w.path(archive::DATABASE)?)?
         } else {
             None
         };
@@ -159,29 +165,19 @@ fn apply_journal(w: &Workspace, j: &Journal) -> Result<Value> {
     if scope == Scope::Sessions {
         let path = w.path(archive::DATABASE)?;
         ensure!(path.is_file(), "Missing active database during recovery");
-        let mut db = crate::storage::open(&path)?.0;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        for i in &p.selected {
-            let loc = &i.loc;
-            let cold = loc.path(true);
-            if let Some(active) = Unit::load(&tx, &loc.id)? {
+        Store::open(&path)?.remove_verified_sessions(
+            &p.selected,
+            |i| &i.loc.id,
+            |i| {
                 ensure!(
-                    allowed.contains(&cold) && hash(&serde_json::to_vec(&active)?) == loc.sha256,
+                    allowed.contains(&i.loc.path(true)),
                     "Session changed or held: {}",
-                    loc.id
+                    i.loc.id
                 );
-                archive::read(w, loc, true)?;
-                tx.execute("DELETE FROM ledger WHERE session=?1", [&loc.id])?;
-                tx.execute("DELETE FROM sessions WHERE id=?1", [&loc.id])?;
-            }
-        }
-        tx.commit()?;
-        db.execute_batch("VACUUM")?;
-        let busy: i64 = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        ensure!(
-            busy == 0,
-            "Close SQLite readers and recover to finish reclaiming space"
-        );
+                archive::read(w, &i.loc, true)?;
+                Ok(&i.loc.sha256)
+            },
+        )?;
     } else {
         for i in &p.selected {
             let loc = &i.loc;
@@ -218,7 +214,7 @@ fn apply_journal(w: &Workspace, j: &Journal) -> Result<Value> {
 fn receipt_current(w: &Workspace, j: &Journal) -> Result<bool> {
     let scope = j.plan.policy.scope;
     let db = if scope == Scope::Sessions {
-        archive::open_read(w)?
+        HistoryReader::open(&w.path(archive::DATABASE)?)?
     } else {
         None
     };
@@ -234,7 +230,7 @@ fn receipt_current(w: &Workspace, j: &Journal) -> Result<bool> {
                 return Ok(false);
             }
             if let Some(db) = &db
-                && Unit::load(db, &loc.id)?.is_some()
+                && db.contains_session(&loc.id)?
             {
                 return Ok(false);
             }
@@ -275,18 +271,7 @@ fn record(w: &Workspace, r: &Record, restore: bool) -> Result<Value> {
         return Ok(json!({"archive":loc.path(session),"sha256":loc.sha256,"content":content}));
     }
     if session {
-        let unit = Unit::decode(&data, id)?;
-        let mut db = crate::storage::open(&w.path(archive::DATABASE)?)?.0;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(existing) = Unit::load(&tx, id)? {
-            ensure!(
-                serde_json::to_vec(&existing)? == data,
-                "Conflicting active session {id}"
-            );
-        } else {
-            unit.insert(&tx)?;
-        }
-        tx.commit()?;
+        Store::open(&w.path(archive::DATABASE)?)?.restore_session(id, &data)?;
     } else {
         publish(&w.path(&archive::run_path(id))?, &data)?;
     }
@@ -377,7 +362,6 @@ pub fn run(w: &Workspace, action: &Action) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Store;
 
     // Exercise durable states at both boundaries of the real SQLite transaction.
     // Deliberately leave the real journal in place, as if the process had exited.
@@ -424,7 +408,7 @@ mod tests {
             assert!(WorkspaceLock::acquire(&w).is_err());
             let loc = &j.plan.selected[0].loc;
             if committed {
-                let db = archive::open_read(&w).unwrap().unwrap();
+                let db = HistoryReader::open(&path).unwrap().unwrap();
                 copy_unit(&w, loc, true, Some(&db)).unwrap();
                 drop(db);
                 let db = rusqlite::Connection::open(&path).unwrap();
@@ -444,7 +428,9 @@ mod tests {
             assert!(Store::open(&path).unwrap().sessions().unwrap().is_empty());
             let saved = archive::read(&w, loc, true).unwrap();
             assert_eq!(
-                Unit::decode(&saved, id).unwrap().calls[0].result.as_deref(),
+                SessionExport::decode(&saved, id).unwrap().calls[0]
+                    .result
+                    .as_deref(),
                 Some("exact bytes")
             );
             assert!(WorkspaceLock::acquire(&w).is_ok());
