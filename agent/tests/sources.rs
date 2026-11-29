@@ -432,24 +432,13 @@ async fn portable_bundles_preserve_attachments_and_use_distinct_core_validation(
 fn every_pm_entry_runs_as_a_binary_with_no_python_or_model_configuration() {
     let dir = fixture();
     let vault = dir.path().join("native");
-    for command in [
-        "plan",
-        "validate",
-        "coverage",
-        "status",
-        "delivery",
-        "impact",
-        "baseline",
-        "fingerprint",
-        "settings",
-        "prepare",
-        "ingest",
-        "repo-add",
-        "sync",
-        "evidence",
-        "okf-export",
-        "okf-check",
-    ] {
+    let pm = tools::specs().into_iter().find(|s| s.name == "pm").unwrap();
+    let commands = pm.parameters["properties"]["command"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(!commands.is_empty());
+    for command in commands {
+        let command = command.as_str().unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_pm-agent"))
             .env("PATH", dir.path().join("empty-path"))
             .arg("--vault")
@@ -463,6 +452,8 @@ fn every_pm_entry_runs_as_a_binary_with_no_python_or_model_configuration() {
             String::from_utf8_lossy(&output.stderr)
         );
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["successful"], true, "{command}: {result}");
+        assert!(!result["stdout"].as_str().unwrap().is_empty(), "{command}");
         assert_eq!(result["engine"], "rust");
     }
     let output = Command::new(env!("CARGO_BIN_EXE_pm-agent"))

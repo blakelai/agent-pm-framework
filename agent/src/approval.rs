@@ -1,6 +1,7 @@
 //! Operator tool permissions. Grants authorize execution, never business approval.
 use crate::{
     config::McpConfig,
+    pm_command,
     provider::{Call, ToolSpec},
     workspace::{MAX_FILE, WriterLease, atomic_write, hash},
 };
@@ -30,12 +31,33 @@ pub struct Grant {
 }
 impl Grant {
     pub fn pm(operation: &str, spec: &ToolSpec) -> Result<Self> {
-        ensure!(
-            matches!(operation, "settings" | "ingest" | "repo-add" | "okf-export"),
-            "This PM operation does not require a reusable approval"
-        );
-        Ok(Self { tool: "pm".into(), operation: operation.into(), binding_sha256: hash(serde_json::to_vec(&json!({"version":1,"tool":"pm","operation":operation,"schema":spec.parameters}))?.as_slice()) })
+        let permission = pm_command::find(operation)
+            .and_then(|op| op.permission)
+            .context("This PM operation does not require a reusable approval")?;
+        Self::pm_revision(operation, spec, permission.revision)
     }
+
+    fn pm_revision(operation: &str, spec: &ToolSpec, revision: u32) -> Result<Self> {
+        let mut schema = spec.parameters.clone();
+        let names = schema
+            .pointer_mut("/properties/command/enum")
+            .and_then(|value| value.as_array_mut())
+            .context("Missing PM command enum")?;
+        ensure!(
+            spec.name == "pm" && names.iter().any(|name| name.as_str() == Some(operation)),
+            "PM operation is absent from its tool contract"
+        );
+        // Only this operation and the wire format for its arguments belong to the grant.
+        *names = vec![json!(operation)];
+        let binding = json!({"version":2,"tool":"pm","operation":operation,"permission_revision":revision,"schema":schema});
+        let digest = hash(&serde_json::to_vec(&binding)?);
+        Ok(Self {
+            tool: "pm".into(),
+            operation: operation.into(),
+            binding_sha256: compatible_pm_digest(digest),
+        })
+    }
+
     pub fn mcp(
         alias: &str,
         server: &str,
@@ -61,6 +83,31 @@ impl Grant {
         Ok(())
     }
 }
+// Saved conversation, pending and global grants compare binding hashes by equality.
+// These four released contracts retain their original on-disk identity. A different
+// argument schema or permission revision produces a new digest and cannot match.
+fn compatible_pm_digest(digest: String) -> String {
+    match digest.as_str() {
+        // settings
+        "e18ea1e38d49b57fc9e0a842aaeef5ed8609491b28d908fde5936a140c69ba55" => {
+            "4553f0f314af45d2fd630076e2d91da3a7dec5bd7bf32662cb5b926f6af4cbc2".into()
+        }
+        // ingest
+        "047774f2749ac2ea574bc6857aa83c080663833db1de61deacbde11352fc29ec" => {
+            "01f9cc98dfbc330aa16c9f0d2eae21326c2f64bb81da992bdf8e49cbf0100a71".into()
+        }
+        // repo-add
+        "bb3c910c2c6d3fd2e411d7abb0fcd719aa53fcdecf79f277b4438615629382a5" => {
+            "86f05d159e82e8526e33ba69dce86fb62f11f40844e2b3e8d4f3ba3524db5128".into()
+        }
+        // okf-export
+        "e5e7c4a445511e73a34d39668ba441385f643fbf7646b89375385bfb46fb099d" => {
+            "e3811319139cdcd72f49bccfdecac4119fcc0822024022f32adbb9e44289cf86".into()
+        }
+        _ => digest,
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
     pub call_id: String,
@@ -141,15 +188,13 @@ pub fn reason(call: &Call) -> &'static str {
         return "This external MCP tool requires your permission to run.";
     }
     let args: serde_json::Value = serde_json::from_str(&call.arguments).unwrap_or_default();
-    match args["command"].as_str() {
-        Some("settings") => "This operation changes project settings or document language.",
-        Some("ingest") => {
-            "This operation imports material from outside registered workspace assets."
-        }
-        Some("repo-add") => "This operation registers an external repository source.",
-        Some("okf-export") => "This operation writes a knowledge bundle outside the Vault.",
-        _ => "This tool requires your permission to run.",
-    }
+    args["command"]
+        .as_str()
+        .and_then(pm_command::find)
+        .and_then(|op| op.permission)
+        .map_or("This tool requires your permission to run.", |permission| {
+            permission.reason
+        })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -277,6 +322,71 @@ impl GlobalApprovals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn released_pm_grants_survive_an_unrelated_command_and_expire_on_scope_change() {
+        // Reconstruct the schema and hash that the released binary wrote to disk.
+        let released_schema = json!({
+            "type":"object",
+            "properties":{
+                "command":{"type":"string","enum":[
+                    "validate","coverage","plan","status","delivery","questions","materials",
+                    "inspect","impact","fingerprint","settings","ingest","repo-add","sync",
+                    "evidence","prepare","baseline","okf-export","okf-check"
+                ]},
+                "args":{"type":"array","items":{"type":"string"}}
+            },
+            "required":["command","args"],"additionalProperties":false
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let global = GlobalApprovals::at(dir.path().join("config.toml"));
+        let mut current = crate::tools::specs()
+            .into_iter()
+            .find(|s| s.name == "pm")
+            .unwrap();
+        let commands = current.parameters["properties"]["command"]["enum"]
+            .as_array_mut()
+            .unwrap();
+        for existing in released_schema["properties"]["command"]["enum"]
+            .as_array()
+            .unwrap()
+        {
+            assert!(
+                commands.contains(existing),
+                "Missing released operation {existing}"
+            );
+        }
+        commands.insert(0, json!("example-read-only"));
+        for operation in ["ingest", "settings", "repo-add", "okf-export"] {
+            let old = Grant {
+                tool: "pm".into(),
+                operation: operation.into(),
+                binding_sha256: hash(
+                    &serde_json::to_vec(&json!({
+                        "version":1, "tool":"pm", "operation":operation, "schema":released_schema
+                    }))
+                    .unwrap(),
+                ),
+            };
+            global.allow(&old).unwrap();
+            let grant = Grant::pm(operation, &current).unwrap();
+            assert_eq!(grant, old);
+            assert!(global.allows(&grant).unwrap());
+        }
+
+        let revised = Grant::pm_revision("ingest", &current, 2).unwrap();
+        assert!(!global.allows(&revised).unwrap());
+        current.parameters["properties"]["args"]["maxItems"] = json!(1);
+        assert!(
+            !global
+                .allows(&Grant::pm("ingest", &current).unwrap())
+                .unwrap()
+        );
+
+        current.parameters["properties"]["command"]["enum"] = json!(["status"]);
+        assert!(Grant::pm("ingest", &current).is_err());
+        assert!(Grant::pm("status", &current).is_err());
+    }
+
     #[test]
     fn global_grants_preserve_existing_permissions_and_reject_changed_bindings_or_bad_files() {
         let dir = tempfile::tempdir().unwrap();

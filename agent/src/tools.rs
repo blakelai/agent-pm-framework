@@ -1,4 +1,5 @@
 use crate::{
+    pm_command,
     provider::ToolSpec,
     workspace::{Workspace, hash},
 };
@@ -65,51 +66,17 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "pm",
             "Execute a deterministic built-in project-management operation. Read tools/README.md for arguments. Local reports, work packets, registered snapshots, evidence and baseline candidates run directly. New external sources, language changes and exports require operator authorization unless covered by an explicit saved tool permission. Unknown scheduling inputs remain unknown.",
-            json!({"command":{"type":"string","enum":["validate","coverage","plan","status","delivery","questions","materials","inspect","impact","fingerprint","settings","ingest","repo-add","sync","evidence","prepare","baseline","okf-export","okf-check"]},"args":{"type":"array","items":{"type":"string"}}}),
+            json!({
+                "command": {"type":"string","enum":pm_command::OPERATIONS.iter().map(|op| op.name).collect::<Vec<_>>()},
+                "args": {"type":"array","items":{"type":"string"}}
+            }),
             &["command", "args"],
         ),
     ]
 }
 pub fn requires_approval(name: &str, args: &Value) -> bool {
-    if name == "pm" && args["args"] == json!(["--help"]) {
-        return false;
-    }
-    if name == "pm"
-        && args["command"] == "ingest"
-        && let Some(values) = args["args"].as_array()
-        && values.len() == 1
-        && let Some(path) = values[0].as_str()
-        && path.starts_with("01_Sources/Assets/")
-        && std::path::Path::new(path)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-    {
-        return false;
-    }
     name.starts_with("mcp_")
-        || name == "pm"
-            && !matches!(
-                args["command"].as_str(),
-                Some(
-                    "validate"
-                        | "coverage"
-                        | "plan"
-                        | "status"
-                        | "delivery"
-                        | "questions"
-                        | "materials"
-                        | "inspect"
-                        | "impact"
-                        | "fingerprint"
-                        | "okf-check"
-                        | "prepare"
-                        | "sync"
-                        | "evidence"
-                        | "baseline"
-                )
-            )
-            && !(args["command"] == "settings"
-                && args["args"].as_array().is_some_and(Vec::is_empty))
+        || name == "pm" && pm_command::requires_approval(args["command"].as_str(), &args["args"])
 }
 pub fn string<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args[key]
@@ -213,31 +180,7 @@ pub async fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<
 }
 
 pub async fn run_pm(workspace: &Workspace, command: &str, args: &[String]) -> Result<Value> {
-    ensure!(
-        [
-            "validate",
-            "coverage",
-            "plan",
-            "status",
-            "delivery",
-            "questions",
-            "materials",
-            "inspect",
-            "impact",
-            "fingerprint",
-            "settings",
-            "ingest",
-            "repo-add",
-            "sync",
-            "evidence",
-            "prepare",
-            "baseline",
-            "okf-export",
-            "okf-check"
-        ]
-        .contains(&command),
-        "Unknown PM command"
-    );
+    let operation = pm_command::find(command).context("Unknown PM command")?;
     ensure!(
         !args
             .iter()
@@ -245,7 +188,6 @@ pub async fn run_pm(workspace: &Workspace, command: &str, args: &[String]) -> Re
         "Cannot override the active workspace"
     );
     let workspace = workspace.clone();
-    let command = command.to_owned();
     let args = args.to_vec();
     tokio::task::spawn_blocking(move || {
         // Hold the permit inside the worker even if its caller stops awaiting it.
@@ -253,11 +195,7 @@ pub async fn run_pm(workspace: &Workspace, command: &str, args: &[String]) -> Re
         let _permit = MUTATIONS.lock().map_err(|_| {
             anyhow::anyhow!("PM worker lock poisoned; inspect workspace before retrying")
         })?;
-        if command == "plan" {
-            crate::planning::run(&workspace, &args)
-        } else {
-            crate::governance::run(&workspace, &command, &args)
-        }
+        operation.run(&workspace, &args)
     })
     .await?
 }
@@ -265,6 +203,30 @@ pub async fn run_pm(workspace: &Workspace, command: &str, args: &[String]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn pm_rejects_unknown_commands_and_workspace_overrides_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = Workspace::at(dir.path().into());
+        for (command, args, message) in [
+            ("unknown", "--help", "Unknown PM command"),
+            (
+                "plan",
+                "--vault=elsewhere",
+                "Cannot override the active workspace",
+            ),
+            (
+                "ingest",
+                "text\0file",
+                "Cannot override the active workspace",
+            ),
+        ] {
+            let error = execute(&workspace, "pm", &json!({"command":command,"args":[args]}))
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
     #[test]
     fn approval_is_exact_action_not_server_claim() {
         assert!(requires_approval("mcp_server_read", &json!({})));

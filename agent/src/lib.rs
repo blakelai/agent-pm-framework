@@ -26,6 +26,7 @@ pub mod materials;
 pub mod mcp;
 pub mod okf;
 pub mod planning;
+mod pm_command;
 pub mod probe;
 pub mod profile;
 pub mod provider;

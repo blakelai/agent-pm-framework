@@ -108,19 +108,10 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
             })
             .collect()
         } else if before.starts_with("/pm ") {
-            crate::tools::specs()
-                .into_iter()
-                .find(|s| s.name == "pm")
-                .into_iter()
-                .flat_map(|spec| {
-                    spec.parameters["properties"]["command"]["enum"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                })
-                .filter_map(|value| value.as_str().map(str::to_owned))
-                .map(|name| Item {
-                    value: format!("/pm {name}"),
+            crate::pm_command::OPERATIONS
+                .iter()
+                .map(|op| Item {
+                    value: format!("/pm {}", op.name),
                     description: "Native PM command; arguments may be required".into(),
                 })
                 .collect()
