@@ -175,11 +175,8 @@ async fn run_chat(
         } else {
             runtime.input(&mut session, prompt)?;
         }
-    } else if matches!(
-        session.status,
-        Status::Failed | Status::Cancelled | Status::Completed | Status::LimitReached
-    ) {
-        session.status = Status::Ready;
+    } else {
+        session.request_continue();
     }
 
     if !(args.approve && session.status == Status::WaitingApproval

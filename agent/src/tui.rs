@@ -911,17 +911,7 @@ fn dispatch(
                 Action::Answer(id, text) => {
                     runtime.answer_with_images(&mut session, &id, &text, &images)?
                 }
-                Action::Continue => {
-                    if matches!(
-                        session.status,
-                        Status::Failed
-                            | Status::Cancelled
-                            | Status::Completed
-                            | Status::LimitReached
-                    ) {
-                        session.status = Status::Ready;
-                    }
-                }
+                Action::Continue => session.request_continue(),
                 Action::Reconcile(result) => runtime.reconcile(&mut session, &result)?,
             }
             input_accepted = true;

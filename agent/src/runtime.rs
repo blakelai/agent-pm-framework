@@ -97,6 +97,22 @@ pub fn fingerprint(config: &Config) -> Result<String> {
     Ok(hash(serde_json::to_string(config.active()?)?.as_bytes()))
 }
 impl Session {
+    /// Prepare an explicit continuation of the current conversation. Pending
+    /// decisions and uncertain tool outcomes require their own runtime actions.
+    pub fn request_continue(&mut self) {
+        match self.status {
+            Status::Completed | Status::Failed | Status::Cancelled | Status::LimitReached => {
+                self.status = Status::Ready;
+            }
+            Status::Ready
+            | Status::Running
+            | Status::WaitingClarification
+            | Status::WaitingApproval
+            | Status::WaitingDraftReview
+            | Status::NeedsReconciliation => {}
+        }
+    }
+
     pub fn run_path(&self) -> String {
         format!("90_Agent/Runs/RUN-{}.md", self.id)
     }

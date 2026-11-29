@@ -406,7 +406,7 @@ async fn budget_attempt_is_durable_before_dispatch_and_cancellation_keeps_unknow
         pm_agent::budget::summary(s.request_ledger.as_ref()).complete_total_tokens,
         None
     );
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -932,7 +932,7 @@ async fn budget_missing_totals_block_pending_tools_until_operator_disables_guard
     drop(rt);
     cfg.session_limits.max_total_tokens = Some(100000);
     let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -941,7 +941,7 @@ async fn budget_missing_totals_block_pending_tools_until_operator_disables_guard
     drop(rt);
     cfg.session_limits.max_total_tokens = None;
     let rt = Runtime::open(w.clone(), cfg).await.unwrap();
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -976,7 +976,7 @@ async fn budget_failed_requests_remain_counted_without_automatic_retry() {
     assert!(attempt.finished_at.is_some());
     assert_eq!(attempt.usage, None);
     assert_eq!(requests.lock().unwrap().len(), 1);
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -2878,6 +2878,28 @@ async fn responses_adapter_replays_reasoning_and_tool_output() {
     server.abort();
 }
 
+#[test]
+fn explicit_continue_only_reopens_finished_turns() {
+    let cfg = config("http://127.0.0.1:9/v1".into(), Protocol::ChatCompletions);
+    let mut session = Session::new(&cfg, "workflow").unwrap();
+    for (before, after) in [
+        (Status::Completed, Status::Ready),
+        (Status::Failed, Status::Ready),
+        (Status::Cancelled, Status::Ready),
+        (Status::LimitReached, Status::Ready),
+        (Status::Ready, Status::Ready),
+        (Status::Running, Status::Running),
+        (Status::WaitingClarification, Status::WaitingClarification),
+        (Status::WaitingApproval, Status::WaitingApproval),
+        (Status::WaitingDraftReview, Status::WaitingDraftReview),
+        (Status::NeedsReconciliation, Status::NeedsReconciliation),
+    ] {
+        session.status = before;
+        session.request_continue();
+        assert_eq!(session.status, after, "continue from {before:?}");
+    }
+}
+
 #[tokio::test]
 async fn interrupted_operation_is_not_replayed_on_resume() {
     let (_dir, w) = fixture();
@@ -2899,6 +2921,21 @@ async fn interrupted_operation_is_not_replayed_on_resume() {
         .await
         .unwrap();
     assert_eq!(s.status, Status::NeedsReconciliation);
+    assert!(requests.lock().unwrap().is_empty());
+    let mut s: Session = runtime.store.load(&s.id).unwrap();
+    s.request_continue();
+    assert!(
+        runtime
+            .run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(s.status, Status::NeedsReconciliation);
+    assert_eq!(s.pending[0].id, "uncertain");
+    assert_eq!(
+        runtime.store.call_result(&s.id, "uncertain").unwrap(),
+        Some(("started".into(), None))
+    );
     assert!(requests.lock().unwrap().is_empty());
     runtime
         .reconcile(
@@ -3723,7 +3760,7 @@ async fn reported_token_pause_after_review_reuses_receipt_without_a_second_revie
     cfg.session_limits.max_total_tokens = Some(50);
     let rt = Runtime::open(w.clone(), cfg).await.unwrap();
     let mut s: Session = rt.store.load(&id).unwrap();
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
