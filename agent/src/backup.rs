@@ -1,6 +1,7 @@
 //! Operator-only recovery. Private runtime configuration is outside the archived scope.
 use crate::retention::archive as retained;
 use crate::storage::{check_database, snapshot_database};
+use crate::vault_paths::Category;
 use crate::workspace::{Workspace, WorkspaceLock, hash};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -24,21 +25,6 @@ const MAX_FILES: usize = 20_000;
 const MAX_FILE: u64 = 50 * 1024 * 1024;
 const MAX_TOTAL: u64 = 1024 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 8 * 1024 * 1024;
-const ROOTS: &[&str] = &[
-    "00_Governance",
-    "01_Sources",
-    "02_Domain",
-    "03_Systems",
-    "04_Requirements",
-    "05_Backlog",
-    "06_Delivery",
-    "07_Decisions",
-    "08_Verification",
-    "09_Operations",
-    "80_Templates",
-    "90_Agent",
-    ".agents",
-];
 const REQUIRED: &[&str] = &["00_Governance/Project.md", "00_Governance/Settings.md"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,14 +87,6 @@ fn safe_path(path: &str) -> Result<()> {
     );
     Ok(())
 }
-pub(crate) fn included(path: &str) -> bool {
-    let components: Vec<_> = path.split('/').collect();
-    ROOTS.contains(&components[0])
-        || (components.len() == 1 && (path.ends_with(".md") || path.ends_with(".canvas")))
-        || (components.len() == 2 && components[0] == "agent" && path.ends_with(".md"))
-        || path == "tools/README.md"
-        || path.starts_with("tools/locales/")
-}
 fn inventory(workspace: &Workspace, sessions: bool) -> Result<Vec<String>> {
     let mut paths = vec![];
     for entry in WalkDir::new(&workspace.root)
@@ -124,7 +102,8 @@ fn inventory(workspace: &Workspace, sessions: bool) -> Result<Vec<String>> {
             let Some(path) = path.to_str() else {
                 return true;
             };
-            included(path) || matches!(path, "agent" | "tools" | "tools/locales")
+            let category = Category::of(Path::new(path));
+            category.in_project_backup() || category == Category::Parent
         })
     {
         let entry = entry?;
@@ -148,7 +127,7 @@ fn inventory(workspace: &Workspace, sessions: bool) -> Result<Vec<String>> {
             entry.file_type().is_file(),
             "Backup requires regular files: {path}"
         );
-        if included(path) {
+        if Category::of(Path::new(path)).in_project_backup() {
             paths.push(path.to_string());
         }
         ensure!(
@@ -425,7 +404,7 @@ fn manifest(zip: &mut ZipArchive<File>) -> Result<Manifest> {
     for entry in &manifest.files {
         safe_path(&entry.path)?;
         ensure!(
-            included(&entry.path)
+            Category::of(Path::new(&entry.path)).in_project_backup()
                 || (manifest.includes_sessions
                     && (entry.path == RUNTIME
                         || manifest.format == RETENTION_FORMAT
@@ -486,7 +465,10 @@ fn verify(
         );
         if retained::private_path(&entry.path) {
             retained::verify(&entry.path, &bytes, true)?;
-        } else if entry.path.starts_with(&format!("{}/", retained::PUBLIC)) {
+        } else if entry
+            .path
+            .starts_with(&format!("{}/", crate::vault_paths::RUN_ARCHIVE))
+        {
             retained::verify(&entry.path, &bytes, false)?;
         }
         if let Some((root, sessions)) = destination {

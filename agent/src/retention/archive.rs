@@ -2,7 +2,7 @@
 use super::*;
 
 pub(crate) const PRIVATE: &str = ".pm-agent/retention/sessions-v1";
-pub(crate) const PUBLIC: &str = "90_Agent/Run-Archive-v1";
+use crate::vault_paths::RUN_ARCHIVE as PUBLIC;
 pub(crate) const INDEX: &str = "90_Agent/Run-Indexes";
 pub(super) const DATABASE: &str = ".pm-agent/runtime.sqlite3";
 const STAGING: &str = ".retention-partial";

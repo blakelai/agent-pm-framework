@@ -1,3 +1,4 @@
+use crate::vault_paths::{self, FOLDERS, GUIDES};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,47 +20,6 @@ pub(crate) const DRAFT_ROOTS: &[&str] = &[
     "08_Verification/Cases/",
     "09_Operations/",
 ];
-// Explicit knowledge documents outside the project folders. Never grant access
-// to application code, build outputs, configuration or arbitrary sibling files.
-pub(crate) const GUIDES: &[&str] = &[
-    "agent/README.md",
-    "agent/Implementation.md",
-    "agent/Interaction.md",
-    "agent/Troubleshooting.md",
-    "agent/Skills.md",
-    "agent/Editing.md",
-    "agent/Planning-View.md",
-    "agent/Clarification.md",
-    "agent/Inspection.md",
-    "agent/Materials.md",
-    "agent/Material-Reviews.md",
-    "agent/Delivery-Workflows.md",
-    "agent/Automatic-Refresh.md",
-    "agent/Provider-Probes.md",
-    "agent/Session-Limits.md",
-    "agent/Backup-and-Restore.md",
-    "agent/Storage-Migrations.md",
-    "agent/Installation.md",
-    "agent/Evaluation.md",
-    "agent/Grounding.md",
-    "tests/README.md",
-];
-const FOLDERS: &[&str] = &[
-    "00_Governance",
-    "01_Sources",
-    "02_Domain",
-    "03_Systems",
-    "04_Requirements",
-    "05_Backlog",
-    "06_Delivery",
-    "07_Decisions",
-    "08_Verification",
-    "09_Operations",
-    "80_Templates",
-    "90_Agent",
-    ".agents",
-];
-
 #[derive(Clone, Debug)]
 pub struct Workspace {
     pub root: PathBuf,
@@ -273,36 +233,15 @@ impl Workspace {
         }
         let check_links =
             |path: &Path| symlink_free_roots.iter().any(|root| path.starts_with(root));
-        let excluded = |name: &std::ffi::OsStr| {
-            matches!(
-                name.to_str(),
-                Some("Assets" | "Snapshots" | "Baselines" | "Inbox" | "Extracted" | "__pycache__")
-            )
-        };
         #[cfg(test)]
         tests::DOCUMENT_SCANS.set(tests::DOCUMENT_SCANS.get() + 1);
         for entry in WalkDir::new(&self.root)
             .follow_links(false)
             .into_iter()
             .filter_entry(|e| {
-                let name = e.file_name().to_string_lossy();
-                e.depth() == 0
-                    || if e.depth() == 1 {
-                        FOLDERS.contains(&name.as_ref())
-                            || matches!(name.as_ref(), "agent" | "tests")
-                            || e.file_type().is_file()
-                    } else {
-                        let relative = e.path().strip_prefix(&self.root).unwrap();
-                        if relative == Path::new(crate::retention::archive::PUBLIC) {
-                            return false;
-                        }
-                        if relative.starts_with("agent") || relative.starts_with("tests") {
-                            GUIDES.contains(&relative.to_string_lossy().as_ref())
-                        } else {
-                            !excluded(e.file_name())
-                                || (name != "Baselines" && check_links(relative))
-                        }
-                    }
+                let relative = e.path().strip_prefix(&self.root).unwrap();
+                vault_paths::visits_document_entry(relative, e.file_type().is_file())
+                    || (check_links(relative) && e.file_name() != "Baselines")
             })
         {
             let e = entry?;
@@ -312,7 +251,10 @@ impl Workspace {
                     !e.file_type().is_symlink(),
                     "Active project records cannot contain symlinks"
                 );
-                if relative.iter().any(excluded) {
+                if relative
+                    .iter()
+                    .any(vault_paths::excluded_document_component)
+                {
                     continue;
                 }
             }

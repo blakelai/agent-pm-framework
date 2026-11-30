@@ -86,6 +86,9 @@ fn run(root: &Path, id: &str, state: &str, body: &str) -> String {
 fn shared_run_index_retains_old_links_and_rechecks_expiry() {
     let dir = fixture();
     let root = dir.path();
+    let store = Store::open(&root.join(DB)).unwrap();
+    store.save("private-001", &session("private-001")).unwrap();
+    drop(store);
     let original = run(
         root,
         "batch-001",
@@ -111,7 +114,7 @@ fn shared_run_index_retains_old_links_and_rechecks_expiry() {
     apply(root, &p, &review);
     assert_eq!(apply(root, &p, &review)["status"], "already_applied");
     assert!(!root.join(&original).exists());
-    assert!(root.join(pinned).is_file());
+    assert!(root.join(&pinned).is_file());
     assert_eq!(fs::read(root.join(cold)).unwrap(), raw);
     let page = fs::read_to_string(root.join("90_Agent/Run-Indexes/Runs-2020-10-1.md")).unwrap();
     assert!(
@@ -120,7 +123,19 @@ fn shared_run_index_retains_old_links_and_rechecks_expiry() {
     );
     assert!(page.contains("## review"));
     let search = ok(root, &["search", "batch-001", "--scope", "runs"]);
-    assert!(search.to_string().contains("Run-Indexes"));
+    let hits = search["documents"].as_array().unwrap();
+    assert!(
+        hits.iter()
+            .any(|d| d["path"] == "90_Agent/Run-Indexes/Runs-2020-10-1.md")
+    );
+    let all_hits = ok(root, &["search", "batch-001", "--scope", "history"]);
+    assert!(
+        all_hits["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["path"] != cold)
+    );
     let expire = ["run-archives", "--max-count", "0"];
     let old = preview(root, &expire);
     assert_eq!(old["selected"].as_array().unwrap().len(), 1);
@@ -145,6 +160,29 @@ fn shared_run_index_retains_old_links_and_rechecks_expiry() {
         "stale",
     );
     assert!(preview(root, &expire)["held_bytes"].as_u64().unwrap() > 0);
+    let out = tempfile::tempdir().unwrap();
+    let zip = out.path().join("project.zip");
+    backup::create(&Workspace::open(root).unwrap(), &zip, false).unwrap();
+    let restored = backup::restore(&zip, out.path(), false).unwrap().path;
+    for path in [
+        cold,
+        &pinned,
+        "90_Agent/Run-Indexes/Runs-2020-10-1.md",
+        "00_Governance/Baselines/B1/manifest.json",
+        "Audit.canvas",
+    ] {
+        assert_eq!(
+            fs::read(restored.join(path)).unwrap(),
+            fs::read(root.join(path)).unwrap()
+        );
+    }
+    assert!(!restored.join(".pm-agent").exists());
+    let archive = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+    assert!(
+        archive
+            .file_names()
+            .all(|p| !p.unwrap().starts_with("vault/.pm-agent/"))
+    );
     ok(root, &["retention", "restore", "runs", "RUN-batch-001"]);
     assert_eq!(fs::read(root.join(&original)).unwrap(), raw);
     put(

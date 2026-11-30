@@ -171,7 +171,9 @@ fn location_dependent(body: &str) -> bool {
             return false;
         }
         let original = std::path::Path::new("/90_Agent/Runs").join(&dest);
-        let archived = std::path::Path::new("/").join(archive::PUBLIC).join(&dest);
+        let archived = std::path::Path::new("/")
+            .join(crate::vault_paths::RUN_ARCHIVE)
+            .join(&dest);
         crate::okf::normalized(&original).ok() != crate::okf::normalized(&archived).ok()
     })
 }
@@ -369,11 +371,8 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
         for entry in walkdir::WalkDir::new(&w.root)
             .into_iter()
             .filter_entry(|e| {
-                let rel = e.path().strip_prefix(&w.root).unwrap().to_string_lossy();
-                e.depth() == 0
-                    || rel != archive::PUBLIC
-                        && (crate::backup::included(&rel)
-                            || matches!(rel.as_ref(), "agent" | "tools" | "tools/locales"))
+                let rel = e.path().strip_prefix(&w.root).unwrap();
+                e.depth() == 0 || crate::vault_paths::Category::of(rel).visit_for_references()
             })
         {
             let e = entry?;
