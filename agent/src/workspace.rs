@@ -205,6 +205,12 @@ impl Workspace {
         Ok(p)
     }
     pub fn read(&self, relative: &str) -> Result<String> {
+        #[cfg(test)]
+        tests::OBSERVED_READS.with_borrow_mut(|reads| {
+            if let Some(reads) = reads {
+                reads.push(relative.to_owned());
+            }
+        });
         let first = relative.split('/').next().unwrap_or("");
         ensure!(
             FOLDERS.contains(&first)
@@ -248,17 +254,33 @@ impl Workspace {
     }
     pub fn documents(&self) -> Result<Vec<Document>> {
         let mut documents = vec![];
-        self.visit_documents(|path, _| {
+        self.visit_documents(&[], |path, _| {
             documents.push(self.load_document(path)?);
             Ok(())
         })?;
         documents.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(documents)
     }
+    /// In a project record scan, also reject symlinks under the supplied roots,
+    /// including in excluded subdirectories. Historical Baselines are checked separately.
     pub(crate) fn visit_documents(
         &self,
+        symlink_free_roots: &[&str],
         mut visit: impl FnMut(String, &walkdir::DirEntry) -> Result<()>,
     ) -> Result<()> {
+        for root in symlink_free_roots {
+            self.path(root)?; // Check ancestors even if a managed subtree is missing.
+        }
+        let check_links =
+            |path: &Path| symlink_free_roots.iter().any(|root| path.starts_with(root));
+        let excluded = |name: &std::ffi::OsStr| {
+            matches!(
+                name.to_str(),
+                Some("Assets" | "Snapshots" | "Baselines" | "Inbox" | "Extracted" | "__pycache__")
+            )
+        };
+        #[cfg(test)]
+        tests::DOCUMENT_SCANS.set(tests::DOCUMENT_SCANS.get() + 1);
         for entry in WalkDir::new(&self.root)
             .follow_links(false)
             .into_iter()
@@ -277,28 +299,27 @@ impl Workspace {
                         if relative.starts_with("agent") || relative.starts_with("tests") {
                             GUIDES.contains(&relative.to_string_lossy().as_ref())
                         } else {
-                            !matches!(
-                                name.as_ref(),
-                                "Assets"
-                                    | "Snapshots"
-                                    | "Baselines"
-                                    | "Inbox"
-                                    | "Extracted"
-                                    | "__pycache__"
-                            )
+                            !excluded(e.file_name())
+                                || (name != "Baselines" && check_links(relative))
                         }
                     }
             })
         {
             let e = entry?;
+            let relative = e.path().strip_prefix(&self.root)?;
+            if check_links(relative) {
+                ensure!(
+                    !e.file_type().is_symlink(),
+                    "Active project records cannot contain symlinks"
+                );
+                if relative.iter().any(excluded) {
+                    continue;
+                }
+            }
             if !e.file_type().is_file() || e.path().extension().is_none_or(|x| x != "md") {
                 continue;
             }
-            let relative = e
-                .path()
-                .strip_prefix(&self.root)?
-                .to_string_lossy()
-                .replace('\\', "/");
+            let relative = relative.to_string_lossy().replace('\\', "/");
             visit(relative, &e)?;
         }
         Ok(())
@@ -550,6 +571,86 @@ mod tests {
         let w = Workspace::open(d.path()).unwrap();
         (d, w)
     }
+    thread_local! {
+        pub(super) static DOCUMENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        pub(super) static OBSERVED_READS: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[test]
+    fn pm_commands_share_their_initial_record_scan() {
+        let (_dir, w) = workspace();
+        let source = "01_Sources/Notes/SRC-1.md";
+        fs::create_dir_all(w.root.join("01_Sources/Notes")).unwrap();
+        fs::write(
+            w.root.join(source),
+            note(json!({"type":"source","id":"SRC-1"}), "# Source").unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(w.root.join("07_Decisions/Changes")).unwrap();
+        let change = note(
+            json!({"type":"change","id":"CHG-1","workflow_schema":"delivery-v1",
+            "workflow_status":"draft","evidence":["[[01_Sources/Notes/SRC-1]]"]}),
+            "# Change",
+        )
+        .unwrap();
+        fs::write(w.root.join("07_Decisions/Changes/CHG-1.md"), change).unwrap();
+        for (command, args, expected_scans) in [
+            ("questions", vec![], 1),
+            ("materials", vec![], 1),
+            ("delivery", vec![], 1),
+            ("materials", vec!["SRC-1".to_owned()], 2),
+            ("inspect", vec!["SRC-1".to_owned()], 2),
+        ] {
+            DOCUMENT_SCANS.set(0);
+            OBSERVED_READS.set(Some(Vec::new()));
+            let result = crate::governance::run(&w, command, &args).unwrap();
+            let reads = OBSERVED_READS.take().unwrap();
+            assert_eq!(result["successful"], true, "{result}");
+            let count = reads.iter().filter(|p| p.as_str() == source).count();
+            assert_eq!(DOCUMENT_SCANS.get(), expected_scans, "{command} {args:?}");
+            assert_eq!(
+                count, expected_scans,
+                "Reads of {source} in {command} {args:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn record_scan_checks_links_in_excluded_subtrees_without_importing_their_notes() {
+        let (_dir, w) = workspace();
+        let excluded = w.root.join("05_Backlog/Assets");
+        fs::create_dir_all(&excluded).unwrap();
+        fs::write(excluded.join("raw.md"), "unparsed material").unwrap();
+        let baselines = w.root.join("00_Governance/Baselines/old");
+        fs::create_dir_all(&baselines).unwrap();
+        std::os::unix::fs::symlink("missing", baselines.join("old-link")).unwrap();
+        crate::records::Records::load(&w).unwrap();
+
+        std::os::unix::fs::symlink("missing", excluded.join("broken")).unwrap();
+        assert!(w.documents().is_ok());
+        let error = crate::records::Records::load(&w)
+            .err()
+            .expect("managed symlink");
+        assert!(error.to_string().contains("cannot contain symlinks"));
+    }
+
+    #[test]
+    fn material_detail_rechecks_a_changed_source_after_using_the_initial_records() {
+        let (_dir, w) = workspace();
+        let source = w.root.join("01_Sources/Notes/SRC-1.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        let meta = json!({"type":"source","id":"SRC-1","title":"Test"});
+        fs::write(&source, note(meta.clone(), "# Original").unwrap()).unwrap();
+        let records = crate::records::Records::load(&w).unwrap();
+        fs::write(&source, note(meta, "# Edited").unwrap()).unwrap();
+        let linked = records.resolve("[[SRC-1]]").unwrap();
+        assert_eq!(linked.body.trim(), "# Original");
+        let error = crate::materials::inspect_records(&records, "SRC-1").unwrap_err();
+        assert!(error.to_string().contains("Source record changed"));
+        assert!(crate::materials::inspect(&w, "SRC-1").is_ok());
+    }
+
     #[test]
     fn writer_lock_release_follows_guard_ownership_even_with_a_duplicate_descriptor() {
         let (_dir, w) = workspace();

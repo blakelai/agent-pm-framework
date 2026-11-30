@@ -237,9 +237,13 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
 
 pub fn load(w: &Workspace, request: &Request) -> Result<Snapshot> {
     records::identifier(&request.id)?;
-    let records = Records::load(w)?;
+    from_records(&Records::load(w)?, request)
+}
+
+pub(crate) fn from_records(records: &Records, request: &Request) -> Result<Snapshot> {
+    let w = &records.workspace;
     let d = records.by_id(&request.id)?;
-    let (candidates, mut unresolved) = graph(&records, &request.id)?;
+    let (candidates, mut unresolved) = graph(records, &request.id)?;
     let mut baselines = vec![];
     let directory = w.path("00_Governance/Baselines")?;
     if directory.exists() {
@@ -261,8 +265,8 @@ pub fn load(w: &Workspace, request: &Request) -> Result<Snapshot> {
     baselines.sort();
     let comparison = match &request.target {
         Target::Impact | Target::Review(_) => Ok(None),
-        Target::Baseline(id) => baseline(&records, d, id).map(Some),
-        Target::Source => source(&records, d).map(Some),
+        Target::Baseline(id) => baseline(records, d, id).map(Some),
+        Target::Source => source(records, d).map(Some),
     };
     let (comparison, mut comparison_error) = match comparison {
         Ok(c) => (c, None),
@@ -296,7 +300,7 @@ pub fn load(w: &Workspace, request: &Request) -> Result<Snapshot> {
             .collect::<BTreeMap<_, _>>()
     };
     ensure!(
-        stamp(&records) == stamp(&Records::load(w)?),
+        stamp(records) == stamp(&Records::load(w)?),
         "Project changed during inspection; refresh"
     );
     Ok(Snapshot {

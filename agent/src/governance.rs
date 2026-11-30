@@ -240,18 +240,18 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
         | Command::OkfCheck { .. } => unreachable!(),
         Command::Coverage => traceability::report(&records),
         Command::Status => status(&records),
-        Command::Delivery => Ok(crate::delivery::Snapshot::load(workspace).value()),
+        Command::Delivery => Ok(crate::delivery::Snapshot::from_records(&records).value()),
         Command::Materials { id } => match id {
-            Some(id) => Ok(serde_json::to_value(crate::materials::inspect(
-                workspace, &id,
+            Some(id) => Ok(serde_json::to_value(crate::materials::inspect_records(
+                &records, &id,
             )?)?),
-            None => Ok(serde_json::to_value(crate::materials::Catalog::load(
-                workspace,
-            ))?),
+            None => Ok(serde_json::to_value(
+                crate::materials::Catalog::from_records(&records),
+            )?),
         },
-        Command::Questions => Ok(serde_json::to_value(crate::clarification::Snapshot::load(
-            workspace,
-        ))?),
+        Command::Questions => Ok(serde_json::to_value(
+            crate::clarification::Snapshot::from_records(&records),
+        )?),
         Command::Inspect {
             id,
             baseline,
@@ -265,7 +265,8 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
             } else {
                 Target::Impact
             };
-            let snapshot = inspection::load(workspace, &Request { id, target })?;
+            records::identifier(&id)?;
+            let snapshot = inspection::from_records(&records, &Request { id, target })?;
             if let Some(error) = &snapshot.comparison_error {
                 anyhow::bail!("Comparison unavailable: {error}");
             }
