@@ -49,3 +49,7 @@ pub mod tui;
 pub mod validation;
 mod vault_paths;
 pub mod workspace;
+
+#[cfg(test)]
+#[path = "../tests/support/session_contract.rs"]
+mod session_contract;

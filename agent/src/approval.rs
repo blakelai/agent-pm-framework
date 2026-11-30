@@ -170,7 +170,7 @@ pub fn deny(
             format!("# PM Agent execution record\n\n- Session: {}\n", session.id),
         )
     };
-    meta["workflow_status"] = json!("cancelled");
+    meta["workflow_status"] = json!(session.status.run_workflow_status());
     body.push_str(&format!("\n\n## Tool approval denied\n\nThe user denied tool {} (call {}). The response stopped without dispatching this call or requesting another model response. Remaining pending calls were cancelled. Exact history remains in the private session database.\n", expected.name,expected.id));
     atomic_write(&path, note(meta, &body)?.as_bytes())
 }

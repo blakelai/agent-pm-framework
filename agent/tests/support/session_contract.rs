@@ -1,0 +1,94 @@
+//! Synthetic persisted input shared by the CLI, TUI and runtime compatibility tests.
+use super::{
+    config::{Config, Protocol, ProviderConfig},
+    runtime::{Session, Status},
+    store::Store,
+    workspace::{Workspace, parse_note},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::Path};
+
+pub fn fixture() -> (tempfile::TempDir, Workspace) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    for entry in walkdir::WalkDir::new(root).into_iter().filter_entry(|e| {
+        e.depth() == 0
+            || !matches!(
+                e.file_name().to_str().unwrap_or(""),
+                ".git" | "agent" | "target" | ".pm-agent" | "__pycache__" | ".venv"
+            )
+    }) {
+        let e = entry.unwrap();
+        let rel = e.path().strip_prefix(root).unwrap();
+        let dest = dir.path().join(rel);
+        if e.file_type().is_dir() {
+            std::fs::create_dir_all(dest).unwrap();
+        } else if e.file_type().is_file() {
+            std::fs::copy(e.path(), dest).unwrap();
+        }
+    }
+    let workspace = Workspace::open(dir.path()).unwrap();
+    (dir, workspace)
+}
+
+// Seed raw JSON rather than serializing a current Session. Older payloads omit
+// the language, usage ledger, draft preview and other later optional fields.
+pub fn seed_interrupted(store: &Store, fingerprint: &str) -> Session {
+    let args = r#"{"command":"settings","args":["--document-language","zh-TW"]}"#;
+    let payload = json!({
+        "id":"legacy-interrupted", "stage":"workflow", "status":"running",
+        "provider_fingerprint": fingerprint,
+        "history":[{"role":"assistant","content":"","tool_calls":[{
+            "id":"interrupted","type":"function","function":{"name":"pm","arguments":args}
+        }]}],
+        "pending":[{"id":"interrupted","name":"pm","arguments":args}],
+        "questions":[], "last_output":"", "error":null
+    });
+    store.save("legacy-interrupted", &payload).unwrap();
+    store
+        .begin_call("legacy-interrupted", "interrupted", "pm", args)
+        .unwrap();
+    let saved: Session = store.load("legacy-interrupted").unwrap();
+    assert_eq!(saved.status, Status::Running);
+    assert!(saved.response_language.is_none() && saved.request_ledger.is_none());
+    saved
+}
+
+pub fn assert_awaiting_reconciliation(w: &Workspace, store: &Store) {
+    let saved: Session = store.load("legacy-interrupted").unwrap();
+    assert_eq!(saved.status, Status::NeedsReconciliation);
+    assert_eq!(saved.pending.len(), 1);
+    assert_eq!(saved.pending[0].id, "interrupted");
+    let calls = store.calls(&saved.id).unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].call_id, saved.pending[0].id);
+    assert_eq!(calls[0].arguments, saved.pending[0].arguments);
+    assert_eq!(calls[0].status, "started");
+    assert!(calls[0].result.is_none());
+    let raw: Value = store.load(&saved.id).unwrap();
+    assert_eq!(raw["status"], "needs_reconciliation");
+    let (frontmatter, _) = parse_note(&w.read(&saved.run_path()).unwrap()).unwrap();
+    assert_eq!(frontmatter["workflow_status"], "needsreconciliation");
+}
+
+pub fn config(url: String, protocol: Protocol) -> Config {
+    Config {
+        provider: "fixture".into(),
+        response_language: None,
+        max_steps: 12,
+        session_limits: Default::default(),
+        mcp: BTreeMap::new(),
+        providers: BTreeMap::from([(
+            "fixture".into(),
+            ProviderConfig {
+                protocol,
+                base_url: url,
+                model: "fixture-model".into(),
+                api_key_env: None,
+                tools: true,
+                request_usage: true,
+                timeout_seconds: 5,
+            },
+        )]),
+    }
+}

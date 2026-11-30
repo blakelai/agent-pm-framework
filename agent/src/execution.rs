@@ -16,6 +16,24 @@ pub enum Status {
     LimitReached,
 }
 
+impl Status {
+    /// Persisted `workflow_status` in Run Markdown. Session JSON uses snake_case.
+    pub(crate) fn run_workflow_status(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::WaitingClarification => "waitingclarification",
+            Self::WaitingApproval => "waitingapproval",
+            Self::WaitingDraftReview => "waitingdraftreview",
+            Self::NeedsReconciliation => "needsreconciliation",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::LimitReached => "limitreached",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {

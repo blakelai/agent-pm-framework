@@ -1524,7 +1524,7 @@ impl Runtime {
     }
     fn write_run(&self, s: &Session) -> Result<()> {
         let language = self.workspace.language()?;
-        let meta = json!({"type":"agent_run","title":"PM Agent execution record","language":"en","id":format!("RUN-{}",s.id),"workflow_status":format!("{:?}",s.status).to_lowercase(),"stage":s.stage});
+        let meta = json!({"type":"agent_run","title":"PM Agent execution record","language":"en","id":format!("RUN-{}",s.id),"workflow_status":s.status.run_workflow_status(),"stage":s.stage});
         let questions = s
             .questions
             .iter()
@@ -1672,5 +1672,68 @@ impl Runtime {
             &self.workspace.path(&s.run_path())?,
             note(meta, &body)?.as_bytes(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_contract::{config, fixture};
+
+    #[tokio::test]
+    async fn persisted_session_states_keep_their_run_spelling_and_continuation_rules() {
+        let (_dir, w) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let mut session = Session::new(&cfg, "workflow").unwrap();
+        let rt = Runtime::open(w, cfg).await.unwrap();
+        use Status::*;
+        for (state, session_json, run_status, after_continue) in [
+            (Ready, "ready", "ready", Ready),
+            (Running, "running", "running", Running),
+            (
+                WaitingClarification,
+                "waiting_clarification",
+                "waitingclarification",
+                WaitingClarification,
+            ),
+            (
+                WaitingApproval,
+                "waiting_approval",
+                "waitingapproval",
+                WaitingApproval,
+            ),
+            (
+                WaitingDraftReview,
+                "waiting_draft_review",
+                "waitingdraftreview",
+                WaitingDraftReview,
+            ),
+            (
+                NeedsReconciliation,
+                "needs_reconciliation",
+                "needsreconciliation",
+                NeedsReconciliation,
+            ),
+            (Completed, "completed", "completed", Ready),
+            (Failed, "failed", "failed", Ready),
+            (Cancelled, "cancelled", "cancelled", Ready),
+            (LimitReached, "limit_reached", "limitreached", Ready),
+        ] {
+            session.status = state;
+            rt.save(&session).unwrap();
+            let payload: Value = rt.store.load(&session.id).unwrap();
+            assert_eq!(payload["status"], session_json);
+            let mut reloaded: Session = rt.store.load(&session.id).unwrap();
+            assert_eq!(reloaded.status, state);
+            rt.write_run(&reloaded).unwrap();
+            let (frontmatter, _) =
+                parse_note(&rt.workspace.read(&session.run_path()).unwrap()).unwrap();
+            assert_eq!(frontmatter["workflow_status"], run_status);
+            reloaded.request_continue();
+            assert_eq!(reloaded.status, after_continue);
+        }
     }
 }

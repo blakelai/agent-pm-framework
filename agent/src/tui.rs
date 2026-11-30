@@ -939,6 +939,70 @@ fn dispatch(
 mod tests {
     use super::*;
     use crate::workspace::Document;
+    #[tokio::test]
+    async fn resume_and_continue_recover_a_legacy_tool_call_without_replaying_it() {
+        use crate::session_contract::{
+            assert_awaiting_reconciliation, config, fixture, seed_interrupted,
+        };
+
+        let (_dir, w) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let saved = seed_interrupted(&store, &crate::runtime::fingerprint(&cfg).unwrap());
+        let original_settings = w.read("00_Governance/Settings.md").unwrap();
+        let mut app = App::new(vec![]);
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        assert!(
+            dispatch(
+                &w,
+                &path,
+                &mut app,
+                &store,
+                format!("/resume {}", saved.id),
+                &tx,
+                &done
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(app.session.as_ref().unwrap().status, Status::Running);
+        dispatch(&w, &path, &mut app, &store, "/continue".into(), &tx, &done)
+            .unwrap()
+            .unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Outcome::Session(session) = result else {
+            panic!("Expected a paused session")
+        };
+        assert_eq!(session.status, Status::NeedsReconciliation);
+        while let Ok(event) = events.try_recv() {
+            if let Event::Tool { state, .. } = event {
+                assert_eq!(state, crate::execution::ToolState::Requested);
+            }
+        }
+        finish_chat_outcome(&w, &store, &mut app, *session, false);
+        dispatch(&w, &path, &mut app, &store, "/continue".into(), &tx, &done)
+            .unwrap()
+            .unwrap();
+        let second = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(second, Outcome::Error(message) if message.contains("session is paused")));
+        assert_eq!(
+            w.read("00_Governance/Settings.md").unwrap(),
+            original_settings
+        );
+        assert_awaiting_reconciliation(&w, &store);
+    }
     #[test]
     fn approval_snapshot_rejects_changed_calls_and_denial_needs_no_configuration() {
         let dir = tempfile::tempdir().unwrap();
