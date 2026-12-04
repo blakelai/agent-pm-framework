@@ -3,16 +3,17 @@ use super::{
     editor::Editor,
     markdown::{self, Rendered},
     progress::Progress,
+    selection::Selection,
     tool_display,
     transcript::{self, Kind, Transcript},
 };
 use crate::retrieval::{Query, Snapshot};
 use crate::{provider::Usage, runtime::Session, skills::Catalog, workspace::Document};
 use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::{
-    layout::{Alignment, Constraint, Direction, Layout, Position, Rect},
+    layout::{Alignment, Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style},
     text::Line,
     widgets::{
@@ -20,7 +21,10 @@ use ratatui::{
         ScrollbarOrientation, ScrollbarState,
     },
 };
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 use unicode_width::UnicodeWidthStr;
 
 pub const TABS: &[(&str, &str)] = &[
@@ -38,7 +42,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected original and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked original, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Click the conversation without leaving the input or pausing following. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text; Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no input, attachment or clipboard read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Up/Down at the first/last input line recalls history and restores the draft.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /sessions, /resume ID, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected original and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked original, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Left-drag in the transcript to highlight visible text, then release to copy it. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text; Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no input, attachment or clipboard read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions and /resume submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel, Enter or click to load, Esc to close.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -59,6 +63,7 @@ pub enum Command {
     RecoveryJob(super::recovery::Job),
     None,
     Submit(String),
+    ResumeSession(String),
     Steer {
         turn_id: String,
         input: String,
@@ -71,6 +76,7 @@ pub enum Command {
     Skills,
     RefreshSkills,
     PasteClipboard,
+    CopyTranscript(String),
     Edit(String),
     New(String),
     ReviewEdit,
@@ -136,6 +142,7 @@ enum Choice {
     Latest,
     Skills,
     Skill(String),
+    ResumeSession(String),
     None,
 }
 struct Menu {
@@ -145,6 +152,17 @@ struct Menu {
     offset: usize,
     area: Rect,
 }
+
+fn session_time(updated: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(updated)
+        .map(|time| {
+            time.with_timezone(&chrono::Utc)
+                .format("%Y-%m-%d %H:%M:%S UTC")
+                .to_string()
+        })
+        .unwrap_or_else(|_| updated.to_owned())
+}
+
 #[derive(Default)]
 struct Regions {
     recovery: Rect,
@@ -195,6 +213,7 @@ pub struct App {
     pub(super) attachments: Vec<crate::chat_images::Image>,
     pub(super) clipboard_pending: bool,
     clipboard_generation: u64,
+    copy_feedback: Option<(Instant, String)>,
     pub output: String,
     pub(super) messages: Transcript,
     pub(super) approval: Option<super::approval_prompt::Prompt>,
@@ -226,6 +245,8 @@ pub struct App {
     bookmarks: BTreeMap<usize, (usize, usize)>,
     list_state: ListState,
     transcript_scroll: usize,
+    selection: Option<Selection>,
+    chat_rows: [Rect; 4],
     follow: bool,
     regions: Regions,
     menu: Option<Menu>,
@@ -252,6 +273,7 @@ impl App {
             attachments: vec![],
             clipboard_pending: false,
             clipboard_generation: 0,
+            copy_feedback: None,
             output: String::new(),
             messages: Transcript::default(),
             approval: None,
@@ -282,6 +304,8 @@ impl App {
             bookmarks: BTreeMap::new(),
             list_state: ListState::default(),
             transcript_scroll: 0,
+            selection: None,
+            chat_rows: [Rect::default(); 4],
             follow: true,
             regions: Regions::default(),
             menu: None,
@@ -650,8 +674,29 @@ impl App {
             Err(e) => self.notice(&format!("Error: {}", crate::diagnostics::format_error(&e))),
         }
     }
+    pub(super) fn finish_copy(&mut self, result: anyhow::Result<()>) {
+        let message = match result {
+            Ok(()) => "Copied to clipboard".into(),
+            Err(error) => format!("Copy failed · {error:#}"),
+        };
+        self.copy_feedback = Some((Instant::now() + Duration::from_secs(4), message));
+    }
+    pub(super) fn tick_chat(&mut self, now: Instant) -> bool {
+        let mut dirty = self.progress.tick(now);
+        if self
+            .copy_feedback
+            .as_ref()
+            .is_some_and(|(end, _)| now >= *end)
+        {
+            self.copy_feedback = None;
+            dirty = true;
+        }
+        dirty
+    }
     pub(super) fn reset_chat(&mut self) {
         self.discard_paste();
+        self.selection = None;
+        self.copy_feedback = None;
         self.output.clear();
         self.messages = Transcript::default();
         self.approval = None;
@@ -761,6 +806,7 @@ impl App {
             return;
         }
         self.menu = None;
+        self.selection = None;
         self.dismiss_completion();
         if self.mode == Mode::Browse {
             self.browser_focus = self.focus;
@@ -815,6 +861,41 @@ impl App {
             offset: 0,
             area: Rect::default(),
         });
+    }
+    pub(super) fn list_sessions(&mut self, sessions: &[(String, String)]) {
+        let body = if sessions.is_empty() {
+            "No saved sessions.".to_owned()
+        } else {
+            sessions
+                .iter()
+                .map(|(id, updated)| format!("{id}  ·  {}", session_time(updated)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        self.messages
+            .push(Kind::SessionList, "Saved sessions", &body);
+        self.project_output(&body);
+    }
+    pub(super) fn sessions_menu(&mut self, sessions: Vec<(String, String)>) {
+        if sessions.is_empty() {
+            self.list_sessions(&sessions);
+            return;
+        }
+        self.popup(
+            "Resume session · ↑↓ select · Enter load · Esc close",
+            sessions
+                .into_iter()
+                .map(|(id, updated)| {
+                    (
+                        transcript::one_line(
+                            &format!("{}  ·  {id}", session_time(&updated)),
+                            usize::MAX,
+                        ),
+                        Choice::ResumeSession(id),
+                    )
+                })
+                .collect(),
+        );
     }
     pub fn skills_menu(&mut self, catalog: Catalog) {
         let mut rows = catalog
@@ -945,6 +1026,7 @@ impl App {
             }
             Choice::Latest => self.latest(),
             Choice::Skills => return Command::Skills,
+            Choice::ResumeSession(id) => return Command::ResumeSession(id),
             Choice::Skill(name) => {
                 self.switch(Mode::Chat);
                 self.input.cursor = 0;
@@ -1141,6 +1223,27 @@ impl App {
         }
     }
     fn workspace_event(&mut self, event: Event) -> Command {
+        if self.selection.is_some() {
+            match &event {
+                Event::Mouse(mouse) => match mouse.kind {
+                    MouseEventKind::Drag(MouseButton::Left)
+                    | MouseEventKind::Up(MouseButton::Left) => {
+                        return self.select_transcript(*mouse);
+                    }
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => return Command::None,
+                    MouseEventKind::Down(_) => self.selection = None,
+                    _ => {}
+                },
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    self.selection = None;
+                    if key.code == KeyCode::Esc {
+                        return Command::None;
+                    }
+                }
+                Event::Resize(..) | Event::FocusLost | Event::Paste(_) => self.selection = None,
+                _ => {}
+            }
+        }
         if self.mode == Mode::Chat
             && let Some(prompt) = &mut self.approval
         {
@@ -1199,7 +1302,7 @@ impl App {
                                 (menu.selected + 1).min(menu.rows.len().saturating_sub(1))
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
-                            if menu.area.contains(p) && mouse.row > menu.area.y {
+                            if menu.area.inner(Margin::new(1, 1)).contains(p) {
                                 let n = menu.offset
                                     + mouse.row.saturating_sub(menu.area.y + 1) as usize;
                                 if let Some((_, choice)) = menu.rows.get(n).cloned() {
@@ -1338,13 +1441,7 @@ impl App {
                         } else if self.regions.transcript.contains(p) {
                             self.focus = Focus::Composer;
                             if button == MouseButton::Left {
-                                let row = self.transcript_scroll
-                                    + mouse.row.saturating_sub(self.regions.transcript.y) as usize;
-                                if let Some((_, index)) =
-                                    self.chat_headers.iter().find(|(r, _)| *r == row)
-                                {
-                                    self.messages.toggle(*index);
-                                }
+                                self.selection = Some(Selection::new(self.regions.transcript, p));
                             }
                         } else if self.regions.composer.contains(p) {
                             self.focus = Focus::Composer;
@@ -1388,6 +1485,27 @@ impl App {
             _ => {}
         }
         Command::None
+    }
+    fn select_transcript(&mut self, mouse: MouseEvent) -> Command {
+        let Some(mut selection) = self.selection.take() else {
+            return Command::None;
+        };
+        selection.update(Position::new(mouse.column, mouse.row));
+        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+            self.selection = Some(selection);
+            return Command::None;
+        }
+        if let Some(row) = selection.clicked_row() {
+            let row = self.transcript_scroll + row;
+            if let Some((_, id)) = self.chat_headers.iter().find(|(r, _)| *r == row) {
+                self.messages.toggle(*id);
+            }
+            Command::None
+        } else {
+            selection
+                .text(&self.transcript, self.transcript_scroll)
+                .map_or(Command::None, Command::CopyTranscript)
+        }
     }
     fn categories(&mut self) {
         self.popup(
@@ -1493,8 +1611,15 @@ impl App {
                         {
                             return Command::Quit;
                         }
-                        self.accept_completion();
-                        return Command::None;
+                        if key.code != KeyCode::Enter
+                            || !matches!(
+                                self.input.text.trim_end(),
+                                "/session" | "/sessions" | "/resume"
+                            )
+                        {
+                            self.accept_completion();
+                            return Command::None;
+                        }
                     }
                     _ => {}
                 }
@@ -1790,23 +1915,27 @@ impl App {
                 .unwrap_or("ready".into())
         };
         let status = if self.mode == Mode::Chat {
-            let input = self
-                .usage
-                .as_ref()
-                .and_then(|u| u.input_tokens)
-                .map(|n| n.to_string())
-                .unwrap_or("not provided".into());
-            let rest = format!("{state} | ID:{id} | Context input: {input}");
-            let available = (outer[2].width as usize).saturating_sub(rest.width() + 3);
-            let mut model = String::new();
-            for c in self.model.chars() {
-                let next = format!("{model}{c}");
-                if next.width() > available {
-                    break;
+            if let Some((_, message)) = &self.copy_feedback {
+                transcript::ellipsize(message, outer[2].width as usize)
+            } else {
+                let input = self
+                    .usage
+                    .as_ref()
+                    .and_then(|u| u.input_tokens)
+                    .map(|n| n.to_string())
+                    .unwrap_or("not provided".into());
+                let rest = format!("{state} | ID:{id} | Context input: {input}");
+                let available = (outer[2].width as usize).saturating_sub(rest.width() + 3);
+                let mut model = String::new();
+                for c in self.model.chars() {
+                    let next = format!("{model}{c}");
+                    if next.width() > available {
+                        break;
+                    }
+                    model = next;
                 }
-                model = next;
+                format!("{model} | {rest}")
             }
-            format!("{model} | {rest}")
         } else {
             format!(
                 "Auto refresh: 2s | F1 Help | {} | {}",
@@ -1819,10 +1948,7 @@ impl App {
         );
         if let Some(menu) = &mut self.menu {
             let width = all.width.min(90);
-            let height = all
-                .height
-                .saturating_sub(2)
-                .min((menu.rows.len() + 2) as u16);
+            let height = (all.height.saturating_sub(2) as usize).min(menu.rows.len() + 2) as u16;
             let area = Rect::new(
                 all.x + (all.width - width) / 2,
                 all.y + (all.height - height) / 2,
@@ -2127,10 +2253,8 @@ impl App {
             popup.area,
         );
     }
-    fn draw_chat(&mut self, f: &mut ratatui::Frame, area: Rect) {
-        let width = area.width.saturating_sub(2).max(1) as usize;
-        let (input, caret) = self.input.rows(width);
-        let height = ((input.len() + 2) as u16)
+    fn layout_chat(&mut self, area: Rect, input_rows: usize) -> [Rect; 4] {
+        let height = ((input_rows + 2) as u16)
             .clamp(3, area.height.div_ceil(3).max(3))
             .min(area.height);
         let height = if let Some(prompt) = &self.approval {
@@ -2164,7 +2288,7 @@ impl App {
             self.latest();
             hint_height = 0;
         }
-        let rows = Layout::default()
+        Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(0),
@@ -2172,7 +2296,23 @@ impl App {
                 Constraint::Length(progress_height),
                 Constraint::Length(height),
             ])
-            .split(area);
+            .areas(area)
+    }
+    fn draw_chat(&mut self, f: &mut ratatui::Frame, area: Rect) {
+        let width = area.width.saturating_sub(2).max(1) as usize;
+        let (input, caret) = self.input.rows(width);
+        if self.chat_rows[0].x != area.x
+            || self.chat_rows[0].y != area.y
+            || self.chat_rows[0].width != area.width
+            || self.chat_rows[3].bottom() != area.bottom()
+        {
+            self.selection = None;
+        }
+        // Keep the drawn rows and scroll position stable while provider events update the transcript.
+        if self.selection.is_none() {
+            self.chat_rows = self.layout_chat(area, input.len());
+        }
+        let rows = self.chat_rows;
         self.regions.transcript = Rect::new(
             rows[0].x,
             rows[0].y,
@@ -2205,12 +2345,14 @@ impl App {
                 .style(Style::default().fg(Color::Gray)),
             rows[2],
         );
-        let max = self.transcript_max_scroll();
-        self.transcript_scroll = if self.follow {
-            max
-        } else {
-            self.transcript_scroll.min(max)
-        };
+        if self.selection.is_none() {
+            let max = self.transcript_max_scroll();
+            self.transcript_scroll = if self.follow {
+                max
+            } else {
+                self.transcript_scroll.min(max)
+            };
+        }
         f.render_widget(
             Paragraph::new(
                 self.transcript
@@ -2223,6 +2365,9 @@ impl App {
             ),
             self.regions.transcript,
         );
+        if let Some(selection) = &self.selection {
+            selection.paint(&self.transcript, self.transcript_scroll, f.buffer_mut());
+        }
         self.draw_scrollbar(
             f,
             rows[0],
@@ -2512,6 +2657,152 @@ mod tests {
         ctrl(&mut a, 'w');
         assert_eq!(a.input.text, " suffix");
     }
+
+    #[test]
+    fn transcript_drag_highlights_whole_graphemes_and_copies_the_frozen_stream() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.start_operation();
+        app.append(&"History\n\n".repeat(40));
+        app.user_message("Question");
+        app.append("x中👩‍💻e\u{301}Z");
+        app.input.insert("unfinished draft");
+        app.input.cursor = 4;
+        let before = draw(&mut app, 80, 20);
+        let offset = app.transcript_scroll;
+        let area = app.regions.transcript;
+        let y = (area.y..area.bottom())
+            .find(|&y| buffer_row(&before, y).contains("x中👩‍💻e\u{301}Z"))
+            .unwrap();
+        let start = Rect::new(area.x + 5, y, 1, 1);
+        let end = Rect::new(area.x + 2, y, 1, 1);
+        assert_eq!(
+            app.event(mouse(MouseEventKind::Down(MouseButton::Left), start)),
+            Command::None
+        );
+        assert_eq!(
+            app.event(mouse(MouseEventKind::Drag(MouseButton::Left), end)),
+            Command::None
+        );
+
+        app.provider_event(crate::provider::Event::Text(
+            "\n\nIncoming paragraph".into(),
+        ));
+        let selected = draw(&mut app, 80, 20);
+        assert_eq!(app.transcript_scroll, offset);
+        assert_eq!(buffer_row(&selected, y), buffer_row(&before, y));
+        for column in [1, 3, 5] {
+            assert_eq!(selected[(area.x + column, y)].bg, Color::Cyan);
+        }
+        assert_ne!(selected[(area.x, y)].bg, Color::Cyan);
+        assert_ne!(selected[(area.x + 6, y)].bg, Color::Cyan);
+        assert_eq!(
+            app.event(mouse(MouseEventKind::Up(MouseButton::Left), end)),
+            Command::CopyTranscript("中👩‍💻e\u{301}".into())
+        );
+        assert!(app.follow && app.busy);
+        assert_eq!(app.input.text, "unfinished draft");
+        assert_eq!(app.input.cursor, 4);
+
+        app.finish_copy(Ok(()));
+        let after = draw(&mut app, 80, 20);
+        assert!(buffer_text(&after).contains("Incoming paragraph"));
+        assert!(buffer_row(&after, 19).contains("Copied to clipboard"));
+        app.finish_copy(Err(anyhow::anyhow!("clipboard unavailable")));
+        assert!(buffer_row(&draw(&mut app, 80, 20), 19).contains("Copy failed"));
+        assert!(app.tick_chat(Instant::now() + Duration::from_secs(5)));
+        assert!(!buffer_row(&draw(&mut app, 80, 20), 19).contains("Copy failed"));
+    }
+
+    #[test]
+    fn resizing_or_escaping_a_drag_clears_it_without_cancelling_the_agent() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.start_operation();
+        app.append("An answer");
+        for escape in [
+            Event::Resize(75, 20),
+            Event::Key(KeyEvent::from(KeyCode::Esc)),
+        ] {
+            draw(&mut app, 80, 20);
+            let area = app.regions.transcript;
+            let end = Rect::new(area.x + 3, area.y, 1, 1);
+            app.event(mouse(MouseEventKind::Down(MouseButton::Left), area));
+            app.event(mouse(MouseEventKind::Drag(MouseButton::Left), end));
+            assert_eq!(app.event(escape), Command::None);
+            assert_eq!(
+                app.event(mouse(MouseEventKind::Up(MouseButton::Left), end)),
+                Command::None
+            );
+            assert!(app.busy);
+        }
+    }
+
+    #[test]
+    fn saved_session_rows_stay_readable_and_the_picker_selects_exact_ids() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        let newest = "01234567-89ab-cdef-0123-456789abcdef";
+        let oldest = "76543210-ba98-fedc-3210-fedcba987654";
+        let sessions = vec![
+            (newest.into(), "2026-12-05T01:00:00+08:00".into()),
+            (oldest.into(), "2026-12-04T14:00:00Z".into()),
+        ];
+        app.list_sessions(&sessions);
+        let wide = draw(&mut app, 80, 16);
+        let rows = (0..16).map(|y| buffer_row(&wide, y)).collect::<Vec<_>>();
+        let first = rows.iter().position(|row| row.contains(newest)).unwrap();
+        assert!(rows[first].contains("2026-12-04 17:00:00 UTC"));
+        assert!(rows[first + 1].contains(oldest));
+
+        draw(&mut app, 23, 18);
+        let narrow = &app.transcript;
+        let logical =
+            narrow
+                .lines
+                .iter()
+                .enumerate()
+                .fold(String::new(), |mut text, (row, line)| {
+                    text.push_str(&line.to_string());
+                    text.push_str(narrow.separator_after(row));
+                    text
+                });
+        assert!(logical.contains(&format!("{newest}  ·  2026-12-04 17:00:00 UTC\n{oldest}")));
+
+        for command in ["/session", "/sessions", "/resume"] {
+            app.event(Event::Paste(command.into()));
+            assert!(app.completion.is_some());
+            assert_eq!(
+                key(&mut app, KeyCode::Enter),
+                Command::Submit(command.into())
+            );
+        }
+        app.sessions_menu(sessions.clone());
+        assert_eq!(key(&mut app, KeyCode::Esc), Command::None);
+        assert!(app.menu.is_none());
+
+        app.sessions_menu(sessions.clone());
+        assert_eq!(key(&mut app, KeyCode::Down), Command::None);
+        assert_eq!(
+            key(&mut app, KeyCode::Enter),
+            Command::ResumeSession(oldest.into())
+        );
+
+        app.sessions_menu(sessions);
+        draw(&mut app, 40, 8);
+        let area = app.menu.as_ref().unwrap().area;
+        app.event(mouse(MouseEventKind::ScrollDown, area));
+        draw(&mut app, 40, 8);
+        let second = Rect::new(area.x + 1, area.y + 2, 1, 1);
+        assert_eq!(
+            app.event(mouse(MouseEventKind::Down(MouseButton::Left), second)),
+            Command::ResumeSession(oldest.into())
+        );
+
+        app.sessions_menu(Vec::new());
+        assert!(app.menu.is_none());
+        assert!(buffer_text(&draw(&mut app, 80, 18)).contains("No saved sessions."));
+    }
     #[test]
     fn clipboard_drafts_are_explicit_removable_and_acknowledged_by_identity() {
         let mut a = App::new(vec![]);
@@ -2705,6 +2996,7 @@ mod tests {
             1,
         );
         a.event(mouse(MouseEventKind::Down(MouseButton::Left), target));
+        a.event(mouse(MouseEventKind::Up(MouseButton::Left), target));
         assert!(buffer_text(&draw(&mut a, 90, 30)).contains("EARLY_DETAIL"));
         a.busy = true;
         ctrl(&mut a, 't');

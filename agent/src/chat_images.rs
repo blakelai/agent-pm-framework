@@ -1,4 +1,4 @@
-//! Clipboard pixels become pending PNG attachments. Only submitted images enter source assets.
+//! Desktop clipboard access and pending PNG attachments.
 use crate::{
     config::Protocol,
     workspace::{Workspace, hash},
@@ -75,10 +75,31 @@ pub enum ClipboardContent {
     Image(Image),
     Text(String),
 }
+fn open_clipboard() -> Result<arboard::Clipboard> {
+    arboard::Clipboard::new()
+        .context("System clipboard unavailable; a local graphical desktop is required")
+}
+
+#[derive(Default)]
+pub struct ClipboardWriter {
+    // On Linux the process must continue serving clipboard data after the write.
+    owner: Option<arboard::Clipboard>,
+}
+impl ClipboardWriter {
+    pub fn set_text(&mut self, text: String) -> Result<()> {
+        let owner = match &mut self.owner {
+            Some(owner) => owner,
+            None => self.owner.insert(open_clipboard()?),
+        };
+        owner
+            .set_text(text)
+            .context("Could not write to the system clipboard")
+    }
+}
+
 /// Called only by an explicit paste action on a background worker; never polls or writes the clipboard.
 pub fn clipboard() -> Result<ClipboardContent> {
-    let mut clipboard = arboard::Clipboard::new()
-        .context("System clipboard unavailable; a local graphical desktop is required")?;
+    let mut clipboard = open_clipboard()?;
     match clipboard.get_image() {
         Ok(image) => Ok(ClipboardContent::Image(Image::from_rgba(
             image.width,

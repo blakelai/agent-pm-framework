@@ -10,6 +10,34 @@ use unicode_width::UnicodeWidthStr;
 pub struct Rendered {
     pub lines: Vec<Line<'static>>,
     pub links: Vec<String>,
+    // The separator to restore after a terminal wrap, indexed by the preceding row.
+    soft_wraps: Vec<(usize, &'static str)>,
+}
+impl Rendered {
+    pub fn extend(&mut self, other: Self) {
+        let offset = self.lines.len();
+        self.soft_wraps.extend(
+            other
+                .soft_wraps
+                .into_iter()
+                .map(|(row, separator)| (offset + row, separator)),
+        );
+        self.lines.extend(other.lines);
+        self.links.extend(other.links);
+    }
+
+    pub fn separator_after(&self, row: usize) -> &'static str {
+        self.soft_wraps
+            .binary_search_by_key(&row, |(row, _)| *row)
+            .map_or("\n", |index| self.soft_wraps[index].1)
+    }
+
+    pub fn push_line(&mut self, row: Line<'static>, separator: &'static str) {
+        if separator != "\n" {
+            self.soft_wraps.push((self.lines.len(), separator));
+        }
+        self.lines.push(row);
+    }
 }
 fn clean(text: &str) -> String {
     text.chars()
@@ -18,8 +46,12 @@ fn clean(text: &str) -> String {
         .replace('\t', "    ")
 }
 pub fn wrap(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
+    layout(lines, width).lines
+}
+
+pub fn layout(lines: Vec<Line<'static>>, width: usize) -> Rendered {
     let width = width.max(1);
-    let mut out = vec![];
+    let mut out = Rendered::default();
     for line in lines {
         let mut row = Line::default();
         let mut col = 0;
@@ -30,21 +62,19 @@ pub fn wrap(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
                     && col > 0
                     && col + word.width() > width
                 {
-                    out.push(row);
-                    row = Line::default();
+                    out.push_line(std::mem::take(&mut row), "");
                     col = 0;
                 }
                 for g in word.graphemes(true) {
                     if g == "\n" {
-                        out.push(row);
-                        row = Line::default();
+                        out.lines.push(std::mem::take(&mut row));
                         col = 0;
                         continue;
                     }
                     let cells = g.width();
                     if col + cells > width && col > 0 {
-                        out.push(row);
-                        row = Line::default();
+                        let separator = if g == " " { " " } else { "" };
+                        out.push_line(std::mem::take(&mut row), separator);
                         col = 0;
                         if g == " " {
                             continue;
@@ -55,10 +85,10 @@ pub fn wrap(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
                 }
             }
         }
-        out.push(row);
+        out.lines.push(row);
     }
-    if out.is_empty() {
-        out.push(Line::default());
+    if out.lines.is_empty() {
+        out.lines.push(Line::default());
     }
     out
 }
@@ -283,10 +313,9 @@ pub fn render(source: &str, width: usize) -> Rendered {
         }
     }
     flush(&mut current, &mut lines);
-    Rendered {
-        lines: wrap(lines, width),
-        links,
-    }
+    let mut rendered = layout(lines, width);
+    rendered.links = links;
+    rendered
 }
 #[cfg(test)]
 mod tests {

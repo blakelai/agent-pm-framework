@@ -88,6 +88,7 @@ New sessions save the selected language and include its instruction in the initi
 | Ctrl+V in Chat | Paste a clipboard image as a pending attachment, or insert clipboard text |
 | Ctrl+X / click an attachment | Remove the last pending image / the clicked image |
 | Click / scroll Chat transcript | Read or expand details while the composer stays ready for typing |
+| Left-drag and release in Chat transcript | Highlight rendered text and copy it to the system clipboard |
 | Page Up / wheel up in the conversation | Scroll back and pause following |
 | Page Down / wheel down / scrollbar | Resume following upon reaching the bottom |
 | Back to bottom / Esc while reading older output | Latest output, resume following, retain the active Agent request |
@@ -142,7 +143,8 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/pm materials [SRC-ID]` | Read the material catalog or explicitly inspect original/extraction/evidence without a model |
 | `/answer QUESTION-ID TEXT` | Associate actual input with one open question; resume its originating session first |
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
-| `/sessions`, `/resume ID` | List or load durable conversations |
+| `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
+| `/resume [ID]` | Choose a saved conversation or load it directly by ID |
 | `/continue` | Explicitly continue a failed, cancelled, completed or limit-paused turn; current limits are checked again |
 | `/steer TEXT` | Send a text correction to the active Chat turn |
 | `/approve`, `/deny` | Legacy aliases for allowing once / denying and stopping the pending response |

@@ -32,6 +32,8 @@ The browser and transcript share a terminal Markdown renderer: headings, emphasi
 
 The right scrollbar uses rendered rows after wrapping. Wheel events operate on the pointed pane; scrollbar clicks and drags change its position. Clicking or scrolling the conversation keeps the composer focused and preserves its cursor. This includes right-clicks and scrollbar dragging; they do not open a blocking menu. Chat follows the latest output by default. Page Up, wheel-up or moving the scrollbar back enters scroll mode and pauses following independently of keyboard focus. Ordinary clicks preserve the current following state; an upward scroll with no earlier content keeps following enabled. New streamed text preserves the reading position, and typing remains available immediately. A centered `Back to bottom · Esc` hint appears below the conversation while in scroll mode, above the execution progress row. Esc, clicking the hint or reaching the bottom via Page Down, wheel-down or the scrollbar resumes following. These actions retain the active Agent request and input draft. Shift+Tab explicitly selects keyboard transcript navigation; Tab or Esc returns to the composer.
 
+Left-drag across the visible Chat transcript to highlight text, then release to copy it to the system clipboard. The copy is plain text with paragraph and code line breaks preserved and terminal wraps joined. The visible rows stay fixed during the drag while the Agent continues working. Esc clears an in-progress selection. The footer shows whether the copy succeeded.
+
 ## Recovery
 
 Browse offers F11 Recovery, a top-bar action and a document context-menu entry. The [Recovery panel](Backup-and-Restore.md#tui-recovery-panel) uses Alt+1/2/3 or mouse tabs, directly editable absolute paths and a session checkbox. Ctrl+S reviews, then a separate Ctrl+S executes a write. Esc/right-click returns or requests cancellation; the panel waits for the actual background result. It keeps the current Vault and unsent Chat input intact.
@@ -102,9 +104,13 @@ Use `/goal set 04_Requirements/PRD-APPROVAL.md --validate | Document the support
 
 Type `/` at the start of the composer to open command suggestions; continued typing filters them. `/stage ` offers workflow stages and `/pm ` offers the native command catalog. Type `$` as a leading activation token to filter valid project Skills by name. Multiple leading Skills are supported. A `$` inside ordinary prose does not activate a Skill or open its picker.
 
-Use Up/Down or the wheel to select, then Tab, Enter or a left-click to insert the candidate. Selection only edits the draft; a separate Enter submits it. Exact `/exit` and `/quit` commands exit with one Enter. Esc dismisses suggestions without cancelling the Agent. Empty results do not execute partial text. The popup adapts to the available height; on terminals with fewer than three available transcript rows, enlarge the window to see it or dismiss it with Esc.
+Use Up/Down or the wheel to select, then Tab, Enter or a left-click to insert the candidate. Press Enter again to submit the inserted command. Exact `/exit`, `/quit`, `/session`, `/sessions` and `/resume` commands submit with one Enter. Esc dismisses suggestions without cancelling the Agent. Empty results do not execute partial text. The popup adapts to the available height; on terminals with fewer than three available transcript rows, enlarge the window to see it or dismiss it with Esc.
 
 Skill discovery refreshes when entering a new `$` completion context. Invalid entries remain diagnosable through `/skills`; runtime validation checks the selected files again before any model request. Suggestions do not grant new tools or bypass approvals. Command arguments such as session IDs and paths are entered manually.
+
+## Saved Chat sessions
+
+Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript, newest first. `/resume` opens the same sessions in a picker. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
 
 ## Conversation and execution details
 

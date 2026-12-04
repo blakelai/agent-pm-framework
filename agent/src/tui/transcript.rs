@@ -19,13 +19,18 @@ pub enum Kind {
     Activity,
     Error,
     DraftPreview,
+    SessionList,
 }
 impl Kind {
     fn foldable(self) -> bool {
-        !matches!(self, Self::User | Self::Assistant | Self::DraftPreview)
+        !matches!(
+            self,
+            Self::User | Self::Assistant | Self::DraftPreview | Self::SessionList
+        )
     }
 }
 struct Entry {
+    id: usize,
     kind: Kind,
     title: String,
     body: String,
@@ -36,6 +41,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    next_id: usize,
     pub revision: usize,
     stream: Option<usize>,
     expand_new: bool,
@@ -48,6 +54,7 @@ impl Transcript {
     pub fn push(&mut self, kind: Kind, title: &str, body: &str) {
         self.boundary();
         self.entries.push(Entry {
+            id: self.next_id,
             kind,
             title: title.into(),
             body: body.into(),
@@ -55,6 +62,7 @@ impl Transcript {
             expanded: !kind.foldable() || self.expand_new,
             call: None,
         });
+        self.next_id = self.next_id.wrapping_add(1);
         self.changed();
     }
     pub fn delta(&mut self, kind: Kind, text: &str) {
@@ -94,8 +102,12 @@ impl Transcript {
         }
         self.changed();
     }
-    pub fn toggle(&mut self, index: usize) {
-        if let Some(entry) = self.entries.get_mut(index).filter(|e| e.kind.foldable()) {
+    pub fn toggle(&mut self, id: usize) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.kind.foldable())
+        {
             entry.expanded = !entry.expanded;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -140,20 +152,17 @@ impl Transcript {
         let mut rendered = Rendered::default();
         let mut headers = vec![];
         if self.omitted {
-            rendered.lines.extend(
-                markdown::render(
-                    "*Earlier display text omitted; saved session history is unchanged.*",
-                    width,
-                )
-                .lines,
-            );
+            rendered.extend(markdown::render(
+                "*Earlier display text omitted; saved session history is unchanged.*",
+                width,
+            ));
         }
-        for (i, entry) in self.entries.iter().enumerate() {
+        for entry in &self.entries {
             let color = match entry.kind {
                 Kind::User => Color::Cyan,
                 Kind::Assistant => Color::Green,
                 Kind::Tool => Color::Blue,
-                Kind::Reasoning | Kind::Activity => Color::Gray,
+                Kind::Reasoning | Kind::Activity | Kind::SessionList => Color::Gray,
                 Kind::Error => Color::Red,
                 Kind::DraftPreview => Color::Cyan,
             };
@@ -164,7 +173,7 @@ impl Transcript {
             };
             let title = ellipsize(&format!("{prefix}{}", entry.title), width);
             if entry.kind.foldable() {
-                headers.push((rendered.lines.len(), i));
+                headers.push((rendered.lines.len(), entry.id));
             }
             rendered.lines.push(Line::styled(
                 title,
@@ -188,17 +197,17 @@ impl Transcript {
                 {
                     let mut body = diagnostic_text(metadata, width);
                     body.lines.push(Line::default());
-                    let content = markdown::render(content, width);
-                    body.lines.extend(content.lines);
-                    body.links.extend(content.links);
+                    body.extend(markdown::render(content, width));
                     body
-                } else if matches!(entry.kind, Kind::Error | Kind::Tool | Kind::DraftPreview) {
+                } else if matches!(
+                    entry.kind,
+                    Kind::Error | Kind::Tool | Kind::DraftPreview | Kind::SessionList
+                ) {
                     diagnostic_text(&entry.body, width)
                 } else {
                     markdown::render(&entry.body, width)
                 };
-                rendered.lines.extend(body.lines);
-                rendered.links.extend(body.links);
+                rendered.extend(body);
             } else {
                 let source = entry.preview.as_deref().unwrap_or(&entry.body);
                 // Notices often repeat their heading as the first line.
@@ -210,25 +219,37 @@ impl Transcript {
                 };
                 let mut lines: Vec<_> = body
                     .lines
-                    .into_iter()
-                    .filter(|line| line.width() > 0)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| line.width() > 0)
                     .collect();
                 let omitted = lines.len() > 2;
                 if entry.kind == Kind::Reasoning && omitted {
                     lines.drain(..lines.len() - 2);
-                    if let Some(first) = lines.first_mut() {
-                        *first = Line::raw(ellipsize(&format!("…{}", first), width));
-                    }
                 } else {
                     lines.truncate(2);
-                    if omitted && let Some(last) = lines.last_mut() {
-                        *last = Line::raw(format!(
-                            "{}…",
-                            one_line(&last.to_string(), width.saturating_sub(1))
-                        ));
-                    }
                 }
-                rendered.lines.extend(lines);
+                for (index, &(row, line)) in lines.iter().enumerate() {
+                    let line = if omitted && entry.kind == Kind::Reasoning && index == 0 {
+                        Line::raw(ellipsize(&format!("…{line}"), width))
+                    } else if omitted && entry.kind != Kind::Reasoning && index == 1 {
+                        Line::raw(format!(
+                            "{}…",
+                            one_line(&line.to_string(), width.saturating_sub(1))
+                        ))
+                    } else {
+                        line.clone()
+                    };
+                    let separator = if lines
+                        .get(index + 1)
+                        .is_some_and(|(next, _)| *next == row + 1)
+                    {
+                        body.separator_after(row)
+                    } else {
+                        "\n"
+                    };
+                    rendered.push_line(line, separator);
+                }
             }
             rendered.lines.push(Line::default());
         }
@@ -399,17 +420,14 @@ fn diagnostic_text(text: &str, width: usize) -> Rendered {
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect();
-    Rendered {
-        lines: markdown::wrap(
-            clean
-                .replace('\t', "    ")
-                .lines()
-                .map(|s| Line::raw(s.to_owned()))
-                .collect(),
-            width,
-        ),
-        links: vec![],
-    }
+    markdown::layout(
+        clean
+            .replace('\t', "    ")
+            .lines()
+            .map(|s| Line::raw(s.to_owned()))
+            .collect(),
+        width,
+    )
 }
 pub fn one_line(text: &str, width: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
