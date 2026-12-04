@@ -35,29 +35,8 @@ pub(super) fn action(call: &Call) -> String {
     }
 }
 
-fn pm_action(command: &str) -> &str {
-    match command {
-        "validate" => "Validate project documents",
-        "coverage" => "Check requirement coverage",
-        "plan" => "Calculate effort and capacity",
-        "status" => "Review project status",
-        "delivery" => "Review delivery readiness",
-        "questions" => "Review open questions",
-        "materials" => "Inspect source materials",
-        "inspect" => "Inspect document references and versions",
-        "impact" => "Analyze change impact",
-        "fingerprint" => "Check document version fingerprints",
-        "settings" => "Inspect or update project settings",
-        "ingest" => "Import source material",
-        "repo-add" => "Register source repository",
-        "sync" => "Capture repository snapshot",
-        "evidence" => "Capture source evidence",
-        "prepare" => "Prepare an unexecuted work packet",
-        "baseline" => "Create a baseline candidate",
-        "okf-export" => "Export knowledge bundle",
-        "okf-check" => "Check knowledge bundle",
-        _ => "Run project operation",
-    }
+fn pm_action(command: &str) -> &'static str {
+    crate::pm_command::find(command).map_or("Run project operation", |op| op.title)
 }
 
 pub(super) fn failed(value: &Value) -> bool {

@@ -1,5 +1,5 @@
 use super::*;
-use archive::{Locator, Unit};
+use crate::runtime::Session;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,13 +95,41 @@ fn mentions(
         }
     }
 }
-fn unit_hold(unit: &Unit) -> Option<String> {
-    unit.hold().or_else(|| {
-        serde_json::from_str::<Value>(&unit.payload)
-            .ok()
-            .filter(flag)
-            .map(|_| "explicit session audit hold".into())
-    })
+fn unit_hold(unit: &SessionExport) -> Option<String> {
+    let Ok(s) = serde_json::from_str::<Session>(&unit.payload) else {
+        return Some("unknown session format".into());
+    };
+    if s.id != unit.id {
+        return Some("session identity mismatch".into());
+    }
+    if !matches!(s.status, crate::execution::Status::Completed) {
+        return Some(format!("session state {:?}", s.status));
+    }
+    if s.pending_approval.is_some()
+        || s.draft_preview.is_some()
+        || !s.pending.is_empty()
+        || s.deferred_steering.is_some()
+        || !s.blocked_questions.is_empty()
+        || s.questions.iter().any(|q| !q.resolved)
+        || s.goal.is_some_and(|g| g.is_active())
+    {
+        return Some("outstanding work, review or clarification".into());
+    }
+    if s.request_ledger.is_some_and(|l| {
+        l.requests
+            .iter()
+            .any(|r| matches!(r.state, crate::budget::State::Started))
+    }) || unit
+        .calls
+        .iter()
+        .any(|c| !matches!(c.status.as_str(), "completed" | "reconciled") || c.result.is_none())
+    {
+        return Some("uncertain request or tool outcome".into());
+    }
+    serde_json::from_str::<Value>(&unit.payload)
+        .ok()
+        .filter(flag)
+        .map(|_| "explicit session audit hold".into())
 }
 fn run_hold(m: &Value) -> Option<String> {
     if flag(m) {
@@ -143,7 +171,9 @@ fn location_dependent(body: &str) -> bool {
             return false;
         }
         let original = std::path::Path::new("/90_Agent/Runs").join(&dest);
-        let archived = std::path::Path::new("/").join(archive::PUBLIC).join(&dest);
+        let archived = std::path::Path::new("/")
+            .join(crate::vault_paths::RUN_ARCHIVE)
+            .join(&dest);
         crate::okf::normalized(&original).ok() != crate::okf::normalized(&archived).ok()
     })
 }
@@ -167,12 +197,12 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
     let scope = policy.scope;
     let mut items = Vec::new();
     let (docs, _) = crate::retrieval::refresh(w, false)?;
-    let db = archive::open_read(w)?;
+    let db = HistoryReader::open(&w.path(archive::DATABASE)?)?;
     let mut holds = BTreeMap::new();
     let mut times = BTreeMap::new();
     if let Some(db) = &db {
-        for id in archive::ids(db)? {
-            let unit = Unit::load(db, &id)?.context("Session disappeared")?;
+        for id in db.session_ids()? {
+            let unit = db.export(&id)?.context("Session disappeared")?;
             times.insert(id.clone(), unit.updated.clone());
             if let Some(reason) = unit_hold(&unit) {
                 holds.insert(id.clone(), reason);
@@ -189,7 +219,7 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
                         id,
                         date: day,
                         month: when.format("%Y-%m").to_string(),
-                        sha256: hash(&serde_json::to_vec(&unit)?),
+                        sha256: unit.archive_sha256()?,
                     },
                     updated: when.to_rfc3339(),
                     stage,
@@ -197,9 +227,7 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
                 });
             }
         }
-        let mut orphan=db.prepare("SELECT session, sum(length(CAST(arguments AS BLOB))+length(CAST(coalesce(result,'') AS BLOB))+length(call_id)+length(name)+length(status)+length(session)) FROM ledger WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE sessions.id=ledger.session) GROUP BY session")?;
-        for row in orphan.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (id, bytes) = row?;
+        for (id, bytes) in db.orphan_ledger_sizes()? {
             holds.insert(id.clone(), "orphan ledger evidence".into());
             if scope == Scope::Sessions {
                 items.push(Item {
@@ -209,7 +237,7 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
                         month: day.format("%Y-%m").to_string(),
                         sha256: String::new(),
                     },
-                    bytes: bytes.try_into()?,
+                    bytes,
                     updated: day.to_string(),
                     stage: String::new(),
                     hold: None,
@@ -267,7 +295,7 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
         for loc in archive::list(w, scope.session())? {
             let data = archive::read(w, &loc, scope.session())?;
             let (m, hold) = if scope.session() {
-                let unit = Unit::decode(&data, &loc.id)?;
+                let unit = SessionExport::decode(&data, &loc.id)?;
                 (
                     serde_json::from_str::<Value>(&unit.payload)?,
                     unit_hold(&unit),
@@ -343,11 +371,8 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
         for entry in walkdir::WalkDir::new(&w.root)
             .into_iter()
             .filter_entry(|e| {
-                let rel = e.path().strip_prefix(&w.root).unwrap().to_string_lossy();
-                e.depth() == 0
-                    || rel != archive::PUBLIC
-                        && (crate::backup::included(&rel)
-                            || matches!(rel.as_ref(), "agent" | "tools" | "tools/locales"))
+                let rel = e.path().strip_prefix(&w.root).unwrap();
+                e.depth() == 0 || crate::vault_paths::Category::of(rel).visit_for_references()
             })
         {
             let e = entry?;
@@ -377,20 +402,16 @@ pub(super) fn inventory(w: &Workspace, policy: &Policy, day: NaiveDate) -> Resul
             }
         }
         if let Some(db) = &db {
-            let mut stmt=db.prepare("SELECT id,payload FROM sessions UNION ALL SELECT session,arguments || char(10) || coalesce(result,'') FROM ledger")?;
-            let mut rows = stmt.query([])?;
-            while let Some(r) = rows.next()? {
-                let id: String = r.get(0)?;
-                let content: String = r.get(1)?;
+            db.visit_evidence_text(|id, content| {
                 mentions(
-                    &content,
-                    Some(&id),
+                    content,
+                    Some(id),
                     &targets,
                     &mut references,
                     &format!("session {id}"),
                     scope == Scope::Runs,
                 );
-            }
+            })?;
         }
         for session in [false, true] {
             for loc in archive::list(w, session)? {

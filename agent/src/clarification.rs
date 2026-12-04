@@ -48,41 +48,48 @@ impl Snapshot {
                 entries: vec![],
                 problem: Some(format!("{e:#}")),
             },
-            Ok(records) => {
-                let entries = records
-                    .active
-                    .iter()
-                    .filter(|d| d.kind == "question")
-                    .map(|d| {
-                        let legacy = d.metadata.get("clarification_schema").is_none();
-                        let result = if legacy {
-                            Ok(BTreeMap::new())
-                        } else {
-                            affected(&records, d)
-                        };
-                        let (blocked, mut problem) = match result {
-                            Ok(v) => (v.into_keys().collect(), None),
-                            Err(e) => (vec![], Some(format!("{e:#}"))),
-                        };
-                        let answer = if legacy { None } else { answer(w, d).ok() };
-                        if !legacy && d.metadata.get("answer_path").is_some() && answer.is_none() {
-                            problem.get_or_insert_with(|| "The answer no longer matches the question, scope or source. Request a new response.".into());
-                        }
-                        Entry {
-                            document: d.clone(),
-                            legacy,
-                            blocked,
-                            problem,
-                            answer,
-                        }
-                    })
-                    .collect();
-                Self {
-                    loaded_at: records::timestamp(),
-                    entries,
-                    problem: None,
+            Ok(records) => Self::from_records(&records),
+        }
+    }
+    pub(crate) fn from_records(records: &Records) -> Self {
+        let entries = records
+            .active
+            .iter()
+            .filter(|d| d.kind == "question")
+            .map(|d| {
+                let legacy = d.metadata.get("clarification_schema").is_none();
+                let result = if legacy {
+                    Ok(BTreeMap::new())
+                } else {
+                    affected(records, d)
+                };
+                let (blocked, mut problem) = match result {
+                    Ok(v) => (v.into_keys().collect(), None),
+                    Err(e) => (vec![], Some(format!("{e:#}"))),
+                };
+                let answer = if legacy {
+                    None
+                } else {
+                    answer(&records.workspace, d).ok()
+                };
+                if !legacy && d.metadata.get("answer_path").is_some() && answer.is_none() {
+                    problem.get_or_insert_with(|| {
+                        "The answer no longer matches the question, scope or source. Request a new response.".into()
+                    });
                 }
-            }
+                Entry {
+                    document: d.clone(),
+                    legacy,
+                    blocked,
+                    problem,
+                    answer,
+                }
+            })
+            .collect();
+        Self {
+            loaded_at: records::timestamp(),
+            entries,
+            problem: None,
         }
     }
 }

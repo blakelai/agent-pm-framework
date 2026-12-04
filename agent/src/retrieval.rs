@@ -234,7 +234,7 @@ pub fn refresh(w: &Workspace, rebuild: bool) -> Result<(Snapshot, usize)> {
     let old = &cache.snapshot.0;
     let mut seen = HashSet::with_capacity(old.len());
     let mut changed = Vec::new();
-    w.visit_documents(|path, entry| {
+    w.visit_documents(&[], |path, entry| {
         let stamp = Stamp::read(&entry.metadata()?)?;
         let same =
             !rebuild && cfg!(unix) && old.get(&path).and_then(|e| e.stamp.as_ref()) == Some(&stamp);

@@ -91,7 +91,8 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             {
                 continue;
             }
-            let Some(d) = findings.check("PROPERTIES", path, records::read(workspace, path)) else {
+            let Some(d) = findings.check("PROPERTIES", path, records::parse_document(path, &text))
+            else {
                 continue;
             };
             if !truth(&d.metadata["id"]) {

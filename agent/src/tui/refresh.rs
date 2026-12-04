@@ -1,5 +1,5 @@
 //! Single-flight, read-only polling of local knowledge and its review inputs.
-use super::App;
+use super::{App, view::Panel};
 use crate::{
     delivery, records,
     retrieval::{self, Snapshot},
@@ -12,22 +12,26 @@ use walkdir::WalkDir;
 
 pub const INTERVAL: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct Views {
-    planning: bool,
-    delivery: bool,
-    inspecting: bool,
-    questions: bool,
-    materials: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Workspace,
+    Recovery,
+    Planning,
+    Delivery,
+    Inspection,
+    Questions,
+    Materials,
 }
-impl Views {
+impl View {
     pub fn of(app: &App) -> Self {
-        Self {
-            planning: app.planner.is_some(),
-            delivery: app.delivery.is_some(),
-            inspecting: app.inspector.is_some(),
-            questions: app.questions.is_some(),
-            materials: app.materials.is_some(),
+        match app.panel {
+            Panel::Workspace => Self::Workspace,
+            Panel::Recovery(_) => Self::Recovery,
+            Panel::Planner(_) => Self::Planning,
+            Panel::Delivery(_) => Self::Delivery,
+            Panel::Inspector(_) => Self::Inspection,
+            Panel::Questions(_) => Self::Questions,
+            Panel::Materials(_) => Self::Materials,
         }
     }
 }
@@ -35,7 +39,7 @@ impl Views {
 #[derive(Clone)]
 pub struct Request {
     generation: u64,
-    views: Views,
+    view: View,
     previous: Option<String>,
     rebuild: bool,
 }
@@ -65,14 +69,14 @@ impl Monitor {
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
     }
-    pub fn request(&mut self, views: Views, retry: bool) -> Option<Request> {
+    pub fn request(&mut self, view: View, retry: bool) -> Option<Request> {
         if self.running {
             return None;
         }
         self.running = true;
         Some(Request {
             generation: self.generation,
-            views,
+            view,
             rebuild: false,
             previous: if retry { None } else { self.signature.clone() },
         })
@@ -84,7 +88,7 @@ impl Monitor {
         app: &mut App,
     ) -> bool {
         self.running = false;
-        if request.generation != self.generation || request.views != Views::of(app) {
+        if request.generation != self.generation || request.view != View::of(app) {
             return false;
         }
         match result {
@@ -165,16 +169,11 @@ pub fn scan(w: &Workspace, request: &Request) -> Result<Option<Update>> {
     if request.previous.as_deref() == Some(&signature) {
         return Ok(None);
     }
-    let planning = request.views.planning.then(|| schedule::Snapshot::load(w));
-    let delivery = request.views.delivery.then(|| delivery::Snapshot::load(w));
-    let questions = request
-        .views
-        .questions
-        .then(|| crate::clarification::Snapshot::load(w));
-    let materials = request
-        .views
-        .materials
-        .then(|| crate::materials::Catalog::load(w));
+    let planning = (request.view == View::Planning).then(|| schedule::Snapshot::load(w));
+    let delivery = (request.view == View::Delivery).then(|| delivery::Snapshot::load(w));
+    let questions =
+        (request.view == View::Questions).then(|| crate::clarification::Snapshot::load(w));
+    let materials = (request.view == View::Materials).then(|| crate::materials::Catalog::load(w));
     // A changing tree cannot be represented as one fresh display snapshot.
     // This is an optimistic check, not a filesystem transaction or an attestation.
     ensure!(
@@ -194,7 +193,7 @@ pub fn scan(w: &Workspace, request: &Request) -> Result<Option<Update>> {
 pub fn manual(w: &Workspace, app: &mut App, rebuild: bool) {
     let request = Request {
         generation: 0,
-        views: Views::of(app),
+        view: View::of(app),
         previous: None,
         rebuild,
     };
@@ -210,22 +209,22 @@ fn apply(update: Update, app: &mut App) {
     app.replace_documents(update.docs);
     app.refresh_error = None;
     app.refresh_status = format!("Files checked at {}", records::timestamp());
-    if let (Some(p), Some(snapshot)) = (&mut app.planner, update.planning) {
+    if let (Panel::Planner(p), Some(snapshot)) = (&mut app.panel, update.planning) {
         p.replace(snapshot);
     }
-    if let (Some(d), Some(snapshot)) = (&mut app.delivery, update.delivery) {
+    if let (Panel::Delivery(d), Some(snapshot)) = (&mut app.panel, update.delivery) {
         d.replace(snapshot);
     }
-    if let (Some(q), Some(snapshot)) = (&mut app.questions, update.questions) {
+    if let (Panel::Questions(q), Some(snapshot)) = (&mut app.panel, update.questions) {
         q.replace(snapshot);
     }
-    if let (Some(panel), Some(catalog)) = (&mut app.materials, update.materials) {
+    if let (Panel::Materials(panel), Some(catalog)) = (&mut app.panel, update.materials) {
         panel.replace(catalog);
     }
     if let Some(form) = &mut app.form {
         form.inputs_changed();
     }
-    if let Some(inspector) = &mut app.inspector {
+    if let Panel::Inspector(inspector) = &mut app.panel {
         inspector.invalidate();
     }
 }
@@ -235,18 +234,18 @@ fn unavailable(problem: String, app: &mut App) -> bool {
         return false;
     }
     app.replace_documents(vec![]);
-    if let Some(panel) = &mut app.materials {
+    if let Panel::Materials(panel) = &mut app.panel {
         panel.replace(crate::materials::Catalog {
             loaded_at: records::timestamp(),
             entries: vec![],
             problem: Some(problem.clone()),
         });
     }
-    if let Some(inspector) = &mut app.inspector {
+    if let Panel::Inspector(inspector) = &mut app.panel {
         inspector.invalidate();
     }
     app.refresh_error = Some(problem.clone());
-    if let Some(planner) = &mut app.planner {
+    if let Panel::Planner(planner) = &mut app.panel {
         planner.replace(schedule::Snapshot {
             loaded_at: records::timestamp(),
             periods: vec![],
@@ -256,14 +255,14 @@ fn unavailable(problem: String, app: &mut App) -> bool {
             problems: vec![problem.clone()],
         });
     }
-    if let Some(q) = &mut app.questions {
+    if let Panel::Questions(q) = &mut app.panel {
         q.replace(crate::clarification::Snapshot {
             loaded_at: records::timestamp(),
             entries: vec![],
             problem: Some(problem.clone()),
         });
     }
-    if let Some(delivery) = &mut app.delivery {
+    if let Panel::Delivery(delivery) = &mut app.panel {
         delivery.replace(delivery::Snapshot {
             loaded_at: records::timestamp(),
             entries: vec![],
@@ -315,7 +314,7 @@ mod tests {
     }
     fn poll(w: &Workspace, app: &mut App, monitor: &mut Monitor) -> bool {
         let request = monitor
-            .request(Views::of(app), app.refresh_error.is_some())
+            .request(View::of(app), app.refresh_error.is_some())
             .unwrap();
         let result = scan(w, &request);
         monitor.finish(&request, result, app)
@@ -376,8 +375,7 @@ mod tests {
     #[test]
     fn unreadable_documents_clear_display_and_index_then_recover_without_restarting() {
         let (_dir, w, mut app, mut monitor) = fixture();
-        app.planner = Some(Planner::new(schedule::Snapshot::load(&w)));
-        app.delivery = Some(Delivery::new(delivery::Snapshot::load(&w)));
+        app.panel = Panel::Delivery(Delivery::new(delivery::Snapshot::load(&w)));
         app.input.insert("Unsaved 中文 draft");
         let transcript = app.output.clone();
         workspace::atomic_write(
@@ -410,8 +408,8 @@ mod tests {
     #[test]
     fn single_flight_rejects_superseded_reads_and_manual_failure_can_recover_same_bytes() {
         let (_dir, w, mut app, mut monitor) = fixture();
-        let request = monitor.request(Views::of(&app), false).unwrap();
-        assert!(monitor.request(Views::of(&app), false).is_none());
+        let request = monitor.request(View::of(&app), false).unwrap();
+        assert!(monitor.request(View::of(&app), false).is_none());
         put(&w, "04_Requirements/TEST.md", "# Old result");
         let old = scan(&w, &request);
         put(&w, "04_Requirements/TEST.md", "# Current result");
@@ -493,15 +491,14 @@ mod tests {
             include_bytes!("../../../tools/locales/en.json"),
         )
         .unwrap();
-        app.planner = Some(Planner::new(schedule::Snapshot::load(&w)));
-        app.delivery = Some(Delivery::new(delivery::Snapshot::load(&w)));
+        app.panel = Panel::Planner(Box::new(Planner::new(schedule::Snapshot::load(&w))));
         assert!(poll(&w, &mut app, &mut monitor));
         put(
             &w,
             "06_Delivery/People.md",
             &people.replace("| 1 | 10 |", "| 0.5 | 10 |"),
         );
-        let request = monitor.request(Views::of(&app), false).unwrap();
+        let request = monitor.request(View::of(&app), false).unwrap();
         let update = scan(&w, &request).unwrap().unwrap();
         assert_eq!(
             update
@@ -515,6 +512,12 @@ mod tests {
                 .capacity,
             5.0
         );
+        assert!(update.delivery.is_none());
+        assert!(monitor.finish(&request, Ok(Some(update)), &mut app));
+        app.panel = Panel::Delivery(Delivery::new(delivery::Snapshot::load(&w)));
+        let request = monitor.request(View::of(&app), true).unwrap();
+        let update = scan(&w, &request).unwrap().unwrap();
+        assert!(update.planning.is_none());
         assert!(
             update.delivery.as_ref().unwrap().entries[0]
                 .next_gate
@@ -533,10 +536,12 @@ mod tests {
         };
         let mut inspector = super::super::inspection::Inspector::new(request.clone());
         inspector.start(request.clone(), 1);
-        app.inspector = Some(inspector);
+        app.panel = Panel::Inspector(inspector);
         put(&w, "04_Requirements/TEST.md", "# Changed input");
         assert!(poll(&w, &mut app, &mut monitor));
-        let inspector = app.inspector.as_mut().unwrap();
+        let Panel::Inspector(inspector) = &mut app.panel else {
+            panic!("inspection closed")
+        };
         assert!(inspector.ticket.is_none());
         assert!(!inspector.finish(1, crate::inspection::load(&w, &request)));
         assert!(inspector.message.contains("Results cleared"));
@@ -550,7 +555,7 @@ mod tests {
             b"First actual fixture input",
         )
         .unwrap();
-        app.questions = Some(super::super::questions::Questions::new(
+        app.panel = Panel::Questions(super::super::questions::Questions::new(
             crate::clarification::Snapshot::load(&w),
         ));
         assert!(poll(&w, &mut app, &mut monitor));
@@ -570,11 +575,14 @@ mod tests {
         let text=workspace::note(serde_json::json!({"id":"SRC-TEST","type":"source","title":"Synthetic","language":"en","asset":"01_Sources/Assets/one.txt","sha256":workspace::hash(b"one"),"review_status":"pending","extraction_status":"text_extracted"}),"# Source").unwrap();
         workspace::atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
         workspace::atomic_write(&w.path("01_Sources/Assets/one.txt").unwrap(), b"one").unwrap();
-        app.materials = Some(super::super::materials::Materials::new(
+        app.panel = Panel::Materials(super::super::materials::Materials::new(
             crate::materials::Catalog::load(&w),
         ));
         assert!(poll(&w, &mut app, &mut monitor));
-        app.materials.as_mut().unwrap().start(4);
+        let Panel::Materials(panel) = &mut app.panel else {
+            panic!("materials closed")
+        };
+        panel.start(4);
         let report = crate::materials::inspect(&w, "SRC-TEST");
         workspace::atomic_write(
             &w.path(path).unwrap(),
@@ -582,15 +590,17 @@ mod tests {
         )
         .unwrap();
         assert!(poll(&w, &mut app, &mut monitor));
-        let panel = app.materials.as_mut().unwrap();
+        let Panel::Materials(panel) = &mut app.panel else {
+            panic!("materials closed")
+        };
         assert!(!panel.finish(4, report));
         assert!(panel.report.is_none());
         workspace::atomic_write(&w.path(path).unwrap(), b"---\ntype: [bad").unwrap();
         assert!(poll(&w, &mut app, &mut monitor));
-        assert!(app.materials.as_ref().unwrap().catalog.problem.is_some());
+        assert!(matches!(&app.panel, Panel::Materials(p) if p.catalog.problem.is_some()));
         workspace::atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
         assert!(poll(&w, &mut app, &mut monitor));
-        assert_eq!(app.materials.as_ref().unwrap().catalog.entries.len(), 1);
+        assert!(matches!(&app.panel, Panel::Materials(p) if p.catalog.entries.len() == 1));
         assert_eq!(app.input.text, "Unsaved 中文 draft");
     }
 }

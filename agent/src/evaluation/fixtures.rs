@@ -38,7 +38,7 @@ pub fn seed(source: &Workspace, dest: &Workspace) -> Result<()> {
         "90_Agent/Evals/Evaluation-Method.md",
     ]
     .into_iter()
-    .chain(crate::workspace::GUIDES.iter().copied())
+    .chain(crate::vault_paths::GUIDES.iter().copied())
     {
         put(dest, path, source.read(path)?.as_bytes())?;
     }

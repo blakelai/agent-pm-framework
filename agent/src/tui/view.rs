@@ -165,13 +165,24 @@ struct Regions {
     maximize: Rect,
     bar: Rect,
 }
+pub(super) enum Panel {
+    Workspace,
+    Recovery(super::recovery::Recovery),
+    Inspector(super::inspection::Inspector),
+    Materials(super::materials::Materials),
+    Questions(super::questions::Questions),
+    Delivery(super::delivery::Delivery),
+    Planner(Box<super::planner::Planner>),
+}
+
+// A form borrows focus while the underlying panel retains its selection and scroll.
+enum Foreground<'a> {
+    Form(&'a mut super::form::Form),
+    Panel(&'a mut Panel),
+}
+
 pub struct App {
-    pub(super) recovery: Option<super::recovery::Recovery>,
-    pub(super) inspector: Option<super::inspection::Inspector>,
-    pub(super) questions: Option<super::questions::Questions>,
-    pub(super) materials: Option<super::materials::Materials>,
-    pub(super) delivery: Option<super::delivery::Delivery>,
-    pub(super) planner: Option<super::planner::Planner>,
+    pub(super) panel: Panel,
     pub(super) form: Option<super::form::Form>,
     pub docs: Snapshot,
     pub tab: usize,
@@ -228,12 +239,7 @@ pub struct App {
 impl App {
     pub fn new(docs: impl Into<Snapshot>) -> Self {
         Self {
-            recovery: None,
-            inspector: None,
-            delivery: None,
-            questions: None,
-            materials: None,
-            planner: None,
+            panel: Panel::Workspace,
             form: None,
             docs: docs.into(),
             tab: 0,
@@ -393,22 +399,18 @@ impl App {
     }
     pub(super) fn read_document(&mut self, path: &str) {
         if !self.docs.iter().any(|d| d.path == path) {
-            if let Some(i) = &mut self.inspector {
+            if let Panel::Inspector(i) = &mut self.panel {
                 i.message = "Document is no longer available; R rechecks the project".into();
             }
-            if let Some(p) = &mut self.planner {
+            if let Panel::Planner(p) = &mut self.panel {
                 p.message = "Document is no longer available; refresh the planning view".into();
             }
-            if let Some(d) = &mut self.delivery {
+            if let Panel::Delivery(d) = &mut self.panel {
                 d.message = "Document is no longer available; refresh the delivery view".into();
             }
             return;
         }
-        self.planner = None;
-        self.delivery = None;
-        self.questions = None;
-        self.materials = None;
-        self.inspector = None;
+        self.panel = Panel::Workspace;
         self.tab = 0;
         self.filter.clear();
         self.selected = self
@@ -1115,7 +1117,30 @@ impl App {
         }
         command
     }
+    fn foreground(&mut self) -> Foreground<'_> {
+        match &mut self.form {
+            Some(form) => Foreground::Form(form),
+            None => Foreground::Panel(&mut self.panel),
+        }
+    }
     fn handle_event(&mut self, event: Event) -> Command {
+        match self.foreground() {
+            Foreground::Panel(Panel::Workspace) => self.workspace_event(event),
+            Foreground::Form(form) => match form.event(event) {
+                super::form::Action::None => Command::None,
+                super::form::Action::Review => Command::ReviewEdit,
+                super::form::Action::Save => Command::SaveEdit,
+                super::form::Action::Close => Command::CloseEdit,
+            },
+            Foreground::Panel(Panel::Recovery(panel)) => panel.event(event),
+            Foreground::Panel(Panel::Inspector(panel)) => panel.event(event),
+            Foreground::Panel(Panel::Materials(panel)) => panel.event(event),
+            Foreground::Panel(Panel::Questions(panel)) => panel.event(event),
+            Foreground::Panel(Panel::Delivery(panel)) => panel.event(event),
+            Foreground::Panel(Panel::Planner(panel)) => panel.event(event),
+        }
+    }
+    fn workspace_event(&mut self, event: Event) -> Command {
         if self.mode == Mode::Chat
             && let Some(prompt) = &mut self.approval
         {
@@ -1153,32 +1178,6 @@ impl App {
                 }
                 _ => {}
             }
-        }
-        if let Some(panel) = &mut self.recovery {
-            return panel.event(event);
-        }
-        if let Some(form) = &mut self.form {
-            return match form.event(event) {
-                super::form::Action::None => Command::None,
-                super::form::Action::Review => Command::ReviewEdit,
-                super::form::Action::Save => Command::SaveEdit,
-                super::form::Action::Close => Command::CloseEdit,
-            };
-        }
-        if let Some(panel) = &mut self.materials {
-            return panel.event(event);
-        }
-        if let Some(q) = &mut self.questions {
-            return q.event(event);
-        }
-        if let Some(inspector) = &mut self.inspector {
-            return inspector.event(event);
-        }
-        if let Some(planner) = &mut self.planner {
-            return planner.event(event);
-        }
-        if let Some(delivery) = &mut self.delivery {
-            return delivery.event(event);
         }
         match event {
             Event::Paste(text)
@@ -1681,23 +1680,16 @@ impl App {
         Command::None
     }
     pub fn draw(&mut self, f: &mut ratatui::Frame) {
-        if let Some(panel) = &mut self.recovery {
-            panel.draw(f);
-            return;
+        match self.foreground() {
+            Foreground::Panel(Panel::Workspace) => self.draw_content(f),
+            Foreground::Form(panel) => return panel.draw(f),
+            Foreground::Panel(Panel::Recovery(panel)) => return panel.draw(f),
+            Foreground::Panel(Panel::Inspector(panel)) => panel.draw(f),
+            Foreground::Panel(Panel::Materials(panel)) => return panel.draw(f),
+            Foreground::Panel(Panel::Questions(panel)) => return panel.draw(f),
+            Foreground::Panel(Panel::Delivery(panel)) => panel.draw(f),
+            Foreground::Panel(Panel::Planner(panel)) => panel.draw(f),
         }
-        if let Some(form) = &mut self.form {
-            form.draw(f);
-            return;
-        }
-        if let Some(panel) = &mut self.materials {
-            panel.draw(f);
-            return;
-        }
-        if let Some(q) = &mut self.questions {
-            q.draw(f);
-            return;
-        }
-        self.draw_content(f);
         if let Some(error) = &self.refresh_error {
             let area = f.area();
             let row = Rect::new(area.x, area.y, area.width, area.height.min(1));
@@ -1711,22 +1703,6 @@ impl App {
         }
     }
     fn draw_content(&mut self, f: &mut ratatui::Frame) {
-        if let Some(inspector) = &mut self.inspector {
-            inspector.draw(f);
-            return;
-        }
-        if let Some(form) = &mut self.form {
-            form.draw(f);
-            return;
-        }
-        if let Some(planner) = &mut self.planner {
-            planner.draw(f);
-            return;
-        }
-        if let Some(delivery) = &mut self.delivery {
-            delivery.draw(f);
-            return;
-        }
         let all = f.area();
         self.regions = Regions::default();
         let outer = Layout::default()
@@ -2910,9 +2886,9 @@ mod tests {
         a.switch(Mode::Chat);
         assert_eq!(key(&mut a, KeyCode::F(8)), Command::None);
         a.switch(Mode::Browse);
-        a.inspector = Some(super::super::inspection::Inspector::new(request));
+        a.panel = Panel::Inspector(super::super::inspection::Inspector::new(request));
         a.read_document("04_Requirements/REQ-TEST.md");
-        assert!(a.inspector.is_none());
+        assert!(matches!(a.panel, Panel::Workspace));
         assert_eq!(a.input.text, "Unsent draft 中文");
     }
     #[test]
@@ -2946,7 +2922,7 @@ mod tests {
         a.switch(Mode::Chat);
         assert_eq!(key(&mut a, KeyCode::F(9)), Command::None);
         a.switch(Mode::Browse);
-        a.questions = Some(super::super::questions::Questions::new(
+        a.panel = Panel::Questions(super::super::questions::Questions::new(
             crate::clarification::Snapshot {
                 loaded_at: "synthetic".into(),
                 entries: vec![],
@@ -2964,7 +2940,7 @@ mod tests {
         crate::workspace::atomic_write(&w.path("00_Governance/Settings.md").unwrap(),crate::workspace::note(serde_json::json!({"type":"project_settings","title":"Settings","language":"en","document_language":"en","agent_language":"en"}),"# Settings").unwrap().as_bytes()).unwrap();
         let mut a = App::new(vec![]);
         a.input.insert("Unsent 中文 draft");
-        a.materials = Some(super::super::materials::Materials::new(
+        a.panel = Panel::Materials(super::super::materials::Materials::new(
             crate::materials::Catalog {
                 loaded_at: "synthetic".into(),
                 entries: vec![],
@@ -2983,6 +2959,51 @@ mod tests {
         assert_eq!(a.input.text, "Unsent 中文 draft");
     }
     #[test]
+    fn delivery_edit_routes_mouse_to_the_form_and_escape_restores_the_selected_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = crate::workspace::Workspace::at(dir.path().into());
+        for id in ["CHANGE-01", "CHANGE-02"] {
+            let path = format!("07_Decisions/Changes/{id}.md");
+            let metadata = serde_json::json!({
+                "id": id, "type": "change", "title": id, "workflow_schema": "delivery-v1",
+                "workflow_status": "draft"
+            });
+            crate::workspace::atomic_write(
+                &w.path(&path).unwrap(),
+                crate::workspace::note(metadata, "# Fixture")
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+        }
+        let mut app = App::new(vec![]);
+        assert_eq!(key(&mut app, KeyCode::F(7)), Command::Delivery);
+        app.panel = Panel::Delivery(super::super::delivery::Delivery::new(
+            crate::delivery::Snapshot::load(&w),
+        ));
+        key(&mut app, KeyCode::Down);
+        draw(&mut app, 100, 28);
+        let Command::Edit(path) = key(&mut app, KeyCode::Char('e')) else {
+            panic!("expected edit")
+        };
+        assert!(path.ends_with("/CHANGE-02.md"));
+        app.form = Some(super::super::form::Form::new(
+            crate::editing::Edit::load(&w, &path).unwrap(),
+        ));
+        assert!(buffer_text(&draw(&mut app, 100, 28)).contains(&format!("Edit {path}")));
+        // The same cell is Review on the form and New on the delivery panel.
+        let click = mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            Rect::new(2, 27, 1, 1),
+        );
+        assert_eq!(app.event(click.clone()), Command::ReviewEdit);
+        assert_eq!(key(&mut app, KeyCode::Esc), Command::CloseEdit);
+        app.form = None;
+        assert!(buffer_text(&draw(&mut app, 100, 28)).contains("N New"));
+        assert_eq!(key(&mut app, KeyCode::Char('e')), Command::Edit(path));
+        assert_eq!(app.event(click), Command::New("change".into()));
+    }
+    #[test]
     fn materials_entry_preserves_chat_and_is_browse_only() {
         let mut a = App::new(vec![]);
         a.input.insert("Unsent 中文 draft");
@@ -2993,7 +3014,7 @@ mod tests {
         a.switch(Mode::Chat);
         assert_eq!(key(&mut a, KeyCode::F(10)), Command::None);
         a.switch(Mode::Browse);
-        a.materials = Some(super::super::materials::Materials::new(
+        a.panel = Panel::Materials(super::super::materials::Materials::new(
             crate::materials::Catalog {
                 loaded_at: "synthetic".into(),
                 entries: vec![],
@@ -3017,7 +3038,7 @@ mod tests {
         a.switch(Mode::Browse);
         draw(&mut a, 110, 28);
         assert_eq!(a.action(Choice::Recovery), Command::Recovery);
-        a.recovery = Some(super::super::recovery::Recovery::default());
+        a.panel = Panel::Recovery(super::super::recovery::Recovery::default());
         draw(&mut a, 110, 28);
         assert_eq!(key(&mut a, KeyCode::F(2)), Command::None);
         assert_eq!(a.mode, Mode::Browse);

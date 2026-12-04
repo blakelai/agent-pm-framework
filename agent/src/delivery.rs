@@ -436,51 +436,56 @@ pub struct Snapshot {
 }
 impl Snapshot {
     pub fn load(w: &Workspace) -> Self {
-        let mut s = Self {
-            entries: vec![],
-            loaded_at: records::timestamp(),
-            problem: None,
-        };
         match Records::load(w) {
-            Err(e) => s.problem = Some(format!("Delivery records unavailable: {e:#}")),
-            Ok(r) => {
-                for d in &r.active {
-                    if !KINDS.contains(&d.kind.as_str()) {
-                        continue;
-                    }
-                    let legacy = d.metadata["workflow_schema"] != PROFILE;
-                    let problem = if legacy {
-                        Some("Legacy/unsupported schema: no delivery-v1 outcome check; create a linked new record".into())
-                    } else {
-                        check(&r, d).err().map(|e| format!("{e:#}"))
-                    };
-                    let next_gate = if legacy || historical(&d.metadata) {
-                        "Historical or legacy record; open linked evidence and use a new record for a correction".into()
-                    } else {
-                        let mut candidate = d.clone();
-                        let target = match d.kind.as_str() {
-                            "change" | "uat" => "accepted",
-                            "release" if d.metadata["workflow_status"] == "ready" => "released",
-                            "release" => "ready",
-                            _ => "measured",
-                        };
-                        candidate.metadata["workflow_status"] = json!(target);
-                        match check(&r, &candidate) {
-                            Ok(()) => format!(
-                                "{target}: required fields and links present; this is not an approval or an automatic transition"
-                            ),
-                            Err(e) => format!("{target}: {e:#}"),
-                        }
-                    };
-                    s.entries.push(Entry {
-                        document: d.clone(),
-                        problem,
-                        next_gate,
-                    });
-                }
-            }
+            Ok(records) => Self::from_records(&records),
+            Err(e) => Self {
+                loaded_at: records::timestamp(),
+                entries: vec![],
+                problem: Some(format!("Delivery records unavailable: {e:#}")),
+            },
         }
-        s
+    }
+    pub(crate) fn from_records(r: &Records) -> Self {
+        let mut entries = vec![];
+        for d in &r.active {
+            if !KINDS.contains(&d.kind.as_str()) {
+                continue;
+            }
+            let legacy = d.metadata["workflow_schema"] != PROFILE;
+            let problem = if legacy {
+                Some("Legacy/unsupported schema: no delivery-v1 outcome check; create a linked new record".into())
+            } else {
+                check(r, d).err().map(|e| format!("{e:#}"))
+            };
+            let next_gate = if legacy || historical(&d.metadata) {
+                "Historical or legacy record; open linked evidence and use a new record for a correction".into()
+            } else {
+                let mut candidate = d.clone();
+                let target = match d.kind.as_str() {
+                    "change" | "uat" => "accepted",
+                    "release" if d.metadata["workflow_status"] == "ready" => "released",
+                    "release" => "ready",
+                    _ => "measured",
+                };
+                candidate.metadata["workflow_status"] = json!(target);
+                match check(r, &candidate) {
+                    Ok(()) => format!(
+                        "{target}: required fields and links present; this is not an approval or an automatic transition"
+                    ),
+                    Err(e) => format!("{target}: {e:#}"),
+                }
+            };
+            entries.push(Entry {
+                document: d.clone(),
+                problem,
+                next_gate,
+            });
+        }
+        Self {
+            loaded_at: records::timestamp(),
+            entries,
+            problem: None,
+        }
     }
     pub fn value(&self) -> Value {
         json!({"loaded_at":self.loaded_at,"problem":self.problem,"trust":"recorded data; structural checks do not attest decisions or outcomes","records":self.entries.iter().map(|e| json!({"path":e.document.path,"id":e.document.id,"type":e.document.kind,"workflow_status":e.document.metadata["workflow_status"],"problem":e.problem,"next_gate":e.next_gate})).collect::<Vec<_>>()})

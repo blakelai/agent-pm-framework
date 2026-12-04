@@ -1,10 +1,11 @@
 use crate::workspace::Document;
+pub(crate) mod history;
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::Path;
 
-const SAVE_SESSION: &str = "INSERT INTO sessions VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload";
+const SAVE_SESSION: &str = "INSERT INTO sessions(id,updated,payload) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload";
 const FINISH_CALL: &str = "UPDATE ledger SET status=?1,result=?2 WHERE session=?3 AND call_id=?4";
 
 pub struct Store {
@@ -18,6 +19,25 @@ pub struct CallRecord {
     pub status: String,
     pub result: Option<String>,
 }
+// In the supported schema ledger.id is the INTEGER PRIMARY KEY (the SQLite rowid).
+fn ordered_calls(db: &Connection, session: &str, limit: Option<u32>) -> Result<Vec<CallRecord>> {
+    let mut statement = db.prepare(
+        "SELECT call_id,name,arguments,status,result FROM ledger
+         WHERE session=?1 ORDER BY id LIMIT ?2",
+    )?;
+    // SQLite uses a negative LIMIT for an unbounded query.
+    let rows = statement.query_map(params![session, limit.map_or(-1, i64::from)], |r| {
+        Ok(CallRecord {
+            call_id: r.get(0)?,
+            name: r.get(1)?,
+            arguments: r.get(2)?,
+            status: r.get(3)?,
+            result: r.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = crate::storage::open(path)?.0;
@@ -55,12 +75,10 @@ impl Store {
     }
     /// Local audit evidence. Never interprets, resolves or replays a tool call.
     pub fn calls(&self, session: &str) -> Result<Vec<CallRecord>> {
-        let calls = self.conn.lock().unwrap()
-            .prepare("SELECT call_id,name,arguments,status,result FROM ledger WHERE session=?1 ORDER BY rowid LIMIT 10001")?
-            .query_map([session], |r| Ok(CallRecord { call_id:r.get(0)?,name:r.get(1)?,arguments:r.get(2)?,status:r.get(3)?,result:r.get(4)? }))?
-            .collect::<std::result::Result<Vec<_>,_>>()?;
+        const AUDIT_LIMIT: u32 = 10_000;
+        let calls = ordered_calls(&self.conn.lock().unwrap(), session, Some(AUDIT_LIMIT + 1))?;
         anyhow::ensure!(
-            calls.len() <= 10000,
+            calls.len() <= AUDIT_LIMIT as usize,
             "Tool audit exceeds 10,000 calls; no partial evidence returned"
         );
         Ok(calls)

@@ -38,7 +38,7 @@ use std::path::PathBuf;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 pub use view::App;
-use view::{Command, HELP};
+use view::{Command, HELP, Panel};
 
 enum Outcome {
     Session(Box<Session>),
@@ -114,8 +114,8 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                 app.finish_clipboard(generation, result);
                 dirty = true;
             },
-            _ = polling.tick(), if !app.recovery.as_ref().is_some_and(|p| p.running()) => {
-                if let Some(request) = monitor.request(refresh::Views::of(&app), app.refresh_error.is_some()) {
+            _ = polling.tick(), if !matches!(&app.panel, Panel::Recovery(p) if p.running()) => {
+                if let Some(request) = monitor.request(refresh::View::of(&app), app.refresh_error.is_some()) {
                     let workspace = workspace.clone();
                     let sender = refresh_tx.clone();
                     tokio::spawn(async move {
@@ -131,14 +131,14 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
             },
             Some((ticket, result)) = inspect_rx.recv() => {
                 inspection_running = false;
-                if let Some(inspector) = &mut app.inspector { dirty |= inspector.finish(ticket, result); }
+                if let Panel::Inspector(inspector) = &mut app.panel { dirty |= inspector.finish(ticket, result); }
             },
             Some((ticket, result)) = material_rx.recv() => {
                 material_running = false;
-                if let Some(panel) = &mut app.materials {dirty |= panel.finish(ticket, result);}
+                if let Panel::Materials(panel) = &mut app.panel {dirty |= panel.finish(ticket, result);}
             },
             Some(result) = recovery_rx.recv() => {
-                if let Some(panel) = &mut app.recovery { panel.finish(result); }
+                if let Panel::Recovery(panel) = &mut app.panel { panel.finish(result); }
                 app.busy = false;
                 monitor.invalidate();
                 dirty = true;
@@ -194,10 +194,11 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                 let command = app.event(event?);
                 if command != Command::None { monitor.invalidate(); }
                 match command {
-                    Command::Recovery => app.recovery=Some(recovery::Recovery::default()),
-                    Command::CloseRecovery => app.recovery=None,
+                    Command::Recovery => app.panel=Panel::Recovery(recovery::Recovery::default()),
+                    Command::CloseRecovery | Command::ClosePlanning | Command::CloseDelivery
+                    | Command::CloseQuestions | Command::CloseMaterials | Command::CloseInspection => app.panel=Panel::Workspace,
                     Command::RecoveryJob(job) => {
-                        if let Some(panel)=&mut app.recovery && !app.busy {
+                        if let Panel::Recovery(panel)=&mut app.panel && !app.busy {
                             let cancel=CancellationToken::new();
                             panel.start(&job,cancel.clone());
                             app.busy=true;
@@ -236,23 +237,22 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::Skills=>match Catalog::discover(&workspace) {Ok(c)=>app.skills_menu(c),Err(e)=>app.notice(&format!("Error: Load Skills\n{}", crate::diagnostics::format_error(&e)))},
                     Command::Planning=>{
                         let snapshot=crate::schedule::Snapshot::load(&workspace);
-                        if let Some(planner)=&mut app.planner {planner.replace(snapshot);} else {app.planner=Some(planner::Planner::new(snapshot));}
+                        if let Panel::Planner(planner)=&mut app.panel {planner.replace(snapshot);} else {app.panel=Panel::Planner(Box::new(planner::Planner::new(snapshot)));}
                     },
-                    Command::ClosePlanning=>app.planner=None,
-                    Command::OpenScenarios=>if let Some(planner)=&mut app.planner {
+                    Command::OpenScenarios=>if let Panel::Planner(planner)=&mut app.panel {
                         match crate::scenarios::list(&workspace) {
                             Ok(ids)=>planner.scenarios=Some(scenarios::Browser::new(ids)),
                             Err(e)=>planner.message=format!("Saved scenarios unavailable. {e:#}"),
                         }
                     },
-                    Command::CloseScenarios=>if let Some(planner)=&mut app.planner { planner.scenarios=None; },
-                    Command::LoadScenario(id)=>if let Some(panel)=app.planner.as_mut().and_then(|p|p.scenarios.as_mut()) {
+                    Command::CloseScenarios=>if let Panel::Planner(planner)=&mut app.panel { planner.scenarios=None; },
+                    Command::LoadScenario(id)=>if let Panel::Planner(planner)=&mut app.panel && let Some(panel)=&mut planner.scenarios {
                         match crate::scenarios::load(&workspace,&id) {
                             Ok(comparison)=>panel.load(comparison),
                             Err(e)=>panel.message=format!("Scenario unavailable. {e:#}"),
                         }
                     },
-                    Command::ReviewScenario{comparison,scenario}=>if let Some(panel)=app.planner.as_mut().and_then(|p|p.scenarios.as_mut()) {
+                    Command::ReviewScenario{comparison,scenario}=>if let Panel::Planner(planner)=&mut app.panel && let Some(panel)=&mut planner.scenarios {
                         match crate::scenarios::review(&workspace,&comparison,&scenario) {
                             Ok(review)=>panel.review(review),
                             Err(e)=>panel.message=format!("Review unavailable. {e:#}"),
@@ -261,7 +261,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::ApplyScenario{comparison,scenario,review}=>{
                         let result=crate::scenarios::apply(&workspace,&lock,&comparison,&scenario,&review);
                         if result.is_ok() { refresh::manual(&workspace,&mut app,false); }
-                        if let Some(panel)=app.planner.as_mut().and_then(|p|p.scenarios.as_mut()) {
+                        if let Panel::Planner(planner)=&mut app.panel && let Some(panel)=&mut planner.scenarios {
                             panel.result(match result {
                                 Ok(value)=>value["warning"].as_str().map(String::from).unwrap_or_else(|| format!("Applied reviewed assignments · {}",value["audit_path"].as_str().unwrap_or_default())),
                                 Err(e)=>format!("Scenario could not be applied. {e:#}"),
@@ -270,25 +270,22 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Command::Delivery=>{
                         let snapshot=crate::delivery::Snapshot::load(&workspace);
-                        if let Some(delivery)=&mut app.delivery {delivery.replace(snapshot);} else {app.delivery=Some(delivery::Delivery::new(snapshot));}
+                        if let Panel::Delivery(delivery)=&mut app.panel {delivery.replace(snapshot);} else {app.panel=Panel::Delivery(delivery::Delivery::new(snapshot));}
                     },
-                    Command::CloseDelivery=>app.delivery=None,
                     Command::Questions=>{
                         let snapshot=crate::clarification::Snapshot::load(&workspace);
-                        if let Some(q)=&mut app.questions {q.replace(snapshot);} else {app.questions=Some(questions::Questions::new(snapshot));}
+                        if let Panel::Questions(q)=&mut app.panel {q.replace(snapshot);} else {app.panel=Panel::Questions(questions::Questions::new(snapshot));}
                     }
-                    Command::CloseQuestions=>app.questions=None,
                     Command::Materials=>{
                         let catalog=crate::materials::Catalog::load(&workspace);
-                        if let Some(panel)=&mut app.materials {panel.replace(catalog);} else {app.materials=Some(materials::Materials::new(catalog));}
+                        if let Panel::Materials(panel)=&mut app.panel {panel.replace(catalog);} else {app.panel=Panel::Materials(materials::Materials::new(catalog));}
                     },
-                    Command::CloseMaterials=>app.materials=None,
                     Command::MaterialReview{id,hash}=>match crate::editing::Edit::material_review(&workspace,&id,&hash) {
                         Ok(edit)=>app.form=Some(form::Form::new(edit)),
-                        Err(e)=>if let Some(panel)=&mut app.materials {panel.message=format!("Review unavailable: {e:#}");},
+                        Err(e)=>if let Panel::Materials(panel)=&mut app.panel {panel.message=format!("Review unavailable: {e:#}");},
                     },
                     Command::MaterialInspect(id)=>{
-                        if let Some(panel)=&mut app.materials {
+                        if let Panel::Materials(panel)=&mut app.panel {
                             if material_running {panel.message="Previous check is finishing; R retries.".into();}
                             else {
                                 material_running=true;material_ticket=material_ticket.wrapping_add(1);
@@ -304,13 +301,15 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Command::MaterialOpen{id,note_hash,sha256}=>{
                         let result=crate::materials::open_original(&workspace,&id,&note_hash,&sha256).and_then(open_document);
-                        if let Err(e)=result && let Some(panel)=&mut app.materials {
+                        if let Err(e)=result && let Panel::Materials(panel)=&mut app.panel {
                             panel.invalidate();panel.message=format!("Original not opened: {e}");
                         }
                     },
                     Command::Inspect(request)=>{
-                        if app.inspector.is_none() {app.inspector=Some(inspection::Inspector::new(request.clone()));}
-                        let inspector=app.inspector.as_mut().unwrap();
+                        if !matches!(app.panel, Panel::Inspector(_)) {
+                            app.panel = Panel::Inspector(inspection::Inspector::new(request.clone()));
+                        }
+                        let Panel::Inspector(inspector) = &mut app.panel else { unreachable!() };
                         if inspection_running {
                             inspector.message="Previous inspection is finishing; R retries when it completes".into();
                         } else {
@@ -325,7 +324,6 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             });
                         }
                     },
-                    Command::CloseInspection=>app.inspector=None,
                     Command::Read(path)=>{refresh::manual(&workspace,&mut app,false);app.read_document(&path);},
                     Command::Schedule{path,hash,sprint}=>match crate::schedule::propose(&workspace,&path,&hash,sprint) {
                         Ok(edit)=>{
@@ -334,22 +332,22 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             match reviewed {Ok(p)=>form.preview=Some(p),Err(e)=>form.message=format!("{e:#}")};
                             app.form=Some(form);
                         },
-                        Err(e)=>if let Some(planner)=&mut app.planner {planner.message=format!("{e:#}");},
+                        Err(e)=>if let Panel::Planner(planner)=&mut app.panel {planner.message=format!("{e:#}");},
                     },
                     Command::Edit(path)=>match crate::editing::Edit::load(&workspace,&path) {
                         Ok(edit)=>app.form=Some(form::Form::new(edit)),
                         Err(e)=>{
                             app.status=format!("Edit unavailable: {e}");
-                            if let Some(planner)=&mut app.planner {planner.message=app.status.clone();}
-                            if let Some(delivery)=&mut app.delivery {delivery.message=app.status.clone();}
-                            if let Some(panel)=&mut app.materials {panel.message=app.status.clone();}
+                            if let Panel::Planner(planner)=&mut app.panel {planner.message=app.status.clone();}
+                            if let Panel::Delivery(delivery)=&mut app.panel {delivery.message=app.status.clone();}
+                            if let Panel::Materials(panel)=&mut app.panel {panel.message=app.status.clone();}
                         },
                     },
                     Command::New(kind)=>match crate::editing::Edit::create(&workspace,&kind) {
                         Ok(edit)=>app.form=Some(form::Form::new(edit)),
                         Err(e)=>{
                             app.status=format!("Create unavailable: {e}");
-                            if let Some(delivery)=&mut app.delivery {delivery.message=app.status.clone();}
+                            if let Panel::Delivery(delivery)=&mut app.panel {delivery.message=app.status.clone();}
                         },
                     },
                     Command::ReviewEdit=>if let Some(form)=&mut app.form {
@@ -368,9 +366,9 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                                 if !app.visible().iter().any(|d|d.path==saved.path) {app.tab=0;app.filter.clear();}
                                 app.selected=app.visible().iter().position(|d|d.path==saved.path).unwrap_or(0);
                                 app.scroll=0;
-                                if let Some(planner)=&mut app.planner {planner.message=app.status.clone();}
-                                if let Some(delivery)=&mut app.delivery {delivery.select_path(&saved.path);delivery.message=app.status.clone();}
-                                if let Some(panel)=&mut app.materials {panel.message=format!("{} · R reloads review history",app.status);}
+                                if let Panel::Planner(planner)=&mut app.panel {planner.message=app.status.clone();}
+                                if let Panel::Delivery(delivery)=&mut app.panel {delivery.select_path(&saved.path);delivery.message=app.status.clone();}
+                                if let Panel::Materials(panel)=&mut app.panel {panel.message=format!("{} · R reloads review history",app.status);}
                             },
                             Some(Err(e))=>if let Some(form)=&mut app.form {form.preview=None;form.message=format!("{e:#}");},
                             None=>{},
@@ -911,17 +909,7 @@ fn dispatch(
                 Action::Answer(id, text) => {
                     runtime.answer_with_images(&mut session, &id, &text, &images)?
                 }
-                Action::Continue => {
-                    if matches!(
-                        session.status,
-                        Status::Failed
-                            | Status::Cancelled
-                            | Status::Completed
-                            | Status::LimitReached
-                    ) {
-                        session.status = Status::Ready;
-                    }
-                }
+                Action::Continue => session.request_continue(),
                 Action::Reconcile(result) => runtime.reconcile(&mut session, &result)?,
             }
             input_accepted = true;
@@ -951,6 +939,70 @@ fn dispatch(
 mod tests {
     use super::*;
     use crate::workspace::Document;
+    #[tokio::test]
+    async fn resume_and_continue_recover_a_legacy_tool_call_without_replaying_it() {
+        use crate::session_contract::{
+            assert_awaiting_reconciliation, config, fixture, seed_interrupted,
+        };
+
+        let (_dir, w) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let saved = seed_interrupted(&store, &crate::runtime::fingerprint(&cfg).unwrap());
+        let original_settings = w.read("00_Governance/Settings.md").unwrap();
+        let mut app = App::new(vec![]);
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        assert!(
+            dispatch(
+                &w,
+                &path,
+                &mut app,
+                &store,
+                format!("/resume {}", saved.id),
+                &tx,
+                &done
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(app.session.as_ref().unwrap().status, Status::Running);
+        dispatch(&w, &path, &mut app, &store, "/continue".into(), &tx, &done)
+            .unwrap()
+            .unwrap();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Outcome::Session(session) = result else {
+            panic!("Expected a paused session")
+        };
+        assert_eq!(session.status, Status::NeedsReconciliation);
+        while let Ok(event) = events.try_recv() {
+            if let Event::Tool { state, .. } = event {
+                assert_eq!(state, crate::execution::ToolState::Requested);
+            }
+        }
+        finish_chat_outcome(&w, &store, &mut app, *session, false);
+        dispatch(&w, &path, &mut app, &store, "/continue".into(), &tx, &done)
+            .unwrap()
+            .unwrap();
+        let second = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(second, Outcome::Error(message) if message.contains("session is paused")));
+        assert_eq!(
+            w.read("00_Governance/Settings.md").unwrap(),
+            original_settings
+        );
+        assert_awaiting_reconciliation(&w, &store);
+    }
     #[test]
     fn approval_snapshot_rejects_changed_calls_and_denial_needs_no_configuration() {
         let dir = tempfile::tempdir().unwrap();

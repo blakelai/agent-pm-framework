@@ -137,15 +137,33 @@ fn safe_paths(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// Keep schema validation and subsequent reads on the same committed SQLite snapshot.
+fn inspect_snapshot(path: &Path) -> Result<Option<(Connection, State)>> {
+    safe_paths(path)?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.execute_batch("BEGIN")?;
+    let state = classify(&db)?;
+    Ok(Some((db, state)))
+}
+
 /// Inspect without initializing, migrating, configuring providers, or changing project content.
 pub fn inspect(path: &Path) -> Result<Report> {
-    safe_paths(path)?;
-    if !path.exists() {
-        return Ok(report(path, State::Uninitialized));
-    }
-    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let tx = conn.transaction()?;
-    Ok(report(path, classify(&tx)?))
+    let state = inspect_snapshot(path)?.map_or(State::Uninitialized, |(_, state)| state);
+    Ok(report(path, state))
+}
+
+pub(crate) fn read_snapshot(path: &Path) -> Result<Option<Connection>> {
+    let Some((db, state)) = inspect_snapshot(path)? else {
+        return Ok(None);
+    };
+    ensure!(
+        state != State::Uninitialized,
+        "Runtime database has not been initialized"
+    );
+    Ok(Some(db))
 }
 
 pub(crate) fn check_database(path: &Path) -> Result<()> {

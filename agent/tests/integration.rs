@@ -1,13 +1,16 @@
+#[path = "support/session_contract.rs"]
+mod session_contract;
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
 use pm_agent::{
-    config::{Config, McpConfig, Protocol, ProviderConfig},
+    config::{self, Config, McpConfig, Protocol},
     mcp::Mcp,
     provider::{Event, Provider},
-    runtime::{Runtime, Session, Status},
-    tools,
-    workspace::{Workspace, atomic_write, hash, note},
+    runtime::{self, Runtime, Session, Status},
+    store, tools,
+    workspace::{self, Workspace, atomic_write, hash, note},
 };
 use serde_json::{Value, json};
+use session_contract::{config, fixture};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::Path,
@@ -406,7 +409,7 @@ async fn budget_attempt_is_durable_before_dispatch_and_cancellation_keeps_unknow
         pm_agent::budget::summary(s.request_ledger.as_ref()).complete_total_tokens,
         None
     );
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -932,7 +935,7 @@ async fn budget_missing_totals_block_pending_tools_until_operator_disables_guard
     drop(rt);
     cfg.session_limits.max_total_tokens = Some(100000);
     let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -941,7 +944,7 @@ async fn budget_missing_totals_block_pending_tools_until_operator_disables_guard
     drop(rt);
     cfg.session_limits.max_total_tokens = None;
     let rt = Runtime::open(w.clone(), cfg).await.unwrap();
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -976,7 +979,7 @@ async fn budget_failed_requests_remain_counted_without_automatic_retry() {
     assert!(attempt.finished_at.is_some());
     assert_eq!(attempt.usage, None);
     assert_eq!(requests.lock().unwrap().len(), 1);
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -1182,28 +1185,6 @@ fn chat(text: &str, calls: Vec<Value>) -> String {
 fn call(index: usize, id: &str, name: &str, args: Value) -> Value {
     json!({"index":index,"id":id,"function":{"name":name,"arguments":args.to_string()}})
 }
-fn config(url: String, protocol: Protocol) -> Config {
-    Config {
-        provider: "fixture".into(),
-        response_language: None,
-        max_steps: 12,
-        session_limits: Default::default(),
-        mcp: BTreeMap::new(),
-        providers: BTreeMap::from([(
-            "fixture".into(),
-            ProviderConfig {
-                protocol,
-                base_url: url,
-                model: "fixture-model".into(),
-                api_key_env: None,
-                tools: true,
-                request_usage: true,
-                timeout_seconds: 5,
-            },
-        )]),
-    }
-}
-
 fn compact_fixture_exchange(
     history: &mut Vec<Value>,
     protocol: &Protocol,
@@ -1499,28 +1480,6 @@ async fn context_compaction_requires_reconciliation_and_retains_the_exact_observ
                     == local_history.last().unwrap()["tool_calls"][0]["function"]["arguments"])
     );
     server.abort();
-}
-fn fixture() -> (tempfile::TempDir, Workspace) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    for entry in walkdir::WalkDir::new(root).into_iter().filter_entry(|e| {
-        e.depth() == 0
-            || !matches!(
-                e.file_name().to_str().unwrap_or(""),
-                ".git" | "agent" | "target" | ".pm-agent" | "__pycache__" | ".venv"
-            )
-    }) {
-        let e = entry.unwrap();
-        let rel = e.path().strip_prefix(root).unwrap();
-        let dest = dir.path().join(rel);
-        if e.file_type().is_dir() {
-            std::fs::create_dir_all(dest).unwrap();
-        } else if e.file_type().is_file() {
-            std::fs::copy(e.path(), dest).unwrap();
-        }
-    }
-    let workspace = Workspace::open(dir.path()).unwrap();
-    (dir, workspace)
 }
 fn events() -> (
     tokio::sync::mpsc::UnboundedSender<Event>,
@@ -2155,19 +2114,10 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
 
     cfg.session_limits.max_total_tokens = None;
     save_config(&cfg);
-    let mut interrupted = Session::new(&cfg, "workflow").unwrap();
-    interrupted.pending.push(pm_agent::provider::Call {
-        id: "interrupted".into(),
-        name: "pm".into(),
-        arguments: json!({"command":"validate","args":[]}).to_string(),
-    });
     let store =
         pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
-    store.save(&interrupted.id, &interrupted).unwrap();
-    let call = &interrupted.pending[0];
-    store
-        .begin_call(&interrupted.id, &call.id, &call.name, &call.arguments)
-        .unwrap();
+    let interrupted =
+        session_contract::seed_interrupted(&store, &runtime::fingerprint(&cfg).unwrap());
     let paused = chat_json_output(
         json_chat(&w)
             .args(["--session", &interrupted.id])
@@ -2182,6 +2132,21 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
         paused.last().unwrap()["pending"]["call"]["call_id"],
         "interrupted"
     );
+    session_contract::assert_awaiting_reconciliation(&w, &store);
+    let reopened = chat_json_output(
+        json_chat(&w)
+            .args(["--session", &interrupted.id])
+            .output()
+            .await
+            .unwrap(),
+        2,
+        "needs_reconciliation",
+    );
+    assert_eq!(
+        reopened.last().unwrap()["pending"],
+        paused.last().unwrap()["pending"]
+    );
+    session_contract::assert_awaiting_reconciliation(&w, &store);
     assert_eq!(req.lock().unwrap().len(), 1);
     task.abort();
 }
@@ -2884,26 +2849,29 @@ async fn interrupted_operation_is_not_replayed_on_resume() {
     let (url, _, requests, server) = server(vec![]).await;
     let cfg = config(url, Protocol::ChatCompletions);
     let runtime = Runtime::open(w, cfg.clone()).await.unwrap();
-    let mut s = Session::new(&cfg, "workflow").unwrap();
-    s.pending.push(pm_agent::provider::Call {
-        id: "uncertain".into(),
-        name: "pm".into(),
-        arguments: json!({"command":"status","args":[]}).to_string(),
-    });
-    runtime
-        .store
-        .begin_call(&s.id, "uncertain", "pm", "{}")
-        .unwrap();
+    let mut s =
+        session_contract::seed_interrupted(&runtime.store, &runtime::fingerprint(&cfg).unwrap());
     runtime
         .run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(s.status, Status::NeedsReconciliation);
     assert!(requests.lock().unwrap().is_empty());
+    let mut s: Session = runtime.store.load(&s.id).unwrap();
+    s.request_continue();
+    assert!(
+        runtime
+            .run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert_eq!(s.status, Status::NeedsReconciliation);
+    session_contract::assert_awaiting_reconciliation(&runtime.workspace, &runtime.store);
+    assert!(requests.lock().unwrap().is_empty());
     runtime
         .reconcile(
             &mut s,
-            "The report was generated; inspected the file locally.",
+            "Checked Settings.md locally; the language was unchanged.",
         )
         .unwrap();
     assert!(s.pending.is_empty());
@@ -3723,7 +3691,7 @@ async fn reported_token_pause_after_review_reuses_receipt_without_a_second_revie
     cfg.session_limits.max_total_tokens = Some(50);
     let rt = Runtime::open(w.clone(), cfg).await.unwrap();
     let mut s: Session = rt.store.load(&id).unwrap();
-    s.status = Status::Ready;
+    s.request_continue();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();

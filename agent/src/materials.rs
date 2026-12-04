@@ -46,21 +46,24 @@ pub struct Catalog {
 impl Catalog {
     pub fn load(w: &Workspace) -> Self {
         match Records::load(w) {
-            Ok(r) => Self {
-                loaded_at: records::timestamp(),
-                entries: r
-                    .active
-                    .iter()
-                    .filter(|d| d.kind == "source")
-                    .map(Entry::from)
-                    .collect(),
-                problem: None,
-            },
+            Ok(r) => Self::from_records(&r),
             Err(e) => Self {
                 loaded_at: records::timestamp(),
                 entries: vec![],
                 problem: Some(e.to_string()),
             },
+        }
+    }
+    pub(crate) fn from_records(r: &Records) -> Self {
+        Self {
+            loaded_at: records::timestamp(),
+            entries: r
+                .active
+                .iter()
+                .filter(|d| d.kind == "source")
+                .map(Entry::from)
+                .collect(),
+            problem: None,
         }
     }
 }
@@ -124,7 +127,10 @@ fn linked(r: &Records, d: &Document, source: &Entry) -> bool {
             .is_some_and(|s| r.resolve_path(s).is_ok_and(|p| p == source.path))
 }
 pub fn inspect(w: &Workspace, id: &str) -> Result<Inspection> {
-    let r = Records::load(w)?;
+    inspect_records(&Records::load(w)?, id)
+}
+pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
+    let w = &r.workspace;
     let d = r.by_id(id)?;
     ensure!(
         d.kind == "source",
@@ -141,8 +147,8 @@ pub fn inspect(w: &Workspace, id: &str) -> Result<Inspection> {
         claims: vec![],
         total_claims: 0,
         problems: vec![],
-        review: crate::reviews::summary(&r, d),
-        reviews: crate::reviews::entries(&r, id),
+        review: crate::reviews::summary(r, d),
+        reviews: crate::reviews::entries(r, id),
         total_reviews: r
             .active
             .iter()
@@ -193,7 +199,7 @@ pub fn inspect(w: &Workspace, id: &str) -> Result<Inspection> {
     for e in r
         .active
         .iter()
-        .filter(|d| d.kind == "evidence" && linked(&r, d, &result.source))
+        .filter(|d| d.kind == "evidence" && linked(r, d, &result.source))
     {
         result.total_claims += 1;
         if result.claims.len() >= CLAIM_LIMIT {
@@ -219,7 +225,7 @@ pub fn inspect(w: &Workspace, id: &str) -> Result<Inspection> {
         {
             problems.push("Missing page, slide, region or text locator.".into());
         }
-        let review = crate::reviews::summary(&r, e);
+        let review = crate::reviews::summary(r, e);
         if !review.verified {
             problems.push("Claim source review is pending or unspecified.".into());
         }
@@ -253,7 +259,7 @@ pub fn inspect(w: &Workspace, id: &str) -> Result<Inspection> {
             .collect::<Vec<_>>()
     };
     ensure!(
-        review_versions(&r) == review_versions(&now),
+        review_versions(r) == review_versions(&now),
         "Review history changed during inspection; recheck"
     );
     ensure!(
@@ -263,7 +269,7 @@ pub fn inspect(w: &Workspace, id: &str) -> Result<Inspection> {
     let before: Vec<_> = r
         .active
         .iter()
-        .filter(|d| d.kind == "evidence" && linked(&r, d, &result.source))
+        .filter(|d| d.kind == "evidence" && linked(r, d, &result.source))
         .map(|d| (&d.path, &d.hash))
         .collect();
     let after: Vec<_> = now

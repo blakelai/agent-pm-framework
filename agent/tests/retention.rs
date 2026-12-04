@@ -86,6 +86,9 @@ fn run(root: &Path, id: &str, state: &str, body: &str) -> String {
 fn shared_run_index_retains_old_links_and_rechecks_expiry() {
     let dir = fixture();
     let root = dir.path();
+    let store = Store::open(&root.join(DB)).unwrap();
+    store.save("private-001", &session("private-001")).unwrap();
+    drop(store);
     let original = run(
         root,
         "batch-001",
@@ -111,7 +114,7 @@ fn shared_run_index_retains_old_links_and_rechecks_expiry() {
     apply(root, &p, &review);
     assert_eq!(apply(root, &p, &review)["status"], "already_applied");
     assert!(!root.join(&original).exists());
-    assert!(root.join(pinned).is_file());
+    assert!(root.join(&pinned).is_file());
     assert_eq!(fs::read(root.join(cold)).unwrap(), raw);
     let page = fs::read_to_string(root.join("90_Agent/Run-Indexes/Runs-2020-10-1.md")).unwrap();
     assert!(
@@ -120,7 +123,19 @@ fn shared_run_index_retains_old_links_and_rechecks_expiry() {
     );
     assert!(page.contains("## review"));
     let search = ok(root, &["search", "batch-001", "--scope", "runs"]);
-    assert!(search.to_string().contains("Run-Indexes"));
+    let hits = search["documents"].as_array().unwrap();
+    assert!(
+        hits.iter()
+            .any(|d| d["path"] == "90_Agent/Run-Indexes/Runs-2020-10-1.md")
+    );
+    let all_hits = ok(root, &["search", "batch-001", "--scope", "history"]);
+    assert!(
+        all_hits["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["path"] != cold)
+    );
     let expire = ["run-archives", "--max-count", "0"];
     let old = preview(root, &expire);
     assert_eq!(old["selected"].as_array().unwrap().len(), 1);
@@ -145,6 +160,29 @@ fn shared_run_index_retains_old_links_and_rechecks_expiry() {
         "stale",
     );
     assert!(preview(root, &expire)["held_bytes"].as_u64().unwrap() > 0);
+    let out = tempfile::tempdir().unwrap();
+    let zip = out.path().join("project.zip");
+    backup::create(&Workspace::open(root).unwrap(), &zip, false).unwrap();
+    let restored = backup::restore(&zip, out.path(), false).unwrap().path;
+    for path in [
+        cold,
+        &pinned,
+        "90_Agent/Run-Indexes/Runs-2020-10-1.md",
+        "00_Governance/Baselines/B1/manifest.json",
+        "Audit.canvas",
+    ] {
+        assert_eq!(
+            fs::read(restored.join(path)).unwrap(),
+            fs::read(root.join(path)).unwrap()
+        );
+    }
+    assert!(!restored.join(".pm-agent").exists());
+    let archive = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
+    assert!(
+        archive
+            .file_names()
+            .all(|p| !p.unwrap().starts_with("vault/.pm-agent/"))
+    );
     ok(root, &["retention", "restore", "runs", "RUN-batch-001"]);
     assert_eq!(fs::read(root.join(&original)).unwrap(), raw);
     put(
@@ -392,4 +430,139 @@ fn monthly_navigation_is_paged_and_stage_count_keeps_newest_work() {
     let after = preview(root, &p);
     assert_eq!(after["remaining_count"], 1);
     assert_eq!(after["selected"], json!([]));
+}
+
+#[test]
+fn complete_archive_roundtrips_legacy_payload_and_more_calls_than_the_audit_limit() {
+    let dir = fixture();
+    let root = dir.path();
+    let path = root.join(DB);
+    let id = "legacy-large";
+    let updated = "2020-03-04T05:06:07.123456+08:00";
+    let raw = r#"{ "id":"legacy-large", "status":"completed", "history":[], "pending":[],
+        "questions":[], "stage":"review", "last_output":"完了", "provider_fingerprint":"test",
+        "unknown_extension": { "value": 1.00, "note": "保留原文" } }
+"#;
+    let store = Store::open(&path).unwrap();
+    let mut db = Connection::open(&path).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO sessions(id,updated,payload) VALUES (?1,?2,?3)",
+        [id, updated, raw],
+    )
+    .unwrap();
+    let mut expected = Vec::new();
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT INTO ledger(session,call_id,name,arguments,status,result)
+            VALUES (?1,?2,'pm','{ }','completed','done')",
+            )
+            .unwrap();
+        // IDs sort in reverse insertion order.
+        for n in (1..=10_000).rev() {
+            let call = format!("call-{n:05}");
+            insert.execute([id, &call]).unwrap();
+            expected.push(call);
+        }
+    }
+    tx.commit().unwrap();
+    assert_eq!(store.calls(id).unwrap().len(), 10_000);
+    store.begin_call(id, "call-00000", "pm", "{}").unwrap();
+    store
+        .finish_call(id, "call-00000", "reconciled", "observed")
+        .unwrap();
+    expected.push("call-00000".into());
+    assert!(
+        store
+            .calls(id)
+            .unwrap_err()
+            .to_string()
+            .contains("no partial evidence")
+    );
+    drop(store);
+    db.execute_batch("PRAGMA application_id=0; PRAGMA user_version=0")
+        .unwrap();
+    drop(db);
+
+    let policy = ["sessions", "--max-count", "0"];
+    let review = preview(root, &policy);
+    assert_eq!(
+        pm_agent::storage::inspect(&path).unwrap().state,
+        pm_agent::storage::State::Legacy
+    );
+    apply(root, &policy, &review);
+    let audit = ok(root, &["retention", "inspect", "sessions", id]);
+    let export = &audit["content"];
+    assert_eq!(export["payload"], raw);
+    assert_eq!(export["updated"], updated);
+    let calls = export["calls"].as_array().unwrap();
+    assert_eq!(calls.len(), expected.len());
+    for (row, call) in calls.iter().zip(&expected) {
+        assert_eq!(row["call_id"].as_str(), Some(call.as_str()));
+    }
+    assert_eq!(calls.last().unwrap()["result"], "observed");
+
+    ok(root, &["retention", "restore", "sessions", id]);
+    let db = Connection::open(&path).unwrap();
+    let restored = db
+        .query_row(
+            "SELECT updated,payload FROM sessions WHERE id=?1",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .unwrap();
+    assert_eq!(restored, (updated.to_owned(), raw.to_owned()));
+    let ordered = db
+        .prepare("SELECT call_id FROM ledger WHERE session=?1 ORDER BY id")
+        .unwrap()
+        .query_map([id], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap();
+    assert_eq!(ordered, expected);
+    // Re-exporting restored rows reproduces the reviewed v1 archive, including every call field.
+    assert_eq!(
+        preview(root, &policy)["selected"][0]["sha256"],
+        review["selected"][0]["sha256"]
+    );
+}
+
+#[test]
+fn orphan_ledger_pins_its_referenced_session_and_prevents_conflicting_restore() {
+    let dir = fixture();
+    let root = dir.path();
+    let path = root.join(DB);
+    let store = Store::open(&path).unwrap();
+    store.save("archived", &session("archived")).unwrap();
+    drop(store);
+    let policy = ["sessions", "--max-count", "0"];
+    apply(root, &policy, &preview(root, &policy));
+
+    let store = Store::open(&path).unwrap();
+    store.save("related", &session("related")).unwrap();
+    store.begin_call("archived", "later", "pm", "{}").unwrap();
+    store
+        .finish_call("archived", "later", "completed", "參照 related")
+        .unwrap();
+    let review = preview(root, &policy);
+    assert!(review["selected"].as_array().unwrap().is_empty());
+    let held = review["held"].as_array().unwrap();
+    assert!(
+        held.iter()
+            .any(|row| row["loc"]["id"] == "archived" && row["hold"] == "orphan ledger evidence")
+    );
+    assert!(held.iter().any(
+        |row| row["loc"]["id"] == "related" && row["hold"] == "referenced by session archived"
+    ));
+    error(
+        root,
+        &["retention", "restore", "sessions", "archived"],
+        "orphan tool calls",
+    );
+    assert_eq!(store.sessions().unwrap().len(), 1);
+    assert_eq!(
+        store.calls("archived").unwrap()[0].result.as_deref(),
+        Some("參照 related")
+    );
 }

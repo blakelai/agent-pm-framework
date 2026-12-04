@@ -1,128 +1,18 @@
 use crate::{
     baselines, locale,
+    pm_command::{Cli, Command},
     records::{self, Records, truth},
     traceability,
     workspace::{Workspace, atomic_write, hash, note, parse_note},
 };
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-const COMMANDS: &[&str] = &[
-    "validate",
-    "coverage",
-    "status",
-    "delivery",
-    "questions",
-    "materials",
-    "inspect",
-    "impact",
-    "baseline",
-    "fingerprint",
-    "settings",
-    "prepare",
-    "ingest",
-    "repo-add",
-    "sync",
-    "evidence",
-    "okf-export",
-    "okf-check",
-];
 pub fn handles(command: &str) -> bool {
-    COMMANDS.contains(&command)
-}
-#[derive(Parser)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-#[derive(Subcommand)]
-enum Command {
-    Ingest {
-        file: String,
-    },
-    RepoAdd {
-        #[arg(long)]
-        id: String,
-        #[arg(long)]
-        path: String,
-        #[arg(long, default_value = "openwiki")]
-        wiki: String,
-        #[arg(long)]
-        code_root: Vec<String>,
-    },
-    Sync {
-        #[arg(long)]
-        repo: String,
-    },
-    Evidence {
-        #[arg(long)]
-        id: String,
-        #[arg(long)]
-        claim: String,
-        #[arg(long, required_unless_present = "repo", conflicts_with = "repo")]
-        source: Option<String>,
-        #[arg(long)]
-        locator: Option<String>,
-        #[arg(long, required_unless_present = "source")]
-        repo: Option<String>,
-        #[arg(long)]
-        path: Option<String>,
-        #[arg(long)]
-        start: Option<usize>,
-        #[arg(long)]
-        end: Option<usize>,
-    },
-    OkfExport {
-        #[arg(long)]
-        output: String,
-    },
-    OkfCheck {
-        path: String,
-    },
-    Validate {
-        #[arg(long)]
-        strict: bool,
-    },
-    Coverage,
-    Status,
-    Delivery,
-    Questions,
-    Materials {
-        id: Option<String>,
-    },
-    Inspect {
-        id: String,
-        #[arg(long, conflicts_with = "source")]
-        baseline: Option<String>,
-        #[arg(long)]
-        source: bool,
-    },
-    Impact {
-        id: String,
-    },
-    Baseline {
-        #[arg(long)]
-        id: String,
-        #[arg(long, required = true)]
-        include: Vec<String>,
-    },
-    Fingerprint {
-        id: String,
-        #[arg(long)]
-        baseline: Option<String>,
-    },
-    Settings {
-        #[arg(long)]
-        document_language: Option<String>,
-    },
-    Prepare {
-        stage: String,
-        #[arg(long)]
-        focus: Vec<String>,
-    },
+    crate::pm_command::find(command).is_some_and(|op| op.is_governance())
 }
 pub fn settings(workspace: &Workspace, language: Option<&str>) -> Result<Value> {
     let old = workspace.language()?;
@@ -350,18 +240,18 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
         | Command::OkfCheck { .. } => unreachable!(),
         Command::Coverage => traceability::report(&records),
         Command::Status => status(&records),
-        Command::Delivery => Ok(crate::delivery::Snapshot::load(workspace).value()),
+        Command::Delivery => Ok(crate::delivery::Snapshot::from_records(&records).value()),
         Command::Materials { id } => match id {
-            Some(id) => Ok(serde_json::to_value(crate::materials::inspect(
-                workspace, &id,
+            Some(id) => Ok(serde_json::to_value(crate::materials::inspect_records(
+                &records, &id,
             )?)?),
-            None => Ok(serde_json::to_value(crate::materials::Catalog::load(
-                workspace,
-            ))?),
+            None => Ok(serde_json::to_value(
+                crate::materials::Catalog::from_records(&records),
+            )?),
         },
-        Command::Questions => Ok(serde_json::to_value(crate::clarification::Snapshot::load(
-            workspace,
-        ))?),
+        Command::Questions => Ok(serde_json::to_value(
+            crate::clarification::Snapshot::from_records(&records),
+        )?),
         Command::Inspect {
             id,
             baseline,
@@ -375,7 +265,8 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
             } else {
                 Target::Impact
             };
-            let snapshot = inspection::load(workspace, &Request { id, target })?;
+            records::identifier(&id)?;
+            let snapshot = inspection::from_records(&records, &Request { id, target })?;
             if let Some(error) = &snapshot.comparison_error {
                 anyhow::bail!("Comparison unavailable: {error}");
             }

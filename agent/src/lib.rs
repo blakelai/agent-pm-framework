@@ -26,6 +26,7 @@ pub mod materials;
 pub mod mcp;
 pub mod okf;
 pub mod planning;
+mod pm_command;
 pub mod probe;
 pub mod profile;
 pub mod provider;
@@ -46,4 +47,9 @@ pub mod tools;
 pub mod traceability;
 pub mod tui;
 pub mod validation;
+mod vault_paths;
 pub mod workspace;
+
+#[cfg(test)]
+#[path = "../tests/support/session_contract.rs"]
+mod session_contract;

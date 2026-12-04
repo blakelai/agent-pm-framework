@@ -46,8 +46,10 @@ pub fn link(d: &Document) -> String {
     format!("[[{}]]", d.path.strip_suffix(".md").unwrap_or(&d.path))
 }
 pub fn read(workspace: &Workspace, path: &str) -> Result<Document> {
-    let text = workspace.read(path)?;
-    let (metadata, body) = parse_project_note(&text).with_context(|| path.to_owned())?;
+    parse_document(path, &workspace.read(path)?)
+}
+pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
+    let (metadata, body) = parse_project_note(text).with_context(|| path.to_owned())?;
     Ok(Document {
         path: path.into(),
         title: metadata["title"].as_str().unwrap_or(path).into(),
@@ -163,31 +165,28 @@ pub struct Records {
 }
 impl Records {
     pub fn load(workspace: &Workspace) -> Result<Self> {
-        for folder in MANAGED {
-            let path = workspace.path(folder)?;
-            if !path.exists() {
-                continue;
-            }
-            for entry in walkdir::WalkDir::new(path)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(|e| e.file_name() != "Baselines")
+        let mut all = Vec::new();
+        let mut managed = vec![Vec::new(); MANAGED.len()];
+        workspace.visit_documents(MANAGED, |path, _| {
+            if let Some(group) = MANAGED
+                .iter()
+                .position(|root| std::path::Path::new(&path).starts_with(root))
             {
-                ensure!(
-                    !entry?.file_type().is_symlink(),
-                    "Active project records cannot contain symlinks"
-                );
+                managed[group].push(path.clone());
+            } else {
+                // Unmanaged authored documents still have to pass their ordinary parser.
+                workspace.load_document(path.clone())?;
             }
-        }
-        let all = workspace.documents()?;
-        let mut active = vec![];
+            all.push(path);
+            Ok(())
+        })?;
+        all.sort_unstable();
+        let mut active = Vec::new();
         let mut ids = BTreeSet::new();
-        for folder in MANAGED {
-            for d in &all {
-                if !d.path.starts_with(&format!("{folder}/")) {
-                    continue;
-                }
-                let d = read(workspace, &d.path)?;
+        for mut paths in managed {
+            paths.sort_unstable();
+            for path in paths {
+                let d = read(workspace, &path)?;
                 if d.kind == crate::reviews::KIND
                     || d.metadata["workflow_schema"] == crate::reviews::PROFILE
                 {
@@ -220,7 +219,7 @@ impl Records {
         Ok(Self {
             workspace: workspace.clone(),
             active,
-            all: all.into_iter().map(|d| d.path).collect(),
+            all,
         })
     }
     pub fn by_id(&self, id: &str) -> Result<&Document> {
@@ -279,7 +278,12 @@ impl Records {
         Ok(matches[0].clone())
     }
     pub fn resolve(&self, reference: &str) -> Result<Document> {
-        read(&self.workspace, &self.resolve_path(reference)?)
+        let path = self.resolve_path(reference)?;
+        if let Some(document) = self.active.iter().find(|d| d.path == path) {
+            return Ok(document.clone());
+        }
+        // Links may also name notes outside the active record set.
+        read(&self.workspace, &path)
     }
     pub fn targets(&self, refs: Option<&Value>, expected: &[&str]) -> Result<Vec<Document>> {
         let Some(refs) = refs else {
