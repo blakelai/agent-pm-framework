@@ -252,7 +252,7 @@ fn authoring_profile_includes_guides_but_excludes_raw_private_and_skill_adapters
 }
 
 #[test]
-fn application_instruction_exception_is_exact_and_does_not_weaken_bundle_validation() {
+fn application_instruction_exception_is_exact_and_bundle_checks_warn_about_untyped_files() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::at(dir.path().to_owned());
     fs::create_dir_all(dir.path().join("agent/nested")).unwrap();
@@ -283,9 +283,12 @@ fn application_instruction_exception_is_exact_and_does_not_weaken_bundle_validat
     );
     let bundle = profile::check_bundle(dir.path()).unwrap();
     assert_eq!(bundle.documents_checked, 4);
+    assert!(bundle.conformant);
+    assert!(bundle.errors.is_empty());
+    assert_eq!(bundle.warnings.len(), 4);
     assert!(
         bundle
-            .errors
+            .warnings
             .iter()
             .any(|e| e.starts_with("agent/AGENTS.md:"))
     );

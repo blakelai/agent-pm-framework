@@ -1,5 +1,9 @@
 # Framework history
 
+## 2026-12-04
+
+- Updated the [OKF authoring profile](90_Agent/OKF-Profile.md), bundle export and structure checks for OKF v0.3.
+
 ## 2026-10-14
 
 - Verified the first Rust workbench increment with local protocol, repository evidence, recovery and framework regression tests; live provider validation remains pending configuration.
