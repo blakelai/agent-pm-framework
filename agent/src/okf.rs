@@ -6,13 +6,27 @@ use crate::{
     workspace::{Workspace, atomic_write, parse_note},
 };
 use anyhow::{Context, Result, ensure};
+use pulldown_cmark::{Options, Parser};
+use regex::Regex;
 use serde_json::{Value, json};
 use serde_yaml::{Mapping, Value as Yaml};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
+
+// Applied only to definition spans recognized by the Markdown parser. Capture the
+// destination inside its optional angle brackets, leaving the label and title intact.
+static REFERENCE_DESTINATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\A\[(?:\\[[:punct:]]|[^\\\]]|\\)*\]:",
+        r"[ \t]*(?:\r?\n[ \t>]*)?",
+        r"(?:<(?P<angle>(?:\\[[:punct:]]|[^\\>\r\n]|\\)*)>|(?P<bare>[^ \t\r\n]+))",
+    ))
+    .expect("valid reference destination pattern")
+});
 
 pub(crate) fn normalized(path: &Path) -> Result<PathBuf> {
     let mut result = PathBuf::new();
@@ -163,6 +177,29 @@ impl Links<'_> {
             .unwrap_or_else(|| target.to_owned())
     }
 
+    fn reference(&self, original: &str, definition: &str, dest: &str, output: &mut String) {
+        let Some(target) = self.target(original, dest, false) else {
+            output.push_str(definition);
+            return;
+        };
+        let Some(destination) = REFERENCE_DESTINATION
+            .captures(definition)
+            .and_then(|caps| caps.name("angle").or_else(|| caps.name("bare")))
+        else {
+            output.push_str(definition);
+            return;
+        };
+        output.push_str(&definition[..destination.start()]);
+        // The parser decodes Markdown escapes and entities in the URL.
+        for ch in target.chars() {
+            if matches!(ch, '\\' | '&' | '(' | ')' | '<' | '>') {
+                output.push('\\');
+            }
+            output.push(ch);
+        }
+        output.push_str(&definition[destination.end()..]);
+    }
+
     fn field(&self, original: &str, value: Option<&mut Yaml>) -> bool {
         let Some(Yaml::String(path)) = value else {
             return false;
@@ -195,17 +232,20 @@ impl Links<'_> {
         }
         changed
     }
-    fn prose(&self, original: &str, text: &str) -> Result<String> {
-        let md = regex::Regex::new(r"(!?)\[([^\]]+)\]\(([^)]+)\)")?;
-        let text = md.replace_all(text, |c: &regex::Captures<'_>| {
+    fn prose(&self, original: &str, text: &str) -> String {
+        static LINK: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(!?)\[([^\]]+)\]\(([^)]+)\)").unwrap());
+        static WIKI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[\[([^\]]+)\]\]").unwrap());
+        static ANCHOR: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?m)\^([A-Za-z0-9_-]+)\s*$").unwrap());
+        let text = LINK.replace_all(text, |c: &regex::Captures<'_>| {
             if &c[1] == "!" {
                 c[0].to_owned()
             } else {
                 format!("[{}]({})", &c[2], self.href(original, &c[3]))
             }
         });
-        let wiki = regex::Regex::new(r"!?\[\[([^\]]+)\]\]")?;
-        let text = wiki.replace_all(&text, |c: &regex::Captures<'_>| {
+        let text = WIKI.replace_all(&text, |c: &regex::Captures<'_>| {
             let raw = &c[1];
             let (target, alias) = raw
                 .split_once('|')
@@ -233,13 +273,34 @@ impl Links<'_> {
                 Err(_) => c[0].to_owned(),
             }
         });
-        Ok(regex::Regex::new(r#"(?m)\^([A-Za-z0-9_-]+)\s*$"#)?
-            .replace_all(&text, "<a id=\"$1\"></a>")
-            .into_owned())
+        ANCHOR.replace_all(&text, "<a id=\"$1\"></a>").into_owned()
     }
-    fn body(&self, original: &str, body: &str) -> Result<String> {
-        // Preserve even an unfinished code fence verbatim; it is an example, not a graph edge.
+    fn body(&self, original: &str, body: &str) -> String {
+        let parser = Parser::new_ext(body, Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES);
+        let mut definitions: Vec<_> = parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, def)| def)
+            .collect();
+        definitions.sort_unstable_by_key(|def| def.span.start);
         let mut output = String::new();
+        let mut cursor = 0;
+        for definition in definitions {
+            self.prose_with_fences(original, &body[cursor..definition.span.start], &mut output);
+            self.reference(
+                original,
+                &body[definition.span.clone()],
+                &definition.dest,
+                &mut output,
+            );
+            cursor = definition.span.end;
+        }
+        self.prose_with_fences(original, &body[cursor..], &mut output);
+        output
+    }
+
+    fn prose_with_fences(&self, original: &str, body: &str, output: &mut String) {
+        // Preserve even an unfinished code fence verbatim; it is an example, not a graph edge.
         let mut prose = String::new();
         let mut fence: Option<(char, usize)> = None;
         for line in body.split_inclusive('\n') {
@@ -254,7 +315,7 @@ impl Links<'_> {
                     fence = None;
                 }
             } else if count >= 3 {
-                output.push_str(&self.prose(original, &prose)?);
+                output.push_str(&self.prose(original, &prose));
                 prose.clear();
                 output.push_str(line);
                 fence = Some((marker.unwrap(), count));
@@ -262,8 +323,7 @@ impl Links<'_> {
                 prose.push_str(line);
             }
         }
-        output.push_str(&self.prose(original, &prose)?);
-        Ok(output)
+        output.push_str(&self.prose(original, &prose));
     }
 }
 
@@ -395,7 +455,7 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
             Path::new(original).file_name().and_then(|n| n.to_str()),
             Some("index.md" | "log.md")
         ) {
-            atomic_write(&dest, links.body(original, &source)?.as_bytes())?;
+            atomic_write(&dest, links.body(original, &source).as_bytes())?;
             continue;
         }
         let (header, meta, body) = if is_skill {
@@ -433,7 +493,7 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
             .or_else(|| meta.get("type"))
             .and_then(Yaml::as_str)
             .unwrap_or("Agent Skill");
-        let mut body = links.body(original, &body)?;
+        let mut body = links.body(original, &body);
         let mut refs = BTreeSet::new();
         for raw in records::wiki_refs(&serde_yaml::to_string(&meta)?) {
             if let Ok(target) = links.records.resolve_path(raw) {

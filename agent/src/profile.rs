@@ -233,30 +233,49 @@ fn check_index(body: &str) -> Result<()> {
 fn check_log(body: &str, dates: &Regex) -> Result<()> {
     use pulldown_cmark::HeadingLevel::H2;
     let mut heading = None;
-    let mut previous = None;
+    let mut previous: Option<(NaiveDate, bool)> = None;
+    let mut depth = 0;
     for event in Parser::new(body) {
         match event {
-            Event::Start(Tag::Heading { level: H2, .. }) => heading = Some(String::new()),
+            Event::Start(tag) => {
+                if depth == 0 && matches!(tag, Tag::Heading { level: H2, .. }) {
+                    heading = Some(String::new());
+                }
+                if depth == 1
+                    && matches!(tag, Tag::Item)
+                    && let Some((_, has_entry)) = &mut previous
+                {
+                    *has_entry = true;
+                }
+                depth += 1;
+            }
             Event::Text(text) | Event::Code(text) => {
                 if let Some(heading) = &mut heading {
                     heading.push_str(&text);
                 }
             }
-            Event::End(TagEnd::Heading(H2)) => {
-                let heading = heading.take().unwrap_or_default();
-                ensure!(dates.is_match(&heading), "Invalid log date");
-                let date =
-                    NaiveDate::parse_from_str(&heading, "%Y-%m-%d").context("Invalid log date")?;
-                ensure!(
-                    previous.is_none_or(|p| date <= p),
-                    "Log dates must be newest first"
-                );
-                previous = Some(date);
+            Event::End(tag) => {
+                depth -= 1;
+                if depth == 0 && tag == TagEnd::Heading(H2) {
+                    let heading = heading.take().unwrap_or_default();
+                    ensure!(dates.is_match(&heading), "Invalid log date");
+                    let date = NaiveDate::parse_from_str(&heading, "%Y-%m-%d")
+                        .context("Invalid log date")?;
+                    if let Some((previous_date, has_entry)) = previous {
+                        ensure!(date <= previous_date, "Log dates must be newest first");
+                        ensure!(
+                            has_entry,
+                            "Log date group {previous_date} needs a list entry"
+                        );
+                    }
+                    previous = Some((date, false));
+                }
             }
             _ => {}
         }
     }
-    ensure!(previous.is_some(), "Log needs date-grouped entries");
+    let (date, has_entry) = previous.context("Log needs date-grouped entries")?;
+    ensure!(has_entry, "Log date group {date} needs a list entry");
     Ok(())
 }
 

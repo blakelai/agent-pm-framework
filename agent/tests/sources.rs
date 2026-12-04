@@ -508,6 +508,127 @@ async fn okf_v03_checks_reserved_files_and_accepts_optional_metadata() {
 }
 
 #[tokio::test]
+async fn okf_check_requires_a_list_entry_for_every_log_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::at(dir.path().to_owned());
+    let bundle = dir.path().join("bundle");
+    fs::create_dir(&bundle).unwrap();
+    for (body, empty_date) in [
+        ("## 2026-12-04\n", "2026-12-04"),
+        (
+            "## 2026-12-04\n- First entry\n\n## 2026-12-03\n\n## 2026-12-02\n- Last entry\n",
+            "2026-12-03",
+        ),
+        (
+            "## 2026-12-04\n\n> - Quoted list\n\n```md\n- Example\n```\n",
+            "2026-12-04",
+        ),
+    ] {
+        fs::write(bundle.join("log.md"), body).unwrap();
+        let result = run(&w, "okf-check", &[bundle.to_str().unwrap()]).await;
+        assert_eq!(result["successful"], false, "{result}");
+        assert_eq!(
+            result["validation"]["errors"],
+            json!([format!(
+                "log.md: Log date group {empty_date} needs a list entry"
+            )])
+        );
+    }
+    fs::write(
+        bundle.join("log.md"),
+        "# History\n\n## 2026-12-04\n- First entry\n\n## 2026-12-03\n* Second entry\n",
+    )
+    .unwrap();
+    let result = run(&w, "okf-check", &[bundle.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], true, "{result}");
+}
+
+#[tokio::test]
+async fn okf_export_rebases_markdown_reference_definitions_to_copied_attachments() {
+    use pulldown_cmark::{Event, LinkType, Parser, Tag};
+
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::at(dir.path().join("vault"));
+    fs::create_dir_all(w.root.join("guide")).unwrap();
+    fs::create_dir_all(w.root.join("01_Sources/Assets")).unwrap();
+    fs::write(
+        w.root.join("01_Sources/Assets/Spec.md"),
+        b"# Specification\r\n",
+    )
+    .unwrap();
+    fs::write(
+        w.root.join("01_Sources/Assets/Spec Terms.md"),
+        b"# Terms\r\n",
+    )
+    .unwrap();
+    let note = concat!(
+        "---\ntype: Custom\ntitle: Guide\n---\n# Guide\n\n",
+        "[Spec][root] and [Terms][relative] and [Appendix][quoted].\n\n",
+        "[root]: /01_Sources/Assets/Spec.md\n",
+        "[relative]:\n  <../01_Sources/Assets/Spec%20Terms.md?one=1&amp;two=2#section> \"Terms [example](/01_Sources/Assets/Spec.md)\"\n",
+        "[external]: https://example.test/Spec.md \"External title\"\n",
+        "[missing]: /01_Sources/Assets/Future.md\n\n",
+        "> [quoted]:\n>   <../01_Sources/Assets/Spec.md> 'Quoted title'\n\n",
+        "```md\n[example]: /01_Sources/Assets/Spec.md\n```\n",
+    );
+    fs::write(w.root.join("guide/note.md"), note).unwrap();
+
+    let output = dir.path().join("bundle");
+    let result = run(&w, "okf-export", &["--output", output.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], true, "{result}");
+    let (_, body) = document(&output, "guide/note.md");
+    let links: Vec<_> = Parser::new(&body)
+        .filter_map(|event| {
+            if let Event::Start(Tag::Link {
+                link_type: LinkType::Reference,
+                dest_url,
+                title,
+                ..
+            }) = event
+            {
+                Some((dest_url, title))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let expected = [
+        (
+            "../01_Sources/Assets/Spec.md.txt",
+            "",
+            b"# Specification\r\n".as_slice(),
+        ),
+        (
+            "../01_Sources/Assets/Spec%20Terms.md.txt?one=1&two=2#section",
+            "Terms [example](/01_Sources/Assets/Spec.md)",
+            b"# Terms\r\n".as_slice(),
+        ),
+        (
+            "../01_Sources/Assets/Spec.md.txt",
+            "Quoted title",
+            b"# Specification\r\n".as_slice(),
+        ),
+    ];
+    assert_eq!(links.len(), expected.len(), "{body}");
+    for ((target, title), (expected_target, expected_title, bytes)) in links.iter().zip(expected) {
+        assert_eq!(target.as_ref(), expected_target);
+        assert_eq!(title.as_ref(), expected_title);
+        let attachment = target.split(['?', '#']).next().unwrap().replace("%20", " ");
+        assert_eq!(
+            fs::read(output.join("guide").join(attachment)).unwrap(),
+            bytes
+        );
+    }
+    assert!(body.contains("[external]: https://example.test/Spec.md \"External title\""));
+    assert!(body.contains("[missing]: /01_Sources/Assets/Future.md"));
+    assert!(body.contains("```md\n[example]: /01_Sources/Assets/Spec.md\n```"));
+    assert_eq!(
+        fs::read_to_string(w.root.join("guide/note.md")).unwrap(),
+        note
+    );
+}
+
+#[tokio::test]
 async fn okf_v03_export_preserves_metadata_and_rebases_known_path_fields() {
     let dir = tempfile::tempdir().unwrap();
     let w = Workspace::at(dir.path().join("vault"));
