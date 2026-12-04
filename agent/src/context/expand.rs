@@ -28,11 +28,7 @@ pub(super) fn expand(records: &Documents<'_>, opts: &Lookup, expected: &str) -> 
     let line = opts.start_line.unwrap_or(1);
     let column = opts.start_column.unwrap_or(1);
     let mut row = json!({"path":path,"basis":"pinned_path","line_basis":"file"});
-    let (text, sha) = if records::MANAGED
-        .iter()
-        .any(|root| std::path::Path::new(path).starts_with(root))
-        && let Some(d) = records.catalog.get(path)
-    {
+    let (text, sha) = if let Some(d) = records.catalog.get(path) {
         let sha = hash(w.read(path)?.as_bytes());
         ensure!(d.hash == sha, "Document changed during lookup: {path}");
         row["type"] = json!(d.kind);
@@ -125,6 +121,7 @@ pub(super) fn expand(records: &Documents<'_>, opts: &Lookup, expected: &str) -> 
         );
         row["original_sha256"] = json!(original);
         row["source_id"] = json!(source.id);
+        row["review_status"] = source.metadata["review_status"].clone();
         if asset == path {
             row["type"] = json!("material_original");
             (

@@ -97,14 +97,17 @@ impl Store {
         session: &str,
         query: &str,
         repo: &str,
+        snapshot: &str,
     ) -> Result<bool> {
         let db = self.conn.lock().unwrap();
         Ok(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM ledger WHERE session=?1 AND name IN ('system_context','query_context')
             AND coalesce(json_extract(arguments,'$.include_code'),0)=0 AND json_extract(arguments,'$.expect_sha256') IS NULL
             AND status='completed' AND json_valid(result) AND json_extract(result,'$.query')=?2
-            AND (json_extract(arguments,'$.repo') IS NULL OR json_extract(arguments,'$.repo')=?3))",
-            params![session, query, repo],
+            AND EXISTS(SELECT 1 FROM json_each(result,'$.repositories') AS repo
+                       WHERE json_extract(repo.value,'$.repo_id')=?3
+                       AND json_extract(repo.value,'$.searched_document_snapshot')=?4))",
+            params![session, query, repo, snapshot],
             |r| r.get(0),
         )?)
     }
@@ -179,6 +182,79 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn delegation_requires_a_document_search_of_the_planned_snapshot() {
+        use crate::{evaluation, records::Records, sources, tools, workspace::Workspace};
+        let framework =
+            Workspace::open(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = evaluation::prepare(&framework, "wiki-code-conflict", dir.path(), "en")
+            .await
+            .unwrap();
+        let w = Workspace::open(&root.join("vault")).unwrap();
+        let store = Store::open(&dir.path().join("test.db")).unwrap();
+        let query = "absent policy term";
+        let args = json!({"query":query});
+        let lookup = |tool, call_id| {
+            let w = &w;
+            let store = &store;
+            let args = &args;
+            async move {
+                let result = tools::execute(w, tool, args).await.unwrap();
+                assert_eq!(result["total_matches"], 0);
+                store
+                    .begin_call("session", call_id, tool, &args.to_string())
+                    .unwrap();
+                store
+                    .finish_call("session", call_id, "completed", &result.to_string())
+                    .unwrap();
+            }
+        };
+        let snapshot = || {
+            Records::load(&w)
+                .unwrap()
+                .by_id("REPO-EVAL")
+                .unwrap()
+                .metadata["latest_snapshot"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let checked = |snapshot| {
+            store
+                .checked_system_documents("session", query, "EVAL", snapshot)
+                .unwrap()
+        };
+        let old = snapshot();
+        lookup("query_context", "first").await;
+        assert!(checked(&old));
+
+        std::fs::write(
+            root.join("repository/openwiki/Access.md"),
+            "# Updated guide",
+        )
+        .unwrap();
+        let workspace = w.clone();
+        tokio::task::spawn_blocking(move || {
+            sources::sync(&Records::load(&workspace).unwrap(), "EVAL")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let new = snapshot();
+        assert_ne!(new, old);
+        assert!(!checked(&new));
+        lookup("system_context", "second").await;
+        assert!(checked(&new));
+        assert!(
+            !store
+                .checked_system_documents("session", query, "OTHER", &new)
+                .unwrap()
+        );
+    }
+
     #[test]
     fn interrupted_call_is_durable_and_not_reinsertable() {
         let dir = tempfile::tempdir().unwrap();

@@ -159,6 +159,43 @@ async fn shared_requirement_passages_retain_each_relation_and_are_read_only() {
 }
 
 #[tokio::test]
+async fn linked_root_document_reopens_at_its_returned_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = Workspace::at(tmp.path().into());
+    let path = "README.md";
+    let guide = json!({"type":"Reference","title":"Guide"});
+    put(&w, path, guide.clone(), "# Guide\nShared policy.");
+    put(
+        &w,
+        "04_Requirements/Items/REQ-GUIDE.md",
+        json!({"type":"requirement","id":"REQ-GUIDE","sources":[{"resource":path}]}),
+        "# Requirement",
+    );
+    let lookup = query(&w, json!({"query":"REQ-GUIDE"})).await;
+    let linked = lookup["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["path"] == path)
+        .unwrap();
+    let args = json!({"query":path,"expect_sha256":linked["sha256"],"start_line":linked["excerpt"]["start"]});
+    let reopened = query(&w, args.clone()).await;
+    assert_eq!(reopened["documents"][0]["line_basis"], "body");
+    assert_eq!(
+        reopened["documents"][0]["excerpt"]["text"],
+        linked["excerpt"]["text"]
+    );
+    put(&w, path, guide, "# Guide\nUpdated policy.");
+    assert!(
+        tools::execute(&w, "query_context", &args)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("expected hash")
+    );
+}
+
+#[tokio::test]
 async fn code_search_uses_only_requested_captures_and_reopens_historical_bytes() {
     let fw = Workspace::open(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()).unwrap();
     let tmp = tempfile::tempdir().unwrap();
@@ -194,6 +231,14 @@ async fn code_search_uses_only_requested_captures_and_reopens_historical_bytes()
     )
     .await;
     assert_eq!(reopened["documents"][0]["snapshot_id"], code["snapshot_id"]);
+    let exact = query(&w, json!({"query":"REPO-EVAL"})).await;
+    assert!(exact["repositories"][0]["searched_document_snapshot"].is_null());
+    let scoped = query(&w, json!({"query":"REPO-EVAL","repo":"EVAL"})).await;
+    assert_eq!(
+        scoped["repositories"][0]["searched_document_snapshot"],
+        code["snapshot_id"]
+    );
+    assert!(result["repositories"][0]["searched_document_snapshot"].is_null());
     assert_eq!(before, inventory(&w));
 }
 
@@ -306,6 +351,8 @@ async fn page_locators_keep_review_status_and_separate_original_and_extraction_p
     .await;
     assert_eq!(text["documents"][0]["excerpt"]["text"], "second page");
     assert_eq!(src["extraction_status"], "visual_review_required");
+    assert_eq!(src["review_status"], "pending");
+    assert_eq!(text["documents"][0]["review_status"], "pending");
 }
 
 #[tokio::test]

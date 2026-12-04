@@ -1383,9 +1383,16 @@ impl Runtime {
             "Research evidence is outside the active goal scope"
         );
         ensure!(
-            self.store
-                .checked_system_documents(&s.id, &plan.query, &plan.repo_id)?,
-            "Run system_context for this document query before delegating a gap"
+            self.store.checked_system_documents(
+                &s.id,
+                &plan.query,
+                &plan.repo_id,
+                &plan.snapshot_id
+            )?,
+            "Search documents for '{}' with repo '{}' before delegating. The lookup must cover snapshot '{}'.",
+            plan.query,
+            plan.repo_id,
+            plan.snapshot_id
         );
         let packet = research::packet(&self.workspace, &plan)?;
         let language = packet["document_language"].clone();

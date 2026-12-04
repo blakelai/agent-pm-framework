@@ -65,7 +65,9 @@ If documents answer the question, cite their paths and hashes. If an implementat
 }
 ```
 
-In PM Agent, call `delegate_research` with the plan after a successful `system_context` query in the same session. The isolated worker gets the assignment, project language and selected captured text. It returns one conclusion with exact line quotations or reports a gap. Its request counts toward the parent session limits. The runtime checks the quoted lines and publishes supported quotations with the worker's interpretation as draft Evidence. The parent receives the saved ID, path and hash. An open gap is returned to the parent for further research or clarification.
+In PM Agent, use `system_context` or a document-only `query_context` in the same session. Each repository's `searched_document_snapshot` identifies the capture whose Markdown files the query examined, including searches with zero matches. An exact record lookup normally skips captured files. Supply `repo` to search that repository's documents as well. To delegate against a new snapshot after a sync, repeat the document query for that repository.
+
+Call `delegate_research` with the same query, repository and searched snapshot. The isolated worker gets the assignment, project language and selected captured text. It returns one conclusion with exact line quotations or reports a gap. Its request counts toward the parent session limits. The runtime checks the quoted lines and publishes supported quotations with the worker's interpretation as draft Evidence. The parent receives the saved ID, path and hash. An open gap is returned to the parent for further research or clarification.
 
 For a coding agent, assign the same plan to the host's subagent. The child uses the local CLI from the shared Vault. Only the host performs delegation; these CLI operations run without a model provider.
 

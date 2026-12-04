@@ -184,7 +184,7 @@ pub(super) fn material(records: &Documents, d: &Document) -> Result<Value> {
         "Material source version mismatch"
     );
     let locator = records::string(m, "locator")?;
-    let mut result = json!({"asset":asset,"path":asset,"sha256":sha,"source_id":source.id,"assertion_type":m["assertion_type"],"locator":locator,"state":"locator_requires_review"});
+    let mut result = json!({"asset":asset,"path":asset,"sha256":sha,"source_id":source.id,"review_status":source.metadata["review_status"],"assertion_type":m["assertion_type"],"locator":locator,"state":"locator_requires_review"});
     if let Ok(text) = std::str::from_utf8(&bytes)
         && let Some(excerpt) = line_excerpt(text, &locator)
     {

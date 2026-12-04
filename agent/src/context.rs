@@ -149,14 +149,16 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
                 .as_ref()
                 .is_none_or(|r| d.metadata["repo_id"] == *r)
     }) {
-        repositories.push(json!({"repo_id":repo.metadata["repo_id"],"latest_snapshot":repo.metadata["latest_snapshot"]}));
-        if direct {
+        let mut repository = json!({"repo_id":repo.metadata["repo_id"],"latest_snapshot":repo.metadata["latest_snapshot"]});
+        if direct && options.repo.is_none() {
+            repositories.push(repository);
             continue;
         }
         let result = (|| -> Result<()> {
             let rid = records::string(&repo.metadata, "repo_id")?;
             let snap = records::string(&repo.metadata, "latest_snapshot")?;
             let m = captures.manifest(&rid, &snap)?;
+            let mut all_read = true;
             for (file, sha) in m["files"]
                 .as_object()
                 .unwrap()
@@ -167,6 +169,7 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
                 let text = match checked_text(w, &path, sha) {
                     Ok(text) => text,
                     Err(error) => {
+                        all_read = false;
                         gaps.push(format!("{path}: {error:#}"));
                         continue;
                     }
@@ -184,6 +187,9 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
                     total += 1;
                 }
             }
+            if all_read && !options.include_code {
+                repository["searched_document_snapshot"] = json!(snap);
+            }
             if m["openwiki_active_run"] == true
                 || ["missing_roots", "skipped"]
                     .iter()
@@ -198,6 +204,7 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
         if let Err(e) = result {
             gaps.push(format!("{}: {e:#}", repo.path));
         }
+        repositories.push(repository);
     }
     if let Some(id) = &options.repo {
         ensure!(
