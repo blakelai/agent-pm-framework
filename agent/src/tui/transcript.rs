@@ -51,10 +51,11 @@ impl Transcript {
     pub fn boundary(&mut self) {
         self.stream = None;
     }
-    pub fn push(&mut self, kind: Kind, title: &str, body: &str) {
+    pub fn push(&mut self, kind: Kind, title: &str, body: &str) -> usize {
         self.boundary();
+        let id = self.next_id;
         self.entries.push(Entry {
-            id: self.next_id,
+            id,
             kind,
             title: title.into(),
             body: body.into(),
@@ -64,6 +65,7 @@ impl Transcript {
         });
         self.next_id = self.next_id.wrapping_add(1);
         self.changed();
+        id
     }
     pub fn delta(&mut self, kind: Kind, text: &str) {
         if text.is_empty() {
@@ -128,6 +130,7 @@ impl Transcript {
         self.revision = self.revision.wrapping_add(1);
     }
     fn changed(&mut self) {
+        const RETAINED_BYTES: usize = 150_000;
         self.revision = self.revision.wrapping_add(1);
         let mut bytes: usize = self
             .entries
@@ -135,15 +138,31 @@ impl Transcript {
             .map(|e| e.body.len() + e.title.len() + e.preview.as_ref().map_or(0, String::len))
             .sum();
         if bytes > 200_000 {
-            while bytes > 150_000 && self.entries.len() > 1 {
+            while bytes > RETAINED_BYTES && self.entries.len() > 1 {
                 let entry = self.entries.remove(0);
                 bytes -= entry.body.len()
                     + entry.title.len()
                     + entry.preview.as_ref().map_or(0, String::len);
                 self.stream = self.stream.and_then(|i| i.checked_sub(1));
             }
-            if let Some(entry) = self.entries.last_mut() {
-                trim_front(&mut entry.body, 150_000);
+            if let Some(entry) = self
+                .entries
+                .last_mut()
+                .filter(|e| e.body.len() > RETAINED_BYTES)
+            {
+                if entry.kind == Kind::SessionList {
+                    const NOTICE: &str =
+                        "\n\nOlder sessions omitted. Use /resume for the full list.";
+                    let end = entry
+                        .body
+                        .floor_char_boundary(RETAINED_BYTES - NOTICE.len());
+                    entry
+                        .body
+                        .truncate(entry.body[..end].rfind('\n').unwrap_or(end));
+                    entry.body.push_str(NOTICE);
+                } else {
+                    trim_front(&mut entry.body, RETAINED_BYTES);
+                }
             }
             self.omitted = true;
         }
@@ -172,7 +191,7 @@ impl Transcript {
                 "● "
             };
             let title = ellipsize(&format!("{prefix}{}", entry.title), width);
-            if entry.kind.foldable() {
+            if entry.kind.foldable() || entry.kind == Kind::SessionList {
                 headers.push((rendered.lines.len(), entry.id));
             }
             rendered.lines.push(Line::styled(
@@ -501,6 +520,22 @@ mod tests {
         assert!(t.omitted);
         assert!(t.entries[0].body.len() <= 150_000);
         assert_eq!(one_line("\u{1b}\n中文abc", 5), "中文a");
+    }
+
+    #[test]
+    fn bounded_session_lists_keep_newest_rows() {
+        let mut transcript = Transcript::default();
+        let body = format!(
+            "newest-session\n{}oldest-session",
+            "一筆 session\n".repeat(20_000)
+        );
+        transcript.push(Kind::SessionList, "Saved sessions", &body);
+
+        let shown = &transcript.entries[0].body;
+        assert!(shown.len() <= 150_000);
+        assert!(shown.starts_with("newest-session\n"));
+        assert!(shown.ends_with("\n\nOlder sessions omitted. Use /resume for the full list."));
+        assert!(!shown.contains("oldest-session"));
     }
     #[test]
     fn collapsed_entries_use_at_most_three_physical_lines_and_keep_replies_complete() {

@@ -153,14 +153,15 @@ struct Menu {
     area: Rect,
 }
 
-fn session_time(updated: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(updated)
+fn session_label(id: &str, updated: &str) -> String {
+    let time = chrono::DateTime::parse_from_rfc3339(updated)
         .map(|time| {
             time.with_timezone(&chrono::Utc)
                 .format("%Y-%m-%d %H:%M:%S UTC")
                 .to_string()
         })
-        .unwrap_or_else(|_| updated.to_owned())
+        .unwrap_or_else(|_| updated.to_owned());
+    format!("{id}  ·  {time}")
 }
 
 #[derive(Default)]
@@ -245,6 +246,7 @@ pub struct App {
     bookmarks: BTreeMap<usize, (usize, usize)>,
     list_state: ListState,
     transcript_scroll: usize,
+    pending_session_list: Option<usize>,
     selection: Option<Selection>,
     chat_rows: [Rect; 4],
     follow: bool,
@@ -304,6 +306,7 @@ impl App {
             bookmarks: BTreeMap::new(),
             list_state: ListState::default(),
             transcript_scroll: 0,
+            pending_session_list: None,
             selection: None,
             chat_rows: [Rect::default(); 4],
             follow: true,
@@ -704,6 +707,7 @@ impl App {
         self.chat_cache = (usize::MAX, 0);
         self.follow = true;
         self.transcript_scroll = 0;
+        self.pending_session_list = None;
     }
     pub(super) fn resume_chat(&mut self, session: &Session) {
         self.reset_chat();
@@ -836,6 +840,7 @@ impl App {
     }
     fn latest(&mut self) {
         self.follow = true;
+        self.pending_session_list = None;
         self.focus = Focus::Composer;
     }
     fn transcript_max_scroll(&self) -> usize {
@@ -868,12 +873,15 @@ impl App {
         } else {
             sessions
                 .iter()
-                .map(|(id, updated)| format!("{id}  ·  {}", session_time(updated)))
+                .map(|(id, updated)| session_label(id, updated))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        self.messages
-            .push(Kind::SessionList, "Saved sessions", &body);
+        self.pending_session_list = Some(self.messages.push(
+            Kind::SessionList,
+            "Saved sessions",
+            &body,
+        ));
         self.project_output(&body);
     }
     pub(super) fn sessions_menu(&mut self, sessions: Vec<(String, String)>) {
@@ -887,10 +895,7 @@ impl App {
                 .into_iter()
                 .map(|(id, updated)| {
                     (
-                        transcript::one_line(
-                            &format!("{}  ·  {id}", session_time(&updated)),
-                            usize::MAX,
-                        ),
+                        transcript::one_line(&session_label(&id, &updated), usize::MAX),
                         Choice::ResumeSession(id),
                     )
                 })
@@ -1787,7 +1792,7 @@ impl App {
                             self.status = "Running · draft retained · Esc cancels".into();
                         }
                     } else if !self.input.text.trim().is_empty() || !self.attachments.is_empty() {
-                        self.follow = true;
+                        self.latest();
                         self.history.remember(&self.input.text);
                         return Command::Submit(self.input.take());
                     }
@@ -2275,6 +2280,18 @@ impl App {
         if self.chat_cache != key {
             (self.transcript, self.chat_headers) = self.messages.render(key.1);
             self.chat_cache = key;
+        }
+        if transcript_height > 0
+            && let Some(id) = self.pending_session_list.take()
+            && let Some(&(row, _)) = self.chat_headers.iter().find(|(_, entry)| *entry == id)
+        {
+            self.transcript_scroll = row;
+            self.follow = row
+                >= self
+                    .transcript
+                    .lines
+                    .len()
+                    .saturating_sub(transcript_height as usize);
         }
         // Reserve the hint only while reading history, keeping at least one content row.
         // Resolve following before layout so reaching the bottom removes the hint in one frame.
@@ -2803,6 +2820,62 @@ mod tests {
         assert!(app.menu.is_none());
         assert!(buffer_text(&draw(&mut app, 80, 18)).contains("No saved sessions."));
     }
+
+    #[test]
+    fn resume_menu_shows_distinct_ids_for_equal_timestamps_in_a_narrow_terminal() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        let first = "01234567-89ab-cdef-0123-456789abcdef";
+        let second = "76543210-ba98-fedc-3210-fedcba987654";
+        let updated = "2026-12-04T17:00:00Z";
+        app.sessions_menu(vec![
+            (first.into(), updated.into()),
+            (second.into(), updated.into()),
+        ]);
+
+        let frame = draw(&mut app, 28, 10);
+        let menu = app.menu.as_ref().unwrap().area;
+        assert!(buffer_row(&frame, menu.y + 1).contains(&first[..8]));
+        assert!(buffer_row(&frame, menu.y + 2).contains(&second[..8]));
+        assert_eq!(key(&mut app, KeyCode::Down), Command::None);
+        assert_eq!(
+            key(&mut app, KeyCode::Enter),
+            Command::ResumeSession(second.into())
+        );
+    }
+
+    #[test]
+    fn long_saved_session_list_opens_at_the_heading_with_newest_rows() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.append(&"Earlier conversation\n\n".repeat(20));
+        draw(&mut app, 80, 12);
+        assert!(app.follow);
+        app.list_sessions(
+            &(0..30)
+                .rev()
+                .map(|n| {
+                    (
+                        format!("synthetic-session-{n:02}"),
+                        "2026-12-04T17:00:00Z".into(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+
+        let frame = draw(&mut app, 80, 12);
+        let top = app.regions.transcript.y;
+        assert!(buffer_row(&frame, top).contains("Saved sessions"));
+        assert!(buffer_row(&frame, top + 2).contains("synthetic-session-29"));
+        assert!(buffer_row(&frame, top + 3).contains("synthetic-session-28"));
+        assert!(!app.follow);
+        assert!(!buffer_text(&frame).contains("synthetic-session-00"));
+
+        assert_eq!(key(&mut app, KeyCode::Esc), Command::None);
+        assert!(app.follow);
+        assert!(buffer_text(&draw(&mut app, 80, 12)).contains("synthetic-session-00"));
+    }
+
     #[test]
     fn clipboard_drafts_are_explicit_removable_and_acknowledged_by_identity() {
         let mut a = App::new(vec![]);

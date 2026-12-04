@@ -110,7 +110,7 @@ Skill discovery refreshes when entering a new `$` completion context. Invalid en
 
 ## Saved Chat sessions
 
-Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript, newest first. `/resume` opens the same sessions in a picker. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
+Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript. Long lists open at the heading with the newest sessions visible first. `/resume` opens the same sessions in a picker that shows the ID first in each row. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
 
 ## Conversation and execution details
 
