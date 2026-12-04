@@ -3,10 +3,11 @@ use crate::{
     profile,
     records::{self, Records},
     sources,
-    workspace::{Workspace, atomic_write, note, parse_note},
+    workspace::{Workspace, atomic_write, parse_note},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use serde_yaml::{Mapping, Value as Yaml};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -93,38 +94,51 @@ struct Links<'a> {
     workspace: &'a Workspace,
     records: Records,
     mapping: &'a BTreeMap<String, String>,
+    legacy_fields: bool,
 }
 impl Links<'_> {
-    fn href(&self, original: &str, target: &str) -> String {
-        let target = decode(target);
-        if target.starts_with('#') || reqwest::Url::parse(&target).is_ok() {
-            return target;
+    fn lookup(&self, path: &Path) -> Option<(&String, &String)> {
+        let relative = path.strip_prefix(&self.workspace.root).ok()?.to_str()?;
+        self.mapping.get_key_value(relative)
+    }
+
+    fn target(&self, original: &str, target: &str, field: bool) -> Option<String> {
+        let end = target.find(['?', '#']).unwrap_or(target.len());
+        let (raw_file, suffix) = target.split_at(end);
+        if raw_file.is_empty() || reqwest::Url::parse(target).is_ok() || target.starts_with("//") {
+            return None;
         }
-        let (file, anchor) = target
-            .split_once('#')
-            .map_or((target.as_str(), None), |(p, a)| (p, Some(a)));
-        let source = if file.starts_with('/') {
-            self.workspace.root.join(file.trim_start_matches('/'))
+        let file = decode(raw_file);
+        let root_relative = raw_file.starts_with('/');
+        if !root_relative && file.starts_with('/') {
+            return None;
+        }
+        let root = &self.workspace.root;
+        let origin = root.join(original);
+        let source = if root_relative {
+            root.join(file.trim_start_matches('/'))
         } else {
-            self.workspace
-                .root
-                .join(original)
-                .parent()
-                .unwrap()
-                .join(file)
+            origin.parent()?.join(&file)
         };
-        let Ok(source) = normalized(&source) else {
-            return target;
-        };
-        let Ok(relative) = source.strip_prefix(&self.workspace.root) else {
-            return target;
-        };
-        let Some(relative) = relative.to_str() else {
-            return target;
-        };
-        let Some(destination) = self.mapping.get(relative) else {
-            return target;
-        };
+        // An external path is not eligible for the v0.2 bundle-root fallback.
+        let resolved = normalized(&source).ok()?;
+        resolved.strip_prefix(root).ok()?;
+        let direct = self.lookup(&resolved);
+        let (relative, destination) = direct.or_else(|| {
+            if field && self.legacy_fields && !root_relative {
+                self.lookup(&normalized(&root.join(&file)).ok()?)
+            } else {
+                None
+            }
+        })?;
+        if field
+            && direct.is_some()
+            && relative == destination
+            && (root_relative || original == self.mapping[original])
+            && !raw_file.contains(char::is_whitespace)
+        {
+            return None;
+        }
         let origin = Path::new(&self.mapping[original]).parent().unwrap();
         let from = origin.components().collect::<Vec<_>>();
         let to = Path::new(destination).components().collect::<Vec<_>>();
@@ -136,13 +150,50 @@ impl Links<'_> {
         for component in &to[common..] {
             path.push(component);
         }
-        format!(
-            "{}{}",
-            encode(&path.to_string_lossy()),
-            anchor
-                .map(|a| format!("#{}", a.trim_start_matches('^')))
-                .unwrap_or_default()
-        )
+        let suffix = if !field && suffix.starts_with("#^") {
+            format!("#{}", &suffix[2..])
+        } else {
+            suffix.to_owned()
+        };
+        Some(format!("{}{}", encode(&path.to_string_lossy()), suffix))
+    }
+
+    fn href(&self, original: &str, target: &str) -> String {
+        self.target(original, target, false)
+            .unwrap_or_else(|| target.to_owned())
+    }
+
+    fn field(&self, original: &str, value: Option<&mut Yaml>) -> bool {
+        let Some(Yaml::String(path)) = value else {
+            return false;
+        };
+        let Some(updated) = self.target(original, path, true) else {
+            return false;
+        };
+        *path = updated;
+        true
+    }
+
+    fn fields(&self, original: &str, meta: &mut Mapping) -> bool {
+        let mut changed = false;
+        for key in ["resource", "computation", "superseded_by"] {
+            changed |= self.field(original, meta.get_mut(key));
+        }
+        for key in ["executor", "attester"] {
+            if let Some(info) = meta.get_mut(key) {
+                changed |= self.field(original, info.get_mut("resource"));
+            }
+        }
+        if let Some(sources) = meta.get_mut("sources") {
+            let entries = match sources {
+                Yaml::Sequence(entries) => entries.as_mut_slice(),
+                entry => std::slice::from_mut(entry),
+            };
+            for entry in entries {
+                changed |= self.field(original, entry.get_mut("resource"));
+            }
+        }
+        changed
     }
     fn prose(&self, original: &str, text: &str) -> Result<String> {
         let md = regex::Regex::new(r"(!?)\[([^\]]+)\]\(([^)]+)\)")?;
@@ -176,7 +227,7 @@ impl Links<'_> {
                         .unwrap_or_default();
                     format!(
                         "[{label}]({})",
-                        self.href(original, &format!("/{path}{anchor}"))
+                        self.href(original, &format!("/{}{anchor}", encode(&path)))
                     )
                 }
                 Err(_) => c[0].to_owned(),
@@ -215,6 +266,25 @@ impl Links<'_> {
         Ok(output)
     }
 }
+
+fn legacy_paths(meta: &Mapping) -> bool {
+    let Some(version) = meta.get("okf_version") else {
+        return true;
+    };
+    if let Some(version) = version.as_str() {
+        return version.split_once('.').is_some_and(|(major, minor)| {
+            major.parse::<u32>() == Ok(0) && minor.parse::<u32>().is_ok_and(|minor| minor <= 2)
+        });
+    }
+    version
+        .as_f64()
+        .is_some_and(|number| (0.0..=0.2).contains(&number))
+}
+
+fn frontmatter(meta: &Mapping) -> Result<String> {
+    Ok(format!("---\n{}---\n", serde_yaml::to_string(meta)?))
+}
+
 pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
     let output = destination(workspace, raw_output)?;
     let inventory = profile::inventory(workspace)?;
@@ -230,7 +300,7 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
     }
     let authored = inventory
         .iter()
-        .filter(|p| profile::authored(p))
+        .filter(|p| profile::authored(p) && !profile::hidden(Path::new(p)))
         .cloned()
         .collect::<Vec<_>>();
     let skills = inventory
@@ -260,7 +330,7 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
     }
     let concepts = mapping.keys().cloned().collect::<BTreeSet<_>>();
     for path in &inventory {
-        if concepts.contains(path) || path.starts_with(".agents/") || path.ends_with(".pyc") {
+        if concepts.contains(path) || profile::hidden(Path::new(path)) || path.ends_with(".pyc") {
             continue;
         }
         let dest = if path.ends_with(".md") {
@@ -285,53 +355,92 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
         fs::create_dir_all(dest.parent().unwrap())?;
         fs::copy(workspace.path(source)?, dest)?;
     }
+    let root_index = if mapping.contains_key("index.md") {
+        profile::read_text(workspace, "index.md")?
+    } else {
+        String::new()
+    };
+    let (meta, _) = profile::frontmatter(&root_index)?;
+    let (index_header, mut bundle_meta) = meta.unwrap_or(("", Mapping::new()));
     let links = Links {
         workspace,
         records: Records::for_validation(workspace, vec![], inventory.clone()),
         mapping: &mapping,
+        legacy_fields: legacy_paths(&bundle_meta),
     };
-    let mut index = String::from("---\nokf_version: \"0.2\"\n---\n\n# Project knowledge\n\n");
-    for original in authored.iter().chain(&skills) {
+    let version = Yaml::String(profile::VERSION.into());
+    let changed = bundle_meta
+        .insert("okf_version".into(), version.clone())
+        .as_ref()
+        != Some(&version);
+    let license_changed =
+        mapping.contains_key("index.md") && links.field("index.md", bundle_meta.get_mut("license"));
+    let mut index = if changed || license_changed {
+        frontmatter(&bundle_meta)?
+    } else {
+        index_header.to_owned()
+    };
+    index.push_str("\n# Project knowledge\n\n");
+    for (original, is_skill) in authored
+        .iter()
+        .map(|p| (p, false))
+        .chain(skills.iter().map(|p| (p, true)))
+    {
+        if original == "index.md" {
+            continue;
+        }
         let source = profile::read_text(workspace, original)?;
         let dest = bundle.path(&mapping[original])?;
         if matches!(
             Path::new(original).file_name().and_then(|n| n.to_str()),
             Some("index.md" | "log.md")
         ) {
-            atomic_write(&dest, source.as_bytes())?;
+            atomic_write(&dest, links.body(original, &source)?.as_bytes())?;
             continue;
         }
-        let (mut meta, mut body) = if skills.contains(original) {
-            parse_note(&source)?
-        } else {
-            records::parse_project_note(&source)?
-        };
-        let label = meta["title"]
-            .as_str()
-            .or(meta["name"].as_str())
-            .unwrap_or(original)
-            .to_owned();
-        let description = meta["description"]
-            .as_str()
-            .or(meta["type"].as_str())
-            .unwrap_or("Agent Skill")
-            .to_owned();
-        if skills.contains(original) {
+        let (header, meta, body) = if is_skill {
+            let (meta, body) = parse_note(&source)?;
             let name = records::string(&meta, "name")?;
             let description = records::string(&meta, "description")?;
-            meta = json!({"type":"Agent Skill","title":name,"description":description,"language":"en","skill_name":name});
-            body = format!(
-                "> Knowledge representation of a Skill. Use the working Vault for native Skill invocation.\n\n{body}"
+            let meta = [
+                ("type", "Agent Skill"),
+                ("title", &name),
+                ("description", &description),
+                ("language", "en"),
+                ("skill_name", &name),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+            let header = frontmatter(&meta)?;
+            let body = format!(
+                "\n> Knowledge representation of a Skill. Use the working Vault for native Skill invocation.\n\n{body}"
             );
-        }
-        body = links.body(original, &body)?;
+            (header, meta, body)
+        } else {
+            let (meta, body) = profile::frontmatter(&source)?;
+            let (header, mut meta) = meta.context("Concept needs frontmatter")?;
+            let header = if links.fields(original, &mut meta) {
+                frontmatter(&meta)?
+            } else {
+                header.to_owned()
+            };
+            (header, meta, body.to_owned())
+        };
+        let label = meta.get("title").and_then(Yaml::as_str).unwrap_or(original);
+        let description = meta
+            .get("description")
+            .or_else(|| meta.get("type"))
+            .and_then(Yaml::as_str)
+            .unwrap_or("Agent Skill");
+        let mut body = links.body(original, &body)?;
         let mut refs = BTreeSet::new();
-        for raw in records::wiki_refs(&serde_json::to_string(&meta)?) {
+        for raw in records::wiki_refs(&serde_yaml::to_string(&meta)?) {
             if let Ok(target) = links.records.resolve_path(raw) {
                 refs.insert(format!(
                     "[{}]({})",
                     Path::new(&target).file_stem().unwrap().to_string_lossy(),
-                    links.href(original, &format!("/{target}"))
+                    links.href(original, &format!("/{}", encode(&target)))
                 ));
             }
         }
@@ -344,14 +453,14 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
                     .join("\n")
             ));
         }
-        atomic_write(&dest, note(meta, &body)?.as_bytes())?;
+        atomic_write(&dest, format!("{header}{body}").as_bytes())?;
         index.push_str(&format!(
             "- [{label}]({}) - {description}\n",
             encode(&mapping[original])
         ));
     }
     atomic_write(&bundle.path("index.md")?, index.as_bytes())?;
-    atomic_write(&bundle.path("export-map.json")?,serde_json::to_vec_pretty(&json!({"created_at":records::timestamp(),"source_spec":"https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md","paths":mapping,"note":"Raw .md attachments are exact bytes with a .txt suffix; native Skill adapters are exported as concepts."}))?.as_slice())?;
+    atomic_write(&bundle.path("export-map.json")?,serde_json::to_vec_pretty(&json!({"created_at":records::timestamp(),"source_spec":profile::SPEC,"paths":mapping,"note":"Raw .md attachments are exact bytes with a .txt suffix; native Skill adapters are exported as concepts."}))?.as_slice())?;
     let result = profile::check_bundle(&bundle.root)?;
     ensure!(
         result.conformant,

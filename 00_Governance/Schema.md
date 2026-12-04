@@ -37,7 +37,7 @@ A requirement is one verifiable assertion, linked to its PRD and evidence, with 
 
 See [baseline/change procedure](Baselines-and-Changes.md), [Planning](../06_Delivery/Planning.md) and [OKF profile](../90_Agent/OKF-Profile.md).
 
-Working tools use flat Properties and JSON-compatible inline lists/maps. Keep optional nested OKF families in JSON-style inline values when using these tools; the export validator accepts standard YAML, but the working reader is not a general-purpose OKF consumer.
+Use flat Properties and JSON-compatible inline lists and maps for fields read by the project tools. The OKF exchange tools read YAML mappings, including nested optional families. Existing project property names and identifiers remain part of the working record contract. Use the `x-<producer>-<name>` convention for new OKF extension keys.
 
 ## Delivery workflow extension
 

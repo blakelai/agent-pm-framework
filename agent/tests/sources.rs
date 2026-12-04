@@ -343,13 +343,23 @@ async fn portable_bundles_preserve_attachments_and_use_distinct_core_validation(
         let path = dir.path().join("checks").join(name);
         let result = run(&w, "okf-check", &[path.to_str().unwrap()]).await;
         let actual = &result["validation"];
-        for key in [
-            "conformant",
-            "documents_checked",
-            "scope",
-            "okf_version",
-            "warnings",
-        ] {
+        assert_eq!(actual["okf_version"], "0.3");
+        // These cases intentionally diverge from the frozen v0.2 oracle.
+        if matches!(
+            name.as_str(),
+            "invalid" | "raw_not_excluded" | "private_not_excluded" | "empty"
+        ) {
+            let visible = matches!(name.as_str(), "invalid" | "raw_not_excluded");
+            assert_eq!(actual["conformant"], true, "{name}: {result}");
+            assert_eq!(actual["documents_checked"], usize::from(visible));
+            assert_eq!(
+                actual["warnings"].as_array().unwrap().len(),
+                usize::from(visible)
+            );
+            assert_eq!(result["successful"], true);
+            continue;
+        }
+        for key in ["conformant", "documents_checked", "scope", "warnings"] {
             assert_eq!(actual[key], expected[key], "{name}: {result}");
         }
         assert_eq!(
@@ -385,7 +395,19 @@ async fn portable_bundles_preserve_attachments_and_use_distinct_core_validation(
     let oracle = dir.path().join("legacy-bundle");
     let legacy_map: Value =
         serde_json::from_slice(&fs::read(oracle.join("export-map.json")).unwrap()).unwrap();
-    assert_eq!(map["paths"], legacy_map["paths"]);
+    let visible_paths = legacy_map["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, to)| {
+            !to.as_str()
+                .unwrap()
+                .split('/')
+                .any(|part| part.starts_with('.'))
+        })
+        .map(|(from, to)| (from.clone(), to.clone()))
+        .collect::<serde_json::Map<_, _>>();
+    assert_eq!(map["paths"], Value::Object(visible_paths));
     for dest in map["paths"]
         .as_object()
         .unwrap()
@@ -426,6 +448,149 @@ async fn portable_bundles_preserve_attachments_and_use_distinct_core_validation(
         false
     );
     assert!(!failed.exists());
+}
+
+#[tokio::test]
+async fn okf_v03_checks_reserved_files_and_accepts_optional_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::at(dir.path().to_owned());
+    let bundle = dir.path().join("bundle");
+    fs::create_dir_all(bundle.join(".private")).unwrap();
+    fs::write(bundle.join(".private/bad.md"), "---\ninvalid: [\n---\n").unwrap();
+    fs::write(bundle.join("README.md"), "# Ordinary Markdown\n").unwrap();
+    fs::write(bundle.join("guide.md"), "---\ntitle: Guide\n---\n").unwrap();
+    fs::write(
+        bundle.join("concept.md"),
+        concat!(
+            "---\ntype: Custom\nsources: {resource: external scope, x-demo-note: keep}\n",
+            "verified: {by: human:reviewer, at: 2026-05-21}\n",
+            "generated: {by: process:editor, at: '2026-05-22T12:00:00+08:00'}\n",
+            "parameters: {name: region, type: string}\ntags: 'one,two'\n",
+            "status: deprecated\nsuperseded_by: /future.md\n---\n# Concept\n",
+        ),
+    )
+    .unwrap();
+    fs::write(bundle.join("index.md"), concat!(
+        "---\nokf_version: '0.9'\ntitle: Fixtures\ndescription: Test bundle\nlicense: CC-BY-4.0\n",
+        "x-demo-index: {owner: team:fixtures}\n---\n# Items\n- [Concept][concept]\n\n",
+        "[concept]: concept.md\n",
+    )).unwrap();
+    let result = run(&w, "okf-check", &[bundle.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], true, "{result}");
+    assert_eq!(result["validation"]["documents_checked"], 4);
+    assert_eq!(
+        result["validation"]["warnings"].as_array().unwrap().len(),
+        2
+    );
+
+    fs::write(
+        bundle.join("log.md"),
+        "# History\n\n## 2026-01-01\n- First\n\n## 2026-01-02\n- Second\n",
+    )
+    .unwrap();
+    fs::write(bundle.join("bad.md"), "---\n- not a mapping\n---\n").unwrap();
+    let result = run(&w, "okf-check", &[bundle.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], false, "{result}");
+    let errors = result["validation"]["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2);
+    assert!(
+        errors[0]
+            .as_str()
+            .unwrap()
+            .contains("Frontmatter must be a mapping")
+    );
+    assert!(
+        errors[1]
+            .as_str()
+            .unwrap()
+            .contains("Log dates must be newest first")
+    );
+}
+
+#[tokio::test]
+async fn okf_v03_export_preserves_metadata_and_rebases_known_path_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::at(dir.path().join("vault"));
+    fs::create_dir_all(w.root.join("guide")).unwrap();
+    fs::create_dir_all(w.root.join("01_Sources/Assets")).unwrap();
+    let index = concat!(
+        "---\nokf_version: '0.2'\ntitle: Example bundle\n",
+        "description: Example knowledge\nlicense: /01_Sources/Assets/License%20Terms.md\n",
+        "x-demo-bundle: {owner: team:example}\n---\n# Navigation\n- [Guide](guide/note.md)\n"
+    );
+    let concept = concat!(
+        "---\ntype: Custom\ntitle: Guide\nstatus: deprecated\n",
+        "resource: 01_Sources/Assets/License%20Terms.md\n",
+        "sources:\n  resource: /01_Sources/Assets/License%20Terms.md\n  x-demo-signal: retain\n",
+        "computation: ../01_Sources/Assets/License%20Terms.md#section\n",
+        "executor: {resource: 'https://example.test/a%20b?x=1'}\n",
+        "attester: {resource: runner.sh}\n",
+        "superseded_by: /replacement.md\n",
+        "x-demo-extension: {resource: 01_Sources/Assets/License%20Terms.md}\n",
+        "---\n# Guide\n[Terms](../01_Sources/Assets/License%20Terms.md#section)\n",
+    );
+    fs::write(w.root.join("index.md"), index).unwrap();
+    fs::write(w.root.join("guide/note.md"), concept).unwrap();
+    let replacement =
+        "---\n# Keep the original style.\ntype: 'Custom'\ntitle: Replacement\n---\n# Replacement\n";
+    fs::write(w.root.join("replacement.md"), replacement).unwrap();
+    fs::write(
+        w.root.join("01_Sources/Assets/License Terms.md"),
+        b"# Terms\r\n",
+    )
+    .unwrap();
+    fs::write(w.root.join("runner.sh"), "root").unwrap();
+    fs::write(w.root.join("guide/runner.sh"), "sibling").unwrap();
+
+    let output = dir.path().join("from-v02");
+    let result = run(&w, "okf-export", &["--output", output.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], true, "{result}");
+    let (bundle, _) = document(&output, "index.md");
+    assert_eq!(
+        bundle,
+        json!({"okf_version":"0.3", "title":"Example bundle", "description":"Example knowledge",
+        "license":"01_Sources/Assets/License%20Terms.md.txt", "x-demo-bundle":{"owner":"team:example"}})
+    );
+    let (meta, body) = document(&output, "guide/note.md");
+    let relocated = "../01_Sources/Assets/License%20Terms.md.txt";
+    assert_eq!(meta["resource"], relocated);
+    assert_eq!(
+        meta["sources"],
+        json!({"resource":relocated,"x-demo-signal":"retain"})
+    );
+    assert_eq!(meta["computation"], format!("{relocated}#section"));
+    assert_eq!(meta["attester"]["resource"], "runner.sh");
+    assert_eq!(
+        meta["executor"]["resource"],
+        "https://example.test/a%20b?x=1"
+    );
+    assert_eq!(meta["superseded_by"], "/replacement.md");
+    assert_eq!(
+        meta["x-demo-extension"]["resource"],
+        "01_Sources/Assets/License%20Terms.md"
+    );
+    assert!(body.contains(&format!("[Terms]({relocated}#section)")));
+    assert_eq!(
+        fs::read(output.join("01_Sources/Assets/License Terms.md.txt")).unwrap(),
+        b"# Terms\r\n"
+    );
+    assert_eq!(
+        fs::read_to_string(output.join("replacement.md")).unwrap(),
+        replacement
+    );
+    assert_eq!(fs::read_to_string(w.root.join("index.md")).unwrap(), index);
+    assert_eq!(
+        fs::read_to_string(w.root.join("guide/note.md")).unwrap(),
+        concept
+    );
+
+    fs::write(w.root.join("index.md"), index.replace("'0.2'", "'0.3'")).unwrap();
+    let output = dir.path().join("from-v03");
+    let result = run(&w, "okf-export", &["--output", output.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], true, "{result}");
+    let (meta, _) = document(&output, "guide/note.md");
+    assert_eq!(meta["resource"], "01_Sources/Assets/License%20Terms.md");
+    assert_eq!(meta["sources"]["resource"], relocated);
 }
 
 #[test]

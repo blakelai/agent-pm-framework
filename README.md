@@ -60,7 +60,7 @@ A fresh workspace reports `PROJECT_SETUP` until the charter is configured. Forec
 
 Project language is configurable independently of conversational language. The deterministic tools include English and Traditional Chinese catalogs; other languages require a reviewed catalog. Original evidence and immutable baselines retain their original bytes. See [Language settings](00_Governance/Language-Settings.md).
 
-The [OKF profile](90_Agent/OKF-Profile.md) applies to authored knowledge. Native Skill files retain the host format, while `okf-export` produces a separate portable knowledge bundle with typed Skill representations and standard Markdown links. It is a knowledge export, not a replacement executable workspace.
+The [OKF v0.3 profile](90_Agent/OKF-Profile.md) applies to authored knowledge. `okf-export` produces a separate portable knowledge bundle with typed Skill representations and standard Markdown links. Native Skill files retain the host format in the working Vault.
 
 ## Development
 

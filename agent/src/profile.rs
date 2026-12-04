@@ -1,14 +1,16 @@
 //! Local OKF authoring checks. These check structure, not truth or human approval.
-use crate::{
-    records::truth,
-    workspace::{MAX_FILE, Workspace},
-};
+use crate::workspace::{MAX_FILE, Workspace};
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde::Serialize;
-use serde_yaml::Value;
+use serde_yaml::{Mapping, Value};
 use std::{fs, path::Path};
+
+pub(crate) const VERSION: &str = "0.3";
+pub(crate) const SPEC: &str =
+    "https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md";
 
 const PRIVATE: &[&str] = &[
     ".git",
@@ -63,20 +65,37 @@ pub(crate) fn read_text(workspace: &Workspace, path: &str) -> Result<String> {
     );
     fs::read_to_string(file).context("Cannot read UTF-8 document")
 }
-fn yaml(text: &str) -> Result<(Option<Value>, String)> {
-    let normalized = text.replace("\r\n", "\n");
-    let header = Regex::new(r"\A---\n(.*?)\n---(?:\n|\z)").unwrap();
-    // Dot-all permits multi-line YAML; an absent complete header is not concept metadata.
-    let header = regex::RegexBuilder::new(header.as_str())
-        .dot_matches_new_line(true)
-        .build()?;
-    let Some(c) = header.captures(&normalized) else {
-        return Ok((None, normalized));
-    };
-    let meta: Value =
-        serde_yaml::from_str(&c[1]).context("Invalid or duplicate YAML frontmatter")?;
-    ensure!(meta.is_mapping(), "Frontmatter must be a mapping");
-    Ok((Some(meta), normalized[c.get(0).unwrap().end()..].into()))
+pub(crate) fn frontmatter(text: &str) -> Result<(Option<(&str, Mapping)>, &str)> {
+    let mut lines = text.split_inclusive('\n');
+    let opening = lines.next().unwrap_or_default();
+    if line_text(opening) != "---" {
+        return Ok((None, text));
+    }
+    let mut end = opening.len();
+    for line in lines {
+        if line_text(line) == "---" {
+            let meta = serde_yaml::from_str::<Value>(&text[opening.len()..end])
+                .context("Invalid or duplicate YAML frontmatter")?;
+            let Value::Mapping(meta) = meta else {
+                anyhow::bail!("Frontmatter must be a mapping");
+            };
+            let body = end + line.len();
+            return Ok((Some((&text[..body], meta)), &text[body..]));
+        }
+        end += line.len();
+    }
+    anyhow::bail!("Unclosed YAML frontmatter")
+}
+
+fn line_text(line: &str) -> &str {
+    line.strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .unwrap_or(line)
+}
+
+pub(crate) fn hidden(path: &Path) -> bool {
+    path.iter()
+        .any(|part| part.to_string_lossy().starts_with('.'))
 }
 #[derive(Debug, Serialize)]
 pub struct Profile {
@@ -116,12 +135,12 @@ pub fn check_bundle(root: &Path) -> Result<Profile> {
     ensure!(root.is_dir(), "OKF bundle must be a directory");
     let workspace = Workspace::at(root.canonicalize()?);
     let mut paths = vec![];
-    for entry in walkdir::WalkDir::new(&workspace.root).follow_links(false) {
+    for entry in walkdir::WalkDir::new(&workspace.root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !hidden(Path::new(e.file_name())))
+    {
         let entry = entry?;
-        ensure!(
-            !entry.file_type().is_symlink(),
-            "OKF bundles cannot contain symlinks"
-        );
         if entry.file_type().is_file() && entry.path().extension().is_some_and(|e| e == "md") {
             paths.push(
                 entry
@@ -137,12 +156,9 @@ pub fn check_bundle(root: &Path) -> Result<Profile> {
     check_paths(&workspace, &paths, false)
 }
 fn check_paths(workspace: &Workspace, paths: &[String], strict: bool) -> Result<Profile> {
-    let heading = Regex::new(r"(?m)^#{1,6} .+")?;
-    let links = Regex::new(r"(?m)^[-*] \[[^\]]+\]\([^)]+\)")?;
-    let dates = Regex::new(r"(?m)^## (.+)$")?;
-    let date_heading = Regex::new(r"(?m)^## \d{4}-\d{2}-\d{2}$")?;
+    let dates = Regex::new(r"^\d{4}-\d{2}-\d{2}$")?;
     let mut output = Profile {
-        okf_version: "0.2",
+        okf_version: VERSION,
         documents_checked: 0,
         errors: vec![],
         warnings: vec![],
@@ -156,67 +172,36 @@ fn check_paths(workspace: &Workspace, paths: &[String], strict: bool) -> Result<
     for path in paths {
         output.documents_checked += 1;
         let checked = (|| -> Result<()> {
-            let (meta, body) = yaml(&read_text(workspace, path)?)?;
+            let text = read_text(workspace, path)?;
+            let (meta, body) = frontmatter(&text)?;
             match Path::new(path)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
             {
                 "index.md" => {
-                    if let Some(meta) = &meta {
-                        ensure!(
-                            path == "index.md"
-                                && meta
-                                    .as_mapping()
-                                    .unwrap()
-                                    .keys()
-                                    .all(|k| k.as_str() == Some("okf_version")),
-                            "Only root index.md may have frontmatter, containing okf_version"
-                        );
-                    }
-                    ensure!(heading.is_match(&body), "Index needs a section heading");
-                    ensure!(links.is_match(&body), "Index needs Markdown list links");
+                    ensure!(
+                        path == "index.md" || meta.is_none(),
+                        "Only root index.md may have frontmatter"
+                    );
+                    check_index(body)?;
                 }
                 "log.md" => {
                     ensure!(meta.is_none(), "log.md must not carry concept frontmatter");
-                    for h in dates.captures_iter(&body) {
-                        NaiveDate::parse_from_str(&h[1], "%Y-%m-%d").context("Invalid log date")?;
-                    }
-                    ensure!(
-                        date_heading.is_match(&body),
-                        "Log needs date-grouped entries"
-                    );
+                    check_log(body, &dates)?;
                 }
                 _ => {
-                    let meta =
-                        meta.context("Concept needs YAML frontmatter with a nonempty string type")?;
+                    let Some((_, meta)) = meta.filter(|(_, m)| nonempty(m.get("type"))) else {
+                        let message = "Concept needs YAML frontmatter with a nonempty string type";
+                        ensure!(!strict, "{message}");
+                        output.warnings.push(format!("{path}: skipped. {message}"));
+                        return Ok(());
+                    };
                     ensure!(
-                        meta["type"].as_str().is_some_and(|s| !s.trim().is_empty()),
-                        "Concept needs YAML frontmatter with a nonempty string type"
-                    );
-                    ensure!(
-                        !strict || meta["title"].as_str().is_some(),
+                        !strict || meta.get("title").and_then(Value::as_str).is_some(),
                         "This project profile requires a title"
                     );
-                    let map = meta.as_mapping().unwrap();
-                    if map.contains_key(Value::String("status".into()))
-                        && ![Some("draft"), Some("stable"), Some("deprecated")]
-                            .contains(&meta["status"].as_str())
-                    {
-                        output.warnings.push(format!("{path}: use workflow_status for project states; status is the OKF lifecycle"));
-                    }
-                    if map.contains_key(Value::String("sources".into()))
-                        && !meta["sources"].as_sequence().is_some_and(|values| {
-                            values.iter().all(|v| {
-                                v.is_mapping()
-                                    && serde_json::to_value(&v["resource"]).is_ok_and(|v| truth(&v))
-                            })
-                        })
-                    {
-                        output.warnings.push(format!(
-                            "{path}: optional sources entries should contain resource"
-                        ));
-                    }
+                    check_optional_fields(path, &meta, &mut output.warnings);
                 }
             }
             Ok(())
@@ -225,6 +210,99 @@ fn check_paths(workspace: &Workspace, paths: &[String], strict: bool) -> Result<
             output.errors.push(format!("{path}: {error:#}"));
         }
     }
-    output.conformant = output.documents_checked > 0 && output.errors.is_empty();
+    output.conformant = output.errors.is_empty() && (!strict || output.documents_checked > 0);
     Ok(output)
+}
+
+fn check_index(body: &str) -> Result<()> {
+    let mut heading = false;
+    let mut item_depth = 0;
+    for event in Parser::new(body) {
+        match event {
+            Event::End(TagEnd::Heading(_)) => heading = true,
+            Event::Start(Tag::Item) => item_depth += 1,
+            Event::End(TagEnd::Item) => item_depth -= 1,
+            Event::Start(Tag::Link { .. }) if heading && item_depth > 0 => return Ok(()),
+            _ => {}
+        }
+    }
+    ensure!(heading, "Index needs a section heading");
+    anyhow::bail!("Index needs Markdown list links")
+}
+
+fn check_log(body: &str, dates: &Regex) -> Result<()> {
+    use pulldown_cmark::HeadingLevel::H2;
+    let mut heading = None;
+    let mut previous = None;
+    for event in Parser::new(body) {
+        match event {
+            Event::Start(Tag::Heading { level: H2, .. }) => heading = Some(String::new()),
+            Event::Text(text) | Event::Code(text) => {
+                if let Some(heading) = &mut heading {
+                    heading.push_str(&text);
+                }
+            }
+            Event::End(TagEnd::Heading(H2)) => {
+                let heading = heading.take().unwrap_or_default();
+                ensure!(dates.is_match(&heading), "Invalid log date");
+                let date =
+                    NaiveDate::parse_from_str(&heading, "%Y-%m-%d").context("Invalid log date")?;
+                ensure!(
+                    previous.is_none_or(|p| date <= p),
+                    "Log dates must be newest first"
+                );
+                previous = Some(date);
+            }
+            _ => {}
+        }
+    }
+    ensure!(previous.is_some(), "Log needs date-grouped entries");
+    Ok(())
+}
+
+fn nonempty(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn supplied(value: &&Value) -> bool {
+    !value.is_null()
+        && value.as_str() != Some("")
+        && !value.as_sequence().is_some_and(Vec::is_empty)
+}
+
+fn check_optional_fields(path: &str, meta: &Mapping, warnings: &mut Vec<String>) {
+    if let Some(status) = meta.get("status").filter(supplied)
+        && !matches!(status.as_str(), Some("draft" | "stable" | "deprecated"))
+    {
+        warnings.push(format!(
+            "{path}: use workflow_status for project states; status is the OKF lifecycle"
+        ));
+    }
+    for (family, required) in [
+        ("sources", &["resource"][..]),
+        ("generated", &["by"][..]),
+        ("verified", &["by", "at"][..]),
+        ("parameters", &["name", "type"][..]),
+    ] {
+        let Some(value) = meta.get(family).filter(supplied) else {
+            continue;
+        };
+        let entries = if family != "generated" {
+            value.as_sequence().map(Vec::as_slice)
+        } else {
+            None
+        }
+        .unwrap_or(std::slice::from_ref(value));
+        if entries
+            .iter()
+            .any(|item| required.iter().any(|key| !nonempty(item.get(*key))))
+        {
+            warnings.push(format!(
+                "{path}: optional {family} entries should contain {}",
+                required.join(" and ")
+            ));
+        }
+    }
 }

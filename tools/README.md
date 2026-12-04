@@ -70,8 +70,8 @@ Commands containing paths and IDs are interface examples; replace them with actu
 | inspect | Read-only reference chains and explicit baseline/source snapshot comparisons; no report or semantic verdict; see [inspection contract](../agent/Inspection.md) |
 | delivery | Read-only structured Change/UAT/Release/Benefit overview with current problems and next-gate inputs; no generated report, state transition or approval; see [delivery contract](../agent/Delivery-Workflows.md) |
 | baseline | Exact candidate snapshots; no identity or approval enforcement |
-| okf-export | New read-only knowledge bundle outside the Vault; refuses an existing destination |
-| okf-check | All Markdown files in the supplied bundle; core structure and optional-field warnings |
+| okf-export | New OKF v0.3 knowledge bundle outside the Vault, with existing root-index metadata and remapped attachment references |
+| okf-check | OKF v0.3 structure and optional-field warnings. Skips dot-paths and warns about ordinary Markdown without a concept type |
 
 Return code 0 means the command completed (or normal validate has no errors); 1 means validation errors, or warnings under strict mode; 2 means invalid inputs or a processing failure. A report's completion does not imply business readiness. Failed forecasts replace old output with a blocked report when a renderer is available; a missing language renderer leaves old output untouched and returns an error.
 
