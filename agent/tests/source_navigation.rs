@@ -285,3 +285,100 @@ async fn evaluation_includes_source_guides_reached_by_the_agent() {
         "Unreachable local knowledge references: {missing:?}"
     );
 }
+
+#[tokio::test]
+async fn context_expands_recorded_evidence_and_never_saves_a_misquoted_finding() {
+    use pm_agent::{research, sources};
+    let (_parent, w) = fixture().await;
+    let rec = Records::load(&w).unwrap();
+    let src = rec.active.iter().find(|d| d.kind == "source").unwrap();
+    let id = src.id.as_deref().unwrap();
+    let first_line = w
+        .read(src.metadata["asset"].as_str().unwrap())
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
+    sources::evidence(
+        &rec,
+        sources::Evidence {
+            id: "EVD-TEXT",
+            claim: "Synthetic reported need",
+            source: Some(id),
+            locator: Some("L1"),
+            repo: None,
+            path: None,
+            start: None,
+            end: None,
+        },
+    )
+    .unwrap();
+    std::fs::create_dir_all(w.path("04_Requirements/Items").unwrap()).unwrap();
+    std::fs::write(w.path("04_Requirements/Items/REQ-LINK.md").unwrap(),note(json!({"id":"REQ-LINK","type":"requirement","title":"Linked requirement","evidence":["EVD-TEXT","EVD-MISSING"]}),"# Linked requirement").unwrap()).unwrap();
+    let result = tools::execute(&w, "system_context", &json!({"query":"REQ-LINK"}))
+        .await
+        .unwrap();
+    let evidence = result["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == "EVD-TEXT")
+        .unwrap();
+    assert_eq!(evidence["source"]["excerpt"]["text"], first_line);
+    assert_eq!(evidence["basis"], "REQ-LINK.evidence");
+    assert!(result["gaps"].to_string().contains("EVD-MISSING"));
+    let packet = rec.by_id("REPO-EVAL").unwrap();
+    let plan:research::Plan=serde_json::from_value(json!({"id":"EVD-BAD-QUOTE","query":"duration","objective":"Verify the duration","gap":"Boundary unknown","steps":["Inspect implementation"],"repo_id":"EVAL","snapshot_id":packet.metadata["latest_snapshot"],"files":["src/access.rs"],"line_ranges":{"src/access.rs":{"start":2,"end":2}}})).unwrap();
+    let input_packet = research::packet(&w, &plan).unwrap();
+    let finding=serde_json::from_value(json!({"packet_sha256":input_packet["packet_sha256"],"document_language":"en","conclusion":"Invented","limitations":"","citations":[{"file":"src/access.rs","start":2,"end":2,"quote":"invented line"}]})).unwrap();
+    assert!(
+        research::record(&w, &plan, &finding)
+            .unwrap_err()
+            .to_string()
+            .contains("Quotation")
+    );
+    assert_eq!(input_packet["files"][0]["first_line"], 2);
+    let mut valid = finding;
+    valid.citations[0].quote = input_packet["files"][0]["content"].as_str().unwrap().into();
+    valid.packet_sha256 = "wrong assignment".into();
+    assert!(
+        research::record(&w, &plan, &valid)
+            .unwrap_err()
+            .to_string()
+            .contains("worker packet")
+    );
+    assert!(!w.path(&plan.path().unwrap()).unwrap().exists());
+    valid.packet_sha256 = input_packet["packet_sha256"].as_str().unwrap().to_owned();
+    valid.conclusion = "The static check includes day seven.".into();
+    assert_eq!(
+        research::record(&w, &plan, &valid).unwrap()["status"],
+        "research_recorded"
+    );
+}
+
+#[tokio::test]
+async fn missing_wiki_allows_scoped_research_from_captured_code() {
+    let (_parent, w) = fixture().await;
+    let live = w.root.parent().unwrap().join("repository");
+    std::fs::rename(live.join("openwiki"), live.join("old-wiki")).unwrap();
+    let replica = w.clone();
+    tokio::task::spawn_blocking(move || pm_agent::sources::sync(&Records::load(&replica)?, "EVAL"))
+        .await
+        .unwrap()
+        .unwrap();
+    let result = tools::execute(
+        &w,
+        "system_context",
+        &json!({"query":"not-in-any-document","repo":"EVAL"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["total_matches"], 0);
+    assert!(result["gaps"].to_string().contains("Partial capture"));
+    let files = tools::execute(&w, "list_source_files", &json!({"source_id":"REPO-EVAL"}))
+        .await
+        .unwrap();
+    assert_eq!(files["files"][0]["source_path"], "src/access.rs");
+    assert_eq!(files["snapshot"]["missing_root_count"], 1);
+}

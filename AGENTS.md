@@ -12,6 +12,10 @@ Before creating or editing a document, read [Settings](00_Governance/Settings.md
 
 Use `.agents/skills/pm-workflow/SKILL.md` for work across stages. For a focused task, use pm-intake, pm-system-analysis, pm-language, pm-brd, pm-prd, pm-backlog, pm-estimate or pm-review. If the host has not discovered a Skill, read its SKILL.md explicitly. File creation alone does not establish installation or successful automatic invocation.
 
+For requirement and evidence questions, start with the [read-only context query](tools/README.md#read-only-context-query). Use native `query_context` or `pm-agent --vault . context "literal topic or ID"` to read relevant passages and their recorded relationships. Add `--include-code` when searching a captured implementation identifier.
+
+For a system question, begin with `pm-agent --vault . context "literal topic or ID"` (native Agent tool `system_context`). Reuse applicable documents and draft Evidence. For an unresolved implementation question, give a host subagent a scoped research plan, then resume from its saved Evidence ID. The [research interface](tools/README.md#document-first-system-research) works independently of workflow stages.
+
 Maintain each method once in `90_Agent/Playbooks`. Skills define invocation and input/output contracts, then refer to those visible Obsidian notes. Direct Playbook use also starts with Settings and Language Policy.
 
 ## Evidence and clarification

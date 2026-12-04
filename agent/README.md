@@ -21,6 +21,10 @@ agent/target/debug/pm-agent --vault . tui
 
 Browsing, searching and opening documents do not need an API key or model. F1 shows help; F2 switches directly to chat input. Edit project content in Obsidian or use `o` to open the selected document with the desktop's associated application. Use `r` to reload changes.
 
+For requirements, topics or code identifiers, use the shared [read-only context query](../tools/README.md#read-only-context-query) in Chat or the CLI.
+
+For system questions, use `pm-agent --vault . context "literal topic or ID"` or ask in Chat. Chat can delegate a remaining implementation question to an isolated worker and return a reusable draft Evidence record. Coding agents can use their own workers with the same [lookup, research packet and recording commands](../tools/README.md#document-first-system-research).
+
 Use a dedicated project copy for actual work. The framework checkout contains no demonstration requirements, staffing or dates. Keep [Project](../00_Governance/Project.md) and [Settings](../00_Governance/Settings.md) authoritative; a conversation's language does not change the document language.
 
 ## Configure a model

@@ -318,7 +318,24 @@ fn snapshot_id(repo_id: &str, revision: &Value, dirty: &Value, files: &Value) ->
     }
     Ok(format!("SNAP-{repo_id}-{}", &hash(ascii.as_bytes())[..16]))
 }
-pub(crate) fn manifest(workspace: &Workspace, repo_id: &str, snapshot: &str) -> Result<Value> {
+pub(crate) fn captured_path(snapshot: &str, file: &str) -> String {
+    format!("03_Systems/Snapshots/{snapshot}/files/{file}")
+}
+
+pub(crate) fn checked_text(w: &Workspace, path: &str, sha: &Value) -> Result<String> {
+    let text = w.read(path)?;
+    ensure!(
+        sha.as_str() == Some(&hash(text.as_bytes())),
+        "Source hash mismatch: {path}"
+    );
+    Ok(text)
+}
+
+pub(crate) fn manifest_index(
+    workspace: &Workspace,
+    repo_id: &str,
+    snapshot: &str,
+) -> Result<Value> {
     records::identifier(repo_id)?;
     let suffix = snapshot
         .strip_prefix(&format!("SNAP-{repo_id}-"))
@@ -347,6 +364,16 @@ pub(crate) fn manifest(workspace: &Workspace, repo_id: &str, snapshot: &str) -> 
         snapshot_id(repo_id, &m["revision"], &m["dirty"], &m["files"])? == snapshot,
         "Snapshot manifest fingerprint mismatch"
     );
+    ensure!(
+        workspace.path(&format!("{base}/Snapshot.md"))?.is_file(),
+        "Incomplete snapshot"
+    );
+    Ok(m)
+}
+pub(crate) fn manifest(workspace: &Workspace, repo_id: &str, snapshot: &str) -> Result<Value> {
+    let m = manifest_index(workspace, repo_id, snapshot)?;
+    let base = format!("03_Systems/Snapshots/{snapshot}");
+    let files = m["files"].as_object().context("Missing files")?;
     for (path, expected) in files {
         let data = bytes(&workspace.path(&format!("{base}/files/{path}"))?, 1_000_000)?;
         ensure!(
@@ -354,10 +381,6 @@ pub(crate) fn manifest(workspace: &Workspace, repo_id: &str, snapshot: &str) -> 
             "Snapshot file hash mismatch: {path}"
         );
     }
-    ensure!(
-        workspace.path(&format!("{base}/Snapshot.md"))?.is_file(),
-        "Incomplete snapshot"
-    );
     Ok(m)
 }
 pub fn sync(records: &Records, id: &str) -> Result<Value> {
@@ -374,8 +397,8 @@ pub fn sync(records: &Records, id: &str) -> Result<Value> {
     let wiki_path = d.metadata["wiki_path"].as_str().unwrap_or("openwiki");
     let wiki_root = scoped(&repo, wiki_path)?;
     ensure!(
-        wiki_root.is_dir(),
-        "OpenWiki folder missing; generate/export it first or edit wiki_path"
+        !wiki_root.try_exists()? || wiki_root.is_dir(),
+        "The configured Wiki path exists and must be a directory"
     );
     let rules = rules(&repo, &d.metadata["excludes"])?;
     let mut roots = vec![wiki_path.to_owned()];

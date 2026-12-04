@@ -6,7 +6,12 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
-fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSpec {
+pub(crate) fn spec(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+) -> ToolSpec {
     ToolSpec {
         name: name.into(),
         description: description.into(),
@@ -15,6 +20,38 @@ fn spec(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 }
 pub fn specs() -> Vec<ToolSpec> {
     vec![
+        spec(
+            "query_context",
+            "Read-only project context. Search a requirement ID, literal topic, path or identifier. Return excerpts, typed references, source hashes and gaps. Default search covers documents. Enable include_code for literal matches in captured implementation and tests. Reopen a returned path with expect_sha256 and its line and column.",
+            json!({
+                "query":{"type":"string","minLength":1}, "context":{"type":"string"}, "repo":{"type":"string"},
+                "include_code":{"type":"boolean"}, "offset":{"type":"integer","minimum":0},
+                "expect_sha256":{"type":"string","pattern":"^[0-9a-fA-F]{64}$"},
+                "start_line":{"type":"integer","minimum":1}, "start_column":{"type":"integer","minimum":1}
+            }),
+            &["query"],
+        ),
+        spec(
+            "system_context",
+            "Start system analysis here. Search authored documents and captured Markdown; expand recorded evidence and parents. Read source states and gaps before delegating unresolved work.",
+            json!({"query":{"type":"string"},"context":{"type":"string"},"repo":{"type":"string"},"offset":{"type":"integer","minimum":0}}),
+            &["query"],
+        ),
+        spec(
+            "delegate_research",
+            "Delegate one remaining system question to an isolated research worker after checking system_context. Supply the document query, gap, objective, steps and exact captured file scope. A finding with validated source quotations is saved as draft Evidence before returning its ID. Use project language for the objective, gap and steps.",
+            json!({"id":{"type":"string"},"query":{"type":"string"},"objective":{"type":"string"},"gap":{"type":"string"},"steps":{"type":"array","minItems":1,"items":{"type":"string"}},"repo_id":{"type":"string"},"snapshot_id":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}},"line_ranges":{"type":"object","additionalProperties":{"type":"object","properties":{"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1}},"required":["start","end"],"additionalProperties":false}},"contexts":{"type":"array","items":{"type":"string"}}}),
+            &[
+                "id",
+                "query",
+                "objective",
+                "gap",
+                "steps",
+                "repo_id",
+                "snapshot_id",
+                "files",
+            ],
+        ),
         spec(
             "list_consolidation_candidates",
             "List potential duplicates, overlapping notes, explicit replacements and retired notes for human review. Read-only. Review and confirmation use the local consolidate command.",
@@ -118,6 +155,17 @@ pub async fn execute(workspace: &Workspace, name: &str, args: &Value) -> Result<
             let options = serde_json::from_value(args.clone())?;
             let w = workspace.clone();
             tokio::task::spawn_blocking(move || crate::consolidation::list(&w, &options)).await?
+        }
+        "system_context" | "query_context" => {
+            let options: crate::context::Lookup = serde_json::from_value(args.clone())?;
+            ensure!(
+                name != "system_context"
+                    || (!options.include_code && options.expect_sha256.is_none()),
+                "Use query_context for code searches or pinned passages"
+            );
+            let workspace = workspace.clone();
+            tokio::task::spawn_blocking(move || crate::context::lookup(&workspace, &options))
+                .await?
         }
         "list_source_files" => {
             let w = workspace.clone();

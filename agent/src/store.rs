@@ -92,6 +92,22 @@ impl Store {
             .query_map([session], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    pub(crate) fn checked_system_documents(
+        &self,
+        session: &str,
+        query: &str,
+        repo: &str,
+    ) -> Result<bool> {
+        let db = self.conn.lock().unwrap();
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ledger WHERE session=?1 AND name IN ('system_context','query_context')
+            AND coalesce(json_extract(arguments,'$.include_code'),0)=0 AND json_extract(arguments,'$.expect_sha256') IS NULL
+            AND status='completed' AND json_valid(result) AND json_extract(result,'$.query')=?2
+            AND (json_extract(arguments,'$.repo') IS NULL OR json_extract(arguments,'$.repo')=?3))",
+            params![session, query, repo],
+            |r| r.get(0),
+        )?)
+    }
     pub fn begin_call(&self, session: &str, id: &str, name: &str, args: &str) -> Result<()> {
         self.conn.lock().unwrap().execute("INSERT INTO ledger(session,call_id,name,arguments,status) VALUES (?1,?2,?3,?4,'started')",params![session,id,name,args])?;
         Ok(())

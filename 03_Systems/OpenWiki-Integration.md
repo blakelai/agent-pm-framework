@@ -16,7 +16,7 @@ This framework reads local documentation produced by [langchain-ai/openwiki](htt
 | Business terminology | Each bounded context's CONTEXT.md |
 | Versions used for analysis | Immutable snapshots and evidence records |
 
-`sync` reads existing output; it does not generate OpenWiki, install providers or execute repository code. Use the repository's existing OpenWiki process first. When OpenWiki search tools are available, use them to locate relevant pages, then pin the corresponding local evidence before drawing conclusions.
+`sync` reads existing output; it does not generate OpenWiki, install providers or execute repository code. If the configured Wiki directory is absent, sync records it in `missing_roots` and can capture the registered code roots. The research worker can then address a documented gap in that scope. When OpenWiki search tools are available, use them to locate relevant pages, then pin the corresponding local evidence before drawing conclusions.
 
 ## Scope and limitations
 

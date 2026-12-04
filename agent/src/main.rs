@@ -63,6 +63,13 @@ enum Command {
     },
     /// Query authored Vault documents locally and return one verified page.
     Search(pm_agent::retrieval::Query),
+    /// Query requirements, related evidence and captured source passages locally.
+    Context(pm_agent::context::Lookup),
+    /// Exchange a scoped research assignment and finding with a coding-agent worker.
+    Research {
+        #[command(subcommand)]
+        action: ResearchAction,
+    },
     /// Show durable Agent sessions.
     Sessions,
     /// Inspect operator limits and saved session usage without a model or MCP connection.
@@ -111,6 +118,25 @@ enum Command {
         last: bool,
     },
 }
+#[derive(Subcommand)]
+enum ResearchAction {
+    /// List captured file paths for an assignment without opening a live repository.
+    Files {
+        #[arg(long)]
+        repo: String,
+        #[arg(long)]
+        snapshot: Option<String>,
+        #[arg(long, default_value = "")]
+        prefix: String,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
+    /// Read the selected captured files and project language for a worker.
+    Packet { plan: PathBuf },
+    /// Save the worker's version-bound conclusion as draft Evidence.
+    Record { plan: PathBuf, finding: PathBuf },
+}
+
 #[derive(Subcommand)]
 enum ConsolidateAction {
     /// List duplicate, overlapping, replaced and retired notes in bounded pages.
@@ -399,6 +425,43 @@ async fn main() -> Result<()> {
                 }
             })
         }
+        Some(Command::Context(options)) => Some(pm_agent::context::lookup(&workspace, options)?),
+        Some(Command::Research { action }) => {
+            use pm_agent::research;
+            let input = |path: &std::path::Path| -> Result<Vec<u8>> {
+                use std::io::Read;
+                let mut bytes = vec![];
+                std::fs::File::open(path)?
+                    .take(256 * 1024 + 1)
+                    .read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= 256 * 1024, "Research input exceeds 256 KiB");
+                Ok(bytes)
+            };
+            Some(match action {
+                ResearchAction::Files {
+                    repo,
+                    snapshot,
+                    prefix,
+                    offset,
+                } => {
+                    let selection = serde_json::json!({
+                        "source_id":format!("REPO-{repo}"), "snapshot_id":snapshot, "prefix":prefix, "offset":offset
+                    });
+                    tools::execute(&workspace, "list_source_files", &selection).await?
+                }
+                ResearchAction::Packet { plan } => {
+                    research::packet(&workspace, &serde_json::from_slice(&input(plan)?)?)?
+                }
+                ResearchAction::Record { plan, finding } => {
+                    let _lock = WorkspaceLock::acquire(&workspace)?;
+                    research::record(
+                        &workspace,
+                        &serde_json::from_slice(&input(plan)?)?,
+                        &serde_json::from_slice(&input(finding)?)?,
+                    )?
+                }
+            })
+        }
         Some(Command::Catalog) => {
             let (snapshot, files_read) = pm_agent::retrieval::refresh(&workspace, true)?;
             Some(snapshot.stats(&workspace, files_read)?)
@@ -500,6 +563,8 @@ async fn main() -> Result<()> {
             tui::run(workspace, config_path, lock).await?;
         }
         Command::Catalog
+        | Command::Context(_)
+        | Command::Research { .. }
         | Command::Search(_)
         | Command::Retention { .. }
         | Command::Consolidate { .. } => {
