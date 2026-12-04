@@ -20,8 +20,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/pm", "Run a native project-management command"),
     ("/probe", "Explicitly test the configured provider"),
     ("/probe last", "Read the last saved provider observation"),
-    ("/sessions", "List saved sessions"),
-    ("/resume", "Resume a saved session ID"),
+    ("/session", "List saved sessions"),
+    ("/sessions", "Alias for /session"),
+    ("/resume", "Choose a saved session or enter its ID"),
     ("/continue", "Continue a paused session"),
     ("/steer", "Correct the active Chat turn: /steer TEXT"),
     (

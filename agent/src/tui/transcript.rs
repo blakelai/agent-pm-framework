@@ -19,13 +19,18 @@ pub enum Kind {
     Activity,
     Error,
     DraftPreview,
+    SessionList,
 }
 impl Kind {
     fn foldable(self) -> bool {
-        !matches!(self, Self::User | Self::Assistant | Self::DraftPreview)
+        !matches!(
+            self,
+            Self::User | Self::Assistant | Self::DraftPreview | Self::SessionList
+        )
     }
 }
 struct Entry {
+    id: usize,
     kind: Kind,
     title: String,
     body: String,
@@ -36,6 +41,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Transcript {
     entries: Vec<Entry>,
+    next_id: usize,
     pub revision: usize,
     stream: Option<usize>,
     expand_new: bool,
@@ -45,9 +51,11 @@ impl Transcript {
     pub fn boundary(&mut self) {
         self.stream = None;
     }
-    pub fn push(&mut self, kind: Kind, title: &str, body: &str) {
+    pub fn push(&mut self, kind: Kind, title: &str, body: &str) -> usize {
         self.boundary();
+        let id = self.next_id;
         self.entries.push(Entry {
+            id,
             kind,
             title: title.into(),
             body: body.into(),
@@ -55,7 +63,9 @@ impl Transcript {
             expanded: !kind.foldable() || self.expand_new,
             call: None,
         });
+        self.next_id = self.next_id.wrapping_add(1);
         self.changed();
+        id
     }
     pub fn delta(&mut self, kind: Kind, text: &str) {
         if text.is_empty() {
@@ -94,8 +104,12 @@ impl Transcript {
         }
         self.changed();
     }
-    pub fn toggle(&mut self, index: usize) {
-        if let Some(entry) = self.entries.get_mut(index).filter(|e| e.kind.foldable()) {
+    pub fn toggle(&mut self, id: usize) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && e.kind.foldable())
+        {
             entry.expanded = !entry.expanded;
             self.revision = self.revision.wrapping_add(1);
         }
@@ -116,6 +130,7 @@ impl Transcript {
         self.revision = self.revision.wrapping_add(1);
     }
     fn changed(&mut self) {
+        const RETAINED_BYTES: usize = 150_000;
         self.revision = self.revision.wrapping_add(1);
         let mut bytes: usize = self
             .entries
@@ -123,15 +138,31 @@ impl Transcript {
             .map(|e| e.body.len() + e.title.len() + e.preview.as_ref().map_or(0, String::len))
             .sum();
         if bytes > 200_000 {
-            while bytes > 150_000 && self.entries.len() > 1 {
+            while bytes > RETAINED_BYTES && self.entries.len() > 1 {
                 let entry = self.entries.remove(0);
                 bytes -= entry.body.len()
                     + entry.title.len()
                     + entry.preview.as_ref().map_or(0, String::len);
                 self.stream = self.stream.and_then(|i| i.checked_sub(1));
             }
-            if let Some(entry) = self.entries.last_mut() {
-                trim_front(&mut entry.body, 150_000);
+            if let Some(entry) = self
+                .entries
+                .last_mut()
+                .filter(|e| e.body.len() > RETAINED_BYTES)
+            {
+                if entry.kind == Kind::SessionList {
+                    const NOTICE: &str =
+                        "\n\nOlder sessions omitted. Use /resume for the full list.";
+                    let end = entry
+                        .body
+                        .floor_char_boundary(RETAINED_BYTES - NOTICE.len());
+                    entry
+                        .body
+                        .truncate(entry.body[..end].rfind('\n').unwrap_or(end));
+                    entry.body.push_str(NOTICE);
+                } else {
+                    trim_front(&mut entry.body, RETAINED_BYTES);
+                }
             }
             self.omitted = true;
         }
@@ -140,20 +171,17 @@ impl Transcript {
         let mut rendered = Rendered::default();
         let mut headers = vec![];
         if self.omitted {
-            rendered.lines.extend(
-                markdown::render(
-                    "*Earlier display text omitted; saved session history is unchanged.*",
-                    width,
-                )
-                .lines,
-            );
+            rendered.extend(markdown::render(
+                "*Earlier display text omitted; saved session history is unchanged.*",
+                width,
+            ));
         }
-        for (i, entry) in self.entries.iter().enumerate() {
+        for entry in &self.entries {
             let color = match entry.kind {
                 Kind::User => Color::Cyan,
                 Kind::Assistant => Color::Green,
                 Kind::Tool => Color::Blue,
-                Kind::Reasoning | Kind::Activity => Color::Gray,
+                Kind::Reasoning | Kind::Activity | Kind::SessionList => Color::Gray,
                 Kind::Error => Color::Red,
                 Kind::DraftPreview => Color::Cyan,
             };
@@ -163,8 +191,8 @@ impl Transcript {
                 "● "
             };
             let title = ellipsize(&format!("{prefix}{}", entry.title), width);
-            if entry.kind.foldable() {
-                headers.push((rendered.lines.len(), i));
+            if entry.kind.foldable() || entry.kind == Kind::SessionList {
+                headers.push((rendered.lines.len(), entry.id));
             }
             rendered.lines.push(Line::styled(
                 title,
@@ -188,17 +216,17 @@ impl Transcript {
                 {
                     let mut body = diagnostic_text(metadata, width);
                     body.lines.push(Line::default());
-                    let content = markdown::render(content, width);
-                    body.lines.extend(content.lines);
-                    body.links.extend(content.links);
+                    body.extend(markdown::render(content, width));
                     body
-                } else if matches!(entry.kind, Kind::Error | Kind::Tool | Kind::DraftPreview) {
+                } else if matches!(
+                    entry.kind,
+                    Kind::Error | Kind::Tool | Kind::DraftPreview | Kind::SessionList
+                ) {
                     diagnostic_text(&entry.body, width)
                 } else {
                     markdown::render(&entry.body, width)
                 };
-                rendered.lines.extend(body.lines);
-                rendered.links.extend(body.links);
+                rendered.extend(body);
             } else {
                 let source = entry.preview.as_deref().unwrap_or(&entry.body);
                 // Notices often repeat their heading as the first line.
@@ -210,25 +238,37 @@ impl Transcript {
                 };
                 let mut lines: Vec<_> = body
                     .lines
-                    .into_iter()
-                    .filter(|line| line.width() > 0)
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| line.width() > 0)
                     .collect();
                 let omitted = lines.len() > 2;
                 if entry.kind == Kind::Reasoning && omitted {
                     lines.drain(..lines.len() - 2);
-                    if let Some(first) = lines.first_mut() {
-                        *first = Line::raw(ellipsize(&format!("…{}", first), width));
-                    }
                 } else {
                     lines.truncate(2);
-                    if omitted && let Some(last) = lines.last_mut() {
-                        *last = Line::raw(format!(
-                            "{}…",
-                            one_line(&last.to_string(), width.saturating_sub(1))
-                        ));
-                    }
                 }
-                rendered.lines.extend(lines);
+                for (index, &(row, line)) in lines.iter().enumerate() {
+                    let line = if omitted && entry.kind == Kind::Reasoning && index == 0 {
+                        Line::raw(ellipsize(&format!("…{line}"), width))
+                    } else if omitted && entry.kind != Kind::Reasoning && index == 1 {
+                        Line::raw(format!(
+                            "{}…",
+                            one_line(&line.to_string(), width.saturating_sub(1))
+                        ))
+                    } else {
+                        line.clone()
+                    };
+                    let separator = if lines
+                        .get(index + 1)
+                        .is_some_and(|(next, _)| *next == row + 1)
+                    {
+                        body.separator_after(row)
+                    } else {
+                        "\n"
+                    };
+                    rendered.push_line(line, separator);
+                }
             }
             rendered.lines.push(Line::default());
         }
@@ -399,17 +439,14 @@ fn diagnostic_text(text: &str, width: usize) -> Rendered {
         .chars()
         .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
         .collect();
-    Rendered {
-        lines: markdown::wrap(
-            clean
-                .replace('\t', "    ")
-                .lines()
-                .map(|s| Line::raw(s.to_owned()))
-                .collect(),
-            width,
-        ),
-        links: vec![],
-    }
+    markdown::layout(
+        clean
+            .replace('\t', "    ")
+            .lines()
+            .map(|s| Line::raw(s.to_owned()))
+            .collect(),
+        width,
+    )
 }
 pub fn one_line(text: &str, width: usize) -> String {
     use unicode_segmentation::UnicodeSegmentation;
@@ -483,6 +520,22 @@ mod tests {
         assert!(t.omitted);
         assert!(t.entries[0].body.len() <= 150_000);
         assert_eq!(one_line("\u{1b}\n中文abc", 5), "中文a");
+    }
+
+    #[test]
+    fn bounded_session_lists_keep_newest_rows() {
+        let mut transcript = Transcript::default();
+        let body = format!(
+            "newest-session\n{}oldest-session",
+            "一筆 session\n".repeat(20_000)
+        );
+        transcript.push(Kind::SessionList, "Saved sessions", &body);
+
+        let shown = &transcript.entries[0].body;
+        assert!(shown.len() <= 150_000);
+        assert!(shown.starts_with("newest-session\n"));
+        assert!(shown.ends_with("\n\nOlder sessions omitted. Use /resume for the full list."));
+        assert!(!shown.contains("oldest-session"));
     }
     #[test]
     fn collapsed_entries_use_at_most_three_physical_lines_and_keep_replies_complete() {

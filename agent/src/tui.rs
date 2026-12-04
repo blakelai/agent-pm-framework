@@ -12,10 +12,12 @@ mod questions;
 mod recovery;
 mod refresh;
 mod scenarios;
+mod selection;
 mod tool_display;
 mod transcript;
 mod view;
 use crate::{
+    chat_images::{self, ClipboardContent, ClipboardWriter},
     config::Config,
     provider::{Call, Event},
     runtime::{Runtime, STAGES, Session, Status},
@@ -54,6 +56,33 @@ enum Action {
     Answer(String, String),
     Reconcile(String),
 }
+enum ClipboardRequest {
+    Paste(u64),
+    Copy(String),
+}
+enum ClipboardResult {
+    Paste(u64, Result<ClipboardContent>),
+    Copy(Result<()>),
+}
+
+fn clipboard_worker(
+    mut requests: mpsc::UnboundedReceiver<ClipboardRequest>,
+    results: mpsc::UnboundedSender<ClipboardResult>,
+) {
+    let mut writer = ClipboardWriter::default();
+    while let Some(request) = requests.blocking_recv() {
+        let result = match request {
+            ClipboardRequest::Paste(generation) => {
+                ClipboardResult::Paste(generation, chat_images::clipboard())
+            }
+            ClipboardRequest::Copy(text) => ClipboardResult::Copy(writer.set_text(text)),
+        };
+        if results.send(result).is_err() {
+            break;
+        }
+    }
+}
+
 struct InputModes;
 impl Drop for InputModes {
     fn drop(&mut self) {
@@ -106,12 +135,20 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
     let mut material_ticket = 0u64;
     let (recovery_tx, mut recovery_rx) = mpsc::unbounded_channel();
     let (clipboard_tx, mut clipboard_rx) = mpsc::unbounded_channel();
+    let (clipboard_requests, requests) = mpsc::unbounded_channel();
+    // An immediate paste is processed after the preceding transcript copy.
+    tokio::task::spawn_blocking(move || clipboard_worker(requests, clipboard_tx));
     let mut clipboard_running = false;
     loop {
         tokio::select! {
-            Some((generation, result)) = clipboard_rx.recv() => {
-                clipboard_running = false;
-                app.finish_clipboard(generation, result);
+            Some(result) = clipboard_rx.recv() => {
+                match result {
+                    ClipboardResult::Paste(generation, result) => {
+                        clipboard_running = false;
+                        app.finish_clipboard(generation, result);
+                    }
+                    ClipboardResult::Copy(result) => app.finish_copy(result),
+                }
                 dirty = true;
             },
             _ = polling.tick(), if !matches!(&app.panel, Panel::Recovery(p) if p.running()) => {
@@ -144,7 +181,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                 dirty = true;
             },
             _ = repaint.tick() => {
-                if app.mode == view::Mode::Chat { dirty |= app.progress.tick(std::time::Instant::now()); }
+                if app.mode == view::Mode::Chat { dirty |= app.tick_chat(std::time::Instant::now()); }
                 if dirty { terminal.draw(|f| app.draw(f))?; dirty = false; }
             },
             Some(event)=rx.recv()=>{ dirty = true; app.provider_event(event); },
@@ -224,13 +261,16 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::PasteClipboard=>{
                         if clipboard_running { app.status="Previous clipboard read is finishing; try again shortly".into(); }
                         else {
-                            clipboard_running = true;
-                            let generation = app.start_clipboard(); let sender = clipboard_tx.clone();
-                            tokio::spawn(async move {
-                                let result = tokio::task::spawn_blocking(crate::chat_images::clipboard).await
-                                    .context("Clipboard worker failed").and_then(|r|r);
-                                let _ = sender.send((generation,result));
-                            });
+                            let generation = app.start_clipboard();
+                            clipboard_running = clipboard_requests.send(ClipboardRequest::Paste(generation)).is_ok();
+                            if !clipboard_running {
+                                app.finish_clipboard(generation, Err(anyhow::anyhow!("Clipboard worker unavailable")));
+                            }
+                        }
+                    },
+                    Command::CopyTranscript(text)=>{
+                        if clipboard_requests.send(ClipboardRequest::Copy(text)).is_err() {
+                            app.finish_copy(Err(anyhow::anyhow!("Clipboard worker unavailable")));
                         }
                     },
                     Command::RefreshSkills=>match Catalog::discover(&workspace) { Ok(c)=>app.update_skills(&c), Err(e)=>{app.clear_skills();app.notice(&format!("Error: Load Skills\n{}", crate::diagnostics::format_error(&e)));} },
@@ -392,6 +432,11 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             Ok(Some(token))=>{cancellation=token;app.start_operation();app.messages.boundary();},
                             Ok(None)=>{},
                             Err(e)=>{app.input.insert(&input);app.notice(&format!("Error: {}", crate::diagnostics::format_error(&e)));},
+                        }
+                    },
+                    Command::ResumeSession(id)=>{
+                        if let Err(e)=resume_session(&mut app,&store,&id) {
+                            app.notice(&format!("Error: {}",crate::diagnostics::format_error(&e)));
                         }
                     },
                     Command::Steer { turn_id, input } => {
@@ -721,10 +766,12 @@ fn dispatch(
         app.status = format!("Stage: {stage}");
         return Ok(None);
     }
-    if input == "/sessions" {
-        for (id, date) in store.sessions()? {
-            app.append(&format!("\n{id}  {date}"));
-        }
+    if matches!(input.as_str(), "/session" | "/sessions") {
+        app.list_sessions(&store.sessions()?);
+        return Ok(None);
+    }
+    if input == "/resume" {
+        app.sessions_menu(store.sessions()?);
         return Ok(None);
     }
     if input == "/new" {
@@ -736,22 +783,7 @@ fn dispatch(
         return Ok(None);
     }
     if let Some(id) = input.strip_prefix("/resume ") {
-        let s: Session = store.load(id.trim())?;
-        app.status = if s.status == Status::WaitingDraftReview {
-            "Loaded the pending PRD draft preview".into()
-        } else {
-            format!(
-                "Loaded {:?}; /continue or answer its pending question",
-                s.status
-            )
-        };
-        app.stage = s.stage.clone();
-        app.usage = s.usage.clone();
-        app.resume_chat(&s);
-        for q in s.questions.iter().filter(|q| !q.resolved) {
-            app.notice(&format!("Open question: {}\n{}", q.path, q.question));
-        }
-        app.session = Some(s);
+        resume_session(app, store, id.trim())?;
         return Ok(None);
     }
     if input == "/probe" || input.starts_with("/probe ") {
@@ -935,10 +967,109 @@ fn dispatch(
     Ok(Some(cancel))
 }
 
+fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
+    anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+    let session: Session = store
+        .load(id)
+        .with_context(|| format!("Could not load session {id}"))?;
+    app.status = if session.status == Status::WaitingDraftReview {
+        "Loaded the pending PRD draft preview".into()
+    } else {
+        format!(
+            "Loaded {:?}; /continue or answer its pending question",
+            session.status
+        )
+    };
+    app.stage = session.stage.clone();
+    app.usage = session.usage.clone();
+    app.resume_chat(&session);
+    for question in session.questions.iter().filter(|q| !q.resolved) {
+        app.notice(&format!(
+            "Open question: {}\n{}",
+            question.path, question.question
+        ));
+    }
+    app.session = Some(session);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workspace::Document;
+
+    #[test]
+    fn listing_and_both_resume_paths_use_local_sessions_and_restore_pending_approval() {
+        use crate::session_contract::{config, fixture};
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+
+        let (_dir, workspace) = fixture();
+        let config_path = workspace.path(".pm-agent/config.toml").unwrap();
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let config = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let current = Session::new(&config, "workflow").unwrap();
+        let mut saved = Session::new(&config, "prd").unwrap();
+        saved.status = Status::WaitingApproval;
+        saved.pending.push(Call {
+            id: "saved-call".into(),
+            name: "mcp_fixture_tool".into(),
+            arguments: "{}".into(),
+        });
+        store.save(&saved.id, &saved).unwrap();
+
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let submit = |app: &mut App, input: &str| {
+            dispatch(
+                &workspace,
+                &config_path,
+                app,
+                &store,
+                input.into(),
+                &tx,
+                &done,
+            )
+        };
+        let mut app = App::new(vec![]);
+        app.event(TerminalEvent::Key(KeyEvent::from(KeyCode::F(2))));
+        app.session = Some(current.clone());
+        for command in ["/session", "/sessions"] {
+            assert!(submit(&mut app, command).unwrap().is_none());
+        }
+        assert_eq!(app.output.matches(&saved.id).count(), 2);
+
+        assert!(submit(&mut app, "/resume").unwrap().is_none());
+        assert_eq!(app.session.as_ref().unwrap().id, current.id);
+        let Command::ResumeSession(id) =
+            app.event(TerminalEvent::Key(KeyEvent::from(KeyCode::Enter)))
+        else {
+            panic!("Expected the resume picker to return its selected id");
+        };
+        assert_eq!(id, saved.id);
+        resume_session(&mut app, &store, &id).unwrap();
+        let picked = app.approval.as_ref().unwrap();
+        assert_eq!(picked.session_id, saved.id);
+        assert_eq!(picked.call.id, "saved-call");
+        assert_eq!(app.stage, "prd");
+
+        assert!(submit(&mut app, "/resume missing-session").is_err());
+        assert_eq!(app.session.as_ref().unwrap().id, saved.id);
+        assert_eq!(app.approval.as_ref().unwrap().call.id, "saved-call");
+        let mut direct = App::new(vec![]);
+        assert!(
+            submit(&mut direct, &format!("/resume {}", saved.id))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(direct.approval.as_ref().unwrap().session_id, saved.id);
+        assert_eq!(direct.approval.as_ref().unwrap().call.id, "saved-call");
+        assert!(events.try_recv().is_err());
+        assert!(outcomes.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn resume_and_continue_recover_a_legacy_tool_call_without_replaying_it() {
         use crate::session_contract::{
