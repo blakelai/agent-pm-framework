@@ -66,3 +66,7 @@ Material review records use workflow_schema material-review-v1 under 01_Sources/
 New application questions use `clarification_schema: clarification-v1`, `workflow_status: open|resolved`, `blocking_scope: project|records`, `affected_ids` and `affected_paths`. Project scope uses empty lists; record scope needs at least one existing ID or exact managed Markdown path. Missing scope is never inferred as independent work. Owner and due_date remain null until supplied.
 
 Captured responses record `session_id`, `answer_path`, `answer_sha256`, `answer_source`, `answer_received_at` and `answer_for_sha256`. Resolution additionally requires `resolution` and `resolution_at`. The fingerprint binds the original metadata and question body to the actual response; changed questions or source assets require a fresh response. See [clarification behavior](../agent/Clarification.md) for gates, legacy compatibility and manual questions. Structural validity does not prove semantic sufficiency.
+
+## Reusable system research
+
+A research finding is a draft `evidence` record with one conclusion. The optional `x-pm-research-plan` stores its original document query, objective, gap, steps and captured file scope. Existing repository evidence fields describe the primary quotation. Each consulted file has a `sources` entry with its path and SHA-256. Subsequent analysis can reference the Evidence ID and inspect its file-level applicability through the [research interface](../tools/README.md#document-first-system-research).

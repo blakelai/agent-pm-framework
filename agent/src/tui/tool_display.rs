@@ -15,6 +15,9 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub(super) fn action(call: &Call) -> String {
     let args = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     match call.name.as_str() {
+        "query_context" => format!("Read project context · {}", text(&args, "query")),
+        "system_context" => format!("Find system context · {}", text(&args, "query")),
+        "delegate_research" => format!("Research · {}", text(&args, "objective")),
         "query_documents_v2" => "Find project documents".into(),
         "list_consolidation_candidates" => "Find notes for consolidation review".into(),
         "list_documents" => "List project documents".into(),

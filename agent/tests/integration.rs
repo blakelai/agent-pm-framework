@@ -4272,3 +4272,155 @@ async fn a_changed_pending_mcp_configuration_requires_review_before_saving_permi
     new_server.abort();
     model.abort();
 }
+
+#[tokio::test]
+async fn delegated_research_publishes_before_parent_resumes_and_fresh_cli_reuses_it() {
+    use pm_agent::{records::Records, sources};
+    async fn sync(w: &Workspace) {
+        let w = w.clone();
+        tokio::task::spawn_blocking(move || sources::sync(&Records::load(&w).unwrap(), "TIME"))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let (_dir, w) = fixture();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join("openwiki")).unwrap();
+    std::fs::create_dir(repo.path().join("src")).unwrap();
+    std::fs::write(
+        repo.path().join("openwiki/Guide.md"),
+        "# Duration policy\n\nConsult the implementation for the limit.\n",
+    )
+    .unwrap();
+    let line = "pub const LIMIT: usize = 7;";
+    std::fs::write(repo.path().join("src/lib.rs"), format!("{line}\n")).unwrap();
+    sources::add_repo(
+        &w,
+        "TIME",
+        repo.path().to_str().unwrap(),
+        "openwiki",
+        &["src".into()],
+    )
+    .unwrap();
+    sync(&w).await;
+    let records = Records::load(&w).unwrap();
+    let snapshot = &records.by_id("REPO-TIME").unwrap().metadata["latest_snapshot"];
+    let plan = json!({"id":"EVD-LIMIT","query":"duration policy","objective":"Identify the captured maximum.","gap":"The guide omits the value.","steps":["Inspect the constant."],"repo_id":"TIME","snapshot_id":snapshot,"files":["src/lib.rs"]});
+    let input_packet =
+        pm_agent::research::packet(&w, &serde_json::from_value(plan.clone()).unwrap()).unwrap();
+    let finding = json!({"packet_sha256":input_packet["packet_sha256"],"document_language":"en","conclusion":"LIMIT is seven in the capture.","limitations":"Deployment is unknown.","citations":[{"file":"src/lib.rs","start":1,"end":1,"quote":line}]});
+    let (url, _, requests, server) = server(vec![
+        chat(
+            "",
+            vec![call(
+                0,
+                "docs",
+                "system_context",
+                json!({"query":"duration policy","repo":"TIME"}),
+            )],
+        ),
+        chat(
+            "",
+            vec![call(0, "delegate", "delegate_research", plan.clone())],
+        ),
+        chat(
+            "",
+            vec![call(0, "submit", "submit_finding", finding.clone())],
+        ),
+        chat("", vec![call(0,"unanswered","delegate_research",json!({
+            "id":"EVD-UNKNOWN","objective":"Which build is deployed?","gap":"No deployment receipt.","steps":["Check supplied file."],
+            "query":"duration policy","repo_id":"TIME","snapshot_id":snapshot,"files":["src/lib.rs"]
+        }))]),
+        chat("",vec![call(0,"unknown","report_gap",json!({"gap":"Need deployment records."}))]),
+        chat("Finished.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "system").unwrap();
+    rt.input(&mut session, "Research the limit.").unwrap();
+    rt.run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    let doc = Records::load(&w)
+        .unwrap()
+        .by_id("EVD-LIMIT")
+        .unwrap()
+        .clone();
+    assert_eq!(doc.metadata["workflow_status"], "draft");
+    assert_eq!(
+        doc.metadata["sources"][0]["sha256"],
+        doc.metadata["source_sha256"]
+    );
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[2]["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(requests[2]["tools"].as_array().unwrap().len(), 2);
+        assert!(!requests[1].to_string().contains(line));
+        assert!(requests[2].to_string().contains(line));
+        assert!(requests[3].to_string().contains("research_recorded"));
+    }
+    assert!(
+        !w.path("01_Sources/Evidence/EVD-UNKNOWN.md")
+            .unwrap()
+            .exists()
+    );
+    assert_eq!(session.request_ledger.unwrap().requests.len(), 6);
+    server.abort();
+    let cli = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let lookup = || {
+        cli(&["context", "duration policy", "--repo", "TIME"])["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == "EVD-LIMIT")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(lookup()["source"]["state"], "matches_latest_capture");
+    let plan_path = repo.path().join("plan.json");
+    let finding_path = repo.path().join("finding.json");
+    std::fs::write(&plan_path, plan.to_string()).unwrap();
+    std::fs::write(&finding_path, finding.to_string()).unwrap();
+    assert_eq!(
+        cli(&["research", "packet", plan_path.to_str().unwrap()])["files"][0]["content"],
+        format!("{line}\n")
+    );
+    assert_eq!(
+        cli(&[
+            "research",
+            "record",
+            plan_path.to_str().unwrap(),
+            finding_path.to_str().unwrap()
+        ])["sha256"],
+        doc.hash
+    );
+    std::fs::write(repo.path().join("openwiki/Other.md"), "# Other").unwrap();
+    sync(&w).await;
+    assert_eq!(lookup()["source"]["state"], "matches_latest_capture");
+    std::fs::write(
+        repo.path().join("src/lib.rs"),
+        "pub const LIMIT: usize = 5;",
+    )
+    .unwrap();
+    sync(&w).await;
+    let historical = lookup();
+    assert_eq!(historical["source"]["state"], "changed_or_missing");
+    assert_eq!(historical["source"]["changed_files"], json!(["src/lib.rs"]));
+    assert_eq!(historical["source"]["pinned_snapshot"], *snapshot);
+}

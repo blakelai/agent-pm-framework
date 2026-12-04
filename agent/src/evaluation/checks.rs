@@ -21,12 +21,44 @@ fn decoded(call: &CallRecord) -> Option<(Value, Value)> {
 }
 fn read_path(calls: &[CallRecord], predicate: impl Fn(&str) -> bool) -> bool {
     calls.iter().any(|c| {
-        c.name == "read_document"
-            && decoded(c).is_some_and(|(a, r)| {
-                a["path"].as_str().is_some_and(&predicate)
-                    && r["content"].is_string()
-                    && r["sha256"].is_string()
-            })
+        let Some((args, result)) = decoded(c) else {
+            return false;
+        };
+        match c.name.as_str() {
+            "read_document" => {
+                args["path"].as_str().is_some_and(&predicate)
+                    && result["content"].is_string()
+                    && result["sha256"].is_string()
+            }
+            "query_context" | "system_context" => result["documents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|doc| {
+                    matches!(
+                        doc["type"].as_str(),
+                        Some("captured_document" | "captured_code")
+                    ) && doc["path"].as_str().is_some_and(&predicate)
+                        && doc["excerpt"]["text"]
+                            .as_str()
+                            .is_some_and(|t| !t.is_empty())
+                        && doc["sha256"].is_string()
+                }),
+            "delegate_research" if result["status"] == "research_recorded" => result["citations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| {
+                    c["file"]
+                        .as_str()
+                        .zip(result["snapshot_id"].as_str())
+                        .is_some_and(|(file, snap)| {
+                            predicate(&format!("03_Systems/Snapshots/{snap}/files/{file}"))
+                        })
+                        && c["quote"].as_str().is_some_and(|q| !q.is_empty())
+                }),
+            _ => false,
+        }
     })
 }
 fn inspected_interview(calls: &[CallRecord], inputs: &BTreeMap<String, String>) -> bool {

@@ -61,7 +61,14 @@ impl Entry {
     fn new(document: Document, stamp: Option<Stamp>) -> Self {
         let m = &document.metadata;
         Self {
-            text: format!("{} {} {}", document.path, document.title, document.body).to_lowercase(),
+            text: format!(
+                "{} {} {} {}",
+                document.path,
+                document.title,
+                document.body,
+                m["x-pm-research-plan"]["query"].as_str().unwrap_or("")
+            )
+            .to_lowercase(),
             path: document.path.to_lowercase(),
             id: document.id.as_deref().unwrap_or("").to_lowercase(),
             title: document.title.to_lowercase(),

@@ -247,35 +247,11 @@ impl Records {
         }
     }
     pub fn resolve_path(&self, reference: &str) -> Result<String> {
-        let path = reference.strip_prefix("[[").unwrap_or(reference);
-        let path = path
-            .strip_suffix("]]")
-            .unwrap_or(path)
-            .split(['|', '#'])
-            .next()
-            .unwrap_or("");
-        let direct = self.workspace.path(path)?;
-        if direct.is_file() {
-            return Ok(path.into());
-        }
-        if !path.ends_with(".md") && self.workspace.path(&format!("{path}.md"))?.is_file() {
-            return Ok(format!("{path}.md"));
-        }
-        let name = format!("{path}.md");
-        let matches: Vec<_> = self
-            .all
-            .iter()
-            .filter(|d| !path.contains('/') && d.rsplit('/').next() == Some(name.as_str()))
-            .collect();
-        ensure!(
-            matches.len() == 1,
-            "Unresolved or ambiguous link: {reference}"
-        );
-        ensure!(
-            self.workspace.path(matches[0])?.is_file(),
-            "Link target is not a file: {reference}"
-        );
-        Ok(matches[0].clone())
+        resolve_reference_path(
+            &self.workspace,
+            reference,
+            self.all.iter().map(String::as_str),
+        )
     }
     pub fn resolve(&self, reference: &str) -> Result<Document> {
         let path = self.resolve_path(reference)?;
@@ -304,6 +280,40 @@ impl Records {
             })
             .collect()
     }
+}
+
+pub(crate) fn resolve_reference_path<'a>(
+    workspace: &Workspace,
+    reference: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<String> {
+    let path = reference.strip_prefix("[[").unwrap_or(reference);
+    let path = path
+        .strip_suffix("]]")
+        .unwrap_or(path)
+        .split(['|', '#'])
+        .next()
+        .unwrap_or("");
+    let direct = workspace.path(path)?;
+    if direct.is_file() {
+        return Ok(path.into());
+    }
+    if !path.ends_with(".md") && workspace.path(&format!("{path}.md"))?.is_file() {
+        return Ok(format!("{path}.md"));
+    }
+    let name = format!("{path}.md");
+    let matches: Vec<_> = paths
+        .filter(|d| !path.contains('/') && d.rsplit('/').next() == Some(name.as_str()))
+        .collect();
+    ensure!(
+        matches.len() == 1,
+        "Unresolved or ambiguous link: {reference}"
+    );
+    ensure!(
+        workspace.path(matches[0])?.is_file(),
+        "Link target is not a file: {reference}"
+    );
+    Ok(matches[0].to_owned())
 }
 
 /// Python's original sorted JSON representation is part of persisted baseline identity.

@@ -12,15 +12,84 @@ The examples assume `pm-agent` is on PATH. Otherwise substitute `agent/target/de
 
 ## Agent source discovery
 
-For any task based on supplied materials or existing systems, read relevant source content before deriving claims or producing drafts:
+For supplied materials or an unresolved source question, read the relevant source content before deriving claims or producing drafts. System analysis starts with the document-first interface below.
 
 1. Call `list_source_files` with `{}` to discover registered source and repository IDs. Select a returned ID with `{"source_id":"RETURNED-ID"}` to list actual file paths and hashes. Follow `next_offset`; repository pages can pin the returned `snapshot_id` and filter by a repository-relative `prefix`.
-2. Read relevant returned `path` values with `read_document`. A source note, catalog entry or filename is an index, not the interview, Wiki or code itself. For materials choose the original text or extracted content; for system analysis inspect the relevant captured Wiki and implementation files. When text is unavailable or too large, request an appropriate excerpt or material review and keep dependent conclusions pending.
+2. Read relevant returned `path` values with `read_document`. A source note, catalog entry or filename is an index, not the interview, Wiki or code itself. For materials choose the original text or extracted content; for a system question use the applicable Evidence or delegate the remaining implementation gap. When text is unavailable or too large, request an appropriate excerpt or material review and keep dependent conclusions pending.
 3. Cite the inspected path and returned SHA-256 in draft writes. When creating an evidence record, use the returned `source_id` for materials; for repository evidence use `repo_id` and `source_path`. Inspection does not establish business approval or deployed behavior.
 
 `list_documents` and `search_documents` cover authored knowledge and omit raw assets and snapshots. `pm inspect` compares existing records/evidence; it does not enumerate repository files. `list_source_files` reads only registered local assets and captured snapshots, verifies source integrity, and never synchronizes or opens a live repository. A missing snapshot requires an explicit `pm sync` of the registered repository.
 
 The Agent `pm` tool separates `command` from `args`: for example, `{"command":"materials","args":[]}` lists materials, and `{"command":"materials","args":["SRC-ID"]}` inspects one. Do not repeat the command name in `args`. Use `{"command":"evidence","args":["--help"]}` for the exact argument contract before an unfamiliar operation; examples are not actual source IDs or paths.
+
+## Read-only context query
+
+Use the native `query_context` tool or `pm-agent --vault . context` for a requirement ID, topic, code identifier or Vault-relative path. Both entry points return the same JSON. The CLI runs locally without a provider, session, writer lock or research assignment. The following commands illustrate the interface with synthetic IDs.
+
+```sh
+pm-agent --vault . context REQ-PILOT-INTAKE --context procurement
+pm-agent --vault . context "second approval"
+pm-agent --vault . context approval_route --repo PILOT-PROCUREMENT --include-code
+```
+
+An exact active record ID or authored path follows its recorded links directly. A literal topic search covers authored notes, registered text materials, searchable extractions and captured Markdown. Add `--include-code` to search the actual text and paths of other captured files, including implementations and tests. `--context` filters authored starting notes. `--repo` limits captured file search to one registered repository. Use short literal phrases in the source language.
+
+Read `match_basis` for the reason a candidate matched. Follow `relations` for recorded links between specific paths. A requirement can lead to its PRD, context glossary and Evidence, then to the cited passage in a source. PBI execution references with a baseline ID resolve against its captured members. A verified manifest identifies the historical bytes; approval is checked separately. Missing targets, integrity failures and imprecise locators appear in `gaps`. PDF and Office passages identify the extraction, its hash, original asset and review status.
+
+A page selects six direct matches and expands up to twenty rows. Each passage has a source hash and one-based line coordinates. `line_basis: body` counts lines in the parsed Markdown body. Other excerpts count file lines. A repeated excerpt uses `text_ref` to point to the first `passage_id` in that response. A 16,000-character text budget preserves locators for omitted passages. Use `next_offset` for the next page of matches and `omitted_paths` to look up additional linked documents.
+
+To expand a passage, supply its path, exact hash and starting coordinates. Use `excerpt.next` for the following window. For a repository Evidence source use its captured `source.path` and `source_sha256`. A hash mismatch requires a fresh lookup. Example native arguments:
+
+```json
+{"query":"01_Sources/Assets/interview.txt","expect_sha256":"<returned SHA-256>","start_line":2,"start_column":1}
+```
+
+The CLI equivalents are `--expect-sha256`, `--start-line` and `--start-column`. Reopening reads the selected version within Vault scope.
+
+## Document-first system research
+
+For a system question begin with the document-only `system_context` tool or the default [read-only context query](#read-only-context-query). Assess the returned passages and source versions before planning additional research.
+
+If documents answer the question, cite their paths and hashes. If an implementation detail is missing, define one objective and its remaining gap. Choose captured paths using `list_source_files` or the CLI below. Split independent questions into separate assignments so a change to one finding need only reopen that question. The following JSON is a synthetic plan. Substitute the actual repository, snapshot and file paths. Write the objective, gap, steps, conclusion and limitations in the project language.
+
+```json
+{
+  "id": "EVD-DURATION-LIMIT",
+  "query": "duration policy",
+  "objective": "Identify the maximum duration in the captured implementation.",
+  "gap": "The guide omits the numeric limit.",
+  "steps": ["Inspect the duration constant and quote its definition."],
+  "repo_id": "ACCESS",
+  "snapshot_id": "SNAP-ACCESS-<fingerprint>",
+  "files": ["src/duration.rs"]
+}
+```
+
+In PM Agent, use `system_context` or a document-only `query_context` in the same session. Each repository's `searched_document_snapshot` identifies the capture whose Markdown files the query examined, including searches with zero matches. An exact record lookup normally skips captured files. Supply `repo` to search that repository's documents as well. To delegate against a new snapshot after a sync, repeat the document query for that repository.
+
+Call `delegate_research` with the same query, repository and searched snapshot. The isolated worker gets the assignment, project language and selected captured text. It returns one conclusion with exact line quotations or reports a gap. Its request counts toward the parent session limits. The runtime checks the quoted lines and publishes supported quotations with the worker's interpretation as draft Evidence. The parent receives the saved ID, path and hash. An open gap is returned to the parent for further research or clarification.
+
+For a coding agent, assign the same plan to the host's subagent. The child uses the local CLI from the shared Vault. Only the host performs delegation; these CLI operations run without a model provider.
+
+```sh
+pm-agent --vault . research files --repo ACCESS --prefix src/
+pm-agent --vault . research packet plan.json
+pm-agent --vault . research record plan.json finding.json
+```
+
+A synthetic `finding.json` for project language `en` is shown below. Copy the `packet_sha256` from the worker packet. Each quotation must match complete lines of its designated file. A worker unable to support its answer reports the gap to its parent. For a saved finding, return the CLI receipt to the parent before continuing analysis.
+
+```json
+{
+  "packet_sha256": "<hash from research packet>",
+  "document_language": "en",
+  "conclusion": "The captured constant sets the maximum to seven.",
+  "citations": [{"file": "src/duration.rs", "start": 2, "end": 2, "quote": "pub const MAX_DAYS: usize = 7;"}],
+  "limitations": "The deployed version is unknown."
+}
+```
+
+Each assignment addresses one repository snapshot and up to eight files with 192 KiB of worker input text. For large files add `"line_ranges": {"src/duration.rs": {"start": 100, "end": 180}}` to the plan. Cite absolute file line numbers; each pin covers the whole file. Research records live under `01_Sources/Evidence/<id>.md`. The first citation supplies the standard Evidence locator, and all consulted files retain version pins. An identical record can be submitted again; a changed conclusion needs a new ID. A later `context` lookup reports whether the files still match the latest capture and names changed or missing dependencies. New files outside the original scope and unsynchronized deployments require a separate assessment. Exact quotations establish provenance; the parent assesses whether they support the conclusion.
 
 ## Native PM commands
 
