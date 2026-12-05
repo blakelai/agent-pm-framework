@@ -2,12 +2,19 @@
 type: "Reference"
 language: "en"
 title: "Discovery and prioritization"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 ---
 
 # Discovery and prioritization
 
-Identify sponsor, business/process owner, users, approvers, system/data owners and operational support. Inspect the current workflow with triggers, inputs, decisions, pain, workarounds, volumes, exceptions and constraints. Separate reported pain from inferred causes; preserve contradictory perspectives with evidence.
+## Current workflow
+
+Identify the sponsor, business and process owners, users, approvers, system and data owners, and operational support. Trace triggers, inputs, decisions, pain, workarounds, volumes, exceptions and constraints. Distinguish reported pain from supported deductions about its causes. Attribute conflicting accounts to their sources.
+
+## Outcomes and solution options
 
 Define target outcomes, current baselines, measurement method, owner and observation window. Keep unknown metrics as pending with a measurement plan. Compare process simplification, configuration, manual controls and software changes before selecting a solution.
 
-Order candidate outcomes by business impact, urgency, risk reduction, confidence, effort and dependencies. Document the actual PO/sponsor trade-off rather than treating a calculated score as authority. Record scope, exclusions, assumptions, hard constraints and decision owners. Refine the next valuable slice; revisit ordering when evidence changes.
+## Prioritization
+
+Order candidate outcomes by impact, urgency, risk reduction, confidence, effort and dependencies. Record the PO or sponsor's actual trade-off and its scope, exclusions, assumptions, hard constraints and decision owners. Refine the next valuable slice and revisit ordering when evidence changes.

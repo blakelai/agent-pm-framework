@@ -2,11 +2,12 @@
 type: "Reference"
 language: "en"
 title: "OpenWiki integration"
+generated: {"by": "agent:codex", "at": "2026-12-05T09:23:38+08:00"}
 ---
 
 # OpenWiki integration
 
-This framework reads local documentation produced by [langchain-ai/openwiki](https://github.com/langchain-ai/openwiki). Register a repository, declare its Wiki path and code roots, capture a snapshot, then create evidence and system-analysis records. The integration records revision, dirty state and SHA-256 hashes while preserving the original file structure and Claims data.
+Register a repository and its local [OpenWiki output](https://github.com/langchain-ai/openwiki) with `repo-add`, then capture it with `sync`. The snapshot records revision, dirty state and SHA-256 hashes, and preserves file paths and Claims data. See [PM commands](../tools/README.md#native-pm-commands) for arguments.
 
 | Information | Authoritative location |
 |---|---|
@@ -16,15 +17,11 @@ This framework reads local documentation produced by [langchain-ai/openwiki](htt
 | Business terminology | Each bounded context's CONTEXT.md |
 | Versions used for analysis | Immutable snapshots and evidence records |
 
-`sync` reads existing output; it does not generate OpenWiki, install providers or execute repository code. If the configured Wiki directory is absent, sync records it in `missing_roots` and can capture the registered code roots. The research worker can then address a documented gap in that scope. When OpenWiki search tools are available, use them to locate relevant pages, then pin the corresponding local evidence before drawing conclusions.
-
 ## Scope and limitations
 
-- Set `wiki_path` and `code_roots` explicitly. Relative repository paths are resolved inside the Vault; absolute paths may reference repositories elsewhere on the machine.
-- Claims and manifest files are preserved as source assets. This adapter does not replace OpenWiki's own Claims verification or prove that documentation matches deployed behavior.
-- An active `.run.json` is recorded as an incomplete-generation signal. Recent file dates do not establish semantic verification.
-- `.openwikiignore` supports simple exclusion globs. Negation, escapes and character classes require a scoped export; unsupported rules stop synchronization.
-- The snapshot limit is 2,000 eligible UTF-8 files and 1 MB per file. Missing or skipped scope is recorded. Default exclusions cover common secret paths and build directories; review the selected scope before importing it.
-- Evidence freshness checks compare the referenced file hash. New files, cross-file behavior and deployment changes require renewed synchronization and analysis.
+- Set `wiki_path` and `code_roots` explicitly. Resolve relative repository paths from the Vault. Supply an absolute path for a permitted repository elsewhere.
+- `sync` captures existing files. It reports absent roots in `missing_roots` and can capture registered code when the Wiki output is absent. An active `.run.json` signals incomplete generation.
+- Review captured, missing and skipped scope using the [snapshot limits](../tools/README.md#source-and-snapshot-limits). `.openwikiignore` accepts simple exclusions. Negation, escapes and character classes stop synchronization and require a scoped export.
+- Verify Claims in OpenWiki and substantiate deployed behavior separately. Evidence freshness compares cited file hashes. Review new files, cross-file behavior and deployment changes through a fresh capture and analysis.
 
-Keep observed behavior distinct from proposed requirements. Use [Integration review](Integration-Review.md) for contracts, failure modes and cross-system responsibilities, and [the tool manual](../tools/README.md) for commands.
+Use OpenWiki search to locate pages when available, then pin local evidence before citing them. Follow [document-first research](../tools/README.md#document-first-system-research) for implementation gaps and [Integration review](Integration-Review.md) for cross-system responsibilities and failure modes.

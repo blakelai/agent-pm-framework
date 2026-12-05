@@ -2,12 +2,19 @@
 type: "Reference"
 language: "en"
 title: "Integration design review"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 ---
 
 # Integration design review
 
-For every affected repository and external system, identify owner, deployed version, boundary, interface and source evidence. Map caller/callee responsibility, authentication and authorization, data classification, identifiers, field mapping, validation, schema evolution and compatibility.
+## Boundaries and contracts
 
-Trace state transitions for normal execution, rejection, retry, duplicate delivery, timeout with unknown outcome, partial success, compensation and manual recovery. Define idempotency scope and retention only from verified contracts or explicit proposals. A timeout does not establish failure.
+Identify each repository or external system's owner, deployed version, interface and evidence. Map caller and callee responsibilities, authentication, authorization, data classification, identifiers, field mapping, validation and schema compatibility.
 
-Inspect observability, reconciliation, audit records, throughput/latency assumptions, rate limits, availability, retention and recovery objectives. Record environment/test-data needs, contract-test evidence, external readiness dates and unresolved ownership. Place verifiable product constraints in REQs and detailed interfaces in contracts/designs; create Spikes for missing evidence.
+## State transitions and recovery
+
+Trace normal execution, rejection, retry, duplicate delivery, timeout with unknown outcome, partial success, compensation and manual recovery. Locate verified contracts for idempotency scope and retention, or label explicitly proposed behavior. Keep timeout outcomes unknown until confirmed.
+
+## Operations and verification
+
+Inspect observability, reconciliation, audit records, throughput, latency, rate limits, availability, retention and recovery objectives. Record test environments and data, contract-test evidence, external readiness dates and unresolved ownership. Place verifiable constraints in REQs and detailed interfaces in design contracts. Use Spikes for missing technical evidence.

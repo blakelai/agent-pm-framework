@@ -2,25 +2,22 @@
 type: "Reference"
 language: "en"
 title: "Local tools"
+generated: {"by": "agent:codex", "at": "2026-12-05T09:23:38+08:00"}
 ---
 
 # Local tools
 
-All 19 operations run in the Rust application through `pm-agent --vault /path/to/vault pm COMMAND ...` or the Agent's `pm` tool. Install or build the binary using [application setup](../agent/README.md). No Python runtime or model is needed for deterministic operations.
-
-The examples assume `pm-agent` is on PATH. Otherwise substitute `agent/target/debug/pm-agent` from the framework root. `--vault` precedes `pm`; relative source paths are resolved against that Vault.
+Use [pm-agent-tools](../.agents/skills/pm-agent-tools/SKILL.md) to select an operation. Deterministic commands run locally in Rust via the Agent's `pm` tool or `pm-agent --vault /path/to/vault pm COMMAND ...`. Follow [installation](../agent/Installation.md#verify-and-install) or use `agent/target/debug/pm-agent` from a built checkout. Resolve relative source paths against the selected Vault.
 
 ## Agent source discovery
 
-For supplied materials or an unresolved source question, read the relevant source content before deriving claims or producing drafts. System analysis starts with the document-first interface below.
+For registered materials, inspect the actual content before deriving claims. For current-system questions, start with [document-first research](#document-first-system-research).
 
 1. Call `list_source_files` with `{}` to discover registered source and repository IDs. Select a returned ID with `{"source_id":"RETURNED-ID"}` to list actual file paths and hashes. Follow `next_offset`; repository pages can pin the returned `snapshot_id` and filter by a repository-relative `prefix`.
-2. Read relevant returned `path` values with `read_document`. A source note, catalog entry or filename is an index, not the interview, Wiki or code itself. For materials choose the original text or extracted content; for a system question use the applicable Evidence or delegate the remaining implementation gap. When text is unavailable or too large, request an appropriate excerpt or material review and keep dependent conclusions pending.
-3. Cite the inspected path and returned SHA-256 in draft writes. When creating an evidence record, use the returned `source_id` for materials; for repository evidence use `repo_id` and `source_path`. Inspection does not establish business approval or deployed behavior.
+2. Read the returned path with `read_document` and `expected_sha256`. Select the original text or extraction. Request an excerpt or material review when the text is unavailable or too large.
+3. Cite the inspected path and SHA-256 in drafts. Use the returned `source_id` for material evidence, or `repo_id` and `source_path` for repository evidence.
 
-`list_documents` and `search_documents` cover authored knowledge and omit raw assets and snapshots. `pm inspect` compares existing records/evidence; it does not enumerate repository files. `list_source_files` reads only registered local assets and captured snapshots, verifies source integrity, and never synchronizes or opens a live repository. A missing snapshot requires an explicit `pm sync` of the registered repository.
-
-The Agent `pm` tool separates `command` from `args`: for example, `{"command":"materials","args":[]}` lists materials, and `{"command":"materials","args":["SRC-ID"]}` inspects one. Do not repeat the command name in `args`. Use `{"command":"evidence","args":["--help"]}` for the exact argument contract before an unfamiliar operation; examples are not actual source IDs or paths.
+Use `query_documents_v2` for authored knowledge and `pm inspect` for record chains. Use `list_source_files` for registered assets and verified captures. Create a missing capture with an explicit `pm sync` of the registered repository.
 
 ## Read-only context query
 
@@ -93,6 +90,8 @@ Each assignment addresses one repository snapshot and up to eight files with 192
 
 ## Native PM commands
 
+Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `--help` on CLI subcommands for their exact argument contract.
+
 ```sh
 pm-agent --vault . pm settings
 pm-agent --vault . pm settings --document-language en
@@ -130,24 +129,28 @@ Commands containing paths and IDs are interface examples; replace them with actu
 | evidence | Draft material locator or line excerpt from verified snapshot bytes; never business approval |
 | settings | Read/change only the project language default; no bulk translation |
 | prepare | English prepared work packet; semantic work remains to be executed |
-| validate | Project structure, evidence, baseline, language metadata and local OKF authoring profile |
-| coverage | English operational trace report; latest matching runs, excluding simulations |
+| validate | Writes a quality report for project structure, evidence, baselines, language metadata and the local OKF authoring profile |
+| coverage | Writes an English trace report based on the latest matching test runs, excluding simulations |
 | plan | Project-language forecast from remaining effort and capacity; no optimization or delivery probability |
-| status / impact | English management-state or downstream-review report; no automatic decision or external sending |
-| questions | Read-only question scopes, dependency blockers and response checks; see [clarification contract](../agent/Clarification.md) |
-| materials | Read-only catalog or original/extraction/evidence inspection, review history and current version/scope assessment; see [Materials](../agent/Materials.md) and [review records](../agent/Material-Reviews.md) |
-| inspect | Read-only reference chains and explicit baseline/source snapshot comparisons; no report or semantic verdict; see [inspection contract](../agent/Inspection.md) |
-| delivery | Read-only structured Change/UAT/Release/Benefit overview with current problems and next-gate inputs; no generated report, state transition or approval; see [delivery contract](../agent/Delivery-Workflows.md) |
+| status / impact | Writes an English recorded-state or downstream-review report for human assessment |
+| questions | Read-only question scopes, dependency blockers and response checks. See [Browse questions](../agent/Clarification.md#browse-questions). |
+| materials | Read-only catalog or original, extraction and evidence inspection. See [Materials CLI](../agent/Materials.md#cli-and-agent-tool) and [review records](../agent/Material-Reviews.md#record-and-verification-contract). |
+| inspect | Read-only reference chains and baseline or source comparisons. See [Inspection CLI](../agent/Inspection.md#agent-and-cli). |
+| delivery | Read-only Change, UAT, Release and Benefit states, problems and next-gate inputs. See [Delivery CLI](../agent/Delivery-Workflows.md#agent-access-validation-and-compatibility). |
 | baseline | Exact candidate snapshots; no identity or approval enforcement |
 | okf-export | New OKF v0.3 knowledge bundle outside the Vault, with existing root-index metadata and remapped attachment references |
 | okf-check | OKF v0.3 structure and optional-field warnings. Skips dot-paths and warns about ordinary Markdown without a concept type |
 
-Return code 0 means the command completed (or normal validate has no errors); 1 means validation errors, or warnings under strict mode; 2 means invalid inputs or a processing failure. A report's completion does not imply business readiness. Failed forecasts replace old output with a blocked report when a renderer is available; a missing language renderer leaves old output untouched and returns an error.
+### Exit codes and report status
+
+Return code 0 means completion or validation without errors. Code 1 means validation errors, or warnings in strict mode. Code 2 means invalid inputs or processing failure. With a usable renderer, failed forecasts write a blocked report. A missing renderer leaves prior output historical and returns an error.
+
+### Source and snapshot limits
 
 Source inputs are limited to 50 MB. UTF-8 text is extracted directly; native PDF extraction preserves page locators and Office XML extraction preserves slide/document locators. Office expanded packages are limited to 200 MB and 20,000 entries, PDF pages to 10,000 with 20 MB decompressed page content, and extracted text to 50 MB. These limits do not certify arbitrary input as safe or semantically complete. Extraction failures retain the source with an explicit status.
 
 Repository snapshots allow up to 2,000 eligible UTF-8 files, 1 MB per file and 200 MB total. Narrow scope when these limits are exceeded. Built-in secret/build-directory exclusions and simple `.openwikiignore` exclusion globs apply; complex rules require an explicitly scoped export. Linked paths are rejected or skipped without reading their targets. Source assets and snapshot files are hash-checked before evidence is created. Published bundles exclude private state and build directories; path collisions fail instead of overwriting attachments.
 
-Sources preserve original bytes and locators. Image/scanned-PDF/chart meaning requires visual review. Multi-context terminology receives passage-level review hints, not global replacement. Missing catalogs never silently publish English project output. Settings/metadata checks cannot certify actual prose language.
+Follow the [intake Playbook](../90_Agent/Playbooks/01-Intake.md) for visual review. Multi-context terminology hints apply at passage level.
 
-See [Language Policy](../90_Agent/Language-Policy.md), [OKF profile](../90_Agent/OKF-Profile.md), [Schema](../00_Governance/Schema.md) and [OpenWiki integration](../03_Systems/OpenWiki-Integration.md).
+See [locale catalogs](../90_Agent/Language-Policy.md#deterministic-tools), [OKF bundle checks](../90_Agent/OKF-Profile.md#bundle-production-and-checks), [record fields](../00_Governance/Schema.md#core-record-fields) and [OpenWiki scope](../03_Systems/OpenWiki-Integration.md#scope-and-limitations).

@@ -1017,6 +1017,48 @@ async fn budget_legacy_sessions_keep_unknown_history_and_disabled_limits_work() 
 }
 
 #[tokio::test]
+async fn tool_manual_is_available_on_demand_without_being_injected() {
+    let (_dir, w) = fixture();
+    let path = "tools/README.md";
+    let manual = w.read(path).unwrap();
+    let (url, _, requests, server) = server(vec![
+        chat(
+            "",
+            vec![call(0, "manual", "read_document", json!({"path": path}))],
+        ),
+        chat("The command reference is available.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let runtime = Runtime::open(w, cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "workflow").unwrap();
+    runtime
+        .input(&mut session, "Check the arguments for pm inspect.")
+        .unwrap();
+    runtime
+        .run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains(path));
+    assert!(!system.contains(&manual));
+    let tool = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["tool_call_id"] == "manual")
+        .unwrap();
+    let receipt: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+    assert_eq!(receipt["path"], path);
+    assert_eq!(receipt["content"], manual);
+    server.abort();
+}
+
+#[tokio::test]
 async fn explicit_custom_skill_is_injected_audited_and_usage_is_service_reported() {
     let (_dir, w) = fixture();
     let skill = ".agents/skills/risk-review/SKILL.md";

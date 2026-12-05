@@ -96,7 +96,9 @@ class StarterTests(unittest.TestCase):
         result=okf.export(self.root,target)
         self.assertTrue(result['conformant'])
         self.assertFalse((target/'samples').exists())
-        self.assertEqual(len(list((target/'90_Agent/Skills').glob('*.md'))),9)
+        skills = target/'90_Agent/Skills'
+        self.assertEqual(len(list(skills.glob('*.md'))), 10)
+        self.assertTrue((skills/'pm-agent-tools.md').is_file())
         for p in target.rglob('*.md'):
             body=re.sub(r'```.*?```','',p.read_text(),flags=re.S)
             self.assertNotIn('[[',body,str(p))

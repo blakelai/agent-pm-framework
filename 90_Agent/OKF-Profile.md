@@ -2,6 +2,7 @@
 type: "Reference"
 language: "en"
 title: "OKF authoring profile"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 ---
 
 # OKF authoring profile
@@ -10,24 +11,28 @@ This profile follows the [OKF v0.3 specification](https://github.com/open-knowle
 
 ## Standard and local rules
 
-An OKF concept is a UTF-8 `.md` file with a YAML 1.2 mapping between exact `---` delimiter lines. Use a nonempty string for `type` and unique YAML keys. OKF uses the bundle-relative path without `.md` as the concept identity. The framework's existing `id` remains an application identifier.
+Write each concept as UTF-8 Markdown with a YAML 1.2 mapping between exact `---` lines. Use unique keys and a nonempty string `type`. The local profile also requires `title` and uses `language` for authored project notes. The bundle-relative path without `.md` identifies the concept. The project `id` identifies its application record.
 
-The local authoring profile requires `title` alongside `type`. Use clear headings, a short description when useful, and one coherent topic per document. Link evidence and open decisions and add `language` to authored project notes. Preserve existing metadata, including unknown keys at every nesting level. Prefer `x-<producer>-<name>` for new OKF extension keys. Keep established project fields documented in [Schema](../00_Governance/Schema.md).
+Use one topic per note with links to evidence and open decisions. Preserve existing metadata at every nesting level. Prefer `x-<producer>-<name>` for new OKF extensions. Use [Schema](../00_Governance/Schema.md) for project fields.
+
+Working records use flat Properties. Write nested values as inline JSON, including `generated: {"by": "process:example", "at": "2026-12-04T00:00:00Z"}`. Exported bundles may use standard YAML block mappings. Native Skills keep their host metadata in the working Vault.
 
 ## Links and paths
 
-Use standard Markdown links in portable prose. Links and OKF path fields use URI references. Paths starting with `/` resolve from the bundle root. Other relative paths resolve from the file's directory. Match the target's case and percent-encode spaces and other characters that require escaping. Preserve external URIs. Treat paths outside the bundle as external without opening them through the local filesystem.
+Use standard Markdown links and URI-reference syntax. Resolve paths starting with `/` from the bundle root and other relative paths from the file's directory. Match case and percent-encode spaces and reserved characters as needed. Preserve external URIs and open local paths only within the bundle.
 
-Apply these rules to `resource`, `sources[].resource`, `computation`, `executor.resource`, `attester.resource` and `superseded_by`. A `sources[].resource` may also describe a population or scope. For an unversioned or v0.2-and-older Vault, export tries a bundle-root lookup when a relative path field has no file-relative match. Export remaps fields that identify renamed attachments. To attribute a specific claim, use a Markdown footnote whose label matches a `sources[].id`.
+Apply the same rules to `resource`, `sources[].resource`, `computation`, `executor.resource`, `attester.resource` and `superseded_by`. A source may name a population or scope. Attribute claims with footnote labels matching `sources[].id`. Export remaps renamed attachments. For an unversioned or v0.2-and-older Vault, it tries the bundle root when a relative path field has no file-relative match.
 
 ## Provenance and lifecycle
 
-Record `generated.at` for the last meaningful content change when its time is known. Add `verified` events only for actual content checks, with `by` and `at`. Use `human:<id>` for a person and use the relevant actor convention for a tool, team or process. Use RFC 3339 datetimes with offsets. OKF also accepts a date alone and interprets it as midnight UTC. Keep earlier verification events as history. A consumer derives trust from valid events at or after `generated.at`, or from all valid events when `generated` is absent. A current `human:` event gives human-reviewed status, current events from other actors give machine-confirmed status, and an empty set gives unverified status.
+Record `generated.at` for the last known meaningful change. Keep historical `verified` events and add one only after an actual check, with `by` and `at`. Use `human:<id>` for a human and the relevant convention for other actors. Use RFC 3339 with an offset. Date-only values mean midnight UTC.
 
-Keep project process state in `doc_status`, `delivery_status` or `workflow_status`. OKF `status` is optional and defaults to `stable`. For a retired concept, set `status: deprecated` and add `superseded_by` when a replacement exists. For a move, keep a deprecated note at the previous path so existing links still resolve. Use `stale_after` for a known review deadline. At or after that time the content is due for review. Treat malformed deadlines as unknown and avoid presenting the content as fresh.
+Trust uses valid verification events at or after `generated.at`, or all valid events when it is absent. A current human event establishes human review. Other current events establish machine confirmation. With no current events, the concept is unverified.
+
+Store project state in `doc_status`, `delivery_status` or `workflow_status`. OKF `status` defaults to `stable`. For a retirement or move, keep a deprecated note at the old path and use `superseded_by` when a replacement exists. Content is due for review at or after `stale_after`. Treat malformed deadlines as unknown.
 
 ## Bundle production and checks
 
-- Reserve `index.md` for headed lists of Markdown links and `log.md` for change entries under newest-first ISO date headings. Only the root `index.md` may carry frontmatter. Declare `okf_version: "0.3"` there. Bundle `title`, `description`, `license` and extension keys are optional. Use an SPDX expression or a bundle path for `license` when licensing is known. Export retains the existing bundle metadata when it regenerates the index.
-- Use `validate` for the working Vault's authoring, language and traceability checks. Use `okf-check` for v0.3 bundle structure. In a bundle, Markdown without a usable `type` is skipped with a warning, dot-paths are ignored, and unknown keys, broken links and absent optional fields are allowed. The bundle checker reports structure and selected field guidance. Consumers that surface trust or attestation apply the rules in the upstream specification.
-- Use `okf-export` to create a separate knowledge bundle. It converts resolvable body Wiki links to Markdown and adds links for project relationships in metadata. It exports typed knowledge versions of native Skills. It copies raw source Markdown, snapshots and baselines with their bytes intact under `.md.txt` filenames and records path mappings in `export-map.json`. Use that map with snapshot manifests, which retain their original paths and hashes.
+- Use headed Markdown links in `index.md` and newest-first ISO date headings in `log.md`. Only the root index takes frontmatter among these reserved files. Declare `okf_version: "0.3"` there. Optional metadata includes title, description, extensions and a license as an SPDX expression or bundle path.
+- Use `validate` for the working Vault and `okf-check` for bundle structure and optional-field guidance. Bundle checks skip dot-paths and warn when ordinary Markdown lacks a usable `type`. Unknown keys, unresolved links and absent optional fields are allowed. Apply the upstream rules when exposing trust or attestation.
+- Use `okf-export` for a separate bundle with retained index metadata, resolved Wiki links, explicit project links and typed Skill documents. It copies raw Markdown, snapshots and baselines byte-for-byte under `.md.txt` where needed. Consult `export-map.json` for remapped paths and original snapshot manifests for captured hashes.
