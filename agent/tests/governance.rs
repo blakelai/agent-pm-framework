@@ -2,7 +2,7 @@ use pm_agent::{
     baselines,
     records::{self, Records},
     tools,
-    workspace::{Workspace, note, parse_note},
+    workspace::{Workspace, atomic_write, note, parse_note},
 };
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
@@ -34,6 +34,48 @@ async fn run(w: &Workspace, command: &str, args: &[&str]) -> Value {
     assert_eq!(result["engine"], "rust");
     result
 }
+
+#[tokio::test]
+async fn changing_only_a_pbi_mapping_updates_requirement_coverage() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |path: &str, meta: Value| {
+        atomic_write(
+            &dir.path().join(path),
+            note(meta, "# Synthetic coverage record")
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+    };
+    put(
+        "00_Governance/Project.md",
+        json!({"type":"project","id":"PROJECT-TEST","title":"Synthetic project","language":"en"}),
+    );
+    put(
+        "00_Governance/Settings.md",
+        json!({"type":"project_settings","title":"Synthetic settings","language":"en","document_language":"en","agent_language":"en"}),
+    );
+    for id in ["REQ-A", "REQ-B"] {
+        put(
+            &format!("04_Requirements/Items/{id}.md"),
+            json!({"type":"requirement","id":id,"title":id,"language":"en","version":1,"doc_status":"draft"}),
+        );
+    }
+    let w = Workspace::open(dir.path()).unwrap();
+    for (target, other) in [("REQ-A", "REQ-B"), ("REQ-B", "REQ-A")] {
+        put(
+            "05_Backlog/PBI-001.md",
+            json!({"type":"pbi","id":"PBI-001","title":"Synthetic PBI","language":"en","work_type":"feature","delivery_status":"proposed","satisfies":[format!("[[04_Requirements/Items/{target}]]")]}),
+        );
+        let result = run(&w, "coverage", &[]).await;
+        assert_eq!(result["successful"], true, "{result}");
+        let rows = result["coverage"].as_array().unwrap();
+        let pbis = |id| &rows.iter().find(|row| row["requirement"] == id).unwrap()["pbis"];
+        assert_eq!(pbis(target), &json!(["PBI-001"]));
+        assert_eq!(pbis(other), &json!([]));
+    }
+}
+
 #[tokio::test]
 async fn governance_matches_legacy_reports_and_baseline_decisions_without_python() {
     let dir = fixtures();

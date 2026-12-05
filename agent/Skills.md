@@ -2,7 +2,7 @@
 type: "Reference"
 title: "Custom project Skills"
 language: "en"
-generated: {"by": "agent:codex", "at": "2026-12-05T07:53:52+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 ---
 
 # Custom project Skills
@@ -47,7 +47,7 @@ The optional `pm_agent` block is this application's extension:
 | requires | Other project Skill names, resolved before this Skill |
 | references | Local Markdown/text instruction files, relative to this Skill folder |
 
-References are loaded only when the Skill is selected. Paths may address another location inside the allowed Vault knowledge scope. The loader rejects escaping paths, symlinks, non-text references and unreadable files. It deduplicates required Skills and rejects cycles. Declare instruction files needed on every activation. Use body links for references read on demand, such as the tool manual for unfamiliar PM command arguments.
+References are loaded only when the Skill is selected. Paths may address another location inside the allowed Vault knowledge scope. The loader rejects escaping paths, symlinks, non-text references and unreadable files. It deduplicates required Skills and rejects cycles. Declare instruction files needed on every activation. Use body links to the specific procedure for references read on demand. For native PM command arguments, use `args: ["--help"]`.
 
 Native Skill adapters retain their runtime metadata format. Their knowledge representations are included by [OKF export](../90_Agent/OKF-Profile.md).
 

@@ -2,6 +2,7 @@
 type: "Reference"
 title: "Terminal interaction contract"
 language: "en"
+generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 ---
 
 # Terminal interaction contract
@@ -109,6 +110,8 @@ Use Up/Down or the wheel to select, then Tab, Enter or a left-click to insert th
 Skill discovery refreshes when entering a new `$` completion context. Invalid entries remain diagnosable through `/skills`; runtime validation checks the selected files again before any model request. Suggestions do not grant new tools or bypass approvals. Command arguments such as session IDs and paths are entered manually.
 
 ## Saved Chat sessions
+
+If changed guidance blocks a saved tool queue, enter `/discard-pending` while Chat is idle, then use `/continue` to plan again. Saved outcomes remain in Chat history. Reconcile interrupted tools with unknown outcomes before continuing.
 
 Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript. Long lists open at the heading with the newest sessions visible first. `/resume` opens the same sessions in a picker that shows the ID first in each row. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
 

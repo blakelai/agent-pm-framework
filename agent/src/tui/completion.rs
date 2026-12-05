@@ -33,6 +33,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/approve", "Approve the exact pending external call"),
     ("/deny", "Deny the pending call and stop the response"),
     (
+        "/discard-pending",
+        "Clear undispatched tools before replanning",
+    ),
+    (
         "/reconcile",
         "Record the actual outcome of an interrupted call",
     ),

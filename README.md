@@ -2,7 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Agent PM Framework"
-generated: {"by": "agent:codex", "at": "2026-12-05T07:53:52+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 ---
 
 # Agent PM Framework
@@ -64,6 +64,8 @@ Project language is configurable independently of conversational language. The d
 The [OKF v0.3 profile](90_Agent/OKF-Profile.md) applies to authored knowledge. `okf-export` produces a separate portable knowledge bundle with typed Skill representations and standard Markdown links. Native Skill files retain the host format in the working Vault.
 
 ## Development
+
+Use the [application contributor guide](agent/AGENTS.md) for changes under `agent/`.
 
 The [Rust PM Agent](agent/README.md) adds a terminal workbench, model adapters, a durable Agent runtime and MCP connections to this framework. See its [implementation milestones](agent/Implementation.md) for the current executable increment and remaining work.
 

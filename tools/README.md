@@ -2,7 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Local tools"
-generated: {"by": "agent:codex", "at": "2026-12-05T09:23:38+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 ---
 
 # Local tools
@@ -29,7 +29,9 @@ pm-agent --vault . context "second approval"
 pm-agent --vault . context approval_route --repo PILOT-PROCUREMENT --include-code
 ```
 
-An exact active record ID or authored path follows its recorded links directly. A literal topic search covers authored notes, registered text materials, searchable extractions and captured Markdown. Add `--include-code` to search the actual text and paths of other captured files, including implementations and tests. `--context` filters authored starting notes. `--repo` limits captured file search to one registered repository. Use short literal phrases in the source language.
+An exact active record ID or authored path follows its recorded links directly. A literal topic search covers authored notes, registered text materials, searchable extractions and captured Markdown. Add `--include-code` to search other captured files, including implementations and tests. Use short literal phrases in the source language.
+
+`--context` filters authored starting notes. Link expansion can reach other contexts. `--repo` filters the captured-file search. Authored notes, registered materials and related evidence can still appear. When the request permits only one source or repository, use [source discovery](#agent-source-discovery) with its registered ID and read only the returned paths at their hashes. Repository discovery verifies the entire selected capture even when a prefix limits the returned paths. For a task restricted to individual files, read the authorized paths directly at their known hashes.
 
 Read `match_basis` for the reason a candidate matched. Follow `relations` for recorded links between specific paths. A requirement can lead to its PRD, context glossary and Evidence, then to the cited passage in a source. PBI execution references with a baseline ID resolve against its captured members. A verified manifest identifies the historical bytes; approval is checked separately. Missing targets, integrity failures and imprecise locators appear in `gaps`. PDF and Office passages identify the extraction, its hash, original asset and review status.
 
@@ -45,7 +47,7 @@ The CLI equivalents are `--expect-sha256`, `--start-line` and `--start-column`. 
 
 ## Document-first system research
 
-For a system question begin with the document-only `system_context` tool or the default [read-only context query](#read-only-context-query). Assess the returned passages and source versions before planning additional research.
+For a Vault-wide system question begin with `system_context` or the default [read-only context query](#read-only-context-query). For a source-restricted question, use the pinned reads described there. Assess passages and source versions before planning further research.
 
 If documents answer the question, cite their paths and hashes. If an implementation detail is missing, define one objective and its remaining gap. Choose captured paths using `list_source_files` or the CLI below. Split independent questions into separate assignments so a change to one finding need only reopen that question. The following JSON is a synthetic plan. Substitute the actual repository, snapshot and file paths. Write the objective, gap, steps, conclusion and limitations in the project language.
 
@@ -62,7 +64,7 @@ If documents answer the question, cite their paths and hashes. If an implementat
 }
 ```
 
-In PM Agent, use `system_context` or a document-only `query_context` in the same session. Each repository's `searched_document_snapshot` identifies the capture whose Markdown files the query examined, including searches with zero matches. An exact record lookup normally skips captured files. Supply `repo` to search that repository's documents as well. To delegate against a new snapshot after a sync, repeat the document query for that repository.
+Native delegation requires a permitted `system_context` or document-only `query_context` in the same session. Each repository's `searched_document_snapshot` identifies the capture whose Markdown files the query examined, including searches with zero matches. An exact record lookup normally skips captured files. Supply `repo` to search that repository's documents as well. After a sync, repeat the document query for the new capture. Use direct pinned reads when the task confines inspection to specific sources.
 
 Call `delegate_research` with the same query, repository and searched snapshot. The isolated worker gets the assignment, project language and selected captured text. It returns one conclusion with exact line quotations or reports a gap. Its request counts toward the parent session limits. The runtime checks the quoted lines and publishes supported quotations with the worker's interpretation as draft Evidence. The parent receives the saved ID, path and hash. An open gap is returned to the parent for further research or clarification.
 
@@ -90,7 +92,7 @@ Each assignment addresses one repository snapshot and up to eight files with 192
 
 ## Native PM commands
 
-Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `--help` on CLI subcommands for their exact argument contract.
+Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `args: ["--help"]` or the CLI subcommand's `--help` to read one command's arguments without executing it. In native Chat, request one procedure with `read_document` using `path: "tools/README.md"` and the exact heading as `section`.
 
 ```sh
 pm-agent --vault . pm settings

@@ -609,6 +609,20 @@ fn dispatch(
     } else {
         input
     };
+    if input == "/discard-pending" {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        let id = &app.session.as_ref().context("No saved session")?.id;
+        let mut session: Session = store.load(id)?;
+        crate::approval::discard_pending(workspace, store, &mut session)?;
+        let message = if session.status == Status::NeedsReconciliation {
+            "Record the interrupted tool's actual outcome with /reconcile before continuing."
+        } else {
+            "Pending tools cleared. Use /continue to plan again."
+        };
+        app.finish_session(session);
+        app.notice(message);
+        return Ok(None);
+    }
     if matches!(input.as_str(), "/approve" | "/deny") {
         let session = app
             .session

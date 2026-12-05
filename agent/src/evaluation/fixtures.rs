@@ -36,6 +36,7 @@ pub fn seed(source: &Workspace, dest: &Workspace) -> Result<()> {
         "90_Agent/Language-Policy.md",
         "90_Agent/Skills-Index.md",
         "90_Agent/Evals/Evaluation-Method.md",
+        ".agents/skills/pm-agent-tools/SKILL.md",
     ]
     .into_iter()
     .chain(crate::vault_paths::GUIDES.iter().copied())

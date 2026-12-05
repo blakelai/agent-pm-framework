@@ -4,7 +4,7 @@ use axum::{Json, Router, extract::State, http::StatusCode, response::IntoRespons
 use pm_agent::{
     config::{self, Config, McpConfig, Protocol},
     mcp::Mcp,
-    provider::{Event, Provider},
+    provider::{Call, Event, Provider},
     runtime::{self, Runtime, Session, Status},
     store, tools,
     workspace::{self, Workspace, atomic_write, hash, note},
@@ -1017,45 +1017,184 @@ async fn budget_legacy_sessions_keep_unknown_history_and_disabled_limits_work() 
 }
 
 #[tokio::test]
-async fn tool_manual_is_available_on_demand_without_being_injected() {
-    let (_dir, w) = fixture();
-    let path = "tools/README.md";
-    let manual = w.read(path).unwrap();
-    let (url, _, requests, server) = server(vec![
-        chat(
-            "",
-            vec![call(0, "manual", "read_document", json!({"path": path}))],
-        ),
-        chat("The command reference is available.", vec![]),
-    ])
-    .await;
-    let cfg = config(url, Protocol::ChatCompletions);
-    let runtime = Runtime::open(w, cfg.clone()).await.unwrap();
-    let mut session = Session::new(&cfg, "workflow").unwrap();
-    runtime
-        .input(&mut session, "Check the arguments for pm inspect.")
-        .unwrap();
-    runtime
-        .run(&mut session, None, &events().0, &CancellationToken::new())
+async fn bounded_tool_guidance_reduces_total_provider_input() {
+    let framework =
+        Workspace::open(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()).unwrap();
+    let eval = tempfile::tempdir().unwrap();
+    let root = pm_agent::evaluation::prepare(&framework, "wiki-code-conflict", eval.path(), "en")
         .await
         .unwrap();
-    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    let w = Workspace::open(&root.join("vault")).unwrap();
+    let path = "tools/README.md";
+    let manual = w.read(path).unwrap();
+    let section = "Document-first system research";
+    for (name, prompt, bounded_tool, bounded_args) in [
+        (
+            "command",
+            "Check the arguments for pm inspect.",
+            "pm",
+            json!({"command":"inspect","args":["--help"]}),
+        ),
+        (
+            "research",
+            "Find the documented duration and locate the captured implementation.",
+            "read_document",
+            json!({"path":path,"section":section,"expected_sha256":hash(manual.as_bytes())}),
+        ),
+    ] {
+        let mut sizes = Vec::new();
+        for (tool, args) in [
+            ("read_document", json!({"path": path})),
+            (bounded_tool, bounded_args),
+        ] {
+            let mut steps = Vec::new();
+            if name == "research" {
+                steps.push(chat(
+                    "",
+                    vec![call(
+                        0,
+                        "context",
+                        "system_context",
+                        json!({"query":"duration","repo":"EVAL"}),
+                    )],
+                ));
+            }
+            steps.push(chat("", vec![call(0, "guidance", tool, args)]));
+            if name == "research" {
+                steps.push(chat(
+                    "",
+                    vec![call(
+                        0,
+                        "files",
+                        "list_source_files",
+                        json!({"source_id":"REPO-EVAL","prefix":"src/"}),
+                    )],
+                ));
+            }
+            steps.push(chat("The requested guidance is available.", vec![]));
+            let count = steps.len();
+            let (url, _, requests, server) = server(steps).await;
+            let cfg = config(url, Protocol::ChatCompletions);
+            let runtime = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+            let mut session = Session::new(&cfg, "workflow").unwrap();
+            runtime.input(&mut session, prompt).unwrap();
+            runtime
+                .run(&mut session, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), count);
+            let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+            assert!(system.contains(path));
+            assert!(!system.contains(&manual));
+            let reply = requests[count - 1]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|message| message["tool_call_id"] == "guidance")
+                .unwrap();
+            let receipt: Value = serde_json::from_str(reply["content"].as_str().unwrap()).unwrap();
+            if sizes.is_empty() {
+                assert_eq!(receipt["content"], manual);
+            } else if name == "command" {
+                assert!(
+                    receipt["stdout"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Usage: pm inspect")
+                );
+                assert_eq!(receipt["reports"], json!([]));
+            } else {
+                assert_eq!(receipt["section"], section);
+                assert_eq!(receipt["sha256"], hash(manual.as_bytes()));
+                let text = receipt["content"].as_str().unwrap();
+                assert!(text.starts_with("## Document-first system research"));
+                assert!(text.contains("delegate_research"));
+                assert!(!text.contains("## Native PM commands"));
+            }
+            sizes.push(
+                requests
+                    .iter()
+                    .map(|request| serde_json::to_vec(request).unwrap().len())
+                    .sum::<usize>(),
+            );
+            server.abort();
+        }
+        println!(
+            "{name}: {} -> {} total provider request bytes",
+            sizes[0], sizes[1]
+        );
+        assert!(sizes[1] < sizes[0], "{name}: {sizes:?}");
+    }
+}
 
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains(path));
-    assert!(!system.contains(&manual));
-    let tool = requests[1]["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|message| message["tool_call_id"] == "manual")
-        .unwrap();
-    let receipt: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
-    assert_eq!(receipt["path"], path);
-    assert_eq!(receipt["content"], manual);
-    server.abort();
+#[test]
+fn discarding_tools_preserves_completed_results_and_requires_reconciliation() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let cfg = config("http://127.0.0.1:9/v1".into(), protocol.clone());
+        let pending = |id: &str| Call {
+            id: id.into(),
+            name: "pm".into(),
+            arguments: r#"{"command":"validate","args":[]}"#.into(),
+        };
+        let first = pending("recorded");
+        let second = pending("queued");
+        let history = if protocol == Protocol::Responses {
+            vec![
+                json!({"type":"function_call","call_id":first.id,"name":first.name,"arguments":first.arguments}),
+                json!({"type":"function_call","call_id":second.id,"name":second.name,"arguments":second.arguments}),
+            ]
+        } else {
+            vec![json!({"role":"assistant","tool_calls":[
+                {"id":first.id,"type":"function","function":{"name":first.name,"arguments":first.arguments}},
+                {"id":second.id,"type":"function","function":{"name":second.name,"arguments":second.arguments}}
+            ]})]
+        };
+        for completed in [false, true] {
+            let mut session = Session::new(&cfg, "workflow").unwrap();
+            session.status = Status::Failed;
+            session.history = history.clone();
+            session.pending = vec![first.clone(), second.clone()];
+            store
+                .begin_call(&session.id, &first.id, &first.name, &first.arguments)
+                .unwrap();
+            let actual = r#"{"observed":"completed before restart"}"#;
+            if completed {
+                store
+                    .finish_call(&session.id, &first.id, "completed", actual)
+                    .unwrap();
+            }
+            pm_agent::approval::discard_pending(&w, &store, &mut session).unwrap();
+            let saved: Session = store.load(&session.id).unwrap();
+            assert_eq!(store.calls(&session.id).unwrap().len(), 1);
+            if completed {
+                assert_eq!(saved.status, Status::Cancelled);
+                assert!(saved.pending.is_empty());
+                let (result_id, output) = if protocol == Protocol::Responses {
+                    ("call_id", "output")
+                } else {
+                    ("tool_call_id", "content")
+                };
+                assert_eq!(saved.history[history.len()][result_id], first.id);
+                assert_eq!(saved.history[history.len()][output], actual);
+                assert_eq!(saved.history[history.len() + 1][result_id], second.id);
+                assert!(
+                    saved.history[history.len() + 1][output]
+                        .as_str()
+                        .unwrap()
+                        .contains("discarded_before_dispatch")
+                );
+            } else {
+                assert_eq!(saved.status, Status::NeedsReconciliation);
+                assert_eq!(saved.pending, [first.clone(), second.clone()]);
+                assert_eq!(saved.history, history);
+                assert_eq!(store.calls(&session.id).unwrap()[0].status, "started");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1125,17 +1264,20 @@ async fn explicit_custom_skill_is_injected_audited_and_usage_is_service_reported
 }
 
 #[tokio::test]
-async fn changed_skill_blocks_pending_tool_and_missing_skill_sends_no_request() {
+async fn changed_skill_blocks_pending_tool_until_the_operator_discards_it() {
     let (_dir, w) = fixture();
-    let (url, _, requests, server) = server(vec![chat(
-        "",
-        vec![call(
-            0,
-            "import",
-            "pm",
-            json!({"command":"repo-add","args":["--help","unexpected"]}),
-        )],
-    )])
+    let (url, _, requests, server) = server(vec![
+        chat(
+            "",
+            vec![call(
+                0,
+                "change-language",
+                "pm",
+                json!({"command":"settings","args":["--document-language","zh-TW"]}),
+            )],
+        ),
+        chat("Replanned with the updated guidance.", vec![]),
+    ])
     .await;
     let cfg = config(url, Protocol::ChatCompletions);
     let runtime = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
@@ -1164,6 +1306,47 @@ async fn changed_skill_blocks_pending_tool_and_missing_skill_sends_no_request() 
     assert_eq!(s.status, Status::Failed);
     assert!(s.error.as_ref().unwrap().contains("Skills changed"));
     assert_eq!(requests.lock().unwrap().len(), 1);
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["chat", "--session", &s.id, "--discard-pending"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut s: Session = runtime.store.load(&s.id).unwrap();
+    assert_eq!(s.status, Status::Cancelled);
+    assert!(s.pending.is_empty());
+    assert!(s.pending_approval.is_none());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    s.request_continue();
+    runtime
+        .run(&mut s, None, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::Completed, "{:?}", s.error);
+    assert_eq!(w.language().unwrap(), "en");
+    assert!(runtime.store.calls(&s.id).unwrap().is_empty());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Changed instructions.")
+    );
+    assert!(messages.iter().any(|message| {
+        message["tool_call_id"] == "change-language"
+            && message["content"]
+                .as_str()
+                .unwrap()
+                .contains("discarded_before_dispatch")
+    }));
     server.abort();
 }
 

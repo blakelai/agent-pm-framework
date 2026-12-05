@@ -123,10 +123,7 @@ pub fn deny(
     session: &mut crate::runtime::Session,
     expected: &Call,
 ) -> Result<()> {
-    use crate::{
-        runtime::Status,
-        workspace::{note, parse_note},
-    };
+    use crate::runtime::Status;
     ensure!(
         matches!(
             session.status,
@@ -134,21 +131,13 @@ pub fn deny(
         ) && session.pending.first() == Some(expected),
         "Pending tool changed; review the current approval request"
     );
-    for (index, call) in session.pending.drain(..).enumerate() {
+    for (index, call) in std::mem::take(&mut session.pending).into_iter().enumerate() {
         let result = if index == 0 {
             json!({"status":"denied_by_user","instruction":"The user stopped this response. Do not retry this action through another tool."})
         } else {
             json!({"status":"cancelled_by_user","instruction":"The user stopped this response before this call was dispatched."})
         };
-        let responses = session
-            .history
-            .iter()
-            .any(|item| item["type"] == "function_call" && item["call_id"] == call.id);
-        session.history.push(if responses {
-            json!({"type":"function_call_output","call_id":call.id,"output":result.to_string()})
-        } else {
-            json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()})
-        });
+        append_pending_output(session, &call, &result.to_string());
     }
     session.status = Status::Cancelled;
     session.pending_approval = None;
@@ -160,6 +149,93 @@ pub fn deny(
         grant: None,
         at: chrono::Utc::now().to_rfc3339(),
     });
+    save_pending_stop(
+        workspace,
+        store,
+        session,
+        &format!(
+            "## Tool approval denied\n\nThe user denied tool {} (call {}). The response stopped without dispatching this call or requesting another model response. Remaining pending calls were cancelled. Exact history remains in the private session database.\n",
+            expected.name, expected.id
+        ),
+    )
+}
+
+/// Close an obsolete queue locally while preserving any actual tool results.
+pub fn discard_pending(
+    workspace: &crate::workspace::Workspace,
+    store: &crate::store::Store,
+    session: &mut crate::runtime::Session,
+) -> Result<()> {
+    use crate::runtime::Status;
+    ensure!(!session.pending.is_empty(), "No pending tools to discard");
+    if session.status == Status::NeedsReconciliation {
+        return Ok(());
+    }
+    ensure!(
+        matches!(
+            session.status,
+            Status::Ready
+                | Status::WaitingApproval
+                | Status::WaitingDraftReview
+                | Status::Failed
+                | Status::Cancelled
+                | Status::LimitReached
+        ),
+        "Stop the active turn before discarding pending tools"
+    );
+    let saved = session
+        .pending
+        .iter()
+        .map(|call| store.call_result(&session.id, &call.id))
+        .collect::<Result<Vec<_>>>()?;
+    // Dispatch is serial. A started call can only be at the front of the queue.
+    let interrupted = saved.iter().position(|entry| {
+        entry.as_ref().is_some_and(|(state, result)| {
+            !matches!(state.as_str(), "completed" | "reconciled") || result.is_none()
+        })
+    });
+    ensure!(
+        interrupted.is_none_or(|index| index == 0),
+        "Pending tool ledger is out of order; inspect the saved calls before continuing"
+    );
+    session.pending_approval = None;
+    session.draft_preview = None;
+    session.error = None;
+    let record = if interrupted.is_some() {
+        session.status = Status::NeedsReconciliation;
+        "## Pending tool recovery\n\nResolve the interrupted tool's actual outcome before discarding pending operations.\n"
+    } else {
+        for (call, entry) in std::mem::take(&mut session.pending).into_iter().zip(saved) {
+            let output = entry.and_then(|(_, result)| result).unwrap_or_else(|| {
+                json!({"status":"discarded_before_dispatch","instruction":"Re-plan using the current guidance and tool permissions."}).to_string()
+            });
+            append_pending_output(session, &call, &output);
+        }
+        session.status = Status::Cancelled;
+        "## Pending tools discarded\n\nThe user discarded undispatched calls and previews. Saved tool results remain in the private session database and Chat history. Continue the session to plan again under current guidance.\n"
+    };
+    save_pending_stop(workspace, store, session, record)
+}
+
+fn append_pending_output(session: &mut crate::runtime::Session, call: &Call, result: &str) {
+    let responses = session
+        .history
+        .iter()
+        .any(|item| item["type"] == "function_call" && item["call_id"] == call.id);
+    session.history.push(if responses {
+        json!({"type":"function_call_output","call_id":call.id,"output":result})
+    } else {
+        json!({"role":"tool","tool_call_id":call.id,"content":result})
+    });
+}
+
+fn save_pending_stop(
+    workspace: &crate::workspace::Workspace,
+    store: &crate::store::Store,
+    session: &crate::runtime::Session,
+    record: &str,
+) -> Result<()> {
+    use crate::workspace::{note, parse_note};
     store.save(&session.id, session)?;
     let path = workspace.path(&session.run_path())?;
     let (mut meta, mut body) = if path.exists() {
@@ -171,7 +247,8 @@ pub fn deny(
         )
     };
     meta["workflow_status"] = json!(session.status.run_workflow_status());
-    body.push_str(&format!("\n\n## Tool approval denied\n\nThe user denied tool {} (call {}). The response stopped without dispatching this call or requesting another model response. Remaining pending calls were cancelled. Exact history remains in the private session database.\n", expected.name,expected.id));
+    body.push_str("\n\n");
+    body.push_str(record);
     atomic_write(&path, note(meta, &body)?.as_bytes())
 }
 

@@ -240,15 +240,23 @@ async fn evaluation_includes_source_guides_reached_by_the_agent() {
         "02_Domain/Code-Mappings.md",
         "08_Verification/Acceptance-and-Release.md",
         "agent/Materials.md",
+        ".agents/skills/pm-agent-tools/SKILL.md",
     ] {
         assert!(
             w.read(path).is_ok(),
             "Referenced framework guidance missing: {path}"
         );
     }
+    assert!(!w.root.join("agent/AGENTS.md").exists());
+    let framework = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    assert!(
+        Workspace::open(framework)
+            .unwrap()
+            .read("agent/AGENTS.md")
+            .is_err()
+    );
     // Every local Markdown guide linked from this seed and present in the
     // framework must also be reachable here. Do not follow links to copy data.
-    let framework = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut missing = vec![];
     for document in w.documents().unwrap() {
         if document.path.starts_with("01_Sources/Notes/") {
