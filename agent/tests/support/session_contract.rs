@@ -54,6 +54,22 @@ pub fn seed_interrupted(store: &Store, fingerprint: &str) -> Session {
     saved
 }
 
+pub fn seed_interrupted_with_queued_validation(store: &Store, fingerprint: &str) -> Session {
+    let mut saved = seed_interrupted(store, fingerprint);
+    let args = r#"{"command":"validate","args":[]}"#;
+    saved.history[0]["tool_calls"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"queued-validation","type":"function","function":{"name":"pm","arguments":args}}));
+    saved.pending.push(
+        serde_json::from_value(json!({"id":"queued-validation","name":"pm","arguments":args}))
+            .unwrap(),
+    );
+    saved.status = Status::NeedsReconciliation;
+    store.save(&saved.id, &saved).unwrap();
+    saved
+}
+
 pub fn assert_awaiting_reconciliation(w: &Workspace, store: &Store) {
     let saved: Session = store.load("legacy-interrupted").unwrap();
     assert_eq!(saved.status, Status::NeedsReconciliation);

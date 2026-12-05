@@ -124,6 +124,33 @@ async fn run_chat(
         });
     }
 
+    if let (Some(id), Some(observed)) = (&args.session, &args.reconcile) {
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut saved: Session = store.load(id)?;
+        if saved.discard_after_reconcile.is_some() {
+            ensure!(
+                args.prompt.is_none()
+                    && !args.approve
+                    && args.skills.is_empty()
+                    && !args.steer_stdin,
+                "Reconcile the saved discard separately, then resume to continue"
+            );
+            if let Some(stream) = json {
+                stream.start(&saved)?;
+            }
+            pm_agent::approval::reconcile_before_discard(&workspace, &store, &mut saved, observed)?;
+            if let Some(stream) = json {
+                stream.finish(&workspace, &saved)?;
+            } else {
+                eprintln!(
+                    "Session: {}\nState: Cancelled\nOutcome recorded and pending tools discarded. Resume this session to plan again.",
+                    saved.id
+                );
+            }
+            return Ok(0);
+        }
+    }
+
     // A saved pause can be inspected with JSON without loading provider or MCP configuration.
     if let Some(stream) = json
         && args.prompt.is_none()

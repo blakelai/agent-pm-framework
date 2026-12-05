@@ -2,7 +2,7 @@
 type: "Reference"
 title: "Terminal interaction contract"
 language: "en"
-generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-05T13:40:33+08:00"}
 ---
 
 # Terminal interaction contract
@@ -111,7 +111,7 @@ Skill discovery refreshes when entering a new `$` completion context. Invalid en
 
 ## Saved Chat sessions
 
-If changed guidance blocks a saved tool queue, enter `/discard-pending` while Chat is idle, then use `/continue` to plan again. Saved outcomes remain in Chat history. Reconcile interrupted tools with unknown outcomes before continuing.
+If changed guidance blocks a saved tool queue, enter `/discard-pending` while Chat is idle. Saved outcomes remain in Chat history. When an interrupted tool needs reconciliation, `/reconcile ACTUAL_OUTCOME` records the outcome and closes the remaining calls locally, even after a restart. Chat waits for `/continue` before planning again.
 
 Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript. Long lists open at the heading with the newest sessions visible first. `/resume` opens the same sessions in a picker that shows the ID first in each row. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
 

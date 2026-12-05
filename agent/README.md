@@ -2,7 +2,7 @@
 type: "Reference"
 title: "PM Agent application"
 language: "en"
-generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-05T13:40:33+08:00"}
 ---
 
 # PM Agent application
@@ -241,7 +241,7 @@ pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 
 Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `limit_reached`, `waiting_clarification`, `waiting_approval`, `waiting_draft_review`, or `needs_reconciliation`. The pending object identifies the question paths, tool call, or exact draft preview for the associated pause. Reopening a saved clarification, approval, draft review, or reconciliation pause with a bare `--session ID` in JSON mode shows the saved state locally. Supply the corresponding `--answer`, `--approve`, `--apply-draft`, or `--reconcile` option to continue.
 
-`run` is the path of the available session Run. Artifact entries carry `kind`, a Vault-relative `path`, and the SHA-256 reported by the tool when available. They include saved drafts, question records, reports, work packets, and baseline manifests. A `result_recorded` tool event can carry a failing command exit code. The CLI exits `1` for invocation errors and `2` for a failed, interrupted, limited, or unreconciled execution. Completed runs and ordinary pauses exit `0`, as does a successful explicit `--deny` with status `cancelled`.
+`run` is the path of the available session Run. Artifact entries carry `kind`, a Vault-relative `path`, and the SHA-256 reported by the tool when available. They include saved drafts, question records, reports, work packets, and baseline manifests. A `result_recorded` tool event can carry a failing command exit code. The CLI exits `1` for invocation errors and `2` for a failed, interrupted, limited, or unreconciled execution. Completed runs and ordinary pauses exit `0`. Explicit denial and completed discard actions also exit `0` with status `cancelled`.
 
 ## Correct a running Chat turn
 
@@ -299,7 +299,7 @@ Every model-requested MCP invocation is checked against user tool permissions, i
 
 ## Clarification, recovery and persistence
 
-When an upgrade changes the guidance for pending tools, use `/discard-pending` or `pm-agent --vault PATH chat --session SESSION-ID --discard-pending`. This local action preserves saved tool results and closes undispatched calls and previews. Use `/continue` or resume the same CLI session to plan under the current guidance. If a tool was dispatched and its outcome remains unknown, record the actual outcome through reconciliation first.
+When an upgrade changes the guidance for pending tools, use `/discard-pending` or `pm-agent --vault PATH chat --session SESSION-ID --discard-pending`. This local action preserves saved tool results and closes undispatched calls and previews. If a tool's outcome is unknown, the discard request survives restart. Use `/reconcile` or `chat --session SESSION-ID --reconcile ACTUAL_OUTCOME` to save the actual outcome and close the remaining calls locally. Chat then waits for `/continue` or an explicit CLI resume to plan under the current guidance.
 
 `ask_clarification` creates a project-language Question, displays it and pauses the run; all later calls in that response are discarded. [Scoped clarification](Clarification.md) records a project-wide or explicit record scope. `/continue-independent` resumes local work without answering the question. Drafts and baseline candidates remain blocked for the specified records and their recorded dependents, across sessions. Actual replies are bound to the current question and scope; receipt alone does not resolve the question. Multiple open questions require `/answer QUESTION-ID TEXT`. MCP calls remain blocked while open question scopes cannot establish their independence. Legacy sessions retain their original conservative draft gate.
 

@@ -43,7 +43,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "delegate_research",
-            "Delegate one remaining system question to an isolated research worker after checking system_context. Supply the document query, gap, objective, steps and exact captured file scope. A finding with validated source quotations is saved as draft Evidence before returning its ID. Use project language for the objective, gap and steps.",
+            "Delegate a remaining system question after a Vault-wide document lookup. For source-restricted work, analyze authorized pinned files directly. Supply the document query, gap, objective, steps and exact captured file scope. A finding with validated quotes is saved as draft Evidence. Use project language for the objective, gap and steps.",
             json!({"id":{"type":"string"},"query":{"type":"string"},"objective":{"type":"string"},"gap":{"type":"string"},"steps":{"type":"array","minItems":1,"items":{"type":"string"}},"repo_id":{"type":"string"},"snapshot_id":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}},"line_ranges":{"type":"object","additionalProperties":{"type":"object","properties":{"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1}},"required":["start","end"],"additionalProperties":false}},"contexts":{"type":"array","items":{"type":"string"}}}),
             &[
                 "id",

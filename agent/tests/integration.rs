@@ -1168,7 +1168,7 @@ fn discarding_tools_preserves_completed_results_and_requires_reconciliation() {
                     .unwrap();
             }
             pm_agent::approval::discard_pending(&w, &store, &mut session).unwrap();
-            let saved: Session = store.load(&session.id).unwrap();
+            let mut saved: Session = store.load(&session.id).unwrap();
             assert_eq!(store.calls(&session.id).unwrap().len(), 1);
             if completed {
                 assert_eq!(saved.status, Status::Cancelled);
@@ -1192,6 +1192,41 @@ fn discarding_tools_preserves_completed_results_and_requires_reconciliation() {
                 assert_eq!(saved.pending, [first.clone(), second.clone()]);
                 assert_eq!(saved.history, history);
                 assert_eq!(store.calls(&session.id).unwrap()[0].status, "started");
+                assert_eq!(
+                    saved.discard_after_reconcile.as_deref(),
+                    Some(first.id.as_str())
+                );
+                pm_agent::approval::reconcile_before_discard(&w, &store, &mut saved, actual)
+                    .unwrap();
+                let saved: Session = store.load(&session.id).unwrap();
+                assert_eq!(saved.status, Status::Cancelled);
+                assert!(saved.pending.is_empty());
+                assert!(saved.discard_after_reconcile.is_none());
+                let (result_id, output) = if protocol == Protocol::Responses {
+                    ("call_id", "output")
+                } else {
+                    ("tool_call_id", "content")
+                };
+                let first_output = &saved.history[history.len()];
+                assert_eq!(first_output[result_id], first.id);
+                let first_result: Value =
+                    serde_json::from_str(first_output[output].as_str().unwrap()).unwrap();
+                assert_eq!(first_result["observed_result"], actual);
+                let next_output = &saved.history[history.len() + 1];
+                assert_eq!(next_output[result_id], second.id);
+                assert!(
+                    next_output[output]
+                        .as_str()
+                        .unwrap()
+                        .contains("discarded_before_dispatch")
+                );
+                assert_eq!(store.calls(&session.id).unwrap()[0].status, "reconciled");
+                assert!(
+                    store
+                        .call_result(&session.id, &second.id)
+                        .unwrap()
+                        .is_none()
+                );
             }
         }
     }
@@ -3065,6 +3100,90 @@ async fn responses_adapter_replays_reasoning_and_tool_output() {
     assert_eq!(req[1]["store"], false);
     assert_eq!(req[1]["input"][1]["encrypted_content"], "opaque");
     assert_eq!(req[1]["input"][3]["call_id"], "call1");
+    server.abort();
+}
+
+#[tokio::test]
+async fn cli_reconciliation_after_discard_closes_the_queue_without_resuming() {
+    let (_dir, w) = fixture();
+    let (url, _, requests, server) = server(vec![chat("Replanned after continue.", vec![])]).await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let runtime = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut saved = session_contract::seed_interrupted_with_queued_validation(
+        &runtime.store,
+        &runtime::fingerprint(&cfg).unwrap(),
+    );
+    let report = w.path("90_Agent/Reports/Quality-Report.md").unwrap();
+    let initial_report = std::fs::read(&report).ok();
+    saved.status = Status::Running;
+    runtime
+        .run(&mut saved, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(saved.status, Status::NeedsReconciliation);
+    assert!(!saved.skill_history.is_empty());
+
+    chat_json_output(
+        json_chat(&w)
+            .args(["--session", &saved.id, "--discard-pending"])
+            .output()
+            .await
+            .unwrap(),
+        2,
+        "needs_reconciliation",
+    );
+    let paused: Session = runtime.store.load(&saved.id).unwrap();
+    assert_eq!(
+        paused.discard_after_reconcile.as_deref(),
+        Some("interrupted")
+    );
+    assert_eq!(paused.pending.len(), 2);
+    let observation = "Checked the synthetic file; the interrupted tool did not change it.";
+    chat_json_output(
+        json_chat(&w)
+            .args(["--session", &saved.id, "--reconcile", observation])
+            .output()
+            .await
+            .unwrap(),
+        0,
+        "cancelled",
+    );
+
+    let mut closed: Session = runtime.store.load(&saved.id).unwrap();
+    assert!(closed.pending.is_empty());
+    assert!(closed.discard_after_reconcile.is_none());
+    let calls = runtime.store.calls(&saved.id).unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].status, "reconciled");
+    let recorded: Value = serde_json::from_str(calls[0].result.as_deref().unwrap()).unwrap();
+    assert_eq!(recorded["observed_result"], observation);
+    assert_eq!(std::fs::read(&report).ok(), initial_report);
+    assert!(requests.lock().unwrap().is_empty());
+
+    closed.request_continue();
+    runtime
+        .run(&mut closed, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(closed.status, Status::Completed, "{:?}", closed.error);
+    assert_eq!(std::fs::read(&report).ok(), initial_report);
+    assert!(
+        runtime
+            .store
+            .call_result(&closed.id, "queued-validation")
+            .unwrap()
+            .is_none()
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let messages = requests[0]["messages"].as_array().unwrap();
+    assert!(messages.iter().any(|message| {
+        message["tool_call_id"] == "queued-validation"
+            && message["content"]
+                .as_str()
+                .unwrap()
+                .contains("discarded_before_dispatch")
+    }));
     server.abort();
 }
 

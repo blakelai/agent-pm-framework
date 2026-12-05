@@ -623,6 +623,17 @@ fn dispatch(
         app.notice(message);
         return Ok(None);
     }
+    if let Some(observed) = input.strip_prefix("/reconcile ")
+        && let Some(current) = &app.session
+        && current.discard_after_reconcile.is_some()
+    {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        let mut session: Session = store.load(&current.id)?;
+        crate::approval::reconcile_before_discard(workspace, store, &mut session, observed)?;
+        app.finish_session(session);
+        app.notice("Outcome recorded and pending tools discarded. Use /continue to plan again.");
+        return Ok(None);
+    }
     if matches!(input.as_str(), "/approve" | "/deny") {
         let session = app
             .session
@@ -1080,6 +1091,62 @@ mod tests {
         );
         assert_eq!(direct.approval.as_ref().unwrap().session_id, saved.id);
         assert_eq!(direct.approval.as_ref().unwrap().call.id, "saved-call");
+        assert!(events.try_recv().is_err());
+        assert!(outcomes.try_recv().is_err());
+    }
+
+    #[test]
+    fn reconciling_a_discarded_queue_stays_local_after_reopening_chat() {
+        use crate::session_contract::{fixture, seed_interrupted_with_queued_validation};
+
+        let (_dir, w) = fixture();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let saved = seed_interrupted_with_queued_validation(&store, "synthetic profile");
+        let unavailable_config = w.path(".pm-agent/config.toml").unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let submit = |app: &mut App, input: &str| {
+            dispatch(
+                &w,
+                &unavailable_config,
+                app,
+                &store,
+                input.into(),
+                &tx,
+                &done,
+            )
+        };
+        let mut app = App::new(vec![]);
+        resume_session(&mut app, &store, &saved.id).unwrap();
+        assert!(submit(&mut app, "/discard-pending").unwrap().is_none());
+        let mut reopened = App::new(vec![]);
+        resume_session(&mut reopened, &store, &saved.id).unwrap();
+        assert_eq!(
+            reopened
+                .session
+                .as_ref()
+                .unwrap()
+                .discard_after_reconcile
+                .as_deref(),
+            Some("interrupted")
+        );
+        assert!(
+            submit(&mut reopened, "/reconcile Observed the original outcome.")
+                .unwrap()
+                .is_none()
+        );
+
+        let closed = reopened.session.as_ref().unwrap();
+        assert_eq!(closed.status, Status::Cancelled);
+        assert!(closed.pending.is_empty());
+        assert!(closed.discard_after_reconcile.is_none());
+        assert!(reopened.output.contains("Use /continue"));
+        assert!(
+            store
+                .call_result(&closed.id, "queued-validation")
+                .unwrap()
+                .is_none()
+        );
         assert!(events.try_recv().is_err());
         assert!(outcomes.try_recv().is_err());
     }

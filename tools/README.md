@@ -2,7 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Local tools"
-generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-05T13:40:33+08:00"}
 ---
 
 # Local tools
@@ -47,7 +47,17 @@ The CLI equivalents are `--expect-sha256`, `--start-line` and `--start-column`. 
 
 ## Document-first system research
 
-For a Vault-wide system question begin with `system_context` or the default [read-only context query](#read-only-context-query). For a source-restricted question, use the pinned reads described there. Assess passages and source versions before planning further research.
+### Analyze restricted sources directly
+
+Use this route when the task allows only a particular source, repository or set of files. Keep the analysis in the parent session with pinned reads.
+
+1. For a permitted repository, use `list_source_files` with its registered ID and selected snapshot, or `pm-agent research files --repo <id> --snapshot <snapshot>` from a coding host. When the scope is limited to specific files, use their authorized paths and hashes directly because listing a repository verifies the entire capture.
+2. Read the permitted Wiki or supporting document first. Read the permitted implementation or tests from the same capture for remaining gaps. Use `read_document` with `expected_sha256` or an equivalent exact read in the host. Keep documented claims, static observations and actual test results distinct.
+3. Cite the snapshot, path, SHA-256 and line range for each finding. Report missing or contradictory inputs and request any needed material. The direct route requires neither a Vault-wide context search nor a research worker.
+
+### Delegate after a Vault-wide document lookup
+
+Begin with `system_context` or the default [read-only context query](#read-only-context-query). Assess passages and source versions before planning further research.
 
 If documents answer the question, cite their paths and hashes. If an implementation detail is missing, define one objective and its remaining gap. Choose captured paths using `list_source_files` or the CLI below. Split independent questions into separate assignments so a change to one finding need only reopen that question. The following JSON is a synthetic plan. Substitute the actual repository, snapshot and file paths. Write the objective, gap, steps, conclusion and limitations in the project language.
 
@@ -64,7 +74,7 @@ If documents answer the question, cite their paths and hashes. If an implementat
 }
 ```
 
-Native delegation requires a permitted `system_context` or document-only `query_context` in the same session. Each repository's `searched_document_snapshot` identifies the capture whose Markdown files the query examined, including searches with zero matches. An exact record lookup normally skips captured files. Supply `repo` to search that repository's documents as well. After a sync, repeat the document query for the new capture. Use direct pinned reads when the task confines inspection to specific sources.
+Native delegation requires a permitted `system_context` or document-only `query_context` in the same session. Each repository's `searched_document_snapshot` identifies the capture whose Markdown files the query examined, including searches with zero matches. An exact record lookup normally skips captured files. Supply `repo` to search that repository's documents as well. After a sync, repeat the document query for the new capture. File listings and pinned reads support direct analysis and do not satisfy this delegation gate.
 
 Call `delegate_research` with the same query, repository and searched snapshot. The isolated worker gets the assignment, project language and selected captured text. It returns one conclusion with exact line quotations or reports a gap. Its request counts toward the parent session limits. The runtime checks the quoted lines and publishes supported quotations with the worker's interpretation as draft Evidence. The parent receives the saved ID, path and hash. An open gap is returned to the parent for further research or clarification.
 
