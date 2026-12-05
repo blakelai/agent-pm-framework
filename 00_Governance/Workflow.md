@@ -2,13 +2,12 @@
 type: "Reference"
 language: "en"
 title: "Project management lifecycle"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 ---
 
 # Project management lifecycle
 
-Advance by business scenario or vertical outcome. Keep distant work coarse and refine near-term work until it is understandable, estimable and testable.
-
-Every stage applies the [Evidence and clarification policy](../90_Agent/Evidence-and-Clarification-Policy.md). Ask the user to clarify unclear information or supply missing material; keep dependent outputs pending until the required answer is available. A draft, assumption label or passing structural check cannot substitute for evidence. Stage completion criteria apply only to adequately supported work; record partial independent progress separately.
+Advance by business scenario or vertical outcome. Refine work as it approaches delivery. Use the [Skills index](../90_Agent/Skills-Index.md) for methods and the [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md) for gaps that affect a stage.
 
 ```mermaid
 flowchart TD
@@ -29,6 +28,8 @@ flowchart TD
  X -.review.-> F
 ```
 
+## Stage ownership and exit evidence
+
 | Stage | Agent artifacts | Accountable decision | Exit evidence |
 |---|---|---|---|
 | Discovery | Interviews, current/target workflow, value options | Sponsor/business owner sets outcomes; PO orders work | Goals, owner, scope and measurement plan |
@@ -39,6 +40,10 @@ flowchart TD
 | Release | UAT, cutover, rollback, reconciliation and handover | Business accepts; release owner decides deployment | Acceptance and executable operations plan |
 | Benefits | Adoption, outcome measures and cost variance | Business owner chooses further improvements | Actual benefits inform the backlog |
 
-Review sources when new material arrives; review impact/coverage/quality after changes; recalculate plan when effort or capacity changes. Weekly, review open risks, issues, decisions and actions. Each Sprint, update remaining availability and effort. Each release, review test/UAT/data/cutover/operations evidence and the later measurement window. External communication stays within user authorization.
+## Review cadence
 
-Done, business acceptance and actual release are separate events. Define appropriate team readiness/baseline practices without adding unnecessary per-item sign-offs. All artifacts follow [Language Policy](../90_Agent/Language-Policy.md) and the [OKF profile](../90_Agent/OKF-Profile.md).
+- Review new source material on arrival. Use the [Vault authoring checks](../AGENTS.md#project-authoring) after project changes.
+- Review open risks, issues, decisions and actions weekly. Update remaining availability and effort each Sprint.
+- Review test, UAT, data, cutover and operations evidence for each release, then check outcomes in the defined measurement window. Keep external communication within the user's authorization.
+
+Record done, business acceptance and actual release as separate events. Use the agreed project practices for readiness, baselines and any required sign-offs.

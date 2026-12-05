@@ -32,6 +32,9 @@ pub struct ChatArgs {
     apply_draft: Option<String>,
     #[arg(long)]
     deny: bool,
+    /// Discard undispatched tools and previews so the session can plan again.
+    #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "apply_draft", "deny", "reconcile", "independent", "answer", "skills", "steer_stdin"])]
+    discard_pending: bool,
     #[arg(long)]
     reconcile: Option<String>,
     /// Continue evidence-backed independent work without answering open questions.
@@ -75,7 +78,7 @@ async fn run_chat(
     let config = config.unwrap_or(&default_config);
     let _lock = WorkspaceLock::acquire(&workspace)?;
 
-    if args.deny {
+    if args.deny || args.discard_pending {
         let id = args
             .session
             .as_deref()
@@ -85,27 +88,67 @@ async fn run_chat(
         if let Some(stream) = json {
             stream.start(&session)?;
         }
-        let call = session
-            .pending
-            .first()
-            .context("No call awaiting approval")?
-            .clone();
-        let draft = session.status == Status::WaitingDraftReview;
-        pm_agent::approval::deny(&workspace, &store, &mut session, &call)?;
+        let message = if args.discard_pending {
+            pm_agent::approval::discard_pending(&workspace, &store, &mut session)?;
+            if session.status == Status::NeedsReconciliation {
+                "Record the interrupted tool's actual outcome with --reconcile before continuing."
+            } else {
+                "Pending tools cleared. Resume this session to plan again."
+            }
+        } else {
+            let call = session
+                .pending
+                .first()
+                .context("No call awaiting approval")?
+                .clone();
+            let draft = session.status == Status::WaitingDraftReview;
+            pm_agent::approval::deny(&workspace, &store, &mut session, &call)?;
+            if draft {
+                "Draft preview discarded; Agent response stopped."
+            } else {
+                "Tool use denied; Agent response stopped."
+            }
+        };
         if let Some(stream) = json {
             stream.finish(&workspace, &session)?;
         } else {
             eprintln!(
-                "Session: {}\nState: Cancelled\n{}",
-                session.id,
-                if draft {
-                    "Draft preview discarded; Agent response stopped."
-                } else {
-                    "Tool use denied; Agent response stopped."
-                }
+                "Session: {}\nState: {:?}\n{message}",
+                session.id, session.status
             );
         }
-        return Ok(0);
+        return Ok(if session.status == Status::NeedsReconciliation {
+            2
+        } else {
+            0
+        });
+    }
+
+    if let (Some(id), Some(observed)) = (&args.session, &args.reconcile) {
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut saved: Session = store.load(id)?;
+        if saved.discard_after_reconcile.is_some() {
+            ensure!(
+                args.prompt.is_none()
+                    && !args.approve
+                    && args.skills.is_empty()
+                    && !args.steer_stdin,
+                "Reconcile the saved discard separately, then resume to continue"
+            );
+            if let Some(stream) = json {
+                stream.start(&saved)?;
+            }
+            pm_agent::approval::reconcile_before_discard(&workspace, &store, &mut saved, observed)?;
+            if let Some(stream) = json {
+                stream.finish(&workspace, &saved)?;
+            } else {
+                eprintln!(
+                    "Session: {}\nState: Cancelled\nOutcome recorded and pending tools discarded. Resume this session to plan again.",
+                    saved.id
+                );
+            }
+            return Ok(0);
+        }
     }
 
     // A saved pause can be inspected with JSON without loading provider or MCP configuration.

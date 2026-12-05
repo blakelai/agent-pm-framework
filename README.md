@@ -2,6 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Agent PM Framework"
+generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 ---
 
 # Agent PM Framework
@@ -15,7 +16,7 @@ This repository contains reusable procedures, Skills, templates, local tools and
 1. Copy or clone the entire repository, including `.agents` and `.obsidian`, into a dedicated project workspace. Open that folder as an Obsidian Vault and start at [HOME](HOME.md).
 2. Follow [Project setup](00_Governance/Project-Setup.md) to set the project ID, owners, scope and decision rights. Complete only facts confirmed for the real project.
 3. Set `document_language` in [Settings](00_Governance/Settings.md). Framework documentation, filenames and agent instructions are English. Project documents use the selected language; English is the starter default.
-4. Give an agent this workspace and ask it to read [AGENTS](AGENTS.md) and the [workflow Skill](.agents/skills/pm-workflow/SKILL.md). Skills are local adapters; host discovery depends on the agent application. See [Working with agents](90_Agent/Working-with-Agents.md).
+4. Give an agent this workspace and ask it to follow [AGENTS](AGENTS.md). Select a [Skill](90_Agent/Skills-Index.md) for the requested outcome. Use `pm-workflow` for work across stages or `pm-agent-tools` for a lookup or specific command. See [Working with agents](90_Agent/Working-with-Agents.md).
 
 ## Workflow
 
@@ -63,6 +64,8 @@ Project language is configurable independently of conversational language. The d
 The [OKF v0.3 profile](90_Agent/OKF-Profile.md) applies to authored knowledge. `okf-export` produces a separate portable knowledge bundle with typed Skill representations and standard Markdown links. Native Skill files retain the host format in the working Vault.
 
 ## Development
+
+Use the [application contributor guide](agent/AGENTS.md) for changes under `agent/`.
 
 The [Rust PM Agent](agent/README.md) adds a terminal workbench, model adapters, a durable Agent runtime and MCP connections to this framework. See its [implementation milestones](agent/Implementation.md) for the current executable increment and remaining work.
 

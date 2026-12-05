@@ -2,11 +2,12 @@
 type: "Reference"
 title: "Custom project Skills"
 language: "en"
+generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 ---
 
 # Custom project Skills
 
-PM Agent discovers project-local Skills at `.agents/skills/<name>/SKILL.md`. Discovery does not activate instructions. The workflow stage always selects its existing PM Skill; additional Skills require an explicit user selection.
+PM Agent discovers project-local Skills at `.agents/skills/<name>/SKILL.md`. Discovery lists metadata. Chat loads the current stage Skill and any additional Skills explicitly selected by the user. For standalone, session-free context queries or deterministic commands, use the [tool Skill](../.agents/skills/pm-agent-tools/SKILL.md) with the CLI.
 
 ## Discover and select
 
@@ -46,7 +47,7 @@ The optional `pm_agent` block is this application's extension:
 | requires | Other project Skill names, resolved before this Skill |
 | references | Local Markdown/text instruction files, relative to this Skill folder |
 
-References are loaded only when the Skill is selected. Paths may address another location inside the allowed Vault knowledge scope; escaping paths, symlinks, non-text references and unreadable files are rejected. Required Skills are deduplicated and cycles fail. Body links are navigation; they are not automatically promoted into instruction references. Declare required instruction files explicitly.
+References are loaded only when the Skill is selected. Paths may address another location inside the allowed Vault knowledge scope. The loader rejects escaping paths, symlinks, non-text references and unreadable files. It deduplicates required Skills and rejects cycles. Declare instruction files needed on every activation. Use body links to the specific procedure for references read on demand. For native PM command arguments, use `args: ["--help"]`.
 
 Native Skill adapters retain their runtime metadata format. Their knowledge representations are included by [OKF export](../90_Agent/OKF-Profile.md).
 

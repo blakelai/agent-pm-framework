@@ -2,11 +2,12 @@
 type: "Reference"
 title: "Material and evidence inspection"
 language: "en"
+generated: {"by": "agent:codex", "at": "2026-12-05T09:23:38+08:00"}
 ---
 
 # Material and evidence inspection
 
-Use the Materials workbench to inspect imported source records, original attachments, extracted text and linked evidence without a model request. It exposes missing review inputs while retaining source bytes, language and provenance. Repository/OpenWiki snapshots remain in [Impact and Compare](Inspection.md).
+Use Materials to inspect imported attachments, extractions, evidence and review history locally. Inspect repository captures in [Source comparison](Inspection.md#source-comparison).
 
 ## Open and navigate
 
@@ -36,7 +37,7 @@ pm-agent --vault PATH pm materials
 pm-agent --vault PATH pm materials SRC-ID
 ```
 
-Without an ID, the command returns metadata only. With an ID, it returns a dated inspection, observed hashes, extracted text, claim locators, review history and current review assessments. The Agent uses the existing `pm` tool with `command: materials`. This read-only operation needs no model, Python, MCP or approval. It does not open an application, ingest a file, run OCR, alter review metadata or write a report. Human review creation uses the separate [review editor](Material-Reviews.md).
+Omit the ID for catalog metadata. Supply an ID for the check time, observed hashes, text, claim locators and current and historical reviews. The Agent calls `pm` with `command: materials`. The command inspects existing data locally and returns its result directly. Use the TUI to open originals and the [review editor](Material-Reviews.md#review-through-the-tui) to record reviews.
 
 Inspection may complete while reporting missing files or mismatched hashes. Inspect `asset_matches`, `problems` and each claim's problems; exit code zero does not establish fidelity. Unknown or ambiguous IDs and invalid record structure fail the command.
 
@@ -48,7 +49,7 @@ Derived text follows the ingestion path `01_Sources/Extracted/SRC-ID.md`. Its ob
 
 Claims are associated through their source ID or source link so conflicts remain visible. Both references must agree; pinned hashes must match and locators must be supplied. Recorded assertion types and review states remain explicit. Up to 100 linked claims are displayed with the total count; further claims remain in their original notes for direct inspection. No locator or claim meaning is inferred.
 
-Recorded legacy `verified` fields remain visible. A separate current assessment checks explicit [review records](Material-Reviews.md), including version bindings, scope and conflicting outcomes. Byte agreement and text extraction do not establish visual understanding, semantic correctness or business approval. Inspect images, diagrams, layout, tables and scans. Record actual reviewer, date, method and reviewed scope only after that review occurs. Keep inaccessible content and dependent requirements pending; request missing material.
+The display retains legacy `verified` flags and reports the current assessment from [versioned review records](Material-Reviews.md#record-and-verification-contract). Interpret byte matches as integrity checks. Follow the [intake Playbook](../90_Agent/Playbooks/01-Intake.md) to review originals and handle unreadable content.
 
 ## Freshness and remaining work
 
@@ -56,4 +57,4 @@ Knowledge-document polling updates the catalog and clears completed or pending c
 
 These are optimistic filesystem observations, not a transaction. Files can change after reading or after a desktop opener starts. The review editor records supplied facts; automatic vision/OCR, authenticated review attestation and semantic extraction evaluation remain future work.
 
-See [material intake](../90_Agent/Playbooks/01-Intake.md), [source operations](../tools/README.md), [application usage](README.md) and [implementation roadmap](Implementation.md).
+See [source discovery](../tools/README.md#agent-source-discovery) for locating registered files and [terminal usage](README.md#use-the-terminal-workbench) for the workbench.

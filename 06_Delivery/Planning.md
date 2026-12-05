@@ -4,18 +4,23 @@ type: "planning_config"
 as_of: null
 language: "en"
 title: "Rolling forecast rules"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 ---
 
 # Rolling forecast rules
 
-People is the only capacity input. Set as_of to an ISO date (YYYY-MM-DD), then provide actual iterations and remaining allocations before generating a forecast. Empty starter inputs are unconfigured, not a zero-effort delivery plan.
+## Forecast inputs
 
-1. Update as_of and remaining Workdays/Absence after that date. Do not infer holidays or consumed hours.
-2. Proposed/ready work uses original O/M/P. In_progress/blocked work requires a separate Remaining O/M/P table. Done/cancelled work consumes no future capacity.
-3. Unscheduled PBIs use sprint:null and may have unknown estimates. Scheduled missing estimates block reporting. Do not derive remaining effort as original estimate times percent incomplete.
-4. A person's FTE across all roles/projects in one Sprint must total at most 1. Use the same remaining workdays for that person/period; include only this project's rows in its capacity.
-5. Capacity = (FTE * Workdays - Absence) * Focus * (1 - Reserve). Absence is person-days allocated to this assignment. Avoid counting an allowance twice.
-6. ready_after is external readiness; due_date is required delivery. Unknown dates stay open. The tool detects windows/dependencies but does not optimize a critical path.
-7. Expected three-point effort = (O + 4*M + P)/6. This is not P80 delivery probability. Probabilistic forecasting requires comparable historical delivery data and explicit assumptions.
+Set `as_of` to an ISO date (YYYY-MM-DD). Supply actual iterations and remaining Workdays and Absence after that date. Use [People](People.md) as the sole capacity input, and use supplied holidays and consumed hours. Empty starter inputs leave the forecast unconfigured.
 
-Preserve parser-consumed table headers in English. The generated Plan-Report follows document_language.
+- `proposed` and `ready` use original O/M/P. `in_progress` and `blocked` require a separate Remaining O/M/P table from fresh estimates of the remaining work. Percent complete alone cannot establish remaining effort. `done` and `cancelled` consume no future capacity.
+- Unscheduled PBIs use `sprint: null`. Leave unknown estimates blank and use zero only for no effort. Missing scheduled estimates block forecasting.
+- Use `ready_after` for external readiness and `due_date` for required delivery. Leave unknown dates open.
+
+## Calculations and output
+
+- Sum a person's FTE across roles and projects in each Sprint. Keep it within their available proportion and at most 1. Use consistent remaining Workdays and count only this project's rows in its capacity.
+- Capacity equals `(FTE * Workdays - Absence) * Focus * (1 - Reserve)`. Absence is allocated person-days. Count each allowance once.
+- Expected three-point effort equals `(O + 4*M + P)/6`, measured in person-days of effort. Calendar duration depends on allocation and dependencies. A probability forecast needs comparable historical delivery data and explicit assumptions.
+
+The tool checks windows and dependencies. Review critical paths separately. Preserve English parser-consumed headers. The generated Plan-Report uses `document_language`.

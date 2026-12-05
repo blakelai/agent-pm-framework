@@ -2,18 +2,25 @@
 type: "Reference"
 language: "en"
 title: "Project setup"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 ---
 
 # Project setup
 
-1. Create a dedicated workspace from this repository. Retain the hidden `.agents` directory. The starter contains no demonstration data to remove.
-2. Set `document_language` in [Settings](Settings.md). Use [Language settings](Language-Settings.md) when changing language. Write or translate editable project inputs in that language; keep framework procedures and agent artifacts English.
-3. Complete [Project](Project.md): stable ID, business problem, measurable outcomes, scope, owners, decision rights and constraints. Change its `workflow_status` from `unconfigured` to `draft` when these initial inputs are recorded. Track unresolved decisions explicitly.
-4. Register each repository with its local path, Wiki location and code scope using `repo-add`; capture a version with `sync`. Repository paths are local to the workspace and must be reviewed after moving it. See [OpenWiki integration](../03_Systems/OpenWiki-Integration.md).
-5. Import materials and review extraction fidelity, diagrams and contradictory claims. Record evidence with locators. Create each bounded context from [Context](../80_Templates/Context.md) under `02_Domain/<context>/CONTEXT.md`, then update the context map and source index.
-6. Develop a BRD, PRD, atomic requirements and a small set of verifiable PBIs using `80_Templates`. Assign real owners; keep unknown estimates and unplanned Sprints empty. Preserve links to source evidence and glossary definitions.
-7. Set `as_of` in [Planning](../06_Delivery/Planning.md), add actual periods to [Iterations](../06_Delivery/Iterations.md), and record remaining availability in [People](../06_Delivery/People.md). Include each person's other project allocations when checking total FTE.
-8. Run `validate` and `coverage`; run `plan` once planning inputs exist. Review missing evidence, estimates and dependency constraints with the accountable people. A successful tool run is not approval.
-9. Capture candidate baselines and record actual decisions using [Baselines and changes](Baselines-and-Changes.md). Record team readiness, verification and release outcomes only after they occur.
+## Set up the workspace
 
-Generated reports appear in `90_Agent/Reports` and `06_Delivery/Plan-Report.md`; agent work records appear in `90_Agent/Runs`. Keep these and real source data in the project's own repository. Framework contributions should contain reusable changes and tests only.
+1. Copy or clone the complete starter to a dedicated project workspace, including `.agents`.
+2. Choose the [project language](Language-Settings.md) and complete the [charter](Project.md) with confirmed facts and explicit open decisions.
+3. Register and capture permitted repositories using [OpenWiki integration](../03_Systems/OpenWiki-Integration.md). Review local repository paths after moving the workspace.
+
+## Establish the first project records
+
+1. Use the [intake Playbook](../90_Agent/Playbooks/01-Intake.md) to review materials and update the [source index](../01_Sources/Source-Index.md).
+2. Create the project glossaries and [context map](../CONTEXT-MAP.md). Use the [Skills index](../90_Agent/Skills-Index.md) and `80_Templates` to draft the BRD, PRD, atomic requirements and first verifiable PBIs.
+3. Set `as_of` in [Planning](../06_Delivery/Planning.md). Supply actual [iterations](../06_Delivery/Iterations.md) and remaining [people allocations](../06_Delivery/People.md), including allocations to other projects.
+
+## Review the first delivery scope
+
+Run `validate` and `coverage`, then `plan` once its inputs exist. Review gaps with accountable owners. Use [Baselines and changes](Baselines-and-Changes.md) for candidate capture and actual approval decisions.
+
+Keep project data, Runs under `90_Agent/Runs` and generated reports under `90_Agent/Reports` or `06_Delivery/Plan-Report.md` in the project workspace. Framework contributions contain reusable changes and tests.

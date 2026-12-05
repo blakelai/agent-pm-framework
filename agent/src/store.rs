@@ -122,18 +122,19 @@ impl Store {
             .execute(FINISH_CALL, params![status, result, session, id])?;
         Ok(())
     }
-    /// Commit a native tool result and its associated goal evidence together.
+    /// Commit a started call's actual outcome and the resulting session state together.
     pub(crate) fn finish_call_with_session<T: Serialize>(
         &self,
         session: &str,
         id: &str,
+        status: &str,
         result: &str,
         state: &T,
     ) -> Result<()> {
         let mut connection = self.conn.lock().unwrap();
         let tx = connection.transaction()?;
         anyhow::ensure!(
-            tx.execute("UPDATE ledger SET status='completed',result=?1 WHERE session=?2 AND call_id=?3 AND status='started'", params![result, session, id])? == 1,
+            tx.execute("UPDATE ledger SET status=?1,result=?2 WHERE session=?3 AND call_id=?4 AND status='started'", params![status, result, session, id])? == 1,
             "Missing started tool receipt"
         );
         tx.execute(
@@ -228,6 +229,49 @@ mod tests {
                 .unwrap()
         };
         let old = snapshot();
+        let scoped_args = json!({"source_id":"REPO-EVAL","snapshot_id":old});
+        let scoped = tools::execute(&w, "list_source_files", &scoped_args)
+            .await
+            .unwrap();
+        let files = scoped["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        let capture = format!("03_Systems/Snapshots/{old}/files/");
+        assert!(
+            files
+                .iter()
+                .all(|file| file["path"].as_str().unwrap().starts_with(&capture))
+        );
+        store
+            .begin_call(
+                "session",
+                "scoped-files",
+                "list_source_files",
+                &scoped_args.to_string(),
+            )
+            .unwrap();
+        store
+            .finish_call("session", "scoped-files", "completed", &scoped.to_string())
+            .unwrap();
+        for (path, expected) in [
+            ("openwiki/Access.md", "30 days"),
+            ("src/access.rs", "1..=7"),
+        ] {
+            let file = files
+                .iter()
+                .find(|file| file["source_path"] == path)
+                .unwrap();
+            let pinned = json!({"path":file["path"],"expected_sha256":file["sha256"]});
+            let data = tools::execute(&w, "read_document", &pinned).await.unwrap();
+            assert!(data["content"].as_str().unwrap().contains(expected));
+            assert_eq!(data["sha256"], file["sha256"]);
+            store
+                .begin_call("session", path, "read_document", &pinned.to_string())
+                .unwrap();
+            store
+                .finish_call("session", path, "completed", &data.to_string())
+                .unwrap();
+        }
+        assert!(!checked(&old));
         lookup("query_context", "first").await;
         assert!(checked(&old));
 

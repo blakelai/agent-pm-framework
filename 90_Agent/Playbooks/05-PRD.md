@@ -2,15 +2,15 @@
 type: "Playbook"
 language: "en"
 title: "Product requirements"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 ---
 
 # Product requirements
 
-Apply [Evidence and Clarification Policy](../Evidence-and-Clarification-Policy.md) whenever information is unclear, missing or conflicting. Ask the user for clarification or relevant material; keep dependent conclusions pending and continue only supported independent work. This condition also applies to the completion criteria below.
+Follow the [Vault authoring contract](../../AGENTS.md#project-authoring).
 
-1. Read Settings and Language Policy, then BRD, SYS, EVD and relevant glossaries. Model user scenarios and the target workflow; compare process changes, existing configuration and custom integration options.
-2. Keep the overall behavior and context in PRD. Give each independently verifiable assertion a REQ of kind FR, NFR, INT, DATA or TR, linked to its PRD and evidence.
-3. Review normal, rejected, timeout, duplicate, partial-success, compensation and manual handling against supplied evidence. Ask about unspecified behavior and keep its conclusion pending; the checklist does not authorize a design choice. Trace inherited BRD assertions back to original sources. Link supported detailed design and interface contracts.
-4. Preserve approved content and create a new versioned draft plus Change when required. Run impact. Use a timeboxed Spike for unresolved technical questions.
+1. Inspect the BRD, SYS, Evidence and relevant glossaries. Model scenarios and target workflows. Compare process changes, existing configuration and custom integration.
+2. Keep overall behavior in the PRD. Use the [record schema](../../00_Governance/Schema.md#pbis-and-verification) to write atomically verifiable REQs with evidence and links to supported designs and contracts.
+3. Check normal, rejected, timeout, duplicate, partial-success, compensation and manual paths against evidence. Raise unspecified behavior as questions. Use a timeboxed Spike for unresolved technical questions and [Baselines and changes](../../00_Governance/Baselines-and-Changes.md) for approved content.
 
-Complete when near-term REQs are verifiable, significant exceptions have handling, and business purpose/system responsibility are traceable. Keep missing PBIs or tests as visible coverage gaps. Run validate and coverage.
+Check that near-term REQs are verifiable, significant exceptions have supported handling, and business purpose and system responsibility are traceable. Surface missing PBIs or tests in coverage.
