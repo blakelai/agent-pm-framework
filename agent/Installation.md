@@ -45,7 +45,7 @@ Each release is stored under `PREFIX/lib/pm-agent/VERSION-FULL_REVISION-TARGET`.
 
 ## Start a project
 
-Run the executable against a new project path. It publishes the starter built into the binary and requires no existing Vault, Git, network, or model. The parent directory must exist. An empty destination is accepted when you run from another directory. On Unix, initialization preserves its existing mode, owner and group. An extended ACL on the existing directory or an inheritable ACL on its parent blocks initialization.
+Run the executable against a new project path. It publishes the starter built into the binary and requires no existing Vault, Git, network, or model. The parent directory must exist. An empty destination is accepted when you run from another directory. On Unix, initialization preserves its existing mode, owner and group. Preparing a previously missing destination inherits the parent directory’s permissions. Replacing an existing empty destination requires a directory without extended ACLs and a parent without inheritable ACLs.
 
 ```sh
 project="/absolute/projects/new-project"

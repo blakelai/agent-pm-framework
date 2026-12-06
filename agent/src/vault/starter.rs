@@ -154,13 +154,15 @@ pub(super) fn init(path: &Path) -> Result<PathBuf> {
     let parent = target
         .parent()
         .context("Vault destination requires a parent")?;
-    acl::verify_inheritance(&target)?;
+    if existing_access.is_some() {
+        acl::verify_inheritance(&target)?;
+    }
     let staging = tempfile::Builder::new()
         .prefix(".pm-vault-init-")
         .tempdir_in(parent)?;
-    acl::verify_existing(staging.path())?;
     let workspace = Workspace::at(staging.path().into());
     if let Some(access) = existing_access {
+        acl::verify_existing(staging.path())?;
         access
             .prepare_directory(staging.path())
             .context("Cannot stage the Vault with the existing directory group")?;
@@ -194,8 +196,8 @@ pub(super) fn init(path: &Path) -> Result<PathBuf> {
         access
             .apply_directory(staging.path())
             .context("Cannot preserve access to the existing Vault directory")?;
+        acl::verify_existing(staging.path())?;
     }
-    acl::verify_existing(staging.path())?;
     ensure!(
         destination(&target)?.1 == existing_access,
         "Vault initialization destination changed while preparing the starter"

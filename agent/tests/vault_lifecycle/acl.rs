@@ -158,6 +158,21 @@ fn init_refuses_existing_directories_with_named_or_inheritable_acl() {
 }
 
 #[test]
+fn init_at_a_new_path_inherits_the_parent_acl() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    fixture::set(root, Grant::Inherited);
+    let before = fixture::snapshot(root, Grant::Inherited);
+    let vault = root.join("new");
+    assert_eq!(
+        result(cli(root, &vault, &["vault", "init"]))["status"],
+        "initialized"
+    );
+    assert_eq!(fixture::snapshot(root, Grant::Inherited), before);
+    assert!(!fixture::snapshot(&vault.join("AGENTS.md"), Grant::File).is_empty());
+}
+
+#[test]
 fn upgrade_reports_a_named_file_acl_before_writing_a_journal_or_changing_files() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
