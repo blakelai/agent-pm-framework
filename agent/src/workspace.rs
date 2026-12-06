@@ -47,7 +47,12 @@ impl Drop for WriterLease {
 }
 impl WorkspaceLock {
     pub fn acquire(workspace: &Workspace) -> Result<Self> {
-        let lock = Self::retention(workspace)?;
+        let lock = Self::vault_recovery(workspace)?;
+        crate::vault::require_no_pending(workspace)?;
+        Ok(lock)
+    }
+    pub(crate) fn vault_recovery(workspace: &Workspace) -> Result<Self> {
+        let lock = Self::acquire_writer(workspace)?;
         ensure!(
             !workspace
                 .path(crate::retention::archive::PENDING)?
@@ -57,6 +62,11 @@ impl WorkspaceLock {
         Ok(lock)
     }
     pub(crate) fn retention(workspace: &Workspace) -> Result<Self> {
+        let lock = Self::acquire_writer(workspace)?;
+        crate::vault::require_no_pending(workspace)?;
+        Ok(lock)
+    }
+    fn acquire_writer(workspace: &Workspace) -> Result<Self> {
         let state = workspace.path(".pm-agent")?;
         fs::create_dir_all(&state)?;
         #[cfg(unix)]
@@ -458,10 +468,18 @@ impl Workspace {
     }
 }
 pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_create_with(path, bytes, |_| Ok(()))
+}
+pub(crate) fn atomic_create_with(
+    path: &Path,
+    bytes: &[u8],
+    prepare: impl FnOnce(&fs::File) -> Result<()>,
+) -> Result<()> {
     let parent = path.parent().context("Missing parent directory")?;
     fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
+    prepare(temp.as_file())?;
     temp.as_file().sync_all()?;
     temp.persist_noclobber(path)
         .context("Record already exists. Use a new ID to preserve history")?;
@@ -469,6 +487,13 @@ pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_with(path, bytes, |_| Ok(()))
+}
+pub(crate) fn atomic_write_with(
+    path: &Path,
+    bytes: &[u8],
+    prepare: impl FnOnce(&fs::File) -> Result<()>,
+) -> Result<()> {
     let parent = path.parent().context("Missing parent")?;
     fs::create_dir_all(parent).with_context(|| {
         format!(
@@ -485,6 +510,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     })?;
     temp.write_all(bytes)
         .with_context(|| format!("Cannot write output bytes\nDestination: {}", path.display()))?;
+    prepare(temp.as_file())?;
     temp.as_file()
         .sync_all()
         .with_context(|| format!("Cannot flush output file\nDestination: {}", path.display()))?;

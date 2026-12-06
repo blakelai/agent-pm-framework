@@ -1,0 +1,117 @@
+# Managed files can be upgraded. Seed files are copied only by init.
+managed	.agents/skills/pm-agent-tools/SKILL.md
+managed	.agents/skills/pm-backlog/SKILL.md
+managed	.agents/skills/pm-brd/SKILL.md
+managed	.agents/skills/pm-estimate/SKILL.md
+managed	.agents/skills/pm-intake/SKILL.md
+managed	.agents/skills/pm-language/SKILL.md
+managed	.agents/skills/pm-prd/SKILL.md
+managed	.agents/skills/pm-review/SKILL.md
+managed	.agents/skills/pm-system-analysis/SKILL.md
+managed	.agents/skills/pm-workflow/SKILL.md
+seed	.gitignore	f017750de110a4f14a87ecb26bca4310b5171863a38411909c81bef5b2c44e8f
+seed	.obsidian/app.json	439b841f9e15249b54ad1d797dd646073d9c457516d2377fb0f90e2e02a34714
+seed	.obsidian/appearance.json	44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
+seed	.obsidian/core-plugins.json	d8143fdb18bd8712c435a4f987cf617ed0b20e712babffd55f0113c02367cf3a
+seed	.obsidian/templates.json	c72a6fa1bd95e5efba7fbc38cfa3b17c70886ec3c727381e038608854c53c6f7
+managed	00_Governance/Baselines-and-Changes.md
+seed	00_Governance/Baselines/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+managed	00_Governance/Discovery-and-Prioritization.md
+managed	00_Governance/Language-Settings.md
+managed	00_Governance/Project-Setup.md
+seed	00_Governance/Project.md	b434dc48eb8d2b24a6abf041f17b490712461f2e5068bb4101e3edbc352a0dca
+managed	00_Governance/Schema.md
+seed	00_Governance/Settings.md	2474152dafec0933069ec61efe7d964d4aeddcc320f62fd581f80496eb426b7a
+managed	00_Governance/Workflow.md
+seed	01_Sources/Assets/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	01_Sources/Evidence/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	01_Sources/Extracted/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	01_Sources/Inbox/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	01_Sources/Notes/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	01_Sources/Source-Index.md	91e0d4fbe1390761da48410448dcd6c1149952439bce62edccc07e1eb85cc0d8
+managed	02_Domain/Code-Mappings.md
+seed	03_Systems/Analysis/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+managed	03_Systems/Integration-Review.md
+managed	03_Systems/OpenWiki-Integration.md
+seed	03_Systems/Repositories/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	03_Systems/Snapshots/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	04_Requirements/BRD/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	04_Requirements/Items/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	04_Requirements/PRD/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	05_Backlog/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	06_Delivery/Iterations.md	6311870e8d58fdef944bd95589120107a3d32daef537432b1debec6ecca360a7
+seed	06_Delivery/People.md	5e18e59800102e02758748f06875e4e0eb63b97ef2f98eead1383cc4ccc33403
+seed	06_Delivery/Planning.md	974f6e57eeb2fbd584487766b8142d08bffcc2d110dfe3f2367dad89c0304820
+seed	07_Decisions/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+managed	08_Verification/Acceptance-and-Release.md
+seed	08_Verification/Cases/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+managed	09_Operations/Benefits-and-Costs.md
+managed	80_Templates/Action.md
+managed	80_Templates/BRD.md
+managed	80_Templates/Baseline-Decision.md
+managed	80_Templates/Benefit.md
+managed	80_Templates/Change.md
+managed	80_Templates/Context.md
+managed	80_Templates/Contract.md
+managed	80_Templates/Decision.md
+managed	80_Templates/Issue.md
+managed	80_Templates/Material-Review.md
+managed	80_Templates/PBI.md
+managed	80_Templates/PRD.md
+managed	80_Templates/Question.md
+managed	80_Templates/Release.md
+managed	80_Templates/Requirement.md
+managed	80_Templates/Risk.md
+managed	80_Templates/SYS.md
+managed	80_Templates/Test-Run.md
+managed	80_Templates/TestCase.md
+managed	80_Templates/UAT.md
+managed	90_Agent/Evals/Evaluation-Method.md
+managed	90_Agent/Evidence-and-Clarification-Policy.md
+managed	90_Agent/Language-Policy.md
+managed	90_Agent/OKF-Profile.md
+managed	90_Agent/Playbooks/01-Intake.md
+managed	90_Agent/Playbooks/02-System-Analysis.md
+managed	90_Agent/Playbooks/03-Language.md
+managed	90_Agent/Playbooks/04-BRD.md
+managed	90_Agent/Playbooks/05-PRD.md
+managed	90_Agent/Playbooks/06-Backlog.md
+managed	90_Agent/Playbooks/07-Estimate.md
+managed	90_Agent/Playbooks/08-Review.md
+seed	90_Agent/Reports/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+seed	90_Agent/Runs/.gitkeep	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+managed	90_Agent/Skills-Index.md
+managed	90_Agent/Working-with-Agents.md
+managed	AGENTS.md
+seed	CONTEXT-MAP.md	1d040879b43a9a84ef051d8da8d6a811eaca27a54d7b591df4d51556f86bcf2e
+managed	Framework.canvas
+seed	HOME.md	67fb9e62ba8163275d7786194dc761ac5ba5ef8d4fb710145604f30c8eee9eb9
+managed	README.md
+managed	References.md
+managed	agent/Automatic-Refresh.md
+managed	agent/Backup-and-Restore.md
+managed	agent/Clarification.md
+managed	agent/Delivery-Workflows.md
+managed	agent/Editing.md
+managed	agent/Evaluation.md
+managed	agent/Grounding.md
+managed	agent/Implementation.md
+managed	agent/Inspection.md
+managed	agent/Installation.md
+managed	agent/Interaction.md
+managed	agent/Material-Reviews.md
+managed	agent/Materials.md
+managed	agent/Planning-View.md
+managed	agent/Provider-Probes.md
+managed	agent/README.md
+managed	agent/Session-Limits.md
+managed	agent/Skills.md
+managed	agent/Storage-Migrations.md
+managed	agent/Troubleshooting.md
+seed	agent/config.example.toml	043ce544c93f9c53edd7b5d06a4cbb9f93b975db5bad82bf7152d8e76f075ae0
+seed	index.md	770e2baf0fcdb68782e51b33c37df5da8d173f1d8def9f0b4c865986136875df
+seed	log.md	960409dce130f8b8f62511e329372615aba454ee059d6a33ae256492baa90bf6
+seed	tests/README.md	dd7cf847e53151e0e2a7ecfda47d9ef6b56bd05182d40963ad6ac1c8a32e8e2f
+managed	tools/README.md
+managed	tools/locales/en.json
+managed	tools/locales/zh-TW.json

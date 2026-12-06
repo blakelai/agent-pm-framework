@@ -390,7 +390,11 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
     }
     let concepts = mapping.keys().cloned().collect::<BTreeSet<_>>();
     for path in &inventory {
-        if concepts.contains(path) || profile::hidden(Path::new(path)) || path.ends_with(".pyc") {
+        if path == crate::vault::starter::MARKER
+            || concepts.contains(path)
+            || profile::hidden(Path::new(path))
+            || path.ends_with(".pyc")
+        {
             continue;
         }
         let dest = if path.ends_with(".md") {

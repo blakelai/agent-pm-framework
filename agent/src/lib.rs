@@ -49,6 +49,7 @@ pub mod tools;
 pub mod traceability;
 pub mod tui;
 pub mod validation;
+pub mod vault;
 mod vault_paths;
 pub mod workspace;
 

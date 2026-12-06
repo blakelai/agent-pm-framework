@@ -30,6 +30,11 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Initialize, inspect, or upgrade a Framework Vault offline.
+    Vault {
+        #[command(subcommand)]
+        command: pm_agent::vault::Command,
+    },
     /// Prepare, explicitly run, or inspect an isolated synthetic Agent evaluation.
     Eval {
         #[command(subcommand)]
@@ -315,6 +320,11 @@ enum BackupCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(Command::Vault { command }) = &cli.command {
+        let report = pm_agent::vault::run(&cli.vault, command)?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
     if let Some(Command::Chat(args)) = &cli.command {
         let code = chat_cli::run(args, &cli.vault, cli.config.as_deref()).await?;
         if code != 0 {
@@ -496,6 +506,7 @@ async fn main() -> Result<()> {
         Command::Eval { .. } => {
             unreachable!("Evaluations are dispatched before opening the selected Vault")
         }
+        Command::Vault { .. } => unreachable!("Vault lifecycle commands dispatch before runtime"),
         Command::Backup { .. } => unreachable!("Backup is dispatched before opening runtime state"),
         Command::Storage { .. } => {
             unreachable!("Storage is dispatched before loading configuration")

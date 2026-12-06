@@ -1,0 +1,71 @@
+//! Offline, operator-invoked maintenance of the framework files in an Agent PM Vault.
+mod access;
+mod acl;
+pub(crate) mod starter;
+mod upgrade;
+
+use crate::workspace::Workspace;
+use anyhow::{Context, Result, bail};
+use clap::Subcommand;
+use serde_json::{Value, json};
+use std::path::Path;
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Publish a clean starter to a missing or empty directory.
+    Init,
+    /// Show the Vault version, bundled version, and upgrade readiness.
+    Status,
+    /// Preview an upgrade or apply an exact reviewed plan.
+    Upgrade {
+        /// Apply the reviewed plan in place.
+        #[arg(long, requires = "expect")]
+        apply: bool,
+        /// SHA-256 of the plan returned by the preview.
+        #[arg(long, requires = "apply")]
+        expect: Option<String>,
+        /// Keep the current contents or absence of a conflicting file. Repeat per path.
+        #[arg(long, value_name = "PATH")]
+        keep: Vec<String>,
+    },
+    /// Roll back an interrupted upgrade or acknowledge its completed commit.
+    Recover,
+}
+
+pub fn run(path: &Path, command: &Command) -> Result<Value> {
+    if let Command::Init = command {
+        let target = starter::init(path)?;
+        return Ok(json!({
+            "status": "initialized",
+            "vault": target,
+            "framework_version": starter::version(),
+        }));
+    }
+    let workspace = Workspace::open(path)?;
+    match command {
+        Command::Init => unreachable!("Initialization precedes opening the Vault"),
+        Command::Status => upgrade::status(&workspace),
+        Command::Upgrade {
+            apply,
+            expect,
+            keep,
+        } => match (apply, expect) {
+            (true, Some(expected)) => upgrade::apply(&workspace, keep, expected),
+            (false, None) => Ok(serde_json::to_value(upgrade::preview(&workspace, keep)?)?),
+            _ => bail!("Use --apply with --expect"),
+        },
+        Command::Recover => upgrade::recover(&workspace),
+    }
+}
+
+pub(crate) use upgrade::require_no_pending;
+
+fn sync_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(path)?
+        .sync_all()
+        .with_context(|| format!("Cannot flush directory {}", path.display()))?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
