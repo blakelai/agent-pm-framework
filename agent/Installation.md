@@ -45,23 +45,40 @@ Each release is stored under `PREFIX/lib/pm-agent/VERSION-FULL_REVISION-TARGET`.
 
 ## Start a project
 
-The installer prints the retained release directory and its `framework` directory. Copy that starter into a new project directory; do not merge it into an existing project:
+Run the executable against a new project path. It publishes the starter built into the binary and requires no existing Vault, Git, network, or model. The parent directory must exist. An empty destination is accepted when you run from another directory.
 
 ```sh
-release="/absolute/prefix/lib/pm-agent/VERSION-FULL_REVISION-TARGET"
 project="/absolute/projects/new-project"
-test ! -e "$project" && cp -R "$release/framework" "$project"
+pm-agent --vault "$project" vault init
 pm-agent --vault "$project" pm validate
 pm-agent --vault "$project" tui
 ```
 
-Open the new directory in Obsidian and follow [Project setup](../00_Governance/Project-Setup.md). `PROJECT_SETUP` is expected until real project inputs are supplied. Set the document language and configure the provider separately using [application setup](README.md); blank model IDs remain blank. The package's `framework/agent/config.example.toml` is an example, not credentials or a working service configuration.
+Open the new directory in Obsidian and follow [Project setup](../00_Governance/Project-Setup.md). `PROJECT_SETUP` is expected until real project inputs are supplied. Set the document language and configure the provider separately using [application setup](README.md). Model IDs in the example configuration are blank.
 
-The starter includes tracked knowledge, native Skills, locale catalogs, guides and four known Obsidian settings files. It excludes runtime state, secrets, workspace-specific Obsidian files, Git history, source repositories, application source/build output and development test implementations. The test guide is retained for documentation links. Source-build instructions in those guides apply to a full repository checkout, not the reduced starter. Packaging refuses a configured project charter or records in the designated empty project folders; this is not a general secret scanner.
+The starter contains tracked framework documents, native Skills, locale catalogs, guides and four initial Obsidian settings files. The package retains the same starter as a separate directory for inspection. Its scope excludes runtime state, secrets, workspace-specific Obsidian files, Git history, source repositories, application source/build output and development test implementations. The test guide is retained for documentation links. Source-build instructions apply to a full repository checkout.
+
+## Upgrade a Vault
+
+Install the executable that provides the desired Framework version. Vault version IDs are derived from the bundled managed paths and file hashes, independently of the executable's version. The upgrade source is the Framework built into the running executable.
+
+```sh
+pm-agent --vault "$project" vault status
+pm-agent --vault "$project" vault upgrade
+pm-agent --vault "$project" vault upgrade --apply --expect PLAN_SHA256
+```
+
+Preview reports each managed path as added, updated, removed, unchanged, preserved, or conflicting. In an unversioned Vault, exact file matches with known earlier starters help identify likely source revisions. Mixed or customized Vaults can have multiple candidates or none. Only recognized historical bytes qualify for replacement or removal. A path missing from an unversioned Vault can be added automatically when the identified candidates also lacked that path.
+
+Review conflicting files with the project owner. To keep a customized file or a deliberate local deletion, repeat `--keep PATH` for each conflict in both the preview and apply commands. To use the bundled contents, copy the selected file from a separately initialized starter into the project after reviewing it, then preview again. Every conflict must be resolved before apply, and changes to reviewed bytes require a fresh preview. Later releases can ask again when an upstream file with a local override changes.
+
+Upgrade only manages the paths listed in the Framework release manifests. The project charter, language settings, planning inputs, records, source materials, baselines, Obsidian preferences and runtime database are outside its write scope. It does not run the SQLite migration. Pause external editors and close PM Agent writers before applying the preview. The command retains the exact bytes of affected files in a private record under `.pm-agent/vault-upgrades/`, verifies the reviewed files and checks for new validation errors before recording the new version. Existing project validation errors are reported and allowed if the upgrade introduces none.
+
+If an upgrade is interrupted, use the same executable to run `pm-agent --vault "$project" vault recover`. It rolls back an incomplete change or finalizes a committed upgrade. Recovery stops on external edits to affected files so the operator can reconcile them. Back up the whole project separately when you also need recovery for unrelated project data or sessions. [Backup and restore](Backup-and-Restore.md)
 
 ## Upgrade, return to an older binary, or remove
 
-Before upgrading a working project, use [backup and restore](Backup-and-Restore.md). Verify the new archive and run its installer with the same prefix. Existing Vaults, project language, provider settings and saved sessions are not copied over by installation.
+To update the executable, verify the new archive and run its installer with the same prefix. Use [Vault upgrade](#upgrade-a-vault) separately to update a working project's Framework files.
 
 To return to a retained binary, run that release's own `install.sh --prefix SAME_PREFIX`. It verifies the retained bytes and switches the active symlink. This changes the executable only; it does not reverse schema adoption or restore documents. Check [storage compatibility](Storage-Migrations.md) before opening saved data with another version. Recover a supported backup into a separate Vault when required.
 
@@ -78,6 +95,12 @@ agent/target/release/examples/package --binary "$PWD/agent/target/release/pm-age
 bash agent/distribution/check.sh /absolute/output/packages/PACKAGE.zip
 ```
 
-The output directory must already exist outside the checkout. Existing artifact names are never overwritten. The smoke check verifies the archive, installs and reinstalls into a disposable prefix, and checks that the installer rejects a corrupted package copy while preserving the installed executable and active link. It then runs native commands against a copied starter, discovers Skills, initializes versioned storage, and exercises backup/check/restore without provider configuration. CI uploads only the ZIP/checksum pair after these checks succeed.
+The output directory must already exist outside the checkout. Existing artifact names are never overwritten. The smoke check verifies the archive, installs and reinstalls into a disposable prefix, and checks that the installer rejects a corrupted package copy while preserving the installed executable and active link. It then runs native commands against a starter created by the standalone executable, checks that it matches the packaged starter, discovers Skills, initializes versioned storage, and exercises backup/check/restore without provider configuration. CI uploads only the ZIP/checksum pair after these checks succeed.
 
 A maintainer-created `pm-agent-vVERSION` tag triggers the same two builds; the tag must match Cargo's version. After both package checks pass, the workflow creates a GitHub **draft** release containing their artifacts. Existing releases are not overwritten. Inspect the corresponding Framework checks, package results, licensing/distribution policy and platform requirements before publishing manually. This increment does not create a release tag, publish a release, assign a project license, configure signing credentials or establish business acceptance.
+
+### Maintain Vault release inputs
+
+`agent/framework/starter.tsv` is the explicit inventory shared by the executable and package. Mark reusable upgradeable content as `managed`. Mark initialization-only files as `seed` and pin their reviewed default SHA-256. Keep project data paths out of the managed inventory.
+
+Before changing the managed inventory or its contents for a later release, initialize a temporary Vault with the prior published binary and add its `00_Governance/Framework-Version.json` object to `agent/framework/releases.json`. Retain the earlier manifests for supported upgrade paths and allow removal only for paths with exact known upstream bytes. `agent/framework/legacy.tsv` records supported starters from before Vault version markers were introduced.

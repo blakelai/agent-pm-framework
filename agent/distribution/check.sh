@@ -35,7 +35,11 @@ grep -Fxq 'Error: Package checksum validation failed.' "$scratch/tamper.log"
 test "$(readlink "$binary")" = "$active_link"
 test "$("${checksum[@]}" "$binary")" = "$active_checksum"
 printf '%s\n' 'Corrupted package rejected; the installed executable and active link were preserved.'
-cp -R "$package/framework" "$scratch/vault"
+# Exercise the binary with no adjacent release files or source checkout.
+cp "$binary" "$scratch/pm-agent"
+(cd "$scratch" && PATH=/nonexistent ./pm-agent --vault "$scratch/vault" vault init)
+diff -r "$package/framework" "$scratch/vault"
+"$binary" --vault "$scratch/vault" vault status
 test ! -e "$scratch/vault/.pm-agent"
 "$binary" --vault "$scratch/vault" storage inspect
 test ! -e "$scratch/vault/.pm-agent"
@@ -55,4 +59,4 @@ done
 mkdir "$scratch/restored"
 "$binary" backup restore "$scratch/recovery.pmbak" --parent "$scratch/restored" --include-sessions
 test ! -e "$scratch/vault/.pm-agent/config.toml"
-printf '%s\n' 'Package checks passed: checksum, install/reinstall, corruption rejection, native CLI, offline evaluation, clean starter, Skills, storage, backup and restore.'
+printf '%s\n' 'Package checks passed: checksum, install/reinstall, corruption rejection, native CLI, offline evaluation and Vault initialization, Skills, storage, backup and restore.'

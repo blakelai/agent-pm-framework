@@ -1,5 +1,8 @@
 //! Maintainer packaging helpers, deliberately absent from the Agent tool registry.
-use crate::workspace::{Workspace, hash, parse_note};
+use crate::{
+    vault::starter,
+    workspace::{Workspace, hash, parse_note},
+};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{
@@ -204,8 +207,11 @@ fn assemble(
         );
         content.push((format!("framework/{relative}"), fs::read(path)?, 0o644));
     }
+    let (marker, marker_bytes) = starter::marker()?;
+    content.push((format!("framework/{marker}"), marker_bytes, 0o644));
     let metadata = serde_json::json!({"format":"pm-agent-package-v1", "version":VERSION, "target":target,
-        "framework_revision":revision, "binary_sha256":hash(binary), "scope":"binary-and-clean-starter-v1"});
+        "framework_revision":revision, "framework_version":starter::version(),
+        "binary_sha256":hash(binary), "scope":"binary-and-clean-starter-v1"});
     content.push((
         "package.json".into(),
         serde_json::to_vec_pretty(&metadata)?,
@@ -261,7 +267,20 @@ pub fn create(root: &Path, binary: &Path, output: &Path) -> Result<Report> {
         output.is_dir() && !output.starts_with(&root),
         "Output must be outside the checkout"
     );
-    let (revision, files) = inventory(&root)?;
+    let (revision, tracked) = inventory(&root)?;
+    let workspace = Workspace::open(&root)?;
+    let files: Vec<_> = starter::ASSETS
+        .iter()
+        .map(|asset| {
+            ensure!(
+                tracked.iter().any(|path| path == asset.path)
+                    && fs::read(workspace.path(asset.path)?)? == asset.bytes,
+                "Starter does not match the checked-out package input: {}",
+                asset.path
+            );
+            Ok(asset.path.to_owned())
+        })
+        .collect::<Result<_>>()?;
     let target = target()?;
     let meta = fs::symlink_metadata(binary)?;
     ensure!(
@@ -281,7 +300,7 @@ pub fn create(root: &Path, binary: &Path, output: &Path) -> Result<Report> {
     );
     assemble(&root, &bytes, &revision, &files, target, &output, || {
         ensure!(
-            inventory(&root)? == (revision.clone(), files.clone()),
+            inventory(&root)? == (revision.clone(), tracked.clone()),
             "Checkout changed during packaging"
         );
         ensure!(

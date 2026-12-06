@@ -51,7 +51,7 @@ The versioned `project-knowledge-v1` scope is explicit:
 
 | Included | Preservation |
 |---|---|
-| 00_Governance through 09_Operations, 80_Templates and 90_Agent | All files recursively, including source originals/extractions, captured repository/OpenWiki snapshots, immutable baselines, review history and operational Runs |
+| 00_Governance through 09_Operations, 80_Templates and 90_Agent | All files recursively, including the Framework version marker, source originals/extractions, captured repository/OpenWiki snapshots, immutable baselines, review history and operational Runs |
 | .agents | Native Skills and their stored dependencies, unchanged |
 | Root .md and .canvas files | Navigation, instructions and Obsidian canvas bytes |
 | agent/*.md, tools/README.md and tools/locales/** | Application guides and project report catalogs |

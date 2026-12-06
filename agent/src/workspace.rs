@@ -47,7 +47,12 @@ impl Drop for WriterLease {
 }
 impl WorkspaceLock {
     pub fn acquire(workspace: &Workspace) -> Result<Self> {
-        let lock = Self::retention(workspace)?;
+        let lock = Self::vault_recovery(workspace)?;
+        crate::vault::require_no_pending(workspace)?;
+        Ok(lock)
+    }
+    pub(crate) fn vault_recovery(workspace: &Workspace) -> Result<Self> {
+        let lock = Self::acquire_writer(workspace)?;
         ensure!(
             !workspace
                 .path(crate::retention::archive::PENDING)?
@@ -57,6 +62,11 @@ impl WorkspaceLock {
         Ok(lock)
     }
     pub(crate) fn retention(workspace: &Workspace) -> Result<Self> {
+        let lock = Self::acquire_writer(workspace)?;
+        crate::vault::require_no_pending(workspace)?;
+        Ok(lock)
+    }
+    fn acquire_writer(workspace: &Workspace) -> Result<Self> {
         let state = workspace.path(".pm-agent")?;
         fs::create_dir_all(&state)?;
         #[cfg(unix)]
