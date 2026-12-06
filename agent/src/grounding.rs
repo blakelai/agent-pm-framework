@@ -350,6 +350,8 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
     pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
     pub packet_sha256: String,
     pub packet: Packet,
     pub candidate_sha256: String,

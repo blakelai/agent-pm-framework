@@ -163,6 +163,8 @@ enum Choice {
     Latest,
     Skills,
     Skill(String),
+    ConfirmProvider(super::TransferChoice),
+    RestoreRewindSkills(Vec<String>),
     ResumeSession(String),
     None,
 }
@@ -274,6 +276,8 @@ pub struct App {
     rewind_esc: Option<(Instant, (usize, bool))>,
     rewind: Option<Rewind>,
     pub(super) rewind_draft: Option<RewindOrigin>,
+    pub(super) rewind_skills: Vec<String>,
+    pub(super) confirmed_transfer: Option<super::TransferChoice>,
     chat_rows: [Rect; 4],
     follow: bool,
     regions: Regions,
@@ -339,6 +343,8 @@ impl App {
             rewind_esc: None,
             rewind: None,
             rewind_draft: None,
+            rewind_skills: vec![],
+            confirmed_transfer: None,
             chat_rows: [Rect::default(); 4],
             follow: true,
             regions: Regions::default(),
@@ -742,6 +748,8 @@ impl App {
         self.rewind_esc = None;
         self.rewind = None;
         self.rewind_draft = None;
+        self.rewind_skills.clear();
+        self.confirmed_transfer = None;
         self.copy_feedback = None;
         self.output.clear();
         self.messages = Transcript::default();
@@ -1010,6 +1018,46 @@ impl App {
             area: Rect::default(),
         });
     }
+    pub(super) fn review_provider_transfer(&mut self, choice: super::TransferChoice) {
+        let endpoint = format!("Destination  {}", choice.transfer.destination);
+        let width = self.regions.transcript.width.clamp(10, 88) as usize;
+        let mut rows = vec![("Keep saved context local".into(), Choice::None)];
+        rows.extend(
+            markdown::wrap(vec![Line::raw(endpoint)], width)
+                .into_iter()
+                .map(|line| (line.to_string(), Choice::None)),
+        );
+        rows.push((
+            "May send saved messages, tool results and images".into(),
+            Choice::None,
+        ));
+        rows.push((
+            "Confirm this destination".into(),
+            Choice::ConfirmProvider(choice),
+        ));
+        self.dismiss_completion();
+        self.popup("Review Provider destination", rows);
+    }
+
+    pub(super) fn review_rewind_skills(&mut self, candidates: Vec<String>) {
+        let mut rows = vec![
+            ("Continue without suggested Skills".into(), Choice::None),
+            (
+                "This older checkpoint has no saved Skill selection".into(),
+                Choice::None,
+            ),
+        ];
+        rows.extend(
+            candidates
+                .iter()
+                .map(|name| (format!("  ${name}"), Choice::None)),
+        );
+        rows.push((
+            "Use these Skills in the new branch".into(),
+            Choice::RestoreRewindSkills(candidates),
+        ));
+        self.popup("Review earlier Skill mentions", rows);
+    }
     pub(super) fn list_sessions(&mut self, sessions: &[(String, String)]) {
         let body = if sessions.is_empty() {
             "No saved sessions.".to_owned()
@@ -1175,6 +1223,14 @@ impl App {
             Choice::Latest => self.latest(),
             Choice::Skills => return Command::Skills,
             Choice::ResumeSession(id) => return Command::ResumeSession(id),
+            Choice::ConfirmProvider(choice) => {
+                self.confirmed_transfer = Some(choice);
+                self.notice("Destination confirmed. Repeat the intended action to continue.");
+            }
+            Choice::RestoreRewindSkills(skills) => {
+                self.rewind_skills = skills;
+                self.notice("Selected Skills will be used in the new conversation branch.");
+            }
             Choice::Skill(name) => {
                 self.switch(Mode::Chat);
                 self.input.cursor = 0;
@@ -1427,6 +1483,7 @@ impl App {
             }
         }
         if self.mode == Mode::Chat
+            && self.menu.is_none()
             && let Some(prompt) = &mut self.approval
         {
             match &event {
@@ -1747,10 +1804,13 @@ impl App {
         if key.code == KeyCode::Char('c')
             && key.modifiers.contains(KeyModifiers::CONTROL)
             && self.mode == Mode::Chat
+            && self.menu.is_none()
         {
             self.input.clear();
             self.attachments.clear();
             self.rewind_draft = None;
+            self.rewind_skills.clear();
+            self.confirmed_transfer = None;
             self.discard_paste();
             self.history.edited();
             self.dismiss_completion();
@@ -1785,6 +1845,8 @@ impl App {
             {
                 self.input.clear();
                 self.attachments.clear();
+                self.rewind_skills.clear();
+                self.confirmed_transfer = None;
                 self.discard_paste();
                 self.history.edited();
                 return Command::None;
@@ -2922,6 +2984,7 @@ mod tests {
         a.follow = false;
         a.transcript_scroll = 0;
         let call = Call {
+            execution_id: None,
             id: "search-fixture".into(),
             name: "search_documents".into(),
             arguments: json!({"query":"付款"}).to_string(),

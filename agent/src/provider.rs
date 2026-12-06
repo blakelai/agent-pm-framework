@@ -68,8 +68,16 @@ pub struct ToolSpec {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Call {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
     pub name: String,
     pub arguments: String,
+}
+
+impl Call {
+    pub fn local_id(&self) -> &str {
+        self.execution_id.as_deref().unwrap_or(&self.id)
+    }
 }
 #[derive(Debug)]
 pub struct Completion {
@@ -331,6 +339,7 @@ impl Decoder {
                             self.calls.insert(
                                 i,
                                 Call {
+                                    execution_id: None,
                                     id: item["call_id"].as_str().context("Missing call_id")?.into(),
                                     name: item["name"]
                                         .as_str()
@@ -382,6 +391,7 @@ impl Decoder {
                             let index =
                                 call["index"].as_u64().context("Missing tool call index")? as usize;
                             let c = self.calls.entry(index).or_insert_with(|| Call {
+                                execution_id: None,
                                 id: String::new(),
                                 name: String::new(),
                                 arguments: String::new(),

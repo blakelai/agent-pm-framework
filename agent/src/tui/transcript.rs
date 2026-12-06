@@ -88,12 +88,12 @@ impl Transcript {
     pub fn tool(&mut self, call: &Call, state: &str, result: Option<&str>) {
         self.boundary();
         let display = tool_display::present(call, state, result);
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|entry| entry.call.as_ref().is_some_and(|c| c.id == call.id))
-        {
+        if let Some(entry) = self.entries.iter_mut().rev().find(|entry| {
+            entry
+                .call
+                .as_ref()
+                .is_some_and(|c| c.local_id() == call.local_id())
+        }) {
             entry.title = display.title;
             entry.body = display.body;
             entry.preview = Some(display.preview);
@@ -370,9 +370,11 @@ impl Transcript {
                 }
             }
             if item["type"] == "function_call" {
+                let id = item["call_id"].as_str().unwrap_or("");
                 self.tool(
                     &Call {
-                        id: item["call_id"].as_str().unwrap_or("").into(),
+                        execution_id: session.tool_execution_at(index, id).map(String::from),
+                        id: id.into(),
                         name: item["name"].as_str().unwrap_or("").into(),
                         arguments: item["arguments"].as_str().unwrap_or("").into(),
                     },
@@ -381,9 +383,11 @@ impl Transcript {
                 );
             }
             for call in item["tool_calls"].as_array().into_iter().flatten() {
+                let id = call["id"].as_str().unwrap_or("");
                 self.tool(
                     &Call {
-                        id: call["id"].as_str().unwrap_or("").into(),
+                        execution_id: session.tool_execution_at(index, id).map(String::from),
+                        id: id.into(),
                         name: call["function"]["name"].as_str().unwrap_or("").into(),
                         arguments: call["function"]["arguments"].as_str().unwrap_or("").into(),
                     },
@@ -391,11 +395,11 @@ impl Transcript {
                     None,
                 );
             }
-            self.apply_result(item);
+            self.apply_result(session, index, item);
         }
         last_user
     }
-    fn apply_result(&mut self, item: &Value) {
+    fn apply_result(&mut self, session: &Session, index: usize, item: &Value) {
         let result = if item["role"] == "tool" {
             Some((&item["tool_call_id"], &item["content"]))
         } else if item["type"] == "function_call_output" {
@@ -403,13 +407,16 @@ impl Transcript {
         } else {
             None
         };
-        if let Some((id, value)) = result {
+        if let Some((id, value)) = result
+            && let Some(wire_id) = id.as_str()
+        {
+            let local_id = session.tool_execution_at(index, wire_id).unwrap_or(wire_id);
             let call = self
                 .entries
                 .iter()
                 .rev()
                 .filter_map(|e| e.call.as_ref())
-                .find(|c| Some(c.id.as_str()) == id.as_str())
+                .find(|c| c.local_id() == local_id)
                 .cloned();
             if let Some(call) = call {
                 self.tool(
@@ -425,8 +432,8 @@ impl Transcript {
         self.boundary();
         self.entries
             .retain(|entry| entry.kind != Kind::DraftPreview);
-        for item in &session.history {
-            self.apply_result(item);
+        for (index, item) in session.history.iter().enumerate() {
+            self.apply_result(session, index, item);
         }
         for call in &session.pending {
             self.tool(call, &format!("Pending · {:?}", session.status), None);
@@ -530,6 +537,7 @@ mod tests {
         t.delta(Kind::Assistant, "**Readable reply**");
         t.tool(
             &Call {
+                execution_id: None,
                 id: "1".into(),
                 name: "read".into(),
                 arguments: "{\"path\":\"DETAIL\"}".into(),
@@ -614,6 +622,7 @@ mod tests {
     fn live_tool_updates_match_replay_and_expanded_reads_render_document_markdown() {
         use serde_json::json;
         let call = Call {
+            execution_id: None,
             id: "r1".into(),
             name: "read_document".into(),
             arguments: json!({"path":"notes/[v1]**.md"}).to_string(),
@@ -636,7 +645,7 @@ mod tests {
         assert!(!expanded.contains("**Readable content**"));
         assert!(!expanded.contains("\"sha256\""));
         let mut reports = Transcript::default();
-        reports.tool(&Call { id:"pm1".into(), name:"pm".into(), arguments:json!({"command":"coverage","args":[]}).to_string() }, "Result recorded", Some(&json!({"exit_code":0,"reports":[{"path":"reports/[v1]**.md", "content":"# Coverage\n\n**One uncovered requirement**"}]}).to_string()));
+        reports.tool(&Call { execution_id: None, id:"pm1".into(), name:"pm".into(), arguments:json!({"command":"coverage","args":[]}).to_string() }, "Result recorded", Some(&json!({"exit_code":0,"reports":[{"path":"reports/[v1]**.md", "content":"# Coverage\n\n**One uncovered requirement**"}]}).to_string()));
         assert!(visible(&reports).contains("Check requirement coverage"));
         reports.toggle_all();
         let expanded = visible(&reports);
@@ -718,5 +727,31 @@ mod tests {
         assert!(expanded.contains("SYNTHETIC_ERROR"));
         assert!(!expanded.contains("OPAQUE_SECRET"));
         assert!(!expanded.contains("PRIVATE_LOCATOR"));
+    }
+
+    #[test]
+    fn resume_shows_distinct_tool_entries_for_the_same_provider_call_id() {
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id":"fixture","status":"completed","provider_fingerprint":"fixture",
+            "stage":"workflow","pending":[],"questions":[],"last_output":"","error":null,
+            "tool_executions":{"0":{"call_0":"exec-first"},"2":{"call_0":"exec-second"}},
+            "history":[
+                {"type":"function_call","call_id":"call_0","name":"first","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call_0","output":"first result"},
+                {"role":"assistant","tool_calls":[{"id":"call_0","function":{"name":"second","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call_0","content":"second result"}
+            ]
+        })).unwrap();
+        let transcript = Transcript::from_session(&session);
+        let tools = transcript
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Tool)
+            .collect::<Vec<_>>();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].call.as_ref().unwrap().local_id(), "exec-first");
+        assert!(tools[0].body.contains("first result"));
+        assert_eq!(tools[1].call.as_ref().unwrap().local_id(), "exec-second");
+        assert!(tools[1].body.contains("second result"));
     }
 }

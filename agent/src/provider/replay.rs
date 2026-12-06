@@ -2,7 +2,7 @@
 use crate::{config::Protocol, config::ProviderConfig, workspace::hash};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub(crate) fn identity(config: &ProviderConfig) -> String {
     hash(
@@ -120,11 +120,34 @@ pub(crate) fn encode(
     protocol: &Protocol,
     allow_pending: bool,
 ) -> Result<Vec<Value>> {
+    encode_with_aliases(history, protocol, allow_pending, None)
+}
+
+pub(crate) fn encode_portable(
+    history: &[Value],
+    protocol: &Protocol,
+    archived_items: usize,
+) -> Result<Vec<Value>> {
+    // A compacted window has one synthetic digest before the surviving history items.
+    encode_with_aliases(
+        history,
+        protocol,
+        false,
+        Some(archived_items.saturating_sub(1)),
+    )
+}
+
+fn encode_with_aliases(
+    history: &[Value],
+    protocol: &Protocol,
+    allow_pending: bool,
+    alias_offset: Option<usize>,
+) -> Result<Vec<Value>> {
     let mut wire = Vec::new();
-    let mut open = BTreeSet::new();
+    let mut open = BTreeMap::new();
     let mut chat_calls = Vec::new();
     let mut chat_results = Vec::new();
-    for item in history {
+    for (index, item) in history.iter().enumerate() {
         let role = item["role"].as_str().unwrap_or_default();
         let kind = item["type"].as_str().unwrap_or_default();
         if kind == "reasoning" {
@@ -149,34 +172,41 @@ pub(crate) fn encode(
         for call in calls(item) {
             let id = call_id(call)?;
             let (name, arguments) = function(call)?;
+            // Imported exchanges get stable wire aliases, leaving live calls and local history intact.
+            let wire_id = alias_offset.map_or_else(
+                || id.to_owned(),
+                |offset| {
+                    let digest = hash(format!("{}:{id}", offset + index).as_bytes());
+                    format!("call_pm_{}", &digest[..24])
+                },
+            );
             ensure!(
-                open.insert(id),
+                open.insert(id, wire_id.clone()).is_none(),
                 "Duplicate tool call in the same replay batch"
             );
             match protocol {
                 Protocol::Responses => wire.push(
-                    json!({"type":"function_call","call_id":id,"name":name,"arguments":arguments}),
+                    json!({"type":"function_call","call_id":wire_id,"name":name,"arguments":arguments}),
                 ),
                 Protocol::ChatCompletions => chat_calls.push(
-                    json!({"type":"function","id":id,"function":{"name":name,"arguments":arguments}}),
+                    json!({"type":"function","id":wire_id,"function":{"name":name,"arguments":arguments}}),
                 ),
             }
         }
         if let Some(id) = result_id(item)? {
-            ensure!(
-                open.remove(id),
-                "Tool result has no matching call in local history"
-            );
+            let wire_id = open
+                .remove(id)
+                .context("Tool result has no matching call in local history")?;
             let output = item["output"]
                 .as_str()
                 .or_else(|| item["content"].as_str())
                 .context("Saved tool output is missing its text")?;
             match protocol {
-                Protocol::Responses => {
-                    wire.push(json!({"type":"function_call_output","call_id":id,"output":output}))
-                }
+                Protocol::Responses => wire
+                    .push(json!({"type":"function_call_output","call_id":wire_id,"output":output})),
                 Protocol::ChatCompletions => {
-                    chat_results.push(json!({"role":"tool","tool_call_id":id,"content":output}));
+                    chat_results
+                        .push(json!({"role":"tool","tool_call_id":wire_id,"content":output}));
                     if open.is_empty() {
                         if let Some(assistant) =
                             wire.last_mut().filter(|item| item["role"] == "assistant")

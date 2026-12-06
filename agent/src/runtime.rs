@@ -35,6 +35,26 @@ pub(crate) struct RewindOrigin {
     pub history_index: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderTransfer {
+    pub previous: Option<String>,
+    pub destination: String,
+    previous_identity: String,
+    destination_identity: String,
+}
+
+impl std::fmt::Display for ProviderTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Confirm sending saved conversation context to {}",
+            self.destination
+        )
+    }
+}
+
+impl std::error::Error for ProviderTransfer {}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RewindContext {
     skills: Vec<String>,
@@ -61,6 +81,10 @@ pub struct Session {
     pub provider_fingerprint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_destination: Option<String>,
+    #[serde(skip)]
+    confirmed_transfer: Option<ProviderTransfer>,
     /// Stored history before this boundary is portable context for the current provider.
     #[serde(default, skip_serializing_if = "is_zero")]
     portable_history: usize,
@@ -69,6 +93,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     rewind_contexts: std::collections::BTreeMap<usize, RewindContext>,
     pub history: Vec<Value>,
+    /// The model's call IDs are scoped to one response. Keep the local IDs outside wire history.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    tool_executions: std::collections::BTreeMap<usize, std::collections::BTreeMap<String, String>>,
     /// Service-provided compatible-API reasoning, kept outside model wire messages.
     #[serde(default)]
     pub reasoning_summaries: std::collections::BTreeMap<usize, String>,
@@ -171,10 +198,15 @@ impl Session {
             status: Status::Ready,
             provider_fingerprint: fingerprint(config)?,
             provider_identity: Some(replay::identity(config.active()?)),
+            provider_destination: Some(crate::config::canonical_provider_endpoint(
+                &config.active()?.base_url,
+            )?),
+            confirmed_transfer: None,
             portable_history: 0,
             rewound_from: None,
             rewind_contexts: Default::default(),
             history: vec![],
+            tool_executions: Default::default(),
             reasoning_summaries: Default::default(),
             pending: vec![],
             questions: vec![],
@@ -226,10 +258,18 @@ impl Session {
         let mut branch = Self::new(config, &self.stage)?;
         branch.provider_identity = self.provider_identity.clone();
         branch
+            .provider_destination
+            .clone_from(&self.provider_destination);
+        branch
             .provider_fingerprint
             .clone_from(&self.provider_fingerprint);
         branch.portable_history = self.portable_history.min(index);
         branch.history.extend_from_slice(&self.history[..index]);
+        branch.tool_executions = self
+            .tool_executions
+            .range(..index)
+            .map(|(item, calls)| (*item, calls.clone()))
+            .collect();
         branch.reasoning_summaries = self
             .reasoning_summaries
             .range(..index)
@@ -258,11 +298,127 @@ impl Session {
         });
         Ok(branch)
     }
+
+    pub(crate) fn tool_execution_at(&self, item: usize, wire_id: &str) -> Option<&str> {
+        self.tool_executions
+            .range(..=item)
+            .next_back()?
+            .1
+            .get(wire_id)
+            .map(String::as_str)
+    }
+
+    pub(crate) fn legacy_rewind_skills(&self, index: usize) -> Option<Vec<String>> {
+        if self.rewind_contexts.contains_key(&index) {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for prompt in self
+            .history
+            .get(..index)?
+            .iter()
+            .filter_map(captured_user_prompt)
+        {
+            // Live corrections did not activate Skills in the original session.
+            if !prompt.starts_with(STEERING_HISTORY_INTRO)
+                && let Ok(names) = skills::requested(prompt)
+            {
+                for name in names {
+                    if !candidates.contains(&name) {
+                        candidates.push(name);
+                    }
+                }
+            }
+        }
+        Some(candidates)
+    }
+
+    fn record_tool_executions(&mut self, calls: &mut [Call]) -> Result<()> {
+        let mut identities = std::collections::BTreeMap::new();
+        for call in calls {
+            let id = format!("pm-exec-{}", uuid::Uuid::new_v4());
+            ensure!(
+                identities.insert(call.id.clone(), id.clone()).is_none(),
+                "Provider reused a tool call ID within one response"
+            );
+            call.execution_id = Some(id);
+        }
+        if !identities.is_empty() {
+            self.tool_executions.insert(self.history.len(), identities);
+        }
+        Ok(())
+    }
+
+    pub fn provider_transfer(&self, config: &Config) -> Result<Option<ProviderTransfer>> {
+        if self.history.is_empty() && self.pending.is_empty() && self.rewound_from.is_none() {
+            return Ok(None);
+        }
+        let active = config.active()?;
+        let destination = crate::config::canonical_provider_endpoint(&active.base_url)?;
+        let previous = match &self.provider_destination {
+            Some(endpoint) => Some(endpoint.clone()),
+            None => self.find_legacy_destination(config)?,
+        };
+        if previous.as_deref() == Some(destination.as_str()) {
+            return Ok(None);
+        }
+        Ok(Some(ProviderTransfer {
+            previous,
+            destination,
+            previous_identity: self
+                .provider_identity
+                .as_ref()
+                .unwrap_or(&self.provider_fingerprint)
+                .clone(),
+            destination_identity: replay::identity(active),
+        }))
+    }
+
+    fn find_legacy_destination(&self, config: &Config) -> Result<Option<String>> {
+        for profile in config.providers.values() {
+            let matches = match &self.provider_identity {
+                Some(identity) => *identity == replay::identity(profile),
+                None => replay::legacy_matches(&self.provider_fingerprint, profile)?,
+            };
+            if matches {
+                return crate::config::canonical_provider_endpoint(&profile.base_url).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn confirm_provider_transfer(&mut self, config: &Config, endpoint: &str) -> Result<()> {
+        let endpoint = crate::config::canonical_provider_endpoint(endpoint)?;
+        let current = crate::config::canonical_provider_endpoint(&config.active()?.base_url)?;
+        ensure!(
+            endpoint == current,
+            "Provider destination changed; review the current endpoint {current}"
+        );
+        self.confirmed_transfer = self.provider_transfer(config)?;
+        Ok(())
+    }
+
+    pub fn check_provider_transfer(&self, config: &Config) -> Result<()> {
+        if let Some(transfer) = self.provider_transfer(config)?
+            && self.confirmed_transfer.as_ref() != Some(&transfer)
+        {
+            return Err(transfer.into());
+        }
+        Ok(())
+    }
 }
 
 const STEERING_HISTORY_INTRO: &str = "[Application control: User correction for the active turn. This changes instructions only. Existing tool authorization, preview review, goals, and clarification still apply.]\n\n";
 
 pub(crate) fn rewind_prompt(item: &Value) -> Option<&str> {
+    captured_user_prompt(item).map(|prompt| {
+        prompt
+            .strip_prefix(STEERING_HISTORY_INTRO)
+            .unwrap_or(prompt)
+    })
+}
+
+fn captured_user_prompt(item: &Value) -> Option<&str> {
     if item["role"] != "user" {
         return None;
     }
@@ -281,16 +437,12 @@ pub(crate) fn rewind_prompt(item: &Value) -> Option<&str> {
             .lines()
             .next()
             .is_some_and(|line| line.ends_with(']')))
-    .then(|| {
-        prompt
-            .strip_prefix(STEERING_HISTORY_INTRO)
-            .unwrap_or(prompt)
-    })
+    .then_some(prompt)
 }
 
 pub struct Runtime {
     pub workspace: Workspace,
-    pub config: Config,
+    config: Config,
     pub store: Store,
     provider: Provider,
     mcp: Mcp,
@@ -368,6 +520,7 @@ impl Runtime {
     }
 
     fn check_provider(&self, s: &Session) -> Result<()> {
+        s.check_provider_transfer(&self.config)?;
         if self.provider_changed(s)? {
             replay::encode(
                 &s.history,
@@ -647,6 +800,7 @@ impl Runtime {
         }
         s.approval_decisions.push(crate::approval::Record {
             call_id: expected.id.clone(),
+            execution_id: expected.execution_id.clone(),
             decision,
             grant: Some(grant),
             at: chrono::Utc::now().to_rfc3339(),
@@ -658,7 +812,7 @@ impl Runtime {
         }
         self.save(s)?;
         self.write_run(s)?;
-        Ok((decision != Decision::Deny).then(|| expected.id.clone()))
+        Ok((decision != Decision::Deny).then(|| expected.local_id().to_owned()))
     }
     pub fn reconcile(&self, s: &mut Session, observed_result: &str) -> Result<()> {
         if s.discard_after_reconcile.is_some() {
@@ -673,15 +827,28 @@ impl Runtime {
             s.status == Status::NeedsReconciliation,
             "No unknown operation awaiting reconciliation"
         );
-        ensure!(!s.pending.is_empty(), "No pending tool to reconcile");
+        let call = s.pending.first().context("No pending tool to reconcile")?;
+        ensure!(
+            self.store
+                .call_result_for(&s.id, call)?
+                .is_some_and(|(state, _)| state == "started"),
+            "Missing started tool receipt"
+        );
         let result = crate::approval::observed_tool_outcome(&s.id, observed_result)?;
-        let call = s.pending.remove(0);
-        self.store
-            .finish_call(&s.id, &call.id, "reconciled", &result)?;
-        self.provider.append_tool(&mut s.history, &call, &result);
-        s.draft_preview = None;
-        s.status = Status::Ready;
-        self.save(s)
+        let mut next = s.clone();
+        next.pending.remove(0);
+        self.provider.append_tool(&mut next.history, call, &result);
+        next.draft_preview = None;
+        next.status = Status::Ready;
+        self.store.finish_call_with_session(
+            &s.id,
+            call.local_id(),
+            "reconciled",
+            &result,
+            &next,
+        )?;
+        *s = next;
+        Ok(())
     }
     fn system(&self, s: &mut Session) -> Result<String> {
         let (_, skill, playbook) = STAGES
@@ -800,6 +967,10 @@ impl Runtime {
         );
         s.status = Status::Running;
         s.error = None;
+        s.provider_destination = Some(crate::config::canonical_provider_endpoint(
+            &self.config.active()?.base_url,
+        )?);
+        s.confirmed_transfer = None;
         self.save(s)?;
         let _ = events.send(Event::Execution(s.status));
         if let Some(correction) = s.deferred_steering.take() {
@@ -905,7 +1076,7 @@ impl Runtime {
         let saved = s
             .pending
             .iter()
-            .map(|call| self.store.call_result(&s.id, &call.id))
+            .map(|call| self.store.call_result_for(&s.id, call))
             .collect::<Result<Vec<_>>>()?;
         if s.status == Status::NeedsReconciliation
             || saved
@@ -951,12 +1122,16 @@ impl Runtime {
         s.pending_approval = None;
         s.last_output.clear();
         let mut superseded_calls = vec![];
+        let mut superseded_execution_ids = vec![];
         let mut updates = vec![];
         for (call, saved) in s.pending.drain(..).zip(saved) {
             let (state, output) = if let Some((_, output)) = saved {
                 (ToolState::ResultRecorded, output.unwrap_or_default())
             } else {
                 superseded_calls.push(call.id.clone());
+                if let Some(id) = &call.execution_id {
+                    superseded_execution_ids.push(id.clone());
+                }
                 (
                     ToolState::Superseded,
                     json!({"status":"superseded_by_correction","correction_id":correction.id})
@@ -987,6 +1162,7 @@ impl Runtime {
                 .as_ref()
                 .map_or(0, |ledger| ledger.requests.len()),
             superseded_calls,
+            superseded_execution_ids,
             superseded_preview,
         };
         s.steering.push(receipt.clone());
@@ -1090,7 +1266,7 @@ impl Runtime {
                     continue;
                 }
                 // A crash after dispatch never silently repeats a potentially completed operation.
-                if let Some((status, result)) = self.store.call_result(&s.id, &call.id)? {
+                if let Some((status, result)) = self.store.call_result_for(&s.id, &call)? {
                     if matches!(status.as_str(), "completed" | "reconciled") {
                         record_tool(&mut s.history, &call, &result.unwrap_or_default());
                         s.pending.remove(0);
@@ -1238,12 +1414,16 @@ impl Runtime {
                         continue;
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
-                        self.store
-                            .begin_call(&s.id, &call.id, &call.name, &call.arguments)?;
+                        self.store.begin_call(
+                            &s.id,
+                            call.local_id(),
+                            &call.name,
+                            &call.arguments,
+                        )?;
                         self.ask(s, &json!({"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}), events)?;
                         let output = json!({"status":"blocked_by_grounding","question_path":s.questions.last().unwrap().path,"findings":review.findings,"packet_sha256":packet.fingerprint()?}).to_string();
                         self.store
-                            .finish_call(&s.id, &call.id, "completed", &output)?;
+                            .finish_call(&s.id, call.local_id(), "completed", &output)?;
                         record_tool(&mut s.history, &call, &output);
                         s.pending.remove(0);
                         for later in s.pending.drain(..) {
@@ -1280,7 +1460,7 @@ impl Runtime {
                     grounding_receipt = Some(packet.fingerprint()?);
                 }
                 let needs_approval = if tools::requires_approval(&call.name, &args)
-                    && approved.as_deref() != Some(&call.id)
+                    && approved.as_deref() != Some(call.local_id())
                 {
                     let grant = self.approval_grant(&call)?;
                     if !s.tool_approvals.contains(&grant)
@@ -1334,7 +1514,7 @@ impl Runtime {
                         return Ok(());
                     }
                     self.store
-                        .begin_call(&s.id, &call.id, &call.name, &call.arguments)?;
+                        .begin_call(&s.id, call.local_id(), &call.name, &call.arguments)?;
                     let _ = events.send(Event::Tool {
                         call: call.clone(),
                         state: ToolState::Running,
@@ -1346,7 +1526,7 @@ impl Runtime {
                     };
                     let output = serde_json::to_string(&value)?;
                     self.store
-                        .finish_call(&s.id, &call.id, "completed", &output)?;
+                        .finish_call(&s.id, call.local_id(), "completed", &output)?;
                     record_tool(&mut s.history, &call, &output);
                     s.pending.remove(0);
                     self.save(s)?;
@@ -1363,7 +1543,7 @@ impl Runtime {
                 let mut dispatched = false;
                 let operation = async {
                     self.store
-                        .begin_call(&s.id, &call.id, &call.name, &call.arguments)?;
+                        .begin_call(&s.id, call.local_id(), &call.name, &call.arguments)?;
                     dispatched = true;
                     let _ = events.send(Event::Tool {
                         call: call.clone(),
@@ -1424,7 +1604,7 @@ impl Runtime {
                     let prior = s.goal.replace(goal);
                     if let Err(error) = self.store.finish_call_with_session(
                         &s.id,
-                        &call.id,
+                        call.local_id(),
                         "completed",
                         &output,
                         s,
@@ -1436,7 +1616,7 @@ impl Runtime {
                     }
                 } else {
                     self.store
-                        .finish_call(&s.id, &call.id, "completed", &output)?;
+                        .finish_call(&s.id, call.local_id(), "completed", &output)?;
                 }
                 record_tool(&mut s.history, &call, &output);
                 s.pending.remove(0);
@@ -1463,7 +1643,8 @@ impl Runtime {
                     .history
                     .get(..cutoff)
                     .context("Provider replay boundary is outside the saved history")?;
-                let mut wire = replay::encode(historical, protocol, false)?;
+                let mut wire =
+                    replay::encode_portable(historical, protocol, window.archived_items)?;
                 wire.extend_from_slice(&window.history[cutoff..]);
                 crate::chat_images::hydrate(&self.workspace, &wire, protocol)?
             } else {
@@ -1520,7 +1701,8 @@ impl Runtime {
                 .as_mut()
                 .unwrap()
                 .finish(state, result.as_ref().ok().and_then(|c| c.usage.clone()));
-            let completion = result?;
+            let mut completion = result?;
+            s.record_tool_executions(&mut completion.calls)?;
             s.usage = completion.usage.clone();
             s.last_output = completion.text.clone();
             if self.config.active()?.protocol == crate::config::Protocol::ChatCompletions
@@ -1672,7 +1854,7 @@ impl Runtime {
             .last()
             .map_or(0, |receipt| receipt.requests_before_correction);
         if let Some(previous) = s.draft_reviews.iter().rev().find(|r| {
-            r.call_id == call.id
+            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
                 && r.packet_sha256 == digest
                 && r.state == "completed"
                 && r.request_number > reviewed_after
@@ -1701,6 +1883,7 @@ impl Runtime {
         ledger.begin();
         s.draft_reviews.push(grounding::Observation {
             call_id: call.id.clone(),
+            execution_id: call.execution_id.clone(),
             packet_sha256: digest,
             packet: packet.clone(),
             candidate_sha256: packet.candidate_sha256.clone(),
@@ -1899,7 +2082,7 @@ impl Runtime {
                     "- {}: {:?}; call {}; scope {}\n",
                     record.at,
                     record.decision,
-                    record.call_id,
+                    record.execution_id.as_deref().unwrap_or(&record.call_id),
                     record
                         .grant
                         .as_ref()
@@ -2021,6 +2204,99 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn rewinding_the_first_message_still_requires_consent_to_transfer_its_draft() {
+        let old = config(
+            "http://127.0.0.1:1000/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let new = config(
+            "http://127.0.0.1:1001/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let mut session = Session::new(&old, "workflow").unwrap();
+        session.history.push(json!({
+            "role":"user","content":"Original input\n\n[Application source locator: 01_Sources/Assets/USER-test.md; SHA256: digest; answer target: none]"
+        }));
+        let branch = session.fork_at(0, &new).unwrap();
+        assert!(branch.history.is_empty());
+        assert!(branch.check_provider_transfer(&new).is_err());
+        assert!(branch.check_provider_transfer(&old).is_ok());
+        assert!(
+            Session::new(&new, "workflow")
+                .unwrap()
+                .check_provider_transfer(&new)
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_reconciles_only_the_interrupted_execution_with_the_reused_wire_id() {
+        let (_dir, workspace) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let runtime = Runtime::open(workspace, cfg.clone()).await.unwrap();
+        let mut session = Session::new(&cfg, "workflow").unwrap();
+        let mut calls = ["list_documents", "read_document"].map(|name| Call {
+            id: "call_0".into(),
+            execution_id: None,
+            name: name.into(),
+            arguments: if name == "read_document" {
+                json!({"path":"00_Governance/Project.md"}).to_string()
+            } else {
+                "{}".into()
+            },
+        });
+        for (i, call) in calls.iter_mut().enumerate() {
+            session
+                .record_tool_executions(std::slice::from_mut(call))
+                .unwrap();
+            session.history.push(json!({"role":"assistant","tool_calls":[{"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments}}]}));
+            runtime
+                .store
+                .begin_call(&session.id, call.local_id(), &call.name, &call.arguments)
+                .unwrap();
+            if i == 0 {
+                runtime
+                    .store
+                    .finish_call(&session.id, call.local_id(), "completed", "First result")
+                    .unwrap();
+                runtime
+                    .provider
+                    .append_tool(&mut session.history, call, "First result");
+            }
+        }
+        session.pending.push(calls[1].clone());
+        session.status = Status::Running;
+        runtime.save(&session).unwrap();
+        let mut resumed: Session = runtime.store.load(&session.id).unwrap();
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        runtime
+            .run(&mut resumed, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(resumed.status, Status::NeedsReconciliation);
+        runtime
+            .reconcile(&mut resumed, "Observed the second request")
+            .unwrap();
+        let ledger = runtime.store.calls(&session.id).unwrap();
+        assert_eq!(ledger.len(), 2);
+        assert_eq!(ledger[0].result.as_deref(), Some("First result"));
+        assert_eq!(ledger[1].status, "reconciled");
+        assert!(
+            ledger[1]
+                .result
+                .as_ref()
+                .unwrap()
+                .contains("Observed the second request")
+        );
+        assert_eq!(resumed.history.last().unwrap()["tool_call_id"], "call_0");
+        let durable: Session = runtime.store.load(&session.id).unwrap();
+        assert!(durable.pending.is_empty());
     }
 
     #[tokio::test]

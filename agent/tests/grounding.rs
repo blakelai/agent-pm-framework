@@ -45,6 +45,7 @@ fn parse(packet: &Packet, value: Value) -> anyhow::Result<grounding::Review> {
             reasoning: String::new(),
             text: String::new(),
             calls: vec![Call {
+                execution_id: None,
                 id: "review".into(),
                 name: "submit_grounding_review".into(),
                 arguments: value.to_string(),

@@ -27,6 +27,8 @@ pub struct Receipt {
     pub path: String,
     pub sha256: String,
     pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -230,6 +232,7 @@ impl Goal {
                     path: path.into(),
                     sha256: sha256.into(),
                     call_id: call.id.clone(),
+                    execution_id: call.execution_id.clone(),
                 },
             );
             return true;
@@ -253,6 +256,7 @@ impl Goal {
                 path: QUALITY_REPORT.into(),
                 sha256: report["sha256"].as_str()?.into(),
                 call_id: call.id.clone(),
+                execution_id: call.execution_id.clone(),
             };
             current(workspace, &report).then_some(Validation {
                 report,

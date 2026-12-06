@@ -20,7 +20,7 @@ use crate::{
     chat_images::{self, ClipboardContent, ClipboardWriter},
     config::Config,
     provider::{Call, Event},
-    runtime::{Runtime, STAGES, Session, Status},
+    runtime::{ProviderTransfer, Runtime, STAGES, Session, Status},
     skills::Catalog,
     store::Store,
     tools,
@@ -55,6 +55,45 @@ enum Action {
     Independent,
     Answer(String, String),
     Reconcile(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferChoice {
+    session_id: String,
+    checkpoint: Option<usize>,
+    pub transfer: ProviderTransfer,
+}
+
+impl std::fmt::Display for TransferChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.transfer.fmt(f)
+    }
+}
+
+impl std::error::Error for TransferChoice {}
+
+fn confirm_destination(
+    app: &mut App,
+    config: &Config,
+    session: &mut Session,
+    branching: bool,
+) -> Result<()> {
+    let confirmed = app.confirmed_transfer.take();
+    if let Some(transfer) = session.provider_transfer(config)? {
+        let origin = app.rewind_draft.as_ref().filter(|_| branching);
+        let choice = TransferChoice {
+            session_id: origin
+                .map_or(&session.id, |origin| &origin.session_id)
+                .clone(),
+            checkpoint: origin.map(|origin| origin.history_index),
+            transfer,
+        };
+        if confirmed.as_ref() != Some(&choice) {
+            return Err(choice.into());
+        }
+        session.confirm_provider_transfer(config, &choice.transfer.destination)?;
+    }
+    Ok(())
 }
 enum ClipboardRequest {
     Paste(u64),
@@ -421,7 +460,8 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             Ok(None)=>{},
                             Err(error)=>{
                                 if let Ok(saved)=store.load::<Session>(&selection.session_id) {app.finish_session(saved);}
-                                app.notice(&format!("Error: {}",crate::diagnostics::format_error(&error)));
+                                if let Some(choice)=error.downcast_ref::<TransferChoice>() {app.review_provider_transfer(choice.clone());}
+                                else {app.notice(&format!("Error: {}",crate::diagnostics::format_error(&error)));}
                             },
                         }
                     },
@@ -433,7 +473,11 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         match result {
                             Ok(Some(token))=>{cancellation=token;app.start_operation();app.messages.boundary();},
                             Ok(None)=>{},
-                            Err(e)=>{app.input.insert(&input);app.notice(&format!("Error: {}", crate::diagnostics::format_error(&e)));},
+                            Err(e)=>{
+                                app.input.insert(&input);
+                                if let Some(choice)=e.downcast_ref::<TransferChoice>() {app.review_provider_transfer(choice.clone());}
+                                else {app.notice(&format!("Error: {}", crate::diagnostics::format_error(&e)));}
+                            },
                         }
                     },
                     Command::EditCheckpoint(index)=>{
@@ -553,6 +597,7 @@ fn decide_tool(
         return Ok(None);
     }
     let config = Config::load(config_path)?;
+    confirm_destination(app, &config, &mut session, false)?;
     let workspace = workspace.clone();
     let expected = selection.call.clone();
     let decision = selection.decision;
@@ -890,6 +935,7 @@ fn dispatch(
         let tx = tx.clone();
         tokio::spawn(async move {
             let call = Call {
+                execution_id: None,
                 id: format!("local-pm-{}", uuid::Uuid::new_v4()),
                 name: "pm".into(),
                 arguments: serde_json::json!({"command": command, "args": args}).to_string(),
@@ -986,9 +1032,20 @@ fn dispatch_inference(
             .unwrap_or_else(|| Session::new(&config, &app.stage))?
     };
     if let Action::Message(input) = &action {
-        let requested = crate::skills::requested(input)?;
+        let mut requested = crate::skills::requested(input)?;
+        if branching {
+            requested.extend(app.rewind_skills.iter().cloned());
+        }
         Catalog::discover(workspace)?.resolve(&requested)?;
+        if branching {
+            for name in &app.rewind_skills {
+                if !session.selected_skills.contains(name) {
+                    session.selected_skills.push(name.clone());
+                }
+            }
+        }
     }
+    confirm_destination(app, &config, &mut session, branching)?;
     if !branching {
         app.session = Some(session.clone());
     }
@@ -1060,6 +1117,17 @@ fn edit_checkpoint(
     let prompt =
         crate::runtime::rewind_prompt(item).context("No submitted message at this checkpoint")?;
     let images = chat_images::restore(workspace, item)?;
+    let legacy_skills = saved.legacy_rewind_skills(index);
+    let legacy_checkpoint = legacy_skills.is_some();
+    let (available, unavailable) = match legacy_skills {
+        Some(skills) if !skills.is_empty() => {
+            let catalog = Catalog::discover(workspace)?;
+            skills
+                .into_iter()
+                .partition::<Vec<_>, _>(|name| catalog.resolve(std::slice::from_ref(name)).is_ok())
+        }
+        _ => (vec![], vec![]),
+    };
     app.edit_checkpoint(
         crate::runtime::RewindOrigin {
             session_id: saved.id,
@@ -1068,6 +1136,20 @@ fn edit_checkpoint(
         prompt,
         images,
     );
+    if legacy_checkpoint {
+        let message = if unavailable.is_empty() {
+            "This older checkpoint has no saved Skill selection. Earlier selections may be incomplete.".into()
+        } else {
+            format!(
+                "This older checkpoint has no saved Skill selection. Unavailable Skills: {}.",
+                unavailable.join(", ")
+            )
+        };
+        app.notice(&message);
+        if !available.is_empty() {
+            app.review_rewind_skills(available);
+        }
+    }
     Ok(())
 }
 
@@ -1118,6 +1200,7 @@ mod tests {
         let mut saved = Session::new(&config, "prd").unwrap();
         saved.status = Status::WaitingApproval;
         saved.pending.push(Call {
+            execution_id: None,
             id: "saved-call".into(),
             name: "mcp_fixture_tool".into(),
             arguments: "{}".into(),
@@ -1383,6 +1466,93 @@ mod tests {
         assert!(request.contains("Edited draft") && request.contains("data:image/png;base64,"));
         assert!(!request.contains("Original draft") && !request.contains("Superseded answer"));
         server.abort();
+    }
+
+    #[test]
+    fn legacy_rewind_offers_only_available_explicit_skills_before_the_checkpoint() {
+        use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent};
+        let (_dir, w) = crate::session_contract::fixture();
+        let cfg = crate::session_contract::config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let captured = |text: &str| {
+            serde_json::json!({
+                "role":"user","content":format!("{text}\n\n[Application source locator: 01_Sources/Assets/USER-test.txt; SHA256: digest; answer target: none]")
+            })
+        };
+        let payload = serde_json::json!({
+            "id":"legacy-skills","provider_fingerprint":crate::runtime::fingerprint(&cfg).unwrap(),
+            "status":"completed","pending":[],"questions":[],"last_output":"","error":null,
+            "stage":"workflow","selected_skills":["pm-prd"],"history":[
+                captured("$pm-review $pm-missing Review this"),
+                serde_json::json!({"role":"assistant","content":"$pm-backlog"}),
+                captured("$pm-prd Original draft"),
+                captured("$pm-estimate Later request")
+            ]
+        });
+        store.save("legacy-skills", &payload).unwrap();
+        let mut app = App::new(vec![]);
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::F(2))));
+        resume_session(&mut app, &store, "legacy-skills").unwrap();
+        edit_checkpoint(&w, &mut app, &store, 2).unwrap();
+        assert_eq!(app.input.text, "$pm-prd Original draft");
+        assert!(app.rewind_skills.is_empty());
+        assert!(app.output.contains("Unavailable Skills: pm-missing"));
+        for _ in 0..3 {
+            app.event(InputEvent::Key(KeyEvent::from(KeyCode::Down)));
+        }
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(app.rewind_skills, ["pm-review"]);
+        assert_eq!(
+            store
+                .load::<Session>("legacy-skills")
+                .unwrap()
+                .selected_skills,
+            ["pm-prd"]
+        );
+    }
+
+    #[test]
+    fn provider_review_keeps_the_draft_and_invalidates_a_confirmation_on_config_change() {
+        use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent};
+        let config = |port| {
+            crate::session_contract::config(
+                format!("http://127.0.0.1:{port}/v1"),
+                crate::config::Protocol::ChatCompletions,
+            )
+        };
+        let mut session = Session::new(&config(1000), "workflow").unwrap();
+        session
+            .history
+            .push(serde_json::json!({"role":"user","content":"Saved context"}));
+        let mut app = App::new(vec![]);
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::F(2))));
+        app.input.insert("Unsent draft");
+        let destination = config(1001);
+        let error = confirm_destination(&mut app, &destination, &mut session, false).unwrap_err();
+        app.review_provider_transfer(error.downcast::<TransferChoice>().unwrap());
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::Enter)));
+        assert!(app.confirmed_transfer.is_none());
+        let error = confirm_destination(&mut app, &destination, &mut session, false).unwrap_err();
+        app.review_provider_transfer(error.downcast::<TransferChoice>().unwrap());
+        for _ in 0..20 {
+            app.event(InputEvent::Key(KeyEvent::from(KeyCode::Down)));
+        }
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::Enter)));
+        assert!(app.confirmed_transfer.is_some());
+        assert_eq!(app.input.text, "Unsent draft");
+        let error = confirm_destination(&mut app, &config(1002), &mut session, false).unwrap_err();
+        assert_eq!(
+            error
+                .downcast::<TransferChoice>()
+                .unwrap()
+                .transfer
+                .destination,
+            "http://127.0.0.1:1002/v1"
+        );
+        assert!(app.confirmed_transfer.is_none());
     }
     #[test]
     fn approval_snapshot_rejects_changed_calls_and_denial_needs_no_configuration() {

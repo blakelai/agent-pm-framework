@@ -202,6 +202,12 @@ pub fn validate_endpoint(value: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn canonical_provider_endpoint(value: &str) -> Result<String> {
+    validate_endpoint(value)?;
+    let url = reqwest::Url::parse(value)?;
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

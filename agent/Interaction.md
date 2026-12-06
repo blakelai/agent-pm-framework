@@ -119,6 +119,10 @@ Use `/session` or `/sessions` to see full IDs and UTC update times in the transc
 
 With an empty composer and no pending work, press Esc twice or enter `/rewind`. The most recent submitted message is highlighted. Use Left for earlier checkpoints and Right for later ones. Enter restores the text and saved image attachments to the composer. Enter again to send the edited input and create a new conversation from the preceding history. Esc leaves the picker and restores the reading position. In the composer, Esc or Ctrl+C discards the staged Rewind edit. The original conversation remains available through `/resume`. Vault files and completed tool operations retain their actual state. If you edit a clarification answer or live correction, the new branch receives your edited text as a message and the original record stays linked to its workflow.
 
+Older checkpoints without a Skill snapshot offer available Skills explicitly named in earlier user messages. Review the suggestions and choose whether to use them in the branch. Unavailable Skills are listed in the transcript. The selected message and later messages may have different Skill selections.
+
+When continuing or branching a saved conversation across Provider endpoints, Chat shows the destination before sending saved messages, tool results or images. Choose **Confirm this destination** and repeat the intended action. Esc keeps the draft and attachments available. A change to the reviewed destination requires a fresh confirmation. Timeout and usage settings on a known endpoint apply to the next request directly.
+
 ## Conversation and execution details
 
 The TUI progress row follows the same runtime statuses as the [CLI execution event stream](README.md#stream-chat-execution-events). Saved sessions restore their pending review or question state in the TUI.
