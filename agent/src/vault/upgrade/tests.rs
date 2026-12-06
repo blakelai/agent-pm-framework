@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::atomic_create;
 
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

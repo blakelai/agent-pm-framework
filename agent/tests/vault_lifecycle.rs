@@ -220,6 +220,7 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
         .unwrap();
     }
 
+    fs::create_dir_all(vault.join(".pm-agent")).unwrap();
     fs::write(
         vault.join(".pm-agent/runtime.sqlite3"),
         b"opaque runtime bytes",
@@ -327,3 +328,7 @@ fn unsupported_version_metadata_is_reported_and_left_intact() {
     assert_eq!(fs::read(marker).unwrap(), bytes);
     assert!(!vault.join(".pm-agent").exists());
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "vault_lifecycle/acl.rs"]
+mod acl_tests;

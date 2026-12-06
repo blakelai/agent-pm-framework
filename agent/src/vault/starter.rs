@@ -1,4 +1,4 @@
-use super::access::Access;
+use super::{access::Access, acl};
 use crate::workspace::{Workspace, hash};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -125,7 +125,9 @@ fn destination(path: &Path) -> Result<(PathBuf, Option<Access>)> {
                 "Vault initialization requires a missing or empty directory: {}",
                 path.display()
             );
-            Ok((path.canonicalize()?, Some(Access::capture(&metadata))))
+            let path = path.canonicalize()?;
+            acl::verify_existing(&path)?;
+            Ok((path, Some(Access::capture(&metadata))))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let name = path
@@ -152,9 +154,11 @@ pub(super) fn init(path: &Path) -> Result<PathBuf> {
     let parent = target
         .parent()
         .context("Vault destination requires a parent")?;
+    acl::verify_inheritance(&target)?;
     let staging = tempfile::Builder::new()
         .prefix(".pm-vault-init-")
         .tempdir_in(parent)?;
+    acl::verify_existing(staging.path())?;
     let workspace = Workspace::at(staging.path().into());
     if let Some(access) = existing_access {
         access
@@ -191,6 +195,7 @@ pub(super) fn init(path: &Path) -> Result<PathBuf> {
             .apply_directory(staging.path())
             .context("Cannot preserve access to the existing Vault directory")?;
     }
+    acl::verify_existing(staging.path())?;
     ensure!(
         destination(&target)?.1 == existing_access,
         "Vault initialization destination changed while preparing the starter"

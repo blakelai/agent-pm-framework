@@ -1,10 +1,9 @@
 use super::{
     access::Access,
+    acl,
     starter::{self, ASSETS, MARKER, MAX_ASSET, Release},
 };
-use crate::workspace::{
-    Workspace, WorkspaceLock, atomic_create, atomic_create_with, atomic_write_with, hash,
-};
+use crate::workspace::{Workspace, WorkspaceLock, atomic_create_with, atomic_write_with, hash};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,6 +65,7 @@ struct Plan {
     legacy_candidates: Vec<String>,
     matching_legacy_files: usize,
     files: Vec<Entry>,
+    acl_blockers: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -270,6 +270,24 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
         });
     }
     ensure!(kept.is_empty(), "Unknown --keep paths: {kept:?}");
+    let mut acl_blockers = BTreeMap::new();
+    for entry in files.iter().filter(|entry| entry.action.writes()) {
+        let path = workspace.path(&entry.path)?;
+        if let Err(error) = acl::verify_change(&path, entry.target_sha256.is_some()) {
+            acl_blockers.insert(entry.path.clone(), format!("{error:#}"));
+        }
+    }
+    if loaded.base.as_ref().map(|base| &base.version) != Some(&loaded.target.version) {
+        for relative in [MARKER, PENDING] {
+            if let Err(error) = acl::verify_change(&workspace.path(relative)?, true) {
+                acl_blockers.insert(relative.into(), format!("{error:#}"));
+            }
+        }
+        let state = workspace.path(".pm-agent")?;
+        if let Err(error) = acl::verify_existing(&state) {
+            acl_blockers.insert(".pm-agent".into(), format!("{error:#}"));
+        }
+    }
     let plan = Plan {
         vault: workspace.root.clone(),
         source_version: loaded.base.as_ref().map(|release| release.version.clone()),
@@ -283,11 +301,13 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
         },
         matching_legacy_files,
         files,
+        acl_blockers,
     };
-    let can_apply = plan
-        .files
-        .iter()
-        .all(|file| file.action != Action::Conflict);
+    let can_apply = plan.acl_blockers.is_empty()
+        && plan
+            .files
+            .iter()
+            .all(|file| file.action != Action::Conflict);
     Ok(Preview {
         plan_sha256: hash(&serde_json::to_vec(&plan)?),
         plan,
@@ -335,6 +355,7 @@ pub(super) fn status(workspace: &Workspace) -> Result<Value> {
         "legacy_candidates": plan.legacy_candidates,
         "matching_legacy_files": plan.matching_legacy_files,
         "can_apply": preview.can_apply,
+        "acl_blockers": plan.acl_blockers,
         "conflicts": plan.files.iter().filter(|file| file.action == Action::Conflict).count(),
         "local_overrides": plan.files.iter().filter(|file| file.action == Action::Preserve).count(),
     }))
@@ -368,6 +389,7 @@ struct Journal {
 
 impl Journal {
     fn prepare(workspace: &Workspace, loaded: Loaded, preview: &Preview) -> Result<Self> {
+        acl::verify_change(&workspace.path(MARKER)?, true)?;
         ensure!(
             read(workspace, MARKER, MAX_ASSET)? == loaded.marker,
             "Vault version marker changed since review"
@@ -380,6 +402,7 @@ impl Journal {
             .iter()
             .filter(|file| file.action.writes())
         {
+            acl::verify_change(&workspace.path(&entry.path)?, entry.target_sha256.is_some())?;
             let original = read(workspace, &entry.path, MAX_ASSET)?;
             ensure!(
                 matches(
@@ -424,7 +447,10 @@ impl Journal {
             "Vault upgrade journal exceeds its recovery limit"
         );
         let pending = workspace.path(PENDING)?;
-        atomic_create(&pending, &bytes)?;
+        acl::verify_change(&pending, true)?;
+        atomic_create_with(&pending, &bytes, |staged| {
+            acl::require_plain(staged, &pending)
+        })?;
         sync_parent(&pending)?;
         sync_parent(pending.parent().expect("journal parent"))
     }
@@ -485,6 +511,7 @@ fn change(
     output: Option<(&[u8], Option<Access>)>,
 ) -> Result<()> {
     let path = workspace.path(relative)?;
+    acl::verify_change(&path, output.is_some())?;
     ensure!(
         matches(
             read(workspace, relative, MAX_ASSET)?.as_ref(),
@@ -501,7 +528,8 @@ fn change(
                         .apply(file)
                         .with_context(|| format!("Cannot preserve access to {relative}"))?;
                 }
-                Ok(())
+                acl::require_plain(file, &path)?;
+                acl::verify_existing(&path)
             };
             if expected.is_some() {
                 atomic_write_with(&path, bytes, prepare)?;
@@ -545,6 +573,7 @@ fn save_backup(workspace: &Workspace, journal: &Journal) -> Result<String> {
 
 fn clear_pending(workspace: &Workspace) -> Result<()> {
     let pending = workspace.path(PENDING)?;
+    acl::verify_existing(&pending)?;
     fs::remove_file(&pending)?;
     sync_parent(&pending)
 }
@@ -568,8 +597,12 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
                 "File was edited during the upgrade; reconcile before recovery: {}",
                 file.path
             );
+            acl::verify_change(&workspace.path(&file.path)?, file.original.is_some())?;
             undo.push(file);
         }
+    }
+    for directory in &journal.new_directories {
+        acl::verify_existing(&workspace.path(directory)?)?;
     }
     for file in undo.into_iter().rev() {
         change(
@@ -584,6 +617,7 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
     }
     for directory in journal.new_directories.iter().rev() {
         let path = workspace.path(directory)?;
+        acl::verify_existing(&path)?;
         match fs::remove_dir(&path) {
             Ok(()) => sync_parent(&path)?,
             Err(error)
@@ -597,11 +631,18 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
     clear_pending(workspace)
 }
 
-pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> Result<Value> {
-    let _lock = WorkspaceLock::acquire(workspace)?;
-    crate::scenarios::require_no_pending_apply(workspace)?;
+fn reviewed_upgrade(
+    workspace: &Workspace,
+    keep: &[String],
+    expected: &str,
+) -> Result<(Loaded, Preview)> {
     let loaded = Loaded::from_vault(workspace)?;
     let preview = review(workspace, &loaded, keep)?;
+    ensure!(
+        preview.plan.acl_blockers.is_empty(),
+        "Vault upgrade blocked by ACLs: {:?}",
+        preview.plan.acl_blockers
+    );
     ensure!(
         preview.plan_sha256 == expected,
         "Vault upgrade plan changed; preview again"
@@ -610,9 +651,18 @@ pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> R
         preview.can_apply,
         "Resolve all Vault upgrade conflicts before applying"
     );
+    Ok((loaded, preview))
+}
+
+pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> Result<Value> {
+    require_no_pending(workspace)?;
+    let (_, preview) = reviewed_upgrade(workspace, keep, expected)?;
     if preview.plan.source_version.as_ref() == Some(&preview.plan.target_version) {
         return Ok(json!({"status": "current", "framework_version": preview.plan.target_version}));
     }
+    let _lock = WorkspaceLock::acquire(workspace)?;
+    crate::scenarios::require_no_pending_apply(workspace)?;
+    let (loaded, preview) = reviewed_upgrade(workspace, keep, expected)?;
     let marker = loaded.target.bytes()?;
     let before_errors = error_findings(workspace)?;
     let journal = Journal::prepare(workspace, loaded, &preview)?;
@@ -690,7 +740,9 @@ pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> R
 }
 
 pub(super) fn recover(workspace: &Workspace) -> Result<Value> {
+    acl::verify_existing(&workspace.path(".pm-agent")?)?;
     let _lock = WorkspaceLock::vault_recovery(workspace)?;
+    acl::verify_existing(&workspace.path(PENDING)?)?;
     let Some(pending) = read(workspace, PENDING, MAX_JOURNAL)? else {
         return Ok(json!({"status": "no_pending_upgrade"}));
     };
