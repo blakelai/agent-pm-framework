@@ -22,7 +22,12 @@ pub enum Event {
     Execution(Status),
     ContextCompacted(crate::compaction::Report),
     Steering(crate::steering::Feedback),
-    InputAccepted(Vec<String>),
+    InputAccepted {
+        /// A fork's accepted message is already present in its saved history.
+        text: Option<String>,
+        /// Submitted image IDs and their display labels, captured before the composer changes.
+        images: Vec<(String, String)>,
+    },
     SessionForked(Box<crate::runtime::Session>),
     Text(String),
     Reasoning(String),

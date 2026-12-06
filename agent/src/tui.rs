@@ -466,18 +466,8 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                     },
                     Command::Submit(input)=>{
-                        if app.rewind_draft.is_none() && input.trim_end() != "/rewind" {
-                            app.user_message(&input);
-                        }
-                        let result=dispatch(&workspace,&config_path,&mut app,&store,input.clone(),&tx,&done_tx);
-                        match result {
-                            Ok(Some(token))=>{cancellation=token;app.start_operation();app.messages.boundary();},
-                            Ok(None)=>{},
-                            Err(e)=>{
-                                app.input.insert(&input);
-                                if let Some(choice)=e.downcast_ref::<TransferChoice>() {app.review_provider_transfer(choice.clone());}
-                                else {app.notice(&format!("Error: {}", crate::diagnostics::format_error(&e)));}
-                            },
+                        if let Some(token)=submit(&workspace,&config_path,&mut app,&store,input,&tx,&done_tx) {
+                            cancellation=token;
                         }
                     },
                     Command::EditCheckpoint(index)=>{
@@ -644,6 +634,37 @@ fn decide_tool(
     Ok(Some(cancel))
 }
 
+fn submit(
+    workspace: &Workspace,
+    config_path: &std::path::Path,
+    app: &mut App,
+    store: &Store,
+    input: String,
+    tx: &mpsc::UnboundedSender<Event>,
+    done: &mpsc::UnboundedSender<Outcome>,
+) -> Option<CancellationToken> {
+    match dispatch(workspace, config_path, app, store, input.clone(), tx, done) {
+        Ok(Some(token)) => {
+            app.start_operation();
+            app.messages.boundary();
+            Some(token)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            app.input.insert(&input);
+            if let Some(choice) = error.downcast_ref::<TransferChoice>() {
+                app.review_provider_transfer(choice.clone());
+            } else {
+                app.notice(&format!(
+                    "Error: {}",
+                    crate::diagnostics::format_error(&error)
+                ));
+            }
+            None
+        }
+    }
+}
+
 fn dispatch(
     workspace: &Workspace,
     config_path: &std::path::Path,
@@ -672,6 +693,17 @@ fn dispatch(
     } else {
         input
     };
+    // Local commands remain visible immediately. Inference inputs wait for acceptance.
+    if input.starts_with('/')
+        && !matches!(
+            input.as_str(),
+            "/rewind" | "/continue" | "/continue-independent" | "/approve"
+        )
+        && !input.starts_with("/answer ")
+        && !input.starts_with("/reconcile ")
+    {
+        app.user_message(&input);
+    }
     if input == "/discard-pending" {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let id = &app.session.as_ref().context("No saved session")?.id;
@@ -694,6 +726,7 @@ fn dispatch(
         let mut session: Session = store.load(&current.id)?;
         crate::approval::reconcile_before_discard(workspace, store, &mut session, observed)?;
         app.finish_session(session);
+        app.user_message(&input);
         app.notice("Outcome recorded and pending tools discarded. Use /continue to plan again.");
         return Ok(None);
     }
@@ -719,7 +752,11 @@ fn dispatch(
             decision,
             preview_id: None,
         };
-        return decide_tool(workspace, config_path, app, store, &selection, tx, done);
+        let result = decide_tool(workspace, config_path, app, store, &selection, tx, done)?;
+        if input == "/approve" {
+            app.user_message(&input);
+        }
+        return Ok(result);
     }
     if input == "/skills" {
         app.skills_menu(Catalog::discover(workspace)?);
@@ -1046,6 +1083,9 @@ fn dispatch_inference(
         }
     }
     confirm_destination(app, &config, &mut session, branching)?;
+    if !has_input {
+        app.user_message(&submitted_text);
+    }
     if !branching {
         app.session = Some(session.clone());
     }
@@ -1075,10 +1115,14 @@ fn dispatch_inference(
             if branching {
                 let _ = tx.send(Event::SessionForked(Box::new(session.clone())));
             }
-            if !images.is_empty() {
-                let _ = tx.send(Event::InputAccepted(
-                    images.iter().map(|image| image.id.clone()).collect(),
-                ));
+            if has_input {
+                let _ = tx.send(Event::InputAccepted {
+                    text: (!branching).then(|| submitted_text.clone()),
+                    images: images
+                        .iter()
+                        .map(|image| (image.id.clone(), image.label()))
+                        .collect(),
+                });
             }
             runtime
                 .run_with_turn(&mut session, None, &tx, &signal, &turn)
@@ -1462,9 +1506,140 @@ mod tests {
             parent.history
         );
         assert!(app.attachments.is_empty() && app.rewind_draft.is_none());
+        assert_eq!(transcript_text(&app).matches("Edited draft").count(), 1);
         let request = received.try_recv().unwrap().to_string();
         assert!(request.contains("Edited draft") && request.contains("data:image/png;base64,"));
         assert!(!request.contains("Original draft") && !request.contains("Superseded answer"));
+        server.abort();
+    }
+
+    fn transcript_text(app: &App) -> String {
+        app.messages
+            .render(100)
+            .0
+            .lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn provider_confirmation_only_echoes_the_draft_once_after_an_accepted_retry() {
+        use axum::{Json, Router, routing::post};
+        use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent};
+        use serde_json::Value;
+
+        let (_dir, w) = crate::session_contract::fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let routes = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+            let requests = requests.clone();
+            async move {
+                requests.send(request).unwrap();
+                ([("content-type", "text/event-stream")], "data: {\"choices\":[{\"delta\":{\"content\":\"Accepted model reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let config =
+            |url| crate::session_contract::config(url, crate::config::Protocol::ChatCompletions);
+        let old = config("http://127.0.0.1:9/v1".into());
+        let new = config(format!("http://{addr}/v1"));
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&new).unwrap().as_bytes()).unwrap();
+        let runtime = Runtime::open_chat(w.clone(), old.clone()).await.unwrap();
+        let mut session = Session::new(&old, "workflow").unwrap();
+        runtime
+            .input(&mut session, "Earlier accepted input")
+            .unwrap();
+        session.status = Status::Completed;
+        runtime.save(&session).unwrap();
+        let store = &runtime.store;
+        let mut app = App::new(vec![]);
+        let key = |app: &mut App, code| app.event(InputEvent::Key(KeyEvent::from(code)));
+        key(&mut app, KeyCode::F(2));
+        resume_session(&mut app, store, &session.id).unwrap();
+        let text = "Draft awaiting destination confirmation";
+        let image = chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
+        app.input.insert(text);
+        app.attachments.push(image.clone());
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let press_enter = |app: &mut App| {
+            let Command::Submit(input) = key(app, KeyCode::Enter) else {
+                panic!("Expected to submit the composer")
+            };
+            submit(&w, &path, app, store, input, &tx, &done)
+        };
+
+        assert!(press_enter(&mut app).is_none());
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::None); // Keep saved context local.
+        assert_eq!(app.input.text, text);
+        assert_eq!(app.attachments[0].id, image.id);
+        assert!(!transcript_text(&app).contains(text));
+        assert!(received.try_recv().is_err());
+        assert_eq!(
+            store.load::<Session>(&session.id).unwrap().history,
+            session.history
+        );
+
+        assert!(press_enter(&mut app).is_none());
+        for _ in 0..20 {
+            key(&mut app, KeyCode::Down);
+        }
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::None); // Confirm this destination.
+        assert!(!transcript_text(&app).contains(text));
+        assert!(received.try_recv().is_err());
+        assert!(press_enter(&mut app).is_some());
+        assert!(!transcript_text(&app).contains(text));
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Outcome::Session(saved) = outcome else {
+            panic!("Expected the submitted session")
+        };
+        assert_eq!(saved.status, Status::Completed, "{:?}", saved.error);
+        let mut acceptances = 0;
+        while let Ok(event) = events.try_recv() {
+            if matches!(event, Event::InputAccepted { .. }) {
+                acceptances += 1;
+            }
+            if matches!(event, Event::Text(_)) {
+                assert_eq!(transcript_text(&app).matches(text).count(), 1);
+            }
+            app.provider_event(event);
+        }
+        assert_eq!(acceptances, 1);
+        assert!(app.attachments.is_empty());
+        let shown = transcript_text(&app);
+        assert_eq!(shown.matches(text).count(), 1);
+        assert_eq!(shown.matches("[Image 1 · 1×1 PNG]").count(), 1);
+        assert!(shown.find(text).unwrap() < shown.find("Accepted model reply").unwrap());
+        assert_eq!(saved.history[1]["role"], "user");
+        let request = received.try_recv().unwrap().to_string();
+        assert!(request.contains(text) && request.contains("data:image/png;base64,"));
+        assert!(received.try_recv().is_err());
+        app.busy = false;
+        finish_chat_outcome(&w, store, &mut app, *saved, false);
+        let text_only = "Text-only follow-up";
+        app.input.insert(text_only);
+        assert!(press_enter(&mut app).is_some());
+        assert!(!transcript_text(&app).contains(text_only));
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, Outcome::Session(s) if s.status == Status::Completed));
+        let mut accepted_text_only = false;
+        while let Ok(event) = events.try_recv() {
+            accepted_text_only |= matches!(&event, Event::InputAccepted { text: Some(text), images } if text == text_only && images.is_empty());
+            app.provider_event(event);
+        }
+        assert!(accepted_text_only);
+        assert_eq!(transcript_text(&app).matches(text_only).count(), 1);
         server.abort();
     }
 
@@ -1727,7 +1902,7 @@ model = "fixture"
         assert_eq!(app.attachments[0].id, id);
         assert!(
             !std::iter::from_fn(|| rx.try_recv().ok())
-                .any(|e| matches!(e, Event::InputAccepted(_)))
+                .any(|e| matches!(e, Event::InputAccepted { .. }))
         );
         assert!(!w.root.join("01_Sources/Assets").exists());
     }

@@ -531,11 +531,13 @@ impl App {
         self.project_output(text);
     }
     pub(super) fn user_message(&mut self, text: &str) {
+        self.append_user_message(text, std::iter::empty());
+    }
+
+    fn append_user_message<'a>(&mut self, text: &str, labels: impl Iterator<Item = &'a str>) {
         let mut body = text.to_string();
-        if !text.starts_with('/') || text.starts_with("/answer ") {
-            for (i, image) in self.attachments.iter().enumerate() {
-                body.push_str(&format!("\n\n[Image {} · {}]", i + 1, image.label()));
-            }
+        for (i, label) in labels.enumerate() {
+            body.push_str(&format!("\n\n[Image {} · {label}]", i + 1));
         }
         self.messages.push(Kind::User, "You", &body);
         self.project_output(text);
@@ -574,8 +576,12 @@ impl App {
                     crate::steering::Feedback::Rejected { reason } => self.notice(&reason),
                 }
             }
-            crate::provider::Event::InputAccepted(ids) => {
-                self.attachments.retain(|image| !ids.contains(&image.id));
+            crate::provider::Event::InputAccepted { text, images } => {
+                if let Some(text) = text {
+                    self.append_user_message(&text, images.iter().map(|(_, label)| label.as_str()));
+                }
+                self.attachments
+                    .retain(|image| !images.iter().any(|(id, _)| id == &image.id));
                 self.rewind_draft = None;
             }
             crate::provider::Event::SessionForked(session) => {
@@ -3331,7 +3337,10 @@ mod tests {
         assert_eq!(key(&mut a, KeyCode::Enter), Command::Submit(String::new()));
         assert_eq!(a.attachments.len(), 1); // Retained until runtime accepts the input.
         let second = paste_image(&mut a);
-        a.provider_event(crate::provider::Event::InputAccepted(vec![first]));
+        a.provider_event(crate::provider::Event::InputAccepted {
+            text: Some("Accepted clipboard image".into()),
+            images: vec![(first, "2×1 PNG".into())],
+        });
         assert_eq!(a.attachments[0].id, second);
         let rendered = buffer_text(&draw(&mut a, 100, 24));
         assert!(rendered.contains("Image 1 · 2×1 PNG"));

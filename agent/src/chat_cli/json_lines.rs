@@ -255,7 +255,7 @@ impl Stream {
                     artifacts: &artifacts,
                 })
             }
-            Event::InputAccepted(_)
+            Event::InputAccepted { .. }
             | Event::SessionForked(_)
             | Event::Reasoning(_)
             | Event::Notice(_) => Ok(()),
