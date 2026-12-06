@@ -20,7 +20,7 @@ use crate::{
     chat_images::{self, ClipboardContent, ClipboardWriter},
     config::Config,
     provider::{Call, Event},
-    runtime::{Runtime, STAGES, Session, Status},
+    runtime::{ProviderTransfer, Runtime, STAGES, Session, Status},
     skills::Catalog,
     store::Store,
     tools,
@@ -55,6 +55,45 @@ enum Action {
     Independent,
     Answer(String, String),
     Reconcile(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferChoice {
+    session_id: String,
+    checkpoint: Option<usize>,
+    pub transfer: ProviderTransfer,
+}
+
+impl std::fmt::Display for TransferChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.transfer.fmt(f)
+    }
+}
+
+impl std::error::Error for TransferChoice {}
+
+fn confirm_destination(
+    app: &mut App,
+    config: &Config,
+    session: &mut Session,
+    branching: bool,
+) -> Result<()> {
+    let confirmed = app.confirmed_transfer.take();
+    if let Some(transfer) = session.provider_transfer(config)? {
+        let origin = app.rewind_draft.as_ref().filter(|_| branching);
+        let choice = TransferChoice {
+            session_id: origin
+                .map_or(&session.id, |origin| &origin.session_id)
+                .clone(),
+            checkpoint: origin.map(|origin| origin.history_index),
+            transfer,
+        };
+        if confirmed.as_ref() != Some(&choice) {
+            return Err(choice.into());
+        }
+        session.confirm_provider_transfer(config, &choice.transfer.destination)?;
+    }
+    Ok(())
 }
 enum ClipboardRequest {
     Paste(u64),
@@ -217,7 +256,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Outcome::RejectedInput{text,error}=>{
                         app.progress.finish("Input was not accepted · review the error");
                         if app.input.text.is_empty() { app.input.insert(&text); }
-                        app.notice(&format!("Input was not accepted; attachments retained: {error}\n\n{text}"));
+                        app.notice(&format!("Input was not accepted; draft retained: {error}\n\n{text}"));
                     },
                 }
                 app.finish_steering();
@@ -421,17 +460,19 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             Ok(None)=>{},
                             Err(error)=>{
                                 if let Ok(saved)=store.load::<Session>(&selection.session_id) {app.finish_session(saved);}
-                                app.notice(&format!("Error: {}",crate::diagnostics::format_error(&error)));
+                                if let Some(choice)=error.downcast_ref::<TransferChoice>() {app.review_provider_transfer(choice.clone());}
+                                else {app.notice(&format!("Error: {}",crate::diagnostics::format_error(&error)));}
                             },
                         }
                     },
                     Command::Submit(input)=>{
-                        app.user_message(&input);
-                        let result=dispatch(&workspace,&config_path,&mut app,&store,input.clone(),&tx,&done_tx);
-                        match result {
-                            Ok(Some(token))=>{cancellation=token;app.start_operation();app.messages.boundary();},
-                            Ok(None)=>{},
-                            Err(e)=>{app.input.insert(&input);app.notice(&format!("Error: {}", crate::diagnostics::format_error(&e)));},
+                        if let Some(token)=submit(&workspace,&config_path,&mut app,&store,input,&tx,&done_tx) {
+                            cancellation=token;
+                        }
+                    },
+                    Command::EditCheckpoint(index)=>{
+                        if let Err(error) = edit_checkpoint(&workspace, &mut app, &store, index) {
+                            app.rewind_error(format!(" Checkpoint could not be opened: {}", crate::diagnostics::format_error(&error)));
                         }
                     },
                     Command::ResumeSession(id)=>{
@@ -546,6 +587,7 @@ fn decide_tool(
         return Ok(None);
     }
     let config = Config::load(config_path)?;
+    confirm_destination(app, &config, &mut session, false)?;
     let workspace = workspace.clone();
     let expected = selection.call.clone();
     let decision = selection.decision;
@@ -592,6 +634,37 @@ fn decide_tool(
     Ok(Some(cancel))
 }
 
+fn submit(
+    workspace: &Workspace,
+    config_path: &std::path::Path,
+    app: &mut App,
+    store: &Store,
+    input: String,
+    tx: &mpsc::UnboundedSender<Event>,
+    done: &mpsc::UnboundedSender<Outcome>,
+) -> Option<CancellationToken> {
+    match dispatch(workspace, config_path, app, store, input.clone(), tx, done) {
+        Ok(Some(token)) => {
+            app.start_operation();
+            app.messages.boundary();
+            Some(token)
+        }
+        Ok(None) => None,
+        Err(error) => {
+            app.input.insert(&input);
+            if let Some(choice) = error.downcast_ref::<TransferChoice>() {
+                app.review_provider_transfer(choice.clone());
+            } else {
+                app.notice(&format!(
+                    "Error: {}",
+                    crate::diagnostics::format_error(&error)
+                ));
+            }
+            None
+        }
+    }
+}
+
 fn dispatch(
     workspace: &Workspace,
     config_path: &std::path::Path,
@@ -601,6 +674,17 @@ fn dispatch(
     tx: &mpsc::UnboundedSender<Event>,
     done: &mpsc::UnboundedSender<Outcome>,
 ) -> Result<Option<CancellationToken>> {
+    if app.rewind_draft.is_some() {
+        return dispatch_inference(
+            workspace,
+            Config::load(config_path)?,
+            app,
+            Action::Message(input.clone()),
+            input,
+            tx,
+            done,
+        );
+    }
     if input == "/steer" || input.starts_with("/steer ") {
         bail!("Use /steer TEXT while a Chat turn is running");
     }
@@ -609,6 +693,17 @@ fn dispatch(
     } else {
         input
     };
+    // Local commands remain visible immediately. Inference inputs wait for acceptance.
+    if input.starts_with('/')
+        && !matches!(
+            input.as_str(),
+            "/rewind" | "/continue" | "/continue-independent" | "/approve"
+        )
+        && !input.starts_with("/answer ")
+        && !input.starts_with("/reconcile ")
+    {
+        app.user_message(&input);
+    }
     if input == "/discard-pending" {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let id = &app.session.as_ref().context("No saved session")?.id;
@@ -631,6 +726,7 @@ fn dispatch(
         let mut session: Session = store.load(&current.id)?;
         crate::approval::reconcile_before_discard(workspace, store, &mut session, observed)?;
         app.finish_session(session);
+        app.user_message(&input);
         app.notice("Outcome recorded and pending tools discarded. Use /continue to plan again.");
         return Ok(None);
     }
@@ -656,7 +752,11 @@ fn dispatch(
             decision,
             preview_id: None,
         };
-        return decide_tool(workspace, config_path, app, store, &selection, tx, done);
+        let result = decide_tool(workspace, config_path, app, store, &selection, tx, done)?;
+        if input == "/approve" {
+            app.user_message(&input);
+        }
+        return Ok(result);
     }
     if input == "/skills" {
         app.skills_menu(Catalog::discover(workspace)?);
@@ -799,6 +899,10 @@ fn dispatch(
         app.sessions_menu(store.sessions()?);
         return Ok(None);
     }
+    if input == "/rewind" {
+        app.open_rewind()?;
+        return Ok(None);
+    }
     if input == "/new" {
         app.session = None;
         app.usage = None;
@@ -868,6 +972,7 @@ fn dispatch(
         let tx = tx.clone();
         tokio::spawn(async move {
             let call = Call {
+                execution_id: None,
                 id: format!("local-pm-{}", uuid::Uuid::new_v4()),
                 name: "pm".into(),
                 arguments: serde_json::json!({"command": command, "args": args}).to_string(),
@@ -904,11 +1009,6 @@ fn dispatch(
         });
         return Ok(Some(cancel));
     }
-    let mut config = config?;
-    if let Some(language) = &app.response_language {
-        config.response_language = language.clone();
-    }
-    app.model = config.active()?.model.clone();
     let submitted_text = input.clone();
     let action = match input.as_str() {
         "/continue" => Action::Continue,
@@ -932,21 +1032,63 @@ fn dispatch(
             }
         }
     };
-    let images = if matches!(action, Action::Message(_) | Action::Answer(_, _)) {
+    dispatch_inference(workspace, config?, app, action, submitted_text, tx, done)
+}
+
+fn dispatch_inference(
+    workspace: &Workspace,
+    mut config: Config,
+    app: &mut App,
+    action: Action,
+    submitted_text: String,
+    tx: &mpsc::UnboundedSender<Event>,
+    done: &mpsc::UnboundedSender<Outcome>,
+) -> Result<Option<CancellationToken>> {
+    if let Some(language) = &app.response_language {
+        config.response_language = language.clone();
+    }
+    app.model = config.active()?.model.clone();
+    let has_input = matches!(action, Action::Message(_) | Action::Answer(_, _));
+    let images = if has_input {
         app.attachments.clone()
     } else {
         vec![]
     };
-    let mut session = app
-        .session
-        .clone()
-        .map(Ok)
-        .unwrap_or_else(|| Session::new(&config, &app.stage))?;
+    let branching = app.rewind_draft.is_some();
+    let mut session = if let Some(origin) = &app.rewind_draft {
+        let parent = app
+            .session
+            .as_ref()
+            .filter(|session| session.id == origin.session_id)
+            .context("The original conversation is no longer open")?;
+        parent.fork_at(origin.history_index, &config)?
+    } else {
+        app.session
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(|| Session::new(&config, &app.stage))?
+    };
     if let Action::Message(input) = &action {
-        let requested = crate::skills::requested(input)?;
+        let mut requested = crate::skills::requested(input)?;
+        if branching {
+            requested.extend(app.rewind_skills.iter().cloned());
+        }
         Catalog::discover(workspace)?.resolve(&requested)?;
+        if branching {
+            for name in &app.rewind_skills {
+                if !session.selected_skills.contains(name) {
+                    session.selected_skills.push(name.clone());
+                }
+            }
+        }
     }
-    app.session = Some(session.clone());
+    confirm_destination(app, &config, &mut session, branching)?;
+    if !has_input {
+        app.user_message(&submitted_text);
+    }
+    if !branching {
+        app.session = Some(session.clone());
+    }
     let workspace = workspace.clone();
     let tx = tx.clone();
     let done = done.clone();
@@ -970,10 +1112,17 @@ fn dispatch(
                 Action::Reconcile(result) => runtime.reconcile(&mut session, &result)?,
             }
             input_accepted = true;
-            if !images.is_empty() {
-                let _ = tx.send(Event::InputAccepted(
-                    images.iter().map(|image| image.id.clone()).collect(),
-                ));
+            if branching {
+                let _ = tx.send(Event::SessionForked(Box::new(session.clone())));
+            }
+            if has_input {
+                let _ = tx.send(Event::InputAccepted {
+                    text: (!branching).then(|| submitted_text.clone()),
+                    images: images
+                        .iter()
+                        .map(|image| (image.id.clone(), image.label()))
+                        .collect(),
+                });
             }
             runtime
                 .run_with_turn(&mut session, None, &tx, &signal, &turn)
@@ -982,7 +1131,7 @@ fn dispatch(
         .await;
         let _ = done.send(match result {
             Ok(()) => Outcome::Session(Box::new(session)),
-            Err(e) if !input_accepted && !images.is_empty() => Outcome::RejectedInput {
+            Err(e) if !input_accepted && has_input => Outcome::RejectedInput {
                 text: submitted_text,
                 error: crate::diagnostics::format_error(&e),
             },
@@ -990,6 +1139,62 @@ fn dispatch(
         });
     });
     Ok(Some(cancel))
+}
+
+fn edit_checkpoint(
+    workspace: &Workspace,
+    app: &mut App,
+    store: &Store,
+    index: usize,
+) -> Result<()> {
+    let parent = app.session.as_ref().context("No saved session")?;
+    let saved: Session = store.load(&parent.id)?;
+    anyhow::ensure!(
+        saved.can_rewind(),
+        "Finish the pending session work before rewinding"
+    );
+    let item = saved
+        .history
+        .get(index)
+        .filter(|item| parent.history.get(index) == Some(item))
+        .context("The saved checkpoint has changed")?;
+    let prompt =
+        crate::runtime::rewind_prompt(item).context("No submitted message at this checkpoint")?;
+    let images = chat_images::restore(workspace, item)?;
+    let legacy_skills = saved.legacy_rewind_skills(index);
+    let legacy_checkpoint = legacy_skills.is_some();
+    let (available, unavailable) = match legacy_skills {
+        Some(skills) if !skills.is_empty() => {
+            let catalog = Catalog::discover(workspace)?;
+            skills
+                .into_iter()
+                .partition::<Vec<_>, _>(|name| catalog.resolve(std::slice::from_ref(name)).is_ok())
+        }
+        _ => (vec![], vec![]),
+    };
+    app.edit_checkpoint(
+        crate::runtime::RewindOrigin {
+            session_id: saved.id,
+            history_index: index,
+        },
+        prompt,
+        images,
+    );
+    if legacy_checkpoint {
+        let message = if unavailable.is_empty() {
+            "This older checkpoint has no saved Skill selection. Earlier selections may be incomplete.".into()
+        } else {
+            format!(
+                "This older checkpoint has no saved Skill selection. Unavailable Skills: {}.",
+                unavailable.join(", ")
+            )
+        };
+        app.notice(&message);
+        if !available.is_empty() {
+            app.review_rewind_skills(available);
+        }
+    }
+    Ok(())
 }
 
 fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
@@ -1039,6 +1244,7 @@ mod tests {
         let mut saved = Session::new(&config, "prd").unwrap();
         saved.status = Status::WaitingApproval;
         saved.pending.push(Call {
+            execution_id: None,
             id: "saved-call".into(),
             name: "mcp_fixture_tool".into(),
             arguments: "{}".into(),
@@ -1215,6 +1421,314 @@ mod tests {
         );
         assert_awaiting_reconciliation(&w, &store);
     }
+
+    #[tokio::test]
+    async fn sending_a_rewind_edit_forks_the_saved_prefix_and_restores_images() {
+        use crate::session_contract::{config, fixture};
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+
+        let (_dir, w) = fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let routes = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+            let requests = requests.clone();
+            async move {
+                requests.send(request).unwrap();
+                ([("content-type", "text/event-stream")], "data: {\"choices\":[{\"delta\":{\"content\":\"Edited response\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let cfg = config(
+            format!("http://{addr}/v1"),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let runtime = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+        let mut parent = Session::new(&cfg, "workflow").unwrap();
+        runtime
+            .input(&mut parent, "Input before checkpoint")
+            .unwrap();
+        parent
+            .history
+            .push(json!({"role":"assistant","content":"Earlier answer"}));
+        let image = chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
+        runtime
+            .input_with_images(&mut parent, "Original draft", &[image])
+            .unwrap();
+        parent
+            .history
+            .push(json!({"role":"assistant","content":"Superseded answer"}));
+        parent.selected_skills.push("later-only-skill".into());
+        parent.status = Status::Completed;
+        runtime.save(&parent).unwrap();
+        let store = &runtime.store;
+        let mut app = App::new(vec![]);
+        resume_session(&mut app, store, &parent.id).unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        assert!(
+            dispatch(&w, &path, &mut app, store, "/rewind".into(), &tx, &done)
+                .unwrap()
+                .is_none()
+        );
+        edit_checkpoint(&w, &mut app, store, 2).unwrap();
+        assert_eq!(app.input.text, "Original draft");
+        assert_eq!(app.attachments[0].label(), "1×1 PNG");
+        assert_eq!(store.sessions().unwrap().len(), 1);
+        assert!(received.try_recv().is_err());
+        app.input.clear();
+        app.input.insert("Edited draft");
+        let input = app.input.take();
+        dispatch(&w, &path, &mut app, store, input, &tx, &done)
+            .unwrap()
+            .unwrap();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        while let Ok(event) = events.try_recv() {
+            app.provider_event(event);
+        }
+        let Outcome::Session(branch) = outcome else {
+            panic!("Expected a completed branch")
+        };
+        assert_eq!(branch.status, Status::Completed, "{:?}", branch.error);
+        assert!(branch.selected_skills.is_empty());
+        assert_eq!(app.session.as_ref().unwrap().id, branch.id);
+        assert_ne!(branch.id, parent.id);
+        assert_eq!(branch.rewound_from.as_ref().unwrap().session_id, parent.id);
+        assert_eq!(&branch.history[..2], &parent.history[..2]);
+        assert_eq!(
+            store.load::<Session>(&parent.id).unwrap().history,
+            parent.history
+        );
+        assert!(app.attachments.is_empty() && app.rewind_draft.is_none());
+        assert_eq!(transcript_text(&app).matches("Edited draft").count(), 1);
+        let request = received.try_recv().unwrap().to_string();
+        assert!(request.contains("Edited draft") && request.contains("data:image/png;base64,"));
+        assert!(!request.contains("Original draft") && !request.contains("Superseded answer"));
+        server.abort();
+    }
+
+    fn transcript_text(app: &App) -> String {
+        app.messages
+            .render(100)
+            .0
+            .lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn provider_confirmation_only_echoes_the_draft_once_after_an_accepted_retry() {
+        use axum::{Json, Router, routing::post};
+        use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent};
+        use serde_json::Value;
+
+        let (_dir, w) = crate::session_contract::fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let routes = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+            let requests = requests.clone();
+            async move {
+                requests.send(request).unwrap();
+                ([("content-type", "text/event-stream")], "data: {\"choices\":[{\"delta\":{\"content\":\"Accepted model reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let config =
+            |url| crate::session_contract::config(url, crate::config::Protocol::ChatCompletions);
+        let old = config("http://127.0.0.1:9/v1".into());
+        let new = config(format!("http://{addr}/v1"));
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&new).unwrap().as_bytes()).unwrap();
+        let runtime = Runtime::open_chat(w.clone(), old.clone()).await.unwrap();
+        let mut session = Session::new(&old, "workflow").unwrap();
+        runtime
+            .input(&mut session, "Earlier accepted input")
+            .unwrap();
+        session.status = Status::Completed;
+        runtime.save(&session).unwrap();
+        let store = &runtime.store;
+        let mut app = App::new(vec![]);
+        let key = |app: &mut App, code| app.event(InputEvent::Key(KeyEvent::from(code)));
+        key(&mut app, KeyCode::F(2));
+        resume_session(&mut app, store, &session.id).unwrap();
+        let text = "Draft awaiting destination confirmation";
+        let image = chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
+        app.input.insert(text);
+        app.attachments.push(image.clone());
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let press_enter = |app: &mut App| {
+            let Command::Submit(input) = key(app, KeyCode::Enter) else {
+                panic!("Expected to submit the composer")
+            };
+            submit(&w, &path, app, store, input, &tx, &done)
+        };
+
+        assert!(press_enter(&mut app).is_none());
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::None); // Keep saved context local.
+        assert_eq!(app.input.text, text);
+        assert_eq!(app.attachments[0].id, image.id);
+        assert!(!transcript_text(&app).contains(text));
+        assert!(received.try_recv().is_err());
+        assert_eq!(
+            store.load::<Session>(&session.id).unwrap().history,
+            session.history
+        );
+
+        assert!(press_enter(&mut app).is_none());
+        for _ in 0..20 {
+            key(&mut app, KeyCode::Down);
+        }
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::None); // Confirm this destination.
+        assert!(!transcript_text(&app).contains(text));
+        assert!(received.try_recv().is_err());
+        assert!(press_enter(&mut app).is_some());
+        assert!(!transcript_text(&app).contains(text));
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Outcome::Session(saved) = outcome else {
+            panic!("Expected the submitted session")
+        };
+        assert_eq!(saved.status, Status::Completed, "{:?}", saved.error);
+        let mut acceptances = 0;
+        while let Ok(event) = events.try_recv() {
+            if matches!(event, Event::InputAccepted { .. }) {
+                acceptances += 1;
+            }
+            if matches!(event, Event::Text(_)) {
+                assert_eq!(transcript_text(&app).matches(text).count(), 1);
+            }
+            app.provider_event(event);
+        }
+        assert_eq!(acceptances, 1);
+        assert!(app.attachments.is_empty());
+        let shown = transcript_text(&app);
+        assert_eq!(shown.matches(text).count(), 1);
+        assert_eq!(shown.matches("[Image 1 · 1×1 PNG]").count(), 1);
+        assert!(shown.find(text).unwrap() < shown.find("Accepted model reply").unwrap());
+        assert_eq!(saved.history[1]["role"], "user");
+        let request = received.try_recv().unwrap().to_string();
+        assert!(request.contains(text) && request.contains("data:image/png;base64,"));
+        assert!(received.try_recv().is_err());
+        app.busy = false;
+        finish_chat_outcome(&w, store, &mut app, *saved, false);
+        let text_only = "Text-only follow-up";
+        app.input.insert(text_only);
+        assert!(press_enter(&mut app).is_some());
+        assert!(!transcript_text(&app).contains(text_only));
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, Outcome::Session(s) if s.status == Status::Completed));
+        let mut accepted_text_only = false;
+        while let Ok(event) = events.try_recv() {
+            accepted_text_only |= matches!(&event, Event::InputAccepted { text: Some(text), images } if text == text_only && images.is_empty());
+            app.provider_event(event);
+        }
+        assert!(accepted_text_only);
+        assert_eq!(transcript_text(&app).matches(text_only).count(), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn legacy_rewind_offers_only_available_explicit_skills_before_the_checkpoint() {
+        use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent};
+        let (_dir, w) = crate::session_contract::fixture();
+        let cfg = crate::session_contract::config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let captured = |text: &str| {
+            serde_json::json!({
+                "role":"user","content":format!("{text}\n\n[Application source locator: 01_Sources/Assets/USER-test.txt; SHA256: digest; answer target: none]")
+            })
+        };
+        let payload = serde_json::json!({
+            "id":"legacy-skills","provider_fingerprint":crate::runtime::fingerprint(&cfg).unwrap(),
+            "status":"completed","pending":[],"questions":[],"last_output":"","error":null,
+            "stage":"workflow","selected_skills":["pm-prd"],"history":[
+                captured("$pm-review $pm-missing Review this"),
+                serde_json::json!({"role":"assistant","content":"$pm-backlog"}),
+                captured("$pm-prd Original draft"),
+                captured("$pm-estimate Later request")
+            ]
+        });
+        store.save("legacy-skills", &payload).unwrap();
+        let mut app = App::new(vec![]);
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::F(2))));
+        resume_session(&mut app, &store, "legacy-skills").unwrap();
+        edit_checkpoint(&w, &mut app, &store, 2).unwrap();
+        assert_eq!(app.input.text, "$pm-prd Original draft");
+        assert!(app.rewind_skills.is_empty());
+        assert!(app.output.contains("Unavailable Skills: pm-missing"));
+        for _ in 0..3 {
+            app.event(InputEvent::Key(KeyEvent::from(KeyCode::Down)));
+        }
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(app.rewind_skills, ["pm-review"]);
+        assert_eq!(
+            store
+                .load::<Session>("legacy-skills")
+                .unwrap()
+                .selected_skills,
+            ["pm-prd"]
+        );
+    }
+
+    #[test]
+    fn provider_review_keeps_the_draft_and_invalidates_a_confirmation_on_config_change() {
+        use crossterm::event::{Event as InputEvent, KeyCode, KeyEvent};
+        let config = |port| {
+            crate::session_contract::config(
+                format!("http://127.0.0.1:{port}/v1"),
+                crate::config::Protocol::ChatCompletions,
+            )
+        };
+        let mut session = Session::new(&config(1000), "workflow").unwrap();
+        session
+            .history
+            .push(serde_json::json!({"role":"user","content":"Saved context"}));
+        let mut app = App::new(vec![]);
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::F(2))));
+        app.input.insert("Unsent draft");
+        let destination = config(1001);
+        let error = confirm_destination(&mut app, &destination, &mut session, false).unwrap_err();
+        app.review_provider_transfer(error.downcast::<TransferChoice>().unwrap());
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::Enter)));
+        assert!(app.confirmed_transfer.is_none());
+        let error = confirm_destination(&mut app, &destination, &mut session, false).unwrap_err();
+        app.review_provider_transfer(error.downcast::<TransferChoice>().unwrap());
+        for _ in 0..20 {
+            app.event(InputEvent::Key(KeyEvent::from(KeyCode::Down)));
+        }
+        app.event(InputEvent::Key(KeyEvent::from(KeyCode::Enter)));
+        assert!(app.confirmed_transfer.is_some());
+        assert_eq!(app.input.text, "Unsent draft");
+        let error = confirm_destination(&mut app, &config(1002), &mut session, false).unwrap_err();
+        assert_eq!(
+            error
+                .downcast::<TransferChoice>()
+                .unwrap()
+                .transfer
+                .destination,
+            "http://127.0.0.1:1002/v1"
+        );
+        assert!(app.confirmed_transfer.is_none());
+    }
     #[test]
     fn approval_snapshot_rejects_changed_calls_and_denial_needs_no_configuration() {
         let dir = tempfile::tempdir().unwrap();
@@ -1318,7 +1832,7 @@ args = ["SYNTHETIC_SECRET_DO_NOT_DISPLAY"]
             .await
             .unwrap()
             .unwrap();
-        let Outcome::Error(error) = outcome else {
+        let Outcome::RejectedInput { error, .. } = outcome else {
             panic!("Expected startup error")
         };
         assert!(
@@ -1388,7 +1902,7 @@ model = "fixture"
         assert_eq!(app.attachments[0].id, id);
         assert!(
             !std::iter::from_fn(|| rx.try_recv().ok())
-                .any(|e| matches!(e, Event::InputAccepted(_)))
+                .any(|e| matches!(e, Event::InputAccepted { .. }))
         );
         assert!(!w.root.join("01_Sources/Assets").exists());
     }

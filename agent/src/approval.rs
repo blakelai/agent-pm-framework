@@ -111,6 +111,8 @@ fn compatible_pm_digest(digest: String) -> String {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
     pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
     pub decision: Decision,
     pub grant: Option<Grant>,
     pub at: String,
@@ -145,6 +147,7 @@ pub fn deny(
     session.error = None;
     session.approval_decisions.push(Record {
         call_id: expected.id.clone(),
+        execution_id: expected.execution_id.clone(),
         decision: Decision::Deny,
         grant: None,
         at: chrono::Utc::now().to_rfc3339(),
@@ -173,7 +176,7 @@ pub fn discard_pending(
         .context("No pending tools to discard")?;
     if let Some(expected) = &session.discard_after_reconcile {
         ensure!(
-            session.status == Status::NeedsReconciliation && expected == &call.id,
+            session.status == Status::NeedsReconciliation && expected == call.local_id(),
             "Pending tool changed since discard was requested"
         );
         return Ok(());
@@ -194,7 +197,7 @@ pub fn discard_pending(
     let saved = session
         .pending
         .iter()
-        .map(|call| store.call_result(&session.id, &call.id))
+        .map(|call| store.call_result_for(&session.id, call))
         .collect::<Result<Vec<_>>>()?;
     ensure!(
         session.status != Status::NeedsReconciliation || saved[0].is_some(),
@@ -218,7 +221,7 @@ pub fn discard_pending(
     session.draft_preview = None;
     session.error = None;
     let record = if interrupted {
-        session.discard_after_reconcile = Some(call.id.clone());
+        session.discard_after_reconcile = Some(call.local_id().to_owned());
         session.status = Status::NeedsReconciliation;
         "## Pending tool recovery\n\nThe discard request is saved. Record the interrupted tool's actual outcome to close the remaining calls.\n"
     } else {
@@ -265,13 +268,19 @@ pub fn reconcile_before_discard(
     };
     ensure!(
         session.status == Status::NeedsReconciliation
-            && session.discard_after_reconcile.as_deref() == Some(call.id.as_str()),
+            && session.discard_after_reconcile.as_deref() == Some(call.local_id()),
         "No saved discard awaiting this tool's reconciliation"
+    );
+    ensure!(
+        store
+            .call_result_for(&session.id, call)?
+            .is_some_and(|(state, _)| state == "started"),
+        "Missing started tool receipt"
     );
     let result = observed_tool_outcome(&session.id, observed_result)?;
     for queued in tail {
         ensure!(
-            store.call_result(&session.id, &queued.id)?.is_none(),
+            store.call_result_for(&session.id, queued)?.is_none(),
             "The remaining tool queue contains a saved receipt; inspect it before continuing"
         );
     }
@@ -287,7 +296,7 @@ pub fn reconcile_before_discard(
     next.discard_after_reconcile = None;
     next.error = None;
     next.status = Status::Cancelled;
-    store.finish_call_with_session(&session.id, &call.id, "reconciled", &result, &next)?;
+    store.finish_call_with_session(&session.id, call.local_id(), "reconciled", &result, &next)?;
     *session = next;
     write_pending_stop(
         workspace,
@@ -297,15 +306,13 @@ pub fn reconcile_before_discard(
 }
 
 fn append_pending_output(session: &mut crate::runtime::Session, call: &Call, result: &str) {
-    let responses = session
-        .history
-        .iter()
-        .any(|item| item["type"] == "function_call" && item["call_id"] == call.id);
-    session.history.push(if responses {
-        json!({"type":"function_call_output","call_id":call.id,"output":result})
-    } else {
-        json!({"role":"tool","tool_call_id":call.id,"content":result})
-    });
+    let item = crate::provider::replay::tool_result(
+        &session.history,
+        &crate::config::Protocol::ChatCompletions,
+        &call.id,
+        result,
+    );
+    session.history.push(item);
 }
 
 fn save_pending_stop(

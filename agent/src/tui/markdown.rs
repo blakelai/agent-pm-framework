@@ -3,6 +3,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -12,6 +13,7 @@ pub struct Rendered {
     pub links: Vec<String>,
     // The separator to restore after a terminal wrap, indexed by the preceding row.
     soft_wraps: Vec<(usize, &'static str)>,
+    blocks: Vec<Range<usize>>,
 }
 impl Rendered {
     pub fn extend(&mut self, other: Self) {
@@ -22,8 +24,25 @@ impl Rendered {
                 .into_iter()
                 .map(|(row, separator)| (offset + row, separator)),
         );
+        self.blocks.extend(
+            other
+                .blocks
+                .into_iter()
+                .map(|r| r.start + offset..r.end + offset),
+        );
         self.lines.extend(other.lines);
         self.links.extend(other.links);
+    }
+
+    pub fn block_at(&self, row: usize) -> Option<Range<usize>> {
+        self.blocks
+            .iter()
+            .find(|block| block.contains(&row))
+            .cloned()
+    }
+
+    pub fn mark_block(&mut self, rows: Range<usize>) {
+        self.blocks.push(rows);
     }
 
     pub fn separator_after(&self, row: usize) -> &'static str {
@@ -50,9 +69,17 @@ pub fn wrap(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
 }
 
 pub fn layout(lines: Vec<Line<'static>>, width: usize) -> Rendered {
+    layout_blocks(lines, width, vec![])
+}
+
+fn layout_blocks(lines: Vec<Line<'static>>, width: usize, groups: Vec<Range<usize>>) -> Rendered {
     let width = width.max(1);
     let mut out = Rendered::default();
+    let mut starts = Vec::with_capacity(lines.len() + 1);
     for line in lines {
+        let start = out.lines.len();
+        starts.push(start);
+        let has_content = line.width() > 0;
         let mut row = Line::default();
         let mut col = 0;
         for span in line.spans {
@@ -86,7 +113,25 @@ pub fn layout(lines: Vec<Line<'static>>, width: usize) -> Rendered {
             }
         }
         out.lines.push(row);
+        if has_content
+            && let Some(last) = out.lines[start..].iter().rposition(|line| line.width() > 0)
+        {
+            out.mark_block(start..start + last + 1);
+        }
     }
+    starts.push(out.lines.len());
+    let groups = groups
+        .into_iter()
+        .filter_map(|group| {
+            let start = starts[group.start];
+            let end = starts[group.end];
+            let last = out.lines[start..end]
+                .iter()
+                .rposition(|line| line.width() > 0)?;
+            Some(start..start + last + 1)
+        })
+        .collect::<Vec<_>>();
+    out.blocks.splice(..0, groups);
     if out.lines.is_empty() {
         out.lines.push(Line::default());
     }
@@ -115,6 +160,10 @@ pub fn render(source: &str, width: usize) -> Rendered {
     let mut style = Style::default();
     let mut stack = vec![];
     let mut list: Vec<Option<u64>> = vec![];
+    let mut item_starts = vec![];
+    let mut list_items = vec![];
+    let mut code_start = None;
+    let mut code_blocks = vec![];
     let mut links = vec![];
     let mut link_stack = vec![];
     let mut quote = 0;
@@ -153,6 +202,7 @@ pub fn render(source: &str, width: usize) -> Rendered {
                     }
                     Tag::Item => {
                         flush(&mut current, &mut lines);
+                        item_starts.push(lines.len());
                         let marker = match list.last_mut() {
                             Some(Some(n)) => {
                                 let s = format!("{n}. ");
@@ -178,6 +228,7 @@ pub fn render(source: &str, width: usize) -> Rendered {
                                 Style::default().fg(Color::DarkGray),
                             ));
                         }
+                        code_start = Some(lines.len());
                         style = style.fg(Color::Yellow);
                     }
                     Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
@@ -202,9 +253,19 @@ pub fn render(source: &str, width: usize) -> Rendered {
                 match tag {
                     TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => {
                         flush(&mut current, &mut lines);
+                        if tag == TagEnd::CodeBlock
+                            && let Some(start) = code_start.take()
+                        {
+                            code_blocks.push(start..lines.len());
+                        }
                         lines.push(Line::default());
                     }
-                    TagEnd::Item => flush(&mut current, &mut lines),
+                    TagEnd::Item => {
+                        flush(&mut current, &mut lines);
+                        if let Some(start) = item_starts.pop() {
+                            list_items.push(start..lines.len());
+                        }
+                    }
                     TagEnd::List(_) => {
                         list.pop();
                     }
@@ -295,7 +356,7 @@ pub fn render(source: &str, width: usize) -> Rendered {
                     current.spans.push(Span::raw(" "));
                 }
             }
-            Event::HardBreak => flush(&mut current, &mut lines),
+            Event::HardBreak => current.spans.push(Span::raw("\n")),
             Event::TaskListMarker(checked) => {
                 current
                     .spans
@@ -313,7 +374,8 @@ pub fn render(source: &str, width: usize) -> Rendered {
         }
     }
     flush(&mut current, &mut lines);
-    let mut rendered = layout(lines, width);
+    code_blocks.extend(list_items);
+    let mut rendered = layout_blocks(lines, width, code_blocks);
     rendered.links = links;
     rendered
 }

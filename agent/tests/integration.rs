@@ -749,11 +749,12 @@ async fn steering_during_dispatched_tool_is_saved_until_reconciliation_and_never
     let cancel = CancellationToken::new();
     rt.run(&mut s, None, &tx, &cancel).await.unwrap();
     assert_eq!(s.status, Status::WaitingApproval);
+    let approved = s.pending[0].local_id().to_owned();
     rt.decision(&mut s, true).unwrap();
     let turn = pm_agent::steering::Turn::default();
     let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
         tokio::join!(
-            rt.run_with_turn(&mut s, Some("unknown".into()), &tx, &cancel, &turn),
+            rt.run_with_turn(&mut s, Some(approved), &tx, &cancel, &turn),
             async {
                 sent.notified().await;
                 submit_correction(&turn, "Continue with local analysis only.");
@@ -792,7 +793,7 @@ async fn steering_during_dispatched_tool_is_saved_until_reconciliation_and_never
     assert_eq!(s.status, Status::Completed, "{:?}", s.error);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(rt.store.calls(&s.id).unwrap()[0].status, "reconciled");
-    assert!(rt.store.call_result(&s.id, "later").unwrap().is_none());
+    assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
     assert!(s.deferred_steering.is_none());
     assert_eq!(s.steering[0].correction_id, correction_id);
     assert_eq!(s.steering[0].turn_id, turn.id());
@@ -1136,6 +1137,7 @@ fn discarding_tools_preserves_completed_results_and_requires_reconciliation() {
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let cfg = config("http://127.0.0.1:9/v1".into(), protocol.clone());
         let pending = |id: &str| Call {
+            execution_id: None,
             id: id.into(),
             name: "pm".into(),
             arguments: r#"{"command":"validate","args":[]}"#.into(),
@@ -1332,7 +1334,7 @@ async fn changed_skill_blocks_pending_tool_until_the_operator_discards_it() {
     let mut text = w.read(path).unwrap();
     text.push_str("\nChanged instructions.\n");
     pm_agent::workspace::atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
-    let approved = s.pending[0].id.clone();
+    let approved = s.pending[0].local_id().to_owned();
     runtime.decision(&mut s, true).unwrap();
     runtime
         .run(&mut s, Some(approved), &tx, &CancellationToken::new())
@@ -1691,6 +1693,7 @@ async fn context_compaction_requires_reconciliation_and_retains_the_exact_observ
     );
     compact_fixture_exchange(&mut s.history, &protocol, "unknown-operation", None);
     let call = pm_agent::provider::Call {
+        execution_id: None,
         id: "unknown-operation".into(),
         name: "read_document".into(),
         arguments: json!({"path":"03_Systems/Snapshots/fixture-snapshot/files/requirements v2.md"})
@@ -3104,6 +3107,264 @@ async fn responses_adapter_replays_reasoning_and_tool_output() {
 }
 
 #[tokio::test]
+async fn legacy_timeout_change_resumes_native_responses_history() {
+    let (_dir, w) = fixture();
+    let response = format!(
+        "data: {}\n\n",
+        json!({
+            "type":"response.completed","response":{
+                "status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Continued"}]}]
+            }
+        })
+    );
+    let (url, _, requests, server) = server(vec![response]).await;
+    let mut cfg = config(url, Protocol::Responses);
+    cfg.providers.get_mut("fixture").unwrap().timeout_seconds = 120;
+    let mut saved = serde_json::to_value(Session::new(&cfg, "workflow").unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("provider_identity");
+    saved
+        .as_object_mut()
+        .unwrap()
+        .remove("provider_destination");
+    saved["history"] = json!([
+        {"role":"user","content":"Earlier input"},
+        {"type":"reasoning","encrypted_content":"same provider opaque"}
+    ]);
+    let mut session: Session = serde_json::from_value(saved).unwrap();
+    let original = session.id.clone();
+    cfg.providers.get_mut("fixture").unwrap().timeout_seconds = 600;
+    let rt = Runtime::open(w, cfg).await.unwrap();
+    rt.input(&mut session, "Continue with a longer timeout")
+        .unwrap();
+    rt.run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    assert_eq!(session.id, original);
+    assert_eq!(
+        requests.lock().unwrap()[0]["input"][1]["encrypted_content"],
+        "same provider opaque"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn switching_endpoint_requires_consent_and_keeps_reused_wire_ids_distinct() {
+    fn responses(items: Value) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({
+                "type":"response.completed","response":{"status":"completed","output":items}
+            })
+        )
+    }
+    let (_dir, w) = fixture();
+    let path = "00_Governance/Project.md";
+    let completion = responses(
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First provider text"}]}]),
+    );
+    let (first_url, _, first_requests, first_server) = server(vec![
+        responses(json!([
+            {"type":"reasoning","encrypted_content":"first provider opaque"},
+            {"type":"function_call","call_id":"call_0","name":"list_documents","arguments":"{}"}
+        ])),
+        completion.clone(),
+        completion,
+    ])
+    .await;
+    let first_config = config(first_url.clone(), Protocol::Responses);
+    let first = Runtime::open(w.clone(), first_config.clone())
+        .await
+        .unwrap();
+    let mut session = Session::new(&first_config, "workflow").unwrap();
+    let image = pm_agent::chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
+    first
+        .input_with_images(&mut session, "Original user text", &[image])
+        .unwrap();
+    first
+        .run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    let original = session.history.clone();
+
+    let (second_url, _, second_requests, second_server) = server(vec![
+        chat(
+            "Second provider tool",
+            vec![call(0, "call_0", "read_document", json!({"path":path}))],
+        ),
+        chat("Second provider text", vec![]),
+    ])
+    .await;
+    let second_config = config(second_url.clone(), Protocol::ChatCompletions);
+    let second = Runtime::open(w.clone(), second_config.clone())
+        .await
+        .unwrap();
+    let (tx, mut rx) = events();
+    let rejected = second
+        .input(&mut session, "Do not save or send this")
+        .unwrap_err();
+    let transfer = rejected
+        .downcast_ref::<runtime::ProviderTransfer>()
+        .unwrap();
+    assert_eq!(transfer.previous.as_deref(), Some(first_url.as_str()));
+    assert_eq!(transfer.destination, second_url);
+    assert_eq!(&session.history, &original);
+    assert!(
+        second
+            .run(&mut session, None, &tx, &CancellationToken::new())
+            .await
+            .is_err()
+    );
+    assert!(second_requests.lock().unwrap().is_empty());
+    assert!(
+        session
+            .confirm_provider_transfer(&second_config, &first_url)
+            .is_err()
+    );
+    session
+        .confirm_provider_transfer(&second_config, &second_url)
+        .unwrap();
+    let unexpected = config("http://127.0.0.1:9/v1".into(), Protocol::ChatCompletions);
+    assert!(session.check_provider_transfer(&unexpected).is_err());
+    second
+        .input(&mut session, "Continue on a different provider")
+        .unwrap();
+    second
+        .run(&mut session, None, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event|
+        matches!(event, Event::Notice(text) if text.contains("Continuing saved conversation"))));
+    {
+        let requests = second_requests.lock().unwrap();
+        let carried = requests[0]["messages"].as_array().unwrap();
+        let imported = carried
+            .iter()
+            .find_map(|item| item["tool_calls"][0]["id"].as_str())
+            .unwrap();
+        assert_ne!(imported, "call_0");
+        assert!(carried.iter().any(|item| item["tool_call_id"] == imported));
+        assert!(
+            carried
+                .iter()
+                .any(|item| item["content"] == "First provider text")
+        );
+        assert!(requests[0].to_string().contains("data:image/png;base64,"));
+        assert!(!requests[0].to_string().contains("first provider opaque"));
+        let followup = requests[1]["messages"].as_array().unwrap();
+        assert!(
+            followup
+                .iter()
+                .any(|item| item["tool_calls"][0]["id"] == imported)
+        );
+        let fresh = followup
+            .iter()
+            .find(|item| item["tool_call_id"] == "call_0")
+            .unwrap();
+        let result: Value = serde_json::from_str(fresh["content"].as_str().unwrap()).unwrap();
+        assert_eq!(result["path"], path);
+    }
+    assert_eq!(&session.history[..original.len()], original);
+    let calls = second.store.calls(&session.id).unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        (&calls[0].name[..], &calls[1].name[..]),
+        ("list_documents", "read_document")
+    );
+    assert_ne!(calls[0].call_id, calls[1].call_id);
+
+    let mut reopened: Session = first.store.load(&session.id).unwrap();
+    assert!(reopened.check_provider_transfer(&second_config).is_ok());
+    assert!(reopened.check_provider_transfer(&first_config).is_err());
+    reopened
+        .confirm_provider_transfer(&first_config, &first_url)
+        .unwrap();
+    first
+        .input(&mut reopened, "Return to the first provider")
+        .unwrap();
+    first
+        .run(&mut reopened, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, Status::Completed, "{:?}", reopened.error);
+    {
+        let requests = first_requests.lock().unwrap();
+        let carried = requests[2]["input"].as_array().unwrap();
+        let imported = carried
+            .iter()
+            .find(|item| item["type"] == "function_call" && item["name"] == "read_document")
+            .unwrap();
+        assert!(
+            carried
+                .iter()
+                .any(|item| item["type"] == "function_call_output"
+                    && item["call_id"] == imported["call_id"])
+        );
+        assert!(
+            carried
+                .iter()
+                .any(|item| item["content"] == "Second provider text")
+        );
+    }
+    assert_eq!(first.store.calls(&session.id).unwrap().len(), 2);
+    first_server.abort();
+    second_server.abort();
+}
+
+#[tokio::test]
+async fn cli_requires_the_exact_provider_endpoint_before_transferring_a_saved_session() {
+    let (_dir, w) = fixture();
+    let (url, _, requests, server) = server(vec![chat("Resumed", vec![])]).await;
+    let old_url = "http://127.0.0.1:9/v1";
+    let old = config(old_url.into(), Protocol::ChatCompletions);
+    let current = config(url.clone(), Protocol::ChatCompletions);
+    let runtime = Runtime::open(w.clone(), old.clone()).await.unwrap();
+    let mut session = Session::new(&old, "workflow").unwrap();
+    runtime
+        .input(&mut session, "Saved private fixture context")
+        .unwrap();
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&current).unwrap().as_bytes(),
+    )
+    .unwrap();
+    for extra in [vec![], vec!["--confirm-provider", old_url]] {
+        let rejected = json_chat(&w)
+            .args(["--session", &session.id])
+            .args(extra)
+            .arg("Next input")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&rejected.stdout).contains(&url));
+        assert!(requests.lock().unwrap().is_empty());
+        let saved: Session = runtime.store.load(&session.id).unwrap();
+        assert_eq!(saved.history, session.history);
+    }
+    chat_json_output(
+        json_chat(&w)
+            .args(["--session", &session.id, "--confirm-provider", &url])
+            .arg("Next input")
+            .output()
+            .await
+            .unwrap(),
+        0,
+        "completed",
+    );
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .to_string()
+            .contains("Saved private fixture context")
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn cli_reconciliation_after_discard_closes_the_queue_without_resuming() {
     let (_dir, w) = fixture();
     let (url, _, requests, server) = server(vec![chat("Replanned after continue.", vec![])]).await;
@@ -3472,7 +3733,7 @@ async fn mcp_without_allowlist_still_requires_an_exact_call_decision() {
         assert!(calls.lock().unwrap().is_empty());
         assert!(
             rt.store
-                .call_result(&s.id, "mcp-decision")
+                .call_result(&s.id, s.pending[0].local_id())
                 .unwrap()
                 .is_none()
         );
@@ -3485,11 +3746,12 @@ async fn mcp_without_allowlist_still_requires_an_exact_call_decision() {
             .map(str::to_owned)
             .collect();
         assert_eq!(exposed, ["mcp_fixture_echo", "mcp_fixture_hidden"]);
+        let approved = s.pending[0].local_id().to_owned();
         rt.decision(&mut s, approve).unwrap();
         if approve {
             rt.run(
                 &mut s,
-                Some("mcp-decision".into()),
+                Some(approved),
                 &events().0,
                 &CancellationToken::new(),
             )
@@ -3741,6 +4003,7 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
         .iter()
         .find(|x| x.path.starts_with("01_Sources/Assets/USER-"))
         .unwrap();
+    assert!(answer.path.ends_with(".md"));
     assert!(
         answer
             .content
@@ -3821,7 +4084,7 @@ fn grounding_requires_all_source_paths_even_when_content_is_identical() {
     let packet = grounding::Packet::prepare(&w, &args).unwrap();
     assert_eq!(packet.sources.len(), 2);
     for (paths, valid) in [(json!([source]), false), (json!([source, alias]), true)] {
-        let completion=Completion{reasoning:String::new(),text:String::new(),calls:vec![Call{id:"review".into(),name:"submit_grounding_review".into(),arguments:json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&packet.candidate,source,&w.read(source).unwrap()),"findings":[],"question":"","body":""}).to_string()}],items:vec![],usage:None};
+        let completion=Completion{reasoning:String::new(),text:String::new(),calls:vec![Call{execution_id:None,id:"review".into(),name:"submit_grounding_review".into(),arguments:json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&packet.candidate,source,&w.read(source).unwrap()),"findings":[],"question":"","body":""}).to_string()}],items:vec![],usage:None};
         assert_eq!(grounding::parse(&packet, &completion).is_ok(), valid);
     }
 }
@@ -4430,11 +4693,13 @@ fn denial_and_cli_escape_equivalent_need_no_provider_configuration_or_external_c
         s.status = Status::WaitingApproval;
         s.pending = vec![
             Call {
+                execution_id: None,
                 id: "denied".into(),
                 name: "mcp_missing_tool".into(),
                 arguments: "{}".into(),
             },
             Call {
+                execution_id: None,
                 id: "later".into(),
                 name: "pm".into(),
                 arguments: json!({"command":"settings","args":["--document-language","zh-TW"]})

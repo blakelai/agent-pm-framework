@@ -25,6 +25,9 @@ pub struct ChatArgs {
     skills: Vec<String>,
     #[arg(long)]
     session: Option<String>,
+    /// Confirm sending saved context to this exact configured provider endpoint.
+    #[arg(long, requires = "session", conflicts_with_all = ["deny", "discard_pending"])]
+    confirm_provider: Option<String>,
     #[arg(long, conflicts_with = "deny")]
     approve: bool,
     /// Confirm the exact PRD draft preview shown by Chat.
@@ -158,6 +161,7 @@ async fn run_chat(
         && args.apply_draft.is_none()
         && args.reconcile.is_none()
         && !args.independent
+        && args.confirm_provider.is_none()
         && args.skills.is_empty()
         && let Some(id) = &args.session
     {
@@ -177,14 +181,21 @@ async fn run_chat(
     }
 
     let config = Config::load(config)?;
-    let runtime = Runtime::open_chat(workspace, config).await?;
+    let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
     let mut session = match &args.session {
-        Some(id) => runtime.store.load::<Session>(id)?,
-        None => Session::new(&runtime.config, &args.stage)?,
+        Some(id) => store.load::<Session>(id)?,
+        None => Session::new(&config, &args.stage)?,
     };
     if let Some(stream) = json {
         stream.start(&session)?;
     }
+    if let Some(endpoint) = &args.confirm_provider {
+        session.confirm_provider_transfer(&config, endpoint)?;
+    }
+    session.check_provider_transfer(&config).context(
+        "Resume with --confirm-provider ENDPOINT after reviewing where saved messages, tool results and images will be sent",
+    )?;
+    let runtime = Runtime::open_chat(workspace, config).await?;
     if !args.skills.is_empty() {
         ensure!(
             session.pending.is_empty(),
@@ -198,7 +209,7 @@ async fn run_chat(
         }
     }
     let approved = if args.approve {
-        let approved = session.pending.first().map(|c| c.id.clone());
+        let approved = session.pending.first().map(|c| c.local_id().to_owned());
         runtime.decision(&mut session, true)?;
         approved
     } else {

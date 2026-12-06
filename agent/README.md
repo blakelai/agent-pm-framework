@@ -150,6 +150,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
 | `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
 | `/resume [ID]` | Choose a saved conversation or load it directly by ID |
+| `/rewind` | Select an earlier user message, edit it and start a conversation branch |
 | `/continue` | Explicitly continue a failed, cancelled, completed or limit-paused turn; current limits are checked again |
 | `/steer TEXT` | Send a text correction to the active Chat turn |
 | `/approve`, `/deny` | Legacy aliases for allowing once / denying and stopping the pending response |
@@ -236,7 +237,7 @@ pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 | `context.compacted` | `archived_items`, `retained_items`, `archive_sha256`, `reference_count`, `previous_bytes`, and `compacted_bytes` when the local checkpoint is created or extended |
 | `assistant.text.delta` | `text`, in stream order |
 | `usage.updated` | `usage` with service-reported token counts, or null when unavailable |
-| `tool.updated` | `call_id`, `tool`, `state`, native PM `exit_code` when available, and `artifacts`. A `stopped` tool includes the execution `status`. A `superseded` tool was withdrawn before dispatch. |
+| `tool.updated` | Provider `call_id`, local `execution_id` when available, `tool`, `state`, native PM `exit_code` when available, and `artifacts`. Use `execution_id` to distinguish repeated Provider call IDs. A `stopped` tool includes the execution `status`. A `superseded` tool was withdrawn before dispatch. |
 | `turn.finished` | `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
 
 Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `limit_reached`, `waiting_clarification`, `waiting_approval`, `waiting_draft_review`, or `needs_reconciliation`. The pending object identifies the question paths, tool call, or exact draft preview for the associated pause. Reopening a saved clarification, approval, draft review, or reconciliation pause with a bare `--session ID` in JSON mode shows the saved state locally. Supply the corresponding `--answer`, `--approve`, `--apply-draft`, or `--reconcile` option to continue.
@@ -307,7 +308,9 @@ Draft writes require typed frontmatter, project language metadata, draft state a
 
 `.pm-agent/runtime.sqlite3` contains durable sessions, tool arguments/results and a rebuildable document projection. It is not a disposable cache. [Runtime storage versions and migration](Storage-Migrations.md) describes `storage inspect`, `storage migrate`, automatic adoption of the known legacy schema, mandatory safety snapshots and unsupported-version protection. Use the operator-only [backup and restore commands](Backup-and-Restore.md) to preserve the working Vault and optionally its sessions, then verify the archive. Restoration works without the original Vault and always creates a new directory. Provider/MCP configuration and credentials must be configured separately. Private runtime state is ignored by Git and OKF export, as are build artifacts and local environment files. Operators can preview age, count and byte limits, archive completed work, inspect or restore an exact version, and separately approve expiry. See [reviewed history retention](Backup-and-Restore.md#reviewed-history-retention). Shared English execution summaries live under `90_Agent/Runs`; raw user-message assets and generated drafts belong to the project copy.
 
-An interrupted tool has an unknown outcome until reconciled. Restarting does not automatically repeat it. Rate limits, timeouts and provider errors are surfaced without retries. Provider profile changes require a new session. The local context-size bound stops explicitly rather than silently dropping evidence. Request counts do not stop interactive work. A completed Agent turn is not a project approval, semantic verification or release.
+An interrupted tool has an unknown outcome until reconciled. Restarting does not automatically repeat it. Rate limits, timeouts and provider errors are surfaced without retries. The Provider request timeout defaults to 600 seconds and can be overridden with `timeout_seconds`. Saved sessions use the current Provider configuration when they continue. Compatible messages and recorded tool exchanges carry forward across Providers. Provider-specific reasoning and original item IDs stay in the local history when converting older exchanges. The local context-size bound stops explicitly rather than silently dropping evidence. Request counts do not stop interactive work. A completed Agent turn is not a project approval, semantic verification or release.
+
+Confirm the exact configured endpoint before sending saved context to a new destination, or when the old destination cannot be established. The TUI shows the destination and retains the draft. For CLI continuation, use `chat --session ID --confirm-provider ENDPOINT`. Same-endpoint timeout and usage changes take effect directly.
 
 ## Verification and references
 

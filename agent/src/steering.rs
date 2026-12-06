@@ -32,6 +32,8 @@ pub struct Receipt {
     pub sha256: String,
     pub requests_before_correction: usize,
     pub superseded_calls: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded_execution_ids: Vec<String>,
     pub superseded_preview: Option<String>,
 }
 

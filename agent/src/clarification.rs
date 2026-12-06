@@ -178,6 +178,14 @@ fn basis(d: &Document) -> Result<String> {
         records::canonical_json(&json!({"metadata":meta,"body":d.body.trim()} ))?.as_bytes(),
     ))
 }
+pub(crate) fn is_captured_input(path: &str) -> bool {
+    path.strip_prefix("01_Sources/Assets/USER-")
+        .and_then(|name| name.rsplit_once('.'))
+        .is_some_and(|(id, extension)| {
+            !id.is_empty() && !id.contains(['/', '\\']) && matches!(extension, "md" | "txt")
+        })
+}
+
 pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
     ensure!(
         d.metadata["answer_for_sha256"] == basis(d)?,
@@ -185,7 +193,7 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
     );
     let path = records::string(&d.metadata, "answer_path")?;
     ensure!(
-        path.starts_with("01_Sources/Assets/USER-") && path.ends_with(".txt"),
+        is_captured_input(&path),
         "Answer must cite the captured local user input"
     );
     let text = w.read(&path)?;
@@ -213,7 +221,7 @@ pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> 
     );
     scope(&Records::load(w)?, &d.metadata)?;
     ensure!(
-        source.starts_with("01_Sources/Assets/USER-") && source.ends_with(".txt"),
+        is_captured_input(source),
         "Answer must use a captured user input"
     );
     d.metadata["session_id"] = json!(session);

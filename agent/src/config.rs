@@ -30,7 +30,7 @@ fn enabled(value: &bool) -> bool {
     *value
 }
 fn timeout() -> u64 {
-    120
+    600
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -202,9 +202,25 @@ pub fn validate_endpoint(value: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn canonical_provider_endpoint(value: &str) -> Result<String> {
+    validate_endpoint(value)?;
+    let url = reqwest::Url::parse(value)?;
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_timeout_defaults_to_ten_minutes_and_preserves_an_override() {
+        let profile = "protocol = \"responses\"\nbase_url = \"https://example.test/v1\"\nmodel = \"fixture\"\n";
+        let default: ProviderConfig = toml::from_str(profile).unwrap();
+        let explicit: ProviderConfig =
+            toml::from_str(&format!("{profile}timeout_seconds = 120")).unwrap();
+        assert_eq!(default.timeout_seconds, 600);
+        assert_eq!(explicit.timeout_seconds, 120);
+    }
     #[test]
     fn mcp_tool_selection_preserves_omitted_empty_and_explicit_lists_on_roundtrip() {
         for transport in [

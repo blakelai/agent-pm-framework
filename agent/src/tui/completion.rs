@@ -23,6 +23,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/session", "List saved sessions"),
     ("/sessions", "Alias for /session"),
     ("/resume", "Choose a saved session or enter its ID"),
+    (
+        "/rewind",
+        "Choose an earlier user message to edit and branch",
+    ),
     ("/continue", "Continue a paused session"),
     ("/steer", "Correct the active Chat turn: /steer TEXT"),
     (

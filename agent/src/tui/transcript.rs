@@ -46,6 +46,7 @@ pub struct Transcript {
     stream: Option<usize>,
     expand_new: bool,
     omitted: bool,
+    pub highlighted: Option<usize>,
 }
 impl Transcript {
     pub fn boundary(&mut self) {
@@ -87,12 +88,12 @@ impl Transcript {
     pub fn tool(&mut self, call: &Call, state: &str, result: Option<&str>) {
         self.boundary();
         let display = tool_display::present(call, state, result);
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .rev()
-            .find(|entry| entry.call.as_ref().is_some_and(|c| c.id == call.id))
-        {
+        if let Some(entry) = self.entries.iter_mut().rev().find(|entry| {
+            entry
+                .call
+                .as_ref()
+                .is_some_and(|c| c.local_id() == call.local_id())
+        }) {
             entry.title = display.title;
             entry.body = display.body;
             entry.preview = Some(display.preview);
@@ -191,7 +192,9 @@ impl Transcript {
                 "● "
             };
             let title = ellipsize(&format!("{prefix}{}", entry.title), width);
-            if entry.kind.foldable() || entry.kind == Kind::SessionList {
+            let start = rendered.lines.len();
+            let highlighted = Some(entry.id) == self.highlighted;
+            if entry.kind.foldable() || entry.kind == Kind::SessionList || highlighted {
                 headers.push((rendered.lines.len(), entry.id));
             }
             rendered.lines.push(Line::styled(
@@ -248,6 +251,7 @@ impl Transcript {
                 } else {
                     lines.truncate(2);
                 }
+                let mut block = None;
                 for (index, &(row, line)) in lines.iter().enumerate() {
                     let line = if omitted && entry.kind == Kind::Reasoning && index == 0 {
                         Line::raw(ellipsize(&format!("…{line}"), width))
@@ -267,7 +271,22 @@ impl Transcript {
                     } else {
                         "\n"
                     };
+                    let start = *block.get_or_insert(rendered.lines.len());
                     rendered.push_line(line, separator);
+                    if lines.get(index + 1).is_none_or(|(next, _)| {
+                        *next != row + 1 || body.block_at(row) != body.block_at(*next)
+                    }) {
+                        rendered.mark_block(start..rendered.lines.len());
+                        block = None;
+                    }
+                }
+            }
+            if highlighted {
+                for line in &mut rendered.lines[start..] {
+                    line.style = line.style.bg(Color::DarkGray);
+                    for span in &mut line.spans {
+                        span.style = span.style.bg(Color::DarkGray);
+                    }
                 }
             }
             rendered.lines.push(Line::default());
@@ -276,73 +295,7 @@ impl Transcript {
     }
     pub fn from_session(session: &Session) -> Self {
         let mut transcript = Self::default();
-        for (index, item) in session.history.iter().enumerate() {
-            if let Some(summary) = session
-                .reasoning_summaries
-                .get(&index)
-                .filter(|s| !s.is_empty())
-            {
-                transcript.push(Kind::Reasoning, "Thinking · service-provided", summary);
-            }
-            if item["type"] == "reasoning" {
-                let summary = item["summary"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| p["type"] == "summary_text")
-                    .filter_map(|p| p["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                if !summary.is_empty() {
-                    transcript.push(
-                        Kind::Reasoning,
-                        "Thinking · service-provided summary",
-                        &summary,
-                    );
-                }
-            }
-            let role = item["role"].as_str().unwrap_or("");
-            if matches!(role, "user" | "assistant") {
-                let mut body = message_text(item);
-                for label in crate::chat_images::labels(item) {
-                    body.push_str(&format!("\n\n{label}"));
-                }
-                if !body.is_empty() {
-                    transcript.push(
-                        if role == "user" {
-                            Kind::User
-                        } else {
-                            Kind::Assistant
-                        },
-                        if role == "user" { "You" } else { "Agent" },
-                        &body,
-                    );
-                }
-            }
-            if item["type"] == "function_call" {
-                transcript.tool(
-                    &Call {
-                        id: item["call_id"].as_str().unwrap_or("").into(),
-                        name: item["name"].as_str().unwrap_or("").into(),
-                        arguments: item["arguments"].as_str().unwrap_or("").into(),
-                    },
-                    "Requested",
-                    None,
-                );
-            }
-            for call in item["tool_calls"].as_array().into_iter().flatten() {
-                transcript.tool(
-                    &Call {
-                        id: call["id"].as_str().unwrap_or("").into(),
-                        name: call["function"]["name"].as_str().unwrap_or("").into(),
-                        arguments: call["function"]["arguments"].as_str().unwrap_or("").into(),
-                    },
-                    "Requested",
-                    None,
-                );
-            }
-            transcript.apply_result(item);
-        }
+        transcript.replay(session, 0..session.history.len());
         transcript.sync_tools(session);
         if let Some(error) = session.error.as_deref().filter(|e| !e.is_empty()) {
             transcript.push(
@@ -358,7 +311,95 @@ impl Transcript {
         transcript.boundary();
         transcript
     }
-    fn apply_result(&mut self, item: &Value) {
+    pub fn rewind_preview(session: &Session, index: usize) -> Self {
+        let mut transcript = Self::default();
+        // A bounded slice keeps even checkpoints outside the normal display selectable.
+        let start = index.saturating_sub(24);
+        transcript.highlighted = transcript.replay(session, start..index + 1);
+        transcript
+    }
+
+    fn replay(&mut self, session: &Session, range: std::ops::Range<usize>) -> Option<usize> {
+        let mut last_user = None;
+        for index in range {
+            let item = &session.history[index];
+            if let Some(summary) = session
+                .reasoning_summaries
+                .get(&index)
+                .filter(|s| !s.is_empty())
+            {
+                self.push(Kind::Reasoning, "Thinking · service-provided", summary);
+            }
+            if item["type"] == "reasoning" {
+                let summary = item["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["type"] == "summary_text")
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                if !summary.is_empty() {
+                    self.push(
+                        Kind::Reasoning,
+                        "Thinking · service-provided summary",
+                        &summary,
+                    );
+                }
+            }
+            let role = item["role"].as_str().unwrap_or("");
+            if matches!(role, "user" | "assistant") {
+                let mut body = crate::runtime::rewind_prompt(item)
+                    .map_or_else(|| message_text(item), str::to_owned);
+                for label in crate::chat_images::labels(item) {
+                    body.push_str(&format!("\n\n{label}"));
+                }
+                if !body.is_empty() {
+                    let entry = self.push(
+                        if role == "user" {
+                            Kind::User
+                        } else {
+                            Kind::Assistant
+                        },
+                        if role == "user" { "You" } else { "Agent" },
+                        &body,
+                    );
+                    if role == "user" {
+                        last_user = Some(entry);
+                    }
+                }
+            }
+            if item["type"] == "function_call" {
+                let id = item["call_id"].as_str().unwrap_or("");
+                self.tool(
+                    &Call {
+                        execution_id: session.tool_execution_at(index, id).map(String::from),
+                        id: id.into(),
+                        name: item["name"].as_str().unwrap_or("").into(),
+                        arguments: item["arguments"].as_str().unwrap_or("").into(),
+                    },
+                    "Requested",
+                    None,
+                );
+            }
+            for call in item["tool_calls"].as_array().into_iter().flatten() {
+                let id = call["id"].as_str().unwrap_or("");
+                self.tool(
+                    &Call {
+                        execution_id: session.tool_execution_at(index, id).map(String::from),
+                        id: id.into(),
+                        name: call["function"]["name"].as_str().unwrap_or("").into(),
+                        arguments: call["function"]["arguments"].as_str().unwrap_or("").into(),
+                    },
+                    "Requested",
+                    None,
+                );
+            }
+            self.apply_result(session, index, item);
+        }
+        last_user
+    }
+    fn apply_result(&mut self, session: &Session, index: usize, item: &Value) {
         let result = if item["role"] == "tool" {
             Some((&item["tool_call_id"], &item["content"]))
         } else if item["type"] == "function_call_output" {
@@ -366,13 +407,16 @@ impl Transcript {
         } else {
             None
         };
-        if let Some((id, value)) = result {
+        if let Some((id, value)) = result
+            && let Some(wire_id) = id.as_str()
+        {
+            let local_id = session.tool_execution_at(index, wire_id).unwrap_or(wire_id);
             let call = self
                 .entries
                 .iter()
                 .rev()
                 .filter_map(|e| e.call.as_ref())
-                .find(|c| Some(c.id.as_str()) == id.as_str())
+                .find(|c| c.local_id() == local_id)
                 .cloned();
             if let Some(call) = call {
                 self.tool(
@@ -388,8 +432,8 @@ impl Transcript {
         self.boundary();
         self.entries
             .retain(|entry| entry.kind != Kind::DraftPreview);
-        for item in &session.history {
-            self.apply_result(item);
+        for (index, item) in session.history.iter().enumerate() {
+            self.apply_result(session, index, item);
         }
         for call in &session.pending {
             self.tool(call, &format!("Pending · {:?}", session.status), None);
@@ -416,9 +460,8 @@ pub fn message_text(item: &Value) -> String {
                 .join("\n")
         });
     content
-        .split("\n\n[Application source locator:")
-        .next()
-        .unwrap_or(&content)
+        .rsplit_once("\n\n[Application source locator:")
+        .map_or(content.as_str(), |(text, _)| text)
         .into()
 }
 pub fn ellipsize(text: &str, width: usize) -> String {
@@ -494,6 +537,7 @@ mod tests {
         t.delta(Kind::Assistant, "**Readable reply**");
         t.tool(
             &Call {
+                execution_id: None,
                 id: "1".into(),
                 name: "read".into(),
                 arguments: "{\"path\":\"DETAIL\"}".into(),
@@ -578,6 +622,7 @@ mod tests {
     fn live_tool_updates_match_replay_and_expanded_reads_render_document_markdown() {
         use serde_json::json;
         let call = Call {
+            execution_id: None,
             id: "r1".into(),
             name: "read_document".into(),
             arguments: json!({"path":"notes/[v1]**.md"}).to_string(),
@@ -600,7 +645,7 @@ mod tests {
         assert!(!expanded.contains("**Readable content**"));
         assert!(!expanded.contains("\"sha256\""));
         let mut reports = Transcript::default();
-        reports.tool(&Call { id:"pm1".into(), name:"pm".into(), arguments:json!({"command":"coverage","args":[]}).to_string() }, "Result recorded", Some(&json!({"exit_code":0,"reports":[{"path":"reports/[v1]**.md", "content":"# Coverage\n\n**One uncovered requirement**"}]}).to_string()));
+        reports.tool(&Call { execution_id: None, id:"pm1".into(), name:"pm".into(), arguments:json!({"command":"coverage","args":[]}).to_string() }, "Result recorded", Some(&json!({"exit_code":0,"reports":[{"path":"reports/[v1]**.md", "content":"# Coverage\n\n**One uncovered requirement**"}]}).to_string()));
         assert!(visible(&reports).contains("Check requirement coverage"));
         reports.toggle_all();
         let expanded = visible(&reports);
@@ -682,5 +727,31 @@ mod tests {
         assert!(expanded.contains("SYNTHETIC_ERROR"));
         assert!(!expanded.contains("OPAQUE_SECRET"));
         assert!(!expanded.contains("PRIVATE_LOCATOR"));
+    }
+
+    #[test]
+    fn resume_shows_distinct_tool_entries_for_the_same_provider_call_id() {
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id":"fixture","status":"completed","provider_fingerprint":"fixture",
+            "stage":"workflow","pending":[],"questions":[],"last_output":"","error":null,
+            "tool_executions":{"0":{"call_0":"exec-first"},"2":{"call_0":"exec-second"}},
+            "history":[
+                {"type":"function_call","call_id":"call_0","name":"first","arguments":"{}"},
+                {"type":"function_call_output","call_id":"call_0","output":"first result"},
+                {"role":"assistant","tool_calls":[{"id":"call_0","function":{"name":"second","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call_0","content":"second result"}
+            ]
+        })).unwrap();
+        let transcript = Transcript::from_session(&session);
+        let tools = transcript
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Tool)
+            .collect::<Vec<_>>();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].call.as_ref().unwrap().local_id(), "exec-first");
+        assert!(tools[0].body.contains("first result"));
+        assert_eq!(tools[1].call.as_ref().unwrap().local_id(), "exec-second");
+        assert!(tools[1].body.contains("second result"));
     }
 }

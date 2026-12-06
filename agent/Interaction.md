@@ -35,6 +35,8 @@ The right scrollbar uses rendered rows after wrapping. Wheel events operate on t
 
 Left-drag across the visible Chat transcript to highlight text, then release to copy it to the system clipboard. The copy is plain text with paragraph and code line breaks preserved and terminal wraps joined. The visible rows stay fixed during the drag while the Agent continues working. Esc clears an in-progress selection. The footer shows whether the copy succeeded.
 
+Double-click transcript text to highlight and copy its paragraph, list item, or code block, including wrapped lines. Click a detail heading once to expand or collapse it.
+
 ## Recovery
 
 Browse offers F11 Recovery, a top-bar action and a document context-menu entry. The [Recovery panel](Backup-and-Restore.md#tui-recovery-panel) uses Alt+1/2/3 or mouse tabs, directly editable absolute paths and a session checkbox. Ctrl+S reviews, then a separate Ctrl+S executes a write. Esc/right-click returns or requests cancellation; the panel waits for the actual background result. It keeps the current Vault and unsent Chat input intact.
@@ -73,7 +75,7 @@ Ctrl+V in the composer reads the system clipboard once on a background worker. A
 
 Click an attachment chip to remove it, or use Ctrl+X to remove the last pending image. Ctrl+C clears text and images and discards a delayed clipboard result. Enter waits for a pending read to finish; it then sends the text and images together, including an image-only message. Up to four images may be attached to one message. Each normalized PNG is limited to 8 MiB and 32 megapixels; the total raw PNG payload in a request is limited to 20 MiB. These byte limits are unrelated to service-reported Context usage. Pixels are not resized to meet a limit. Very narrow terminals may hide chips; Ctrl+X and Ctrl+C remain available.
 
-Local commands retain pending attachments; `/answer QUESTION-ID` can send an image without additional text. Attachments are removed from the composer only after the runtime accepts that submitted input. Newer images pasted while it starts remain pending for the next message. An input rejection preserves attachments and restores its text when the composer is empty. If a provider later rejects the request, the accepted input and images remain in the session; `/continue` retains them. There is no automatic retry that silently omits images.
+Local commands retain pending attachments; `/answer QUESTION-ID` can send an image without additional text. Chat displays the submitted message and removes its attachments from the composer after the runtime accepts it. Newer images pasted while it starts remain pending for the next message. An input rejection preserves attachments and restores its text when the composer is empty. If a provider later rejects the request, the accepted input and images remain in the session; `/continue` retains them. There is no automatic retry that silently omits images.
 
 Submitted PNGs use ordinary `01_Sources/Assets` storage and source notes, so the existing Vault backup and Materials workflows include them. Sessions save local references, dimensions and SHA-256 hashes, not base64. Every request rechecks the asset before constructing the protocol payload. Missing, changed or out-of-scope images block sending; no image is silently dropped. Session replay displays attachment labels, not pixels. Unsent attachments are held in memory and are not restored after exit.
 
@@ -105,7 +107,7 @@ Use `/goal set 04_Requirements/PRD-APPROVAL.md --validate | Document the support
 
 Type `/` at the start of the composer to open command suggestions; continued typing filters them. `/stage ` offers workflow stages and `/pm ` offers the native command catalog. Type `$` as a leading activation token to filter valid project Skills by name. Multiple leading Skills are supported. A `$` inside ordinary prose does not activate a Skill or open its picker.
 
-Use Up/Down or the wheel to select, then Tab, Enter or a left-click to insert the candidate. Press Enter again to submit the inserted command. Exact `/exit`, `/quit`, `/session`, `/sessions` and `/resume` commands submit with one Enter. Esc dismisses suggestions without cancelling the Agent. Empty results do not execute partial text. The popup adapts to the available height; on terminals with fewer than three available transcript rows, enlarge the window to see it or dismiss it with Esc.
+Use Up/Down or the wheel to select, then Tab, Enter or a left-click to insert the candidate. Press Enter again to submit the inserted command. Exact `/exit`, `/quit`, `/session`, `/sessions`, `/resume` and `/rewind` commands submit with one Enter. Esc dismisses suggestions without cancelling the Agent. Empty results do not execute partial text. The popup adapts to the available height; on terminals with fewer than three available transcript rows, enlarge the window to see it or dismiss it with Esc.
 
 Skill discovery refreshes when entering a new `$` completion context. Invalid entries remain diagnosable through `/skills`; runtime validation checks the selected files again before any model request. Suggestions do not grant new tools or bypass approvals. Command arguments such as session IDs and paths are entered manually.
 
@@ -114,6 +116,12 @@ Skill discovery refreshes when entering a new `$` completion context. Invalid en
 If changed guidance blocks a saved tool queue, enter `/discard-pending` while Chat is idle. Saved outcomes remain in Chat history. When an interrupted tool needs reconciliation, `/reconcile ACTUAL_OUTCOME` records the outcome and closes the remaining calls locally, even after a restart. Chat waits for `/continue` before planning again.
 
 Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript. Long lists open at the heading with the newest sessions visible first. `/resume` opens the same sessions in a picker that shows the ID first in each row. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
+
+With an empty composer and no pending work, press Esc twice or enter `/rewind`. The most recent submitted message is highlighted. Use Left for earlier checkpoints and Right for later ones. Enter restores the text and saved image attachments to the composer. Enter again to send the edited input and create a new conversation from the preceding history. Esc leaves the picker and restores the reading position. In the composer, Esc or Ctrl+C discards the staged Rewind edit. The original conversation remains available through `/resume`. Vault files and completed tool operations retain their actual state. If you edit a clarification answer or live correction, the new branch receives your edited text as a message and the original record stays linked to its workflow.
+
+Older checkpoints without a Skill snapshot offer available Skills explicitly named in earlier user messages. Review the suggestions and choose whether to use them in the branch. Unavailable Skills are listed in the transcript. The selected message and later messages may have different Skill selections.
+
+When continuing or branching a saved conversation across Provider endpoints, Chat shows the destination before sending saved messages, tool results or images. Choose **Confirm this destination** and repeat the intended action. Esc keeps the draft and attachments available. A change to the reviewed destination requires a fresh confirmation. Timeout and usage settings on a known endpoint apply to the next request directly.
 
 ## Conversation and execution details
 

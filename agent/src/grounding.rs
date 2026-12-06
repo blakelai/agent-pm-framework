@@ -130,7 +130,9 @@ impl Packet {
                 "Grounding packet exceeds 64 sources or 256 KiB; narrow the draft and evidence scope. Nothing was truncated"
             );
             // Follow versioned provenance rather than trusting a generated intermediary.
-            if let Ok((meta, _)) = parse_note(&text) {
+            if !crate::clarification::is_captured_input(&source_path)
+                && let Ok((meta, _)) = parse_note(&text)
+            {
                 if meta.get("clarification_schema").is_some() && meta.get("answer_path").is_some() {
                     let document = crate::records::read(w, &source_path)?;
                     crate::clarification::answer(w, &document)?;
@@ -348,6 +350,8 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
     pub call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
     pub packet_sha256: String,
     pub packet: Packet,
     pub candidate_sha256: String,

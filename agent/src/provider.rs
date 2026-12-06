@@ -1,3 +1,5 @@
+pub(crate) mod replay;
+
 use crate::{
     config::{Protocol, ProviderConfig, validate_endpoint},
     execution::{Phase, Status, ToolState},
@@ -20,7 +22,13 @@ pub enum Event {
     Execution(Status),
     ContextCompacted(crate::compaction::Report),
     Steering(crate::steering::Feedback),
-    InputAccepted(Vec<String>),
+    InputAccepted {
+        /// A fork's accepted message is already present in its saved history.
+        text: Option<String>,
+        /// Submitted image IDs and their display labels, captured before the composer changes.
+        images: Vec<(String, String)>,
+    },
+    SessionForked(Box<crate::runtime::Session>),
     Text(String),
     Reasoning(String),
     Tool {
@@ -65,8 +73,16 @@ pub struct ToolSpec {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Call {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
     pub name: String,
     pub arguments: String,
+}
+
+impl Call {
+    pub fn local_id(&self) -> &str {
+        self.execution_id.as_deref().unwrap_or(&self.id)
+    }
 }
 #[derive(Debug)]
 pub struct Completion {
@@ -128,14 +144,12 @@ impl Provider {
         }
     }
     pub fn append_tool(&self, history: &mut Vec<Value>, call: &Call, result: &str) {
-        history.push(match self.config.protocol {
-            Protocol::Responses => {
-                json!({"type":"function_call_output","call_id":call.id,"output":result})
-            }
-            Protocol::ChatCompletions => {
-                json!({"role":"tool","tool_call_id":call.id,"content":result})
-            }
-        });
+        history.push(replay::tool_result(
+            history,
+            &self.config.protocol,
+            &call.id,
+            result,
+        ));
     }
     pub async fn complete(
         &self,
@@ -330,6 +344,7 @@ impl Decoder {
                             self.calls.insert(
                                 i,
                                 Call {
+                                    execution_id: None,
                                     id: item["call_id"].as_str().context("Missing call_id")?.into(),
                                     name: item["name"]
                                         .as_str()
@@ -381,6 +396,7 @@ impl Decoder {
                             let index =
                                 call["index"].as_u64().context("Missing tool call index")? as usize;
                             let c = self.calls.entry(index).or_insert_with(|| Call {
+                                execution_id: None,
                                 id: String::new(),
                                 name: String::new(),
                                 arguments: String::new(),

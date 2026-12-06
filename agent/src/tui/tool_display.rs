@@ -366,6 +366,7 @@ mod tests {
 
     fn call(name: &str, args: Value) -> Call {
         Call {
+            execution_id: None,
             id: "fixture".into(),
             name: name.into(),
             arguments: args.to_string(),

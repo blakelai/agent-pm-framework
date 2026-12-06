@@ -50,6 +50,8 @@ enum Line<'a> {
     #[serde(rename = "tool.updated")]
     Tool {
         call_id: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        execution_id: Option<&'a str>,
         tool: &'a str,
         #[serde(flatten)]
         state: ToolState,
@@ -126,6 +128,8 @@ enum Pending<'a> {
 #[derive(Serialize)]
 struct PendingCall<'a> {
     call_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_id: Option<&'a str>,
     tool: &'a str,
 }
 
@@ -133,6 +137,7 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
     let call = || {
         session.pending.first().map(|call| PendingCall {
             call_id: &call.id,
+            execution_id: call.execution_id.as_deref(),
             tool: &call.name,
         })
     };
@@ -241,6 +246,7 @@ impl Stream {
                     .extend(artifacts.iter().map(|a| (a.path.clone(), a.clone())));
                 self.emit(Line::Tool {
                     call_id: &call.id,
+                    execution_id: call.execution_id.as_deref(),
                     tool: &call.name,
                     state: *state,
                     exit_code: (call.name == "pm")
@@ -249,7 +255,10 @@ impl Stream {
                     artifacts: &artifacts,
                 })
             }
-            Event::InputAccepted(_) | Event::Reasoning(_) | Event::Notice(_) => Ok(()),
+            Event::InputAccepted { .. }
+            | Event::SessionForked(_)
+            | Event::Reasoning(_)
+            | Event::Notice(_) => Ok(()),
         }
     }
 

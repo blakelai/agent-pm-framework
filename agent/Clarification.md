@@ -32,7 +32,7 @@ Use `/answer QUESTION-ID TEXT` to associate actual input with one question. CLI:
 
 When exactly one question is open in a paused session, an ordinary reply answers that question. Multiple open questions require explicit selection. A task message in a session blocked by another session's question does not become that question's answer.
 
-Actual replies are captured as UTF-8 user source assets with their path, SHA256, session locator and time. The response fingerprint covers the question body and original metadata, including scope. It excludes response/status fields. Changing the question, scope or captured response invalidates the old response. Receipt alone leaves the question open. `resolve_clarification` additionally needs a nonempty explanation of how the actual response supplies the missing premise. It never establishes project approval or human verification.
+Actual replies are captured as UTF-8 Markdown source assets with their path, SHA256, session locator and time. Existing plain-text assets remain readable at their recorded paths. The response fingerprint covers the question body and original metadata, including scope. It excludes response/status fields. Changing the question, scope or captured response invalidates the old response. Receipt alone leaves the question open. `resolve_clarification` additionally needs a nonempty explanation of how the actual response supplies the missing premise. It never establishes project approval or human verification.
 
 ## Gates and compatibility
 

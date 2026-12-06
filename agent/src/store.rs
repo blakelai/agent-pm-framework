@@ -161,6 +161,37 @@ impl Store {
             )
             .optional()?)
     }
+    pub(crate) fn call_result_for(
+        &self,
+        session: &str,
+        call: &crate::provider::Call,
+    ) -> Result<Option<(String, Option<String>)>> {
+        use rusqlite::OptionalExtension;
+        let row = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT name,arguments,status,result FROM ledger WHERE session=?1 AND call_id=?2",
+                params![session, call.local_id()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(name, arguments, status, result)| {
+            anyhow::ensure!(
+                name == call.name && arguments == call.arguments,
+                "Saved tool receipt belongs to a different request; inspect the session before continuing"
+            );
+            Ok((status, result))
+        }).transpose()
+    }
     pub fn reindex(&mut self, docs: &[Document]) -> Result<()> {
         let mut connection = self.conn.lock().unwrap();
         let tx = connection.transaction()?;
