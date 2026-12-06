@@ -1,4 +1,5 @@
 //! Offline, operator-invoked maintenance of the framework files in an Agent PM Vault.
+mod access;
 pub(crate) mod starter;
 mod upgrade;
 

@@ -1,5 +1,10 @@
-use super::starter::{self, ASSETS, MARKER, MAX_ASSET, Release};
-use crate::workspace::{Workspace, WorkspaceLock, atomic_create, atomic_write, hash};
+use super::{
+    access::Access,
+    starter::{self, ASSETS, MARKER, MAX_ASSET, Release},
+};
+use crate::workspace::{
+    Workspace, WorkspaceLock, atomic_create, atomic_create_with, atomic_write_with, hash,
+};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,6 +18,7 @@ use uuid::Uuid;
 
 const PENDING: &str = ".pm-agent/vault-upgrade.json";
 const MAX_JOURNAL: u64 = 64 * 1024 * 1024;
+const JOURNAL_FORMAT: u32 = 2;
 
 pub(crate) fn require_no_pending(workspace: &Workspace) -> Result<()> {
     ensure!(
@@ -44,6 +50,7 @@ struct Entry {
     path: String,
     action: Action,
     current_sha256: Option<String>,
+    current_access: Option<Access>,
     target_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
@@ -55,6 +62,7 @@ struct Plan {
     source_version: Option<String>,
     target_version: String,
     marker_sha256: Option<String>,
+    marker_access: Option<Access>,
     legacy_candidates: Vec<String>,
     matching_legacy_files: usize,
     files: Vec<Entry>,
@@ -70,7 +78,7 @@ pub(super) struct Preview {
 
 struct Loaded {
     target: Release,
-    marker_bytes: Option<Vec<u8>>,
+    marker: Option<Snapshot>,
     base: Option<Release>,
     legacy: Vec<Release>,
 }
@@ -78,11 +86,11 @@ struct Loaded {
 impl Loaded {
     fn from_vault(workspace: &Workspace) -> Result<Self> {
         let target = Release::bundled();
-        let marker_bytes = read(workspace, MARKER, MAX_ASSET)?;
-        let (base, legacy) = match &marker_bytes {
-            Some(bytes) => {
-                let release: Release =
-                    serde_json::from_slice(bytes).context("Invalid Vault version marker")?;
+        let marker = read(workspace, MARKER, MAX_ASSET)?;
+        let (base, legacy) = match &marker {
+            Some(marker) => {
+                let release: Release = serde_json::from_slice(&marker.bytes)
+                    .context("Invalid Vault version marker")?;
                 ensure!(
                     release == target || starter::releases().contains(&release),
                     "Unsupported Vault Framework version {}; use a compatible pm-agent",
@@ -94,7 +102,7 @@ impl Loaded {
         };
         Ok(Self {
             target,
-            marker_bytes,
+            marker,
             base,
             legacy,
         })
@@ -120,7 +128,13 @@ impl Loaded {
     }
 }
 
-fn read(workspace: &Workspace, relative: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
+struct Snapshot {
+    bytes: Vec<u8>,
+    access: Access,
+}
+
+fn read(workspace: &Workspace, relative: &str, limit: u64) -> Result<Option<Snapshot>> {
     let path = workspace.path(relative)?;
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
@@ -132,18 +146,27 @@ fn read(workspace: &Workspace, relative: &str, limit: u64) -> Result<Option<Vec<
         "Expected a bounded regular file at {relative}"
     );
     let mut bytes = Vec::new();
-    fs::File::open(&path)?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
+    let file = fs::File::open(&path)?;
+    let access = Access::capture(&file.metadata()?);
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
         "File grew while reading {relative}"
     );
-    Ok(Some(bytes))
+    Ok(Some(Snapshot { bytes, access }))
 }
 
-fn digest(bytes: &Option<Vec<u8>>) -> Option<String> {
-    bytes.as_deref().map(hash)
+fn digest(snapshot: Option<&Snapshot>) -> Option<String> {
+    snapshot.map(|file| hash(&file.bytes))
+}
+
+fn access(snapshot: Option<&Snapshot>) -> Option<Access> {
+    snapshot.map(|file| file.access)
+}
+
+fn matches(snapshot: Option<&Snapshot>, sha256: Option<&str>, permissions: Option<Access>) -> bool {
+    digest(snapshot).as_deref() == sha256
+        && permissions.is_none_or(|permissions| access(snapshot) == Some(permissions))
 }
 
 fn action(current: Option<&str>, target: Option<&str>) -> Action {
@@ -190,7 +213,8 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
     let mut matching_legacy_files = 0;
     let mut observed = BTreeMap::new();
     for path in loaded.tracked_paths() {
-        let current = digest(&read(workspace, path, MAX_ASSET)?);
+        let snapshot = read(workspace, path, MAX_ASSET)?;
+        let current = digest(snapshot.as_ref());
         if let Some(current) = &current {
             let matches: BTreeSet<_> = loaded
                 .legacy
@@ -203,10 +227,10 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
                 legacy_candidates.retain(|version| matches.contains(version));
             }
         }
-        observed.insert(path, current);
+        observed.insert(path, (current, access(snapshot.as_ref())));
     }
     let mut files = Vec::new();
-    for (path, current) in observed {
+    for (path, (current, current_access)) in observed {
         let target = loaded.target.managed.get(path);
         let base = loaded
             .base
@@ -240,6 +264,7 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
             path: path.into(),
             action,
             current_sha256: current,
+            current_access,
             target_sha256: target.cloned(),
             reason: reason.map(str::to_owned),
         });
@@ -249,7 +274,8 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
         vault: workspace.root.clone(),
         source_version: loaded.base.as_ref().map(|release| release.version.clone()),
         target_version: loaded.target.version.clone(),
-        marker_sha256: digest(&loaded.marker_bytes),
+        marker_sha256: digest(loaded.marker.as_ref()),
+        marker_access: access(loaded.marker.as_ref()),
         legacy_candidates: if matching_legacy_files != 0 {
             legacy_candidates.into_iter().map(str::to_owned).collect()
         } else {
@@ -317,8 +343,16 @@ pub(super) fn status(workspace: &Workspace) -> Result<Value> {
 #[derive(Deserialize, Serialize)]
 struct SavedFile {
     path: String,
-    bytes: Option<Vec<u8>>,
+    original: Option<Snapshot>,
     target_sha256: Option<String>,
+}
+
+impl SavedFile {
+    fn installed_access(&self) -> Option<Access> {
+        self.target_sha256
+            .as_ref()
+            .and(access(self.original.as_ref()))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -327,13 +361,17 @@ struct Journal {
     id: Uuid,
     plan_sha256: String,
     target_version: String,
-    old_marker: Option<Vec<u8>>,
+    old_marker: Option<Snapshot>,
     files: Vec<SavedFile>,
     new_directories: BTreeSet<String>,
 }
 
 impl Journal {
     fn prepare(workspace: &Workspace, loaded: Loaded, preview: &Preview) -> Result<Self> {
+        ensure!(
+            read(workspace, MARKER, MAX_ASSET)? == loaded.marker,
+            "Vault version marker changed since review"
+        );
         let mut files = Vec::new();
         let mut new_directories = BTreeSet::new();
         for entry in preview
@@ -342,9 +380,13 @@ impl Journal {
             .iter()
             .filter(|file| file.action.writes())
         {
-            let bytes = read(workspace, &entry.path, MAX_ASSET)?;
+            let original = read(workspace, &entry.path, MAX_ASSET)?;
             ensure!(
-                digest(&bytes) == entry.current_sha256,
+                matches(
+                    original.as_ref(),
+                    entry.current_sha256.as_deref(),
+                    entry.current_access
+                ),
                 "Reviewed file changed: {}",
                 entry.path
             );
@@ -360,16 +402,16 @@ impl Journal {
             }
             files.push(SavedFile {
                 path: entry.path.clone(),
-                bytes,
+                original,
                 target_sha256: entry.target_sha256.clone(),
             });
         }
         Ok(Self {
-            format: 1,
+            format: JOURNAL_FORMAT,
             id: Uuid::new_v4(),
             plan_sha256: preview.plan_sha256.clone(),
             target_version: loaded.target.version,
-            old_marker: loaded.marker_bytes,
+            old_marker: loaded.marker,
             files,
             new_directories,
         })
@@ -389,7 +431,7 @@ impl Journal {
 
     fn check(&self, workspace: &Workspace, target: &Release) -> Result<()> {
         ensure!(
-            self.format == 1 && self.target_version == target.version,
+            self.format == JOURNAL_FORMAT && self.target_version == target.version,
             "Use the pm-agent binary that began this Vault upgrade"
         );
         let mut allowed = target.managed.clone();
@@ -420,8 +462,8 @@ impl Journal {
             );
             workspace.path(directory)?;
         }
-        if let Some(bytes) = &self.old_marker {
-            let release: Release = serde_json::from_slice(bytes)?;
+        if let Some(marker) = &self.old_marker {
+            let release: Release = serde_json::from_slice(&marker.bytes)?;
             ensure!(
                 starter::releases().contains(&release),
                 "Invalid previous version marker in Vault recovery journal"
@@ -438,17 +480,35 @@ fn sync_parent(path: &Path) -> Result<()> {
 fn change(
     workspace: &Workspace,
     relative: &str,
-    expected: &Option<String>,
-    bytes: Option<&[u8]>,
+    expected_sha256: Option<&str>,
+    expected_access: Option<Access>,
+    output: Option<(&[u8], Option<Access>)>,
 ) -> Result<()> {
     let path = workspace.path(relative)?;
     ensure!(
-        digest(&read(workspace, relative, MAX_ASSET)?) == *expected,
+        matches(
+            read(workspace, relative, MAX_ASSET)?.as_ref(),
+            expected_sha256,
+            expected_access
+        ),
         "File changed since review: {relative}"
     );
-    match (expected, bytes) {
-        (Some(_), Some(bytes)) => atomic_write(&path, bytes)?,
-        (None, Some(bytes)) => atomic_create(&path, bytes)?,
+    match (expected_sha256, output) {
+        (expected, Some((bytes, access))) => {
+            let prepare = |file: &fs::File| {
+                if let Some(access) = access {
+                    access
+                        .apply(file)
+                        .with_context(|| format!("Cannot preserve access to {relative}"))?;
+                }
+                Ok(())
+            };
+            if expected.is_some() {
+                atomic_write_with(&path, bytes, prepare)?;
+            } else {
+                atomic_create_with(&path, bytes, prepare)?;
+            }
+        }
         (Some(_), None) => fs::remove_file(&path)?,
         (None, None) => return Ok(()),
     }
@@ -497,10 +557,14 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
     );
     let mut undo = Vec::new();
     for file in &journal.files {
-        let live = digest(&read(workspace, &file.path, MAX_ASSET)?);
-        if live != digest(&file.bytes) {
+        let live = read(workspace, &file.path, MAX_ASSET)?;
+        if live != file.original {
             ensure!(
-                live == file.target_sha256,
+                matches(
+                    live.as_ref(),
+                    file.target_sha256.as_deref(),
+                    file.installed_access()
+                ),
                 "File was edited during the upgrade; reconcile before recovery: {}",
                 file.path
             );
@@ -511,8 +575,11 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
         change(
             workspace,
             &file.path,
-            &file.target_sha256,
-            file.bytes.as_deref(),
+            file.target_sha256.as_deref(),
+            file.installed_access(),
+            file.original
+                .as_ref()
+                .map(|original| (original.bytes.as_slice(), Some(original.access))),
         )?;
     }
     for directory in journal.new_directories.iter().rev() {
@@ -559,8 +626,9 @@ pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> R
             change(
                 workspace,
                 &file.path,
-                &digest(&file.bytes),
-                asset.map(|asset| asset.bytes),
+                digest(file.original.as_ref()).as_deref(),
+                access(file.original.as_ref()),
+                asset.map(|asset| (asset.bytes, file.installed_access())),
             )?;
         }
         for directory in journal.new_directories.iter().rev() {
@@ -579,7 +647,11 @@ pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> R
                 &entry.current_sha256
             };
             ensure!(
-                digest(&read(workspace, &entry.path, MAX_ASSET)?) == *expected,
+                matches(
+                    read(workspace, &entry.path, MAX_ASSET)?.as_ref(),
+                    expected.as_deref(),
+                    expected.as_ref().and(entry.current_access)
+                ),
                 "Reviewed file changed during upgrade: {}",
                 entry.path
             );
@@ -587,8 +659,9 @@ pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> R
         change(
             workspace,
             MARKER,
-            &digest(&journal.old_marker),
-            Some(&marker),
+            digest(journal.old_marker.as_ref()).as_deref(),
+            access(journal.old_marker.as_ref()),
+            Some((&marker, access(journal.old_marker.as_ref()))),
         )?;
         Ok(backup)
     };
@@ -618,14 +691,19 @@ pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> R
 
 pub(super) fn recover(workspace: &Workspace) -> Result<Value> {
     let _lock = WorkspaceLock::vault_recovery(workspace)?;
-    let Some(bytes) = read(workspace, PENDING, MAX_JOURNAL)? else {
+    let Some(pending) = read(workspace, PENDING, MAX_JOURNAL)? else {
         return Ok(json!({"status": "no_pending_upgrade"}));
     };
     let journal: Journal =
-        serde_json::from_slice(&bytes).context("Invalid Vault upgrade journal")?;
+        serde_json::from_slice(&pending.bytes).context("Invalid Vault upgrade journal")?;
     let target = Release::bundled();
     journal.check(workspace, &target)?;
-    if read(workspace, MARKER, MAX_ASSET)?.as_deref() == Some(&target.bytes()?) {
+    let marker = read(workspace, MARKER, MAX_ASSET)?;
+    let target_marker = target.bytes()?;
+    if marker
+        .as_ref()
+        .is_some_and(|marker| marker.bytes == target_marker)
+    {
         let backup = save_backup(workspace, &journal)?;
         clear_pending(workspace)?;
         return Ok(

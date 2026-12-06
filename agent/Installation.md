@@ -45,7 +45,7 @@ Each release is stored under `PREFIX/lib/pm-agent/VERSION-FULL_REVISION-TARGET`.
 
 ## Start a project
 
-Run the executable against a new project path. It publishes the starter built into the binary and requires no existing Vault, Git, network, or model. The parent directory must exist. An empty destination is accepted when you run from another directory.
+Run the executable against a new project path. It publishes the starter built into the binary and requires no existing Vault, Git, network, or model. The parent directory must exist. An empty destination is accepted when you run from another directory. On Unix, initialization preserves its existing mode, owner and group.
 
 ```sh
 project="/absolute/projects/new-project"
@@ -56,7 +56,7 @@ pm-agent --vault "$project" tui
 
 Open the new directory in Obsidian and follow [Project setup](../00_Governance/Project-Setup.md). `PROJECT_SETUP` is expected until real project inputs are supplied. Set the document language and configure the provider separately using [application setup](README.md). Model IDs in the example configuration are blank.
 
-The starter contains tracked framework documents, native Skills, locale catalogs, guides and four initial Obsidian settings files. The package retains the same starter as a separate directory for inspection. Its scope excludes runtime state, secrets, workspace-specific Obsidian files, Git history, source repositories, application source/build output and development test implementations. The test guide is retained for documentation links. Source-build instructions apply to a full repository checkout.
+The starter contains tracked framework documents, native Skills, locale catalogs, guides and four initial Obsidian settings files. The root Vault instructions are included. The package retains the same starter as a separate directory for inspection. Its scope excludes runtime state, secrets, workspace-specific Obsidian files, Git history, source repositories, application source/build output and development test implementations. The test guide is retained for documentation links. Source-build instructions apply to a full repository checkout.
 
 ## Upgrade a Vault
 
@@ -72,7 +72,7 @@ Preview reports each managed path as added, updated, removed, unchanged, preserv
 
 Review conflicting files with the project owner. To keep a customized file or a deliberate local deletion, repeat `--keep PATH` for each conflict in both the preview and apply commands. To use the bundled contents, copy the selected file from a separately initialized starter into the project after reviewing it, then preview again. Every conflict must be resolved before apply, and changes to reviewed bytes require a fresh preview. Later releases can ask again when an upstream file with a local override changes.
 
-Upgrade only manages the paths listed in the Framework release manifests. The project charter, language settings, planning inputs, records, source materials, baselines, Obsidian preferences and runtime database are outside its write scope. It does not run the SQLite migration. Pause external editors and close PM Agent writers before applying the preview. The command retains the exact bytes of affected files in a private record under `.pm-agent/vault-upgrades/`, verifies the reviewed files and checks for new validation errors before recording the new version. Existing project validation errors are reported and allowed if the upgrade introduces none.
+Upgrade only manages the paths listed in the Framework release manifests. The project charter, language settings, planning inputs, records, source materials, baselines, Obsidian preferences and runtime database are outside its write scope. It does not run the SQLite migration. Pause external editors and close PM Agent writers before applying the preview. The command retains affected files and their access metadata in a private record under `.pm-agent/vault-upgrades/` and checks for new validation errors before recording the new version. On Unix, replacing or recovering an existing file preserves its mode, owner and group. A change to reviewed permissions requires a fresh preview. Existing project validation errors are reported and allowed if the upgrade introduces none.
 
 If an upgrade is interrupted, use the same executable to run `pm-agent --vault "$project" vault recover`. It rolls back an incomplete change or finalizes a committed upgrade. Recovery stops on external edits to affected files so the operator can reconcile them. Back up the whole project separately when you also need recovery for unrelated project data or sessions. [Backup and restore](Backup-and-Restore.md)
 

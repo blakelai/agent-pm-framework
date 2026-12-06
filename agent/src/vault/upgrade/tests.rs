@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
 #[test]
 fn plans_only_replace_known_bytes_and_preserve_an_unchanged_upstream_override() {
     assert_eq!(
@@ -35,15 +38,21 @@ fn interrupted() -> (
         .iter()
         .find(|asset| asset.path == "80_Templates/PBI.md")
         .unwrap();
+    let path = workspace.path(asset.path).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o664)).unwrap();
     let journal = Journal {
-        format: 1,
+        format: JOURNAL_FORMAT,
         id: Uuid::new_v4(),
         plan_sha256: "review-fixture".into(),
         target_version: starter::version(),
         old_marker: None,
         files: vec![SavedFile {
             path: asset.path.into(),
-            bytes: Some(b"old template bytes".to_vec()),
+            original: Some(Snapshot {
+                bytes: b"old template bytes".to_vec(),
+                access: Access::capture(&fs::metadata(path).unwrap()),
+            }),
             target_sha256: Some(hash(asset.bytes)),
         }],
         new_directories: BTreeSet::new(),
@@ -57,7 +66,7 @@ fn interrupted() -> (
 
 #[test]
 fn pending_upgrade_blocks_writers_and_recovers_without_overwriting_external_edits() {
-    let (_temp, workspace, _journal, asset) = interrupted();
+    let (_temp, workspace, journal, asset) = interrupted();
     assert_eq!(status(&workspace).unwrap()["status"], "recovery_required");
     assert!(WorkspaceLock::acquire(&workspace).is_err());
     assert!(WorkspaceLock::retention(&workspace).is_err());
@@ -69,8 +78,15 @@ fn pending_upgrade_blocks_writers_and_recovers_without_overwriting_external_edit
     assert!(workspace.path(PENDING).unwrap().exists());
 
     fs::write(&changed, asset.bytes).unwrap();
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&changed, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(recover(&workspace).is_err());
+        assert_eq!(fs::metadata(&changed).unwrap().mode() & 0o7777, 0o640);
+        fs::set_permissions(&changed, fs::Permissions::from_mode(0o664)).unwrap();
+    }
     assert_eq!(recover(&workspace).unwrap()["status"], "rolled_back");
-    assert_eq!(fs::read(changed).unwrap(), b"old template bytes");
+    assert!(read(&workspace, asset.path, MAX_ASSET).unwrap() == journal.files[0].original);
     assert!(!workspace.path(MARKER).unwrap().exists());
     assert_eq!(recover(&workspace).unwrap()["status"], "no_pending_upgrade");
     assert!(WorkspaceLock::acquire(&workspace).is_ok());
@@ -94,4 +110,20 @@ fn recovery_after_the_last_marker_write_keeps_the_committed_upgrade() {
         asset.bytes
     );
     assert!(!workspace.path(PENDING).unwrap().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn rollback_recreates_a_removed_framework_file_with_its_original_access() {
+    let (_temp, workspace, mut journal, asset) = interrupted();
+    let path = workspace.path(asset.path).unwrap();
+    journal.files[0].target_sha256 = None;
+    fs::remove_file(&path).unwrap();
+
+    // A retired file is absent from the target by the time rollback runs.
+    rollback(&workspace, &journal).unwrap();
+
+    assert_eq!(fs::read(&path).unwrap(), b"old template bytes");
+    assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o664);
+    assert!(read(&workspace, asset.path, MAX_ASSET).unwrap() == journal.files[0].original);
 }

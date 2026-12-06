@@ -5,6 +5,10 @@ use std::{
     process::{Command, Output},
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+const CONTRIBUTOR_GUIDE: &str = "agent/AGENTS.md";
 const MARKER: &str = "00_Governance/Framework-Version.json";
 const HISTORICAL_PATH: &str = "90_Agent/Working-with-Agents.md";
 const HISTORICAL_BYTES: &[u8] = include_bytes!("fixtures/vault/working-with-agents-09b7053.md.in");
@@ -35,14 +39,22 @@ fn rejected(output: Output, message: &str) {
     assert!(stderr.contains(message), "{stderr}");
 }
 
-fn action(plan: &Value, path: &str) -> Value {
+fn planned_file<'a>(plan: &'a Value, path: &str) -> Option<&'a Value> {
     plan["files"]
         .as_array()
         .unwrap()
         .iter()
         .find(|file| file["path"] == path)
-        .unwrap()["action"]
-        .clone()
+}
+
+fn action(plan: &Value, path: &str) -> Value {
+    planned_file(plan, path).unwrap()["action"].clone()
+}
+
+#[cfg(unix)]
+fn unix_access(path: &Path) -> (u32, u32, u32) {
+    let metadata = fs::metadata(path).unwrap();
+    (metadata.mode() & 0o7777, metadata.uid(), metadata.gid())
 }
 
 #[test]
@@ -54,6 +66,8 @@ fn standalone_init_creates_a_clean_valid_vault_and_refuses_existing_contents() {
     let initialized = result(cli(root, &vault, &["vault", "init"]));
     assert_eq!(initialized["status"], "initialized");
     assert!(vault.join("80_Templates/PBI.md").is_file());
+    assert!(vault.join("AGENTS.md").is_file());
+    assert!(!vault.join(CONTRIBUTOR_GUIDE).exists());
     assert!(
         vault
             .join(".agents/skills/pm-agent-tools/SKILL.md")
@@ -86,6 +100,24 @@ fn standalone_init_creates_a_clean_valid_vault_and_refuses_existing_contents() {
     assert!(!export.join(MARKER).exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn init_preserves_private_and_shared_empty_directory_access() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    for (name, mode) in [("private", 0o700), ("shared", 0o775)] {
+        let vault = root.join(name);
+        fs::create_dir(&vault).unwrap();
+        fs::set_permissions(&vault, fs::Permissions::from_mode(mode)).unwrap();
+        let before = unix_access(&vault);
+        assert_eq!(
+            result(cli(root, &vault, &["vault", "init"]))["status"],
+            "initialized"
+        );
+        assert_eq!(unix_access(&vault), before);
+    }
+}
+
 #[test]
 fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() {
     let scratch = tempfile::tempdir().unwrap();
@@ -95,7 +127,13 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
     let upgraded_file = fs::read(vault.join(HISTORICAL_PATH)).unwrap();
     assert_ne!(upgraded_file, HISTORICAL_BYTES);
     fs::remove_file(vault.join(MARKER)).unwrap();
-    fs::write(vault.join(HISTORICAL_PATH), HISTORICAL_BYTES).unwrap();
+    let historical_path = vault.join(HISTORICAL_PATH);
+    fs::write(&historical_path, HISTORICAL_BYTES).unwrap();
+    #[cfg(unix)]
+    let previous_access = {
+        fs::set_permissions(&historical_path, fs::Permissions::from_mode(0o664)).unwrap();
+        unix_access(&historical_path)
+    };
     let template = "80_Templates/PBI.md";
     let default = fs::read_to_string(vault.join(template)).unwrap();
     let custom = format!("{default}\n<!-- Project-specific instructions -->\n");
@@ -127,6 +165,7 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
     assert_eq!(preview["can_apply"], false);
     assert_eq!(action(&preview, HISTORICAL_PATH), "update");
     assert_eq!(action(&preview, template), "conflict");
+    assert!(planned_file(&preview, CONTRIBUTOR_GUIDE).is_none());
     assert!(!vault.join(".pm-agent").exists());
     rejected(
         cli(
@@ -143,7 +182,10 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
         "Resolve all Vault upgrade conflicts",
     );
 
+    let contributor_bytes = b"# Local instructions for application development\n";
+    fs::write(vault.join(CONTRIBUTOR_GUIDE), contributor_bytes).unwrap();
     let preview = result(cli(root, &vault, &["vault", "upgrade", "--keep", template]));
+    assert!(planned_file(&preview, CONTRIBUTOR_GUIDE).is_none());
     assert_eq!(preview["can_apply"], true);
     assert_eq!(action(&preview, template), "preserve");
     let apply = &[
@@ -167,6 +209,17 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
     );
     fs::write(vault.join(template), &custom).unwrap();
 
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&historical_path, fs::Permissions::from_mode(0o640)).unwrap();
+        rejected(cli(root, &vault, apply), "plan changed");
+        fs::set_permissions(
+            &historical_path,
+            fs::Permissions::from_mode(previous_access.0),
+        )
+        .unwrap();
+    }
+
     fs::write(
         vault.join(".pm-agent/runtime.sqlite3"),
         b"opaque runtime bytes",
@@ -183,12 +236,22 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
         serde_json::from_slice(&fs::read(vault.join(applied["backup"].as_str().unwrap())).unwrap())
             .unwrap();
     assert_eq!(backup["files"][0]["path"], HISTORICAL_PATH);
-    let original: Vec<u8> = serde_json::from_value(backup["files"][0]["bytes"].clone()).unwrap();
+    let original: Vec<u8> =
+        serde_json::from_value(backup["files"][0]["original"]["bytes"].clone()).unwrap();
     assert_eq!(original, HISTORICAL_BYTES);
+    assert_eq!(fs::read(&historical_path).unwrap(), upgraded_file);
     assert_eq!(
-        fs::read(vault.join(HISTORICAL_PATH)).unwrap(),
-        upgraded_file
+        fs::read(vault.join(CONTRIBUTOR_GUIDE)).unwrap(),
+        contributor_bytes
     );
+    #[cfg(unix)]
+    {
+        assert_eq!(unix_access(&historical_path), previous_access);
+        assert_eq!(
+            backup["files"][0]["original"]["access"]["mode"],
+            previous_access.0
+        );
+    }
     assert_eq!(fs::read_to_string(vault.join(template)).unwrap(), custom);
     assert!(
         fs::read_to_string(settings)

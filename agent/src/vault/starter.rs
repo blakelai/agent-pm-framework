@@ -1,3 +1,4 @@
+use super::access::Access;
 use crate::workspace::{Workspace, hash};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -116,7 +117,7 @@ pub(crate) fn version() -> String {
     Release::bundled().version
 }
 
-fn destination(path: &Path) -> Result<PathBuf> {
+fn destination(path: &Path) -> Result<(PathBuf, Option<Access>)> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             ensure!(
@@ -124,7 +125,7 @@ fn destination(path: &Path) -> Result<PathBuf> {
                 "Vault initialization requires a missing or empty directory: {}",
                 path.display()
             );
-            Ok(path.canonicalize()?)
+            Ok((path.canonicalize()?, Some(Access::capture(&metadata))))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let name = path
@@ -135,7 +136,7 @@ fn destination(path: &Path) -> Result<PathBuf> {
                 .filter(|path| !path.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
             let parent = parent.canonicalize().context("Vault parent must exist")?;
-            Ok(parent.join(name))
+            Ok((parent.join(name), None))
         }
         Err(error) => Err(error.into()),
     }
@@ -143,7 +144,7 @@ fn destination(path: &Path) -> Result<PathBuf> {
 
 pub(super) fn init(path: &Path) -> Result<PathBuf> {
     let path: PathBuf = path.components().collect();
-    let target = destination(&path)?;
+    let (target, existing_access) = destination(&path)?;
     ensure!(
         target != std::env::current_dir()?.canonicalize()?,
         "Initialize this directory from its parent; publishing the Vault replaces the empty directory"
@@ -155,6 +156,11 @@ pub(super) fn init(path: &Path) -> Result<PathBuf> {
         .prefix(".pm-vault-init-")
         .tempdir_in(parent)?;
     let workspace = Workspace::at(staging.path().into());
+    if let Some(access) = existing_access {
+        access
+            .prepare_directory(staging.path())
+            .context("Cannot stage the Vault with the existing directory group")?;
+    }
     for asset in ASSETS {
         let path = workspace.path(asset.path)?;
         fs::create_dir_all(path.parent().expect("starter asset has parent"))?;
@@ -180,6 +186,15 @@ pub(super) fn init(path: &Path) -> Result<PathBuf> {
             super::sync_directory(entry.path())?;
         }
     }
+    if let Some(access) = existing_access {
+        access
+            .apply_directory(staging.path())
+            .context("Cannot preserve access to the existing Vault directory")?;
+    }
+    ensure!(
+        destination(&target)?.1 == existing_access,
+        "Vault initialization destination changed while preparing the starter"
+    );
     // A directory rename cannot replace a nonempty directory, even if another
     // process started writing after the destination check.
     fs::rename(staging.path(), &target)
