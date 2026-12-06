@@ -249,7 +249,10 @@ impl Stream {
                     artifacts: &artifacts,
                 })
             }
-            Event::InputAccepted(_) | Event::Reasoning(_) | Event::Notice(_) => Ok(()),
+            Event::InputAccepted(_)
+            | Event::SessionForked(_)
+            | Event::Reasoning(_)
+            | Event::Notice(_) => Ok(()),
         }
     }
 

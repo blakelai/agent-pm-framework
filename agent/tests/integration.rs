@@ -3104,6 +3104,149 @@ async fn responses_adapter_replays_reasoning_and_tool_output() {
 }
 
 #[tokio::test]
+async fn legacy_timeout_change_resumes_native_responses_history() {
+    let (_dir, w) = fixture();
+    let response = format!(
+        "data: {}\n\n",
+        json!({
+            "type":"response.completed","response":{
+                "status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Continued"}]}]
+            }
+        })
+    );
+    let (url, _, requests, server) = server(vec![response]).await;
+    let mut cfg = config(url, Protocol::Responses);
+    cfg.providers.get_mut("fixture").unwrap().timeout_seconds = 120;
+    let mut saved = serde_json::to_value(Session::new(&cfg, "workflow").unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("provider_identity");
+    saved["history"] = json!([
+        {"role":"user","content":"Earlier input"},
+        {"type":"reasoning","encrypted_content":"same provider opaque"}
+    ]);
+    let mut session: Session = serde_json::from_value(saved).unwrap();
+    let original = session.id.clone();
+    cfg.providers.get_mut("fixture").unwrap().timeout_seconds = 600;
+    let rt = Runtime::open(w, cfg).await.unwrap();
+    rt.input(&mut session, "Continue with a longer timeout")
+        .unwrap();
+    rt.run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    assert_eq!(session.id, original);
+    assert_eq!(
+        requests.lock().unwrap()[0]["input"][1]["encrypted_content"],
+        "same provider opaque"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn switched_provider_replays_both_protocols_as_context_without_rerunning_tools() {
+    fn responses(items: Value) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({
+                "type":"response.completed","response":{"status":"completed","output":items}
+            })
+        )
+    }
+    let (_dir, w) = fixture();
+    let complete = responses(
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First provider text"}]}]),
+    );
+    let (first_url, _, first_requests, first_server) = server(vec![
+        responses(json!([
+            {"type":"reasoning","encrypted_content":"first provider opaque"},
+            {"type":"function_call","call_id":"old-call","name":"list_documents","arguments":"{}"}
+        ])),
+        complete.clone(),
+        complete,
+    ])
+    .await;
+    let first_config = config(first_url, Protocol::Responses);
+    let first = Runtime::open(w.clone(), first_config.clone())
+        .await
+        .unwrap();
+    let mut session = Session::new(&first_config, "workflow").unwrap();
+    first.input(&mut session, "Original user text").unwrap();
+    first
+        .run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    let original = session.history.clone();
+
+    let (second_url, _, second_requests, second_server) = server(vec![
+        chat(
+            "Second provider tool",
+            vec![call(0, "new-call", "list_documents", json!({}))],
+        ),
+        chat("Second provider text", vec![]),
+    ])
+    .await;
+    let second = Runtime::open(w.clone(), config(second_url, Protocol::ChatCompletions))
+        .await
+        .unwrap();
+    let (tx, mut rx) = events();
+    second
+        .input(&mut session, "Continue on a different provider")
+        .unwrap();
+    second
+        .run(&mut session, None, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event|
+        matches!(event, Event::Notice(text) if text.contains("Continuing saved conversation"))));
+    {
+        let requests = second_requests.lock().unwrap();
+        let carried = requests[0]["messages"].as_array().unwrap();
+        assert!(
+            carried
+                .iter()
+                .any(|item| item["tool_calls"][0]["id"] == "old-call")
+        );
+        assert!(
+            carried
+                .iter()
+                .any(|item| item["tool_call_id"] == "old-call")
+        );
+        assert!(
+            carried
+                .iter()
+                .any(|item| item["content"] == "First provider text")
+        );
+        assert!(!requests[0].to_string().contains("first provider opaque"));
+    }
+    assert_eq!(&session.history[..original.len()], original);
+    assert_eq!(second.store.calls(&session.id).unwrap().len(), 2);
+
+    let mut reopened: Session = first.store.load(&session.id).unwrap();
+    first
+        .input(&mut reopened, "Return to the first provider")
+        .unwrap();
+    first
+        .run(&mut reopened, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, Status::Completed, "{:?}", reopened.error);
+    {
+        let requests = first_requests.lock().unwrap();
+        let carried = requests[2]["input"].as_array().unwrap();
+        assert!(carried.iter().any(|item| item["type"] == "function_call_output" && item["call_id"] == "new-call"));
+        assert!(
+            carried
+                .iter()
+                .any(|item| item["content"] == "Second provider text")
+        );
+    }
+    assert_eq!(first.store.calls(&session.id).unwrap().len(), 2);
+    first_server.abort();
+    second_server.abort();
+}
+
+#[tokio::test]
 async fn cli_reconciliation_after_discard_closes_the_queue_without_resuming() {
     let (_dir, w) = fixture();
     let (url, _, requests, server) = server(vec![chat("Replanned after continue.", vec![])]).await;
@@ -3741,6 +3884,7 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
         .iter()
         .find(|x| x.path.starts_with("01_Sources/Assets/USER-"))
         .unwrap();
+    assert!(answer.path.ends_with(".md"));
     assert!(
         answer
             .content

@@ -297,15 +297,13 @@ pub fn reconcile_before_discard(
 }
 
 fn append_pending_output(session: &mut crate::runtime::Session, call: &Call, result: &str) {
-    let responses = session
-        .history
-        .iter()
-        .any(|item| item["type"] == "function_call" && item["call_id"] == call.id);
-    session.history.push(if responses {
-        json!({"type":"function_call_output","call_id":call.id,"output":result})
-    } else {
-        json!({"role":"tool","tool_call_id":call.id,"content":result})
-    });
+    let item = crate::provider::replay::tool_result(
+        &session.history,
+        &crate::config::Protocol::ChatCompletions,
+        &call.id,
+        result,
+    );
+    session.history.push(item);
 }
 
 fn save_pending_stop(

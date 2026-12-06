@@ -106,6 +106,48 @@ impl Selection {
     }
 }
 
+pub(super) struct BlockSelection {
+    rows: Range<usize>,
+    width: usize,
+}
+
+impl BlockSelection {
+    pub fn at(transcript: &Rendered, row: usize, column: usize, width: usize) -> Option<Self> {
+        let line = transcript.lines.get(row)?;
+        selected_cells(line, width, column..column + 1).next()?;
+        Some(Self {
+            rows: transcript.block_at(row)?,
+            width,
+        })
+    }
+
+    pub fn text(&self, transcript: &Rendered) -> String {
+        let mut text = String::new();
+        for row in self.rows.clone() {
+            if row > self.rows.start {
+                text.push_str(transcript.separator_after(row - 1));
+            }
+            text.extend(
+                selected_cells(&transcript.lines[row], self.width, 0..self.width)
+                    .map(|(_, symbol)| symbol),
+            );
+        }
+        text
+    }
+
+    pub fn paint(&self, transcript: &Rendered, area: Rect, scroll: usize, buffer: &mut Buffer) {
+        let start = self.rows.start.max(scroll);
+        let end = self.rows.end.min(scroll + area.height as usize);
+        let style = Style::default().fg(Color::Black).bg(Color::Cyan);
+        for row in start..end {
+            for (cells, _) in selected_cells(&transcript.lines[row], self.width, 0..self.width) {
+                buffer[(area.x + cells.start as u16, area.y + (row - scroll) as u16)]
+                    .set_style(style);
+            }
+        }
+    }
+}
+
 fn selected_cells<'a>(
     line: &'a Line<'_>,
     width: usize,
@@ -131,6 +173,31 @@ fn selected_cells<'a>(
 mod tests {
     use super::*;
     use crate::tui::markdown;
+
+    #[test]
+    fn block_selection_joins_wraps_but_keeps_code_and_list_boundaries() {
+        let paragraph = "中文 double-click text wraps here";
+        let code = "let x = 1;\n\nprintln!(\"中\");";
+        let markdown = format!(
+            "{paragraph}\n\n- first item\n\n  more of first\n\n- second item\n\n```rust\n{code}\n```"
+        );
+        let width = 17;
+        let rendered = markdown::render(&markdown, width);
+        let text_at = |needle: &str| {
+            let row = rendered
+                .lines
+                .iter()
+                .position(|line| line.to_string().contains(needle))
+                .unwrap();
+            BlockSelection::at(&rendered, row, 0, width)
+                .unwrap()
+                .text(&rendered)
+        };
+        assert_eq!(text_at("中文"), paragraph);
+        let item = text_at("more of first");
+        assert!(item.contains("first item") && !item.contains("second item"));
+        assert_eq!(text_at("println"), code);
+    }
 
     #[test]
     fn copy_restores_spaces_at_wraps_and_preserves_code_line_breaks() {

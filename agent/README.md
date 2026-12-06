@@ -150,6 +150,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
 | `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
 | `/resume [ID]` | Choose a saved conversation or load it directly by ID |
+| `/rewind` | Select an earlier user message, edit it and start a conversation branch |
 | `/continue` | Explicitly continue a failed, cancelled, completed or limit-paused turn; current limits are checked again |
 | `/steer TEXT` | Send a text correction to the active Chat turn |
 | `/approve`, `/deny` | Legacy aliases for allowing once / denying and stopping the pending response |
@@ -307,7 +308,7 @@ Draft writes require typed frontmatter, project language metadata, draft state a
 
 `.pm-agent/runtime.sqlite3` contains durable sessions, tool arguments/results and a rebuildable document projection. It is not a disposable cache. [Runtime storage versions and migration](Storage-Migrations.md) describes `storage inspect`, `storage migrate`, automatic adoption of the known legacy schema, mandatory safety snapshots and unsupported-version protection. Use the operator-only [backup and restore commands](Backup-and-Restore.md) to preserve the working Vault and optionally its sessions, then verify the archive. Restoration works without the original Vault and always creates a new directory. Provider/MCP configuration and credentials must be configured separately. Private runtime state is ignored by Git and OKF export, as are build artifacts and local environment files. Operators can preview age, count and byte limits, archive completed work, inspect or restore an exact version, and separately approve expiry. See [reviewed history retention](Backup-and-Restore.md#reviewed-history-retention). Shared English execution summaries live under `90_Agent/Runs`; raw user-message assets and generated drafts belong to the project copy.
 
-An interrupted tool has an unknown outcome until reconciled. Restarting does not automatically repeat it. Rate limits, timeouts and provider errors are surfaced without retries. Provider profile changes require a new session. The local context-size bound stops explicitly rather than silently dropping evidence. Request counts do not stop interactive work. A completed Agent turn is not a project approval, semantic verification or release.
+An interrupted tool has an unknown outcome until reconciled. Restarting does not automatically repeat it. Rate limits, timeouts and provider errors are surfaced without retries. The Provider request timeout defaults to 600 seconds and can be overridden with `timeout_seconds`. Saved sessions use the current Provider configuration when they continue. A change of endpoint, model or protocol carries forward compatible messages and recorded tool exchanges. Provider-specific reasoning and item IDs stay in the local history. The local context-size bound stops explicitly rather than silently dropping evidence. Request counts do not stop interactive work. A completed Agent turn is not a project approval, semantic verification or release.
 
 ## Verification and references
 

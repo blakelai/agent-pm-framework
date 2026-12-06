@@ -1,3 +1,5 @@
+pub(crate) mod replay;
+
 use crate::{
     config::{Protocol, ProviderConfig, validate_endpoint},
     execution::{Phase, Status, ToolState},
@@ -21,6 +23,7 @@ pub enum Event {
     ContextCompacted(crate::compaction::Report),
     Steering(crate::steering::Feedback),
     InputAccepted(Vec<String>),
+    SessionForked(Box<crate::runtime::Session>),
     Text(String),
     Reasoning(String),
     Tool {
@@ -128,14 +131,12 @@ impl Provider {
         }
     }
     pub fn append_tool(&self, history: &mut Vec<Value>, call: &Call, result: &str) {
-        history.push(match self.config.protocol {
-            Protocol::Responses => {
-                json!({"type":"function_call_output","call_id":call.id,"output":result})
-            }
-            Protocol::ChatCompletions => {
-                json!({"role":"tool","tool_call_id":call.id,"content":result})
-            }
-        });
+        history.push(replay::tool_result(
+            history,
+            &self.config.protocol,
+            &call.id,
+            result,
+        ));
     }
     pub async fn complete(
         &self,

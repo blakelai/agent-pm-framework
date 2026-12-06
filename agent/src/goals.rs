@@ -127,16 +127,10 @@ pub fn set(workspace: &Workspace, session: &mut Session, mut criteria: Criteria)
         );
         workspace.path(path)?;
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    let goal = Goal::new(criteria);
+    let id = &goal.id;
     session.history.push(json!({"role":"user","content":format!("[Application control: the operator set task goal {id}. Use its saved objective, draft targets and completion criteria in the current instructions.]" )}));
-    session.goal = Some(Goal {
-        id,
-        criteria,
-        created_at: crate::records::timestamp(),
-        completed_at: None,
-        drafts: BTreeMap::new(),
-        validation: None,
-    });
+    session.goal = Some(goal);
     Ok(())
 }
 
@@ -156,6 +150,21 @@ fn current(workspace: &Workspace, receipt: &Receipt) -> bool {
 impl Goal {
     pub fn is_active(&self) -> bool {
         self.completed_at.is_none()
+    }
+
+    pub(crate) fn active_criteria(&self) -> Option<&Criteria> {
+        self.is_active().then_some(&self.criteria)
+    }
+
+    pub(crate) fn new(criteria: Criteria) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            criteria,
+            created_at: crate::records::timestamp(),
+            completed_at: None,
+            drafts: BTreeMap::new(),
+            validation: None,
+        }
     }
 
     pub(crate) fn allows_draft(&self, path: &str) -> bool {

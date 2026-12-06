@@ -213,11 +213,6 @@ pub fn hydrate(
             }
             let saved: SavedImage = serde_json::from_value(part["image"].clone())
                 .context("Invalid saved image reference")?;
-            ensure!(
-                saved.path.starts_with("01_Sources/Assets/") && saved.path.ends_with(".png"),
-                "Image is outside the source asset scope"
-            );
-            ensure!(saved.bytes <= MAX_IMAGE_BYTES, "Saved image exceeds 8 MiB");
             total = total
                 .checked_add(saved.bytes)
                 .context("Image size overflow")?;
@@ -225,35 +220,7 @@ pub fn hydrate(
                 total <= MAX_REQUEST_BYTES,
                 "Session image payload exceeds 20 MiB; start a new scoped session. No images were silently dropped"
             );
-            let file = std::fs::File::open(workspace.path(&saved.path)?)
-                .with_context(|| format!("Image unavailable: {}", saved.path))?;
-            ensure!(
-                file.metadata()?.is_file() && file.metadata()?.len() == saved.bytes as u64,
-                "Image size changed: {}",
-                saved.path
-            );
-            let mut png = Vec::with_capacity(saved.bytes);
-            file.take(MAX_IMAGE_BYTES as u64 + 1)
-                .read_to_end(&mut png)?;
-            ensure!(
-                png.len() == saved.bytes && hash(&png) == saved.sha256,
-                "Image changed: {}; restore the original before continuing",
-                saved.path
-            );
-            ensure!(
-                png.len() >= 24 && &png[..8] == b"\x89PNG\r\n\x1a\n",
-                "Saved attachment is not PNG"
-            );
-            let width = u32::from_be_bytes(png[16..20].try_into()?);
-            let height = u32::from_be_bytes(png[20..24].try_into()?);
-            ensure!(
-                width == saved.width
-                    && height == saved.height
-                    && width > 0
-                    && height > 0
-                    && (width as u64 * height as u64) <= MAX_PIXELS as u64,
-                "Saved image dimensions do not match"
-            );
+            let png = read_saved_png(workspace, &saved)?;
             let url = format!("data:image/png;base64,{}", STANDARD.encode(png));
             *part = match protocol {
                 Protocol::Responses => {
@@ -266,6 +233,76 @@ pub fn hydrate(
         }
     }
     Ok(wire)
+}
+
+fn read_saved_png(workspace: &Workspace, saved: &SavedImage) -> Result<Vec<u8>> {
+    ensure!(
+        saved.path.starts_with("01_Sources/Assets/") && saved.path.ends_with(".png"),
+        "Image is outside the source asset scope"
+    );
+    ensure!(saved.bytes <= MAX_IMAGE_BYTES, "Saved image exceeds 8 MiB");
+    let file = std::fs::File::open(workspace.path(&saved.path)?)
+        .with_context(|| format!("Image unavailable: {}", saved.path))?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.len() == saved.bytes as u64,
+        "Image size changed: {}",
+        saved.path
+    );
+    let mut png = Vec::with_capacity(saved.bytes);
+    file.take(MAX_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut png)?;
+    ensure!(
+        png.len() == saved.bytes && hash(&png) == saved.sha256,
+        "Image changed: {}; restore the original before continuing",
+        saved.path
+    );
+    ensure!(
+        png.len() >= 24 && &png[..8] == b"\x89PNG\r\n\x1a\n",
+        "Saved attachment is not PNG"
+    );
+    let width = u32::from_be_bytes(png[16..20].try_into()?);
+    let height = u32::from_be_bytes(png[20..24].try_into()?);
+    ensure!(
+        width == saved.width
+            && height == saved.height
+            && width > 0
+            && height > 0
+            && (width as u64 * height as u64) <= MAX_PIXELS as u64,
+        "Saved image dimensions do not match"
+    );
+    Ok(png)
+}
+
+pub(crate) fn restore(workspace: &Workspace, item: &Value) -> Result<Vec<Image>> {
+    let images = item["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "pm_image")
+        .collect::<Vec<_>>();
+    ensure!(
+        images.len() <= MAX_IMAGES,
+        "Saved message exceeds four attachments"
+    );
+    let mut total = 0usize;
+    images
+        .into_iter()
+        .map(|part| {
+            let saved: SavedImage = serde_json::from_value(part["image"].clone())
+                .context("Invalid saved image reference")?;
+            total = total.saturating_add(saved.bytes);
+            ensure!(
+                total <= MAX_REQUEST_BYTES,
+                "Saved message exceeds 20 MiB of attachments"
+            );
+            Ok(Image {
+                id: uuid::Uuid::new_v4().to_string(),
+                width: saved.width,
+                height: saved.height,
+                png: read_saved_png(workspace, &saved)?.into(),
+            })
+        })
+        .collect()
 }
 
 pub fn labels(item: &Value) -> Vec<String> {

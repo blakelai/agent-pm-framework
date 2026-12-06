@@ -6,7 +6,7 @@ use crate::{
     goals::Goal,
     grounding,
     mcp::Mcp,
-    provider::{Call, Event, Provider, ToolSpec},
+    provider::{Call, Event, Provider, ToolSpec, replay},
     skills::{self, Activation, Catalog, FileStamp},
     steering::{Correction, Feedback, Receipt, Turn},
     store::Store,
@@ -30,10 +30,44 @@ pub struct Question {
     pub resolved: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct RewindOrigin {
+    pub session_id: String,
+    pub history_index: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RewindContext {
+    skills: Vec<String>,
+    goal: Option<crate::goals::Criteria>,
+}
+
+impl RewindContext {
+    fn capture(session: &Session) -> Self {
+        Self {
+            skills: session.selected_skills.clone(),
+            goal: session
+                .goal
+                .as_ref()
+                .and_then(Goal::active_criteria)
+                .cloned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
     pub status: Status,
     pub provider_fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_identity: Option<String>,
+    /// Stored history before this boundary is portable context for the current provider.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    portable_history: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rewound_from: Option<RewindOrigin>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    rewind_contexts: std::collections::BTreeMap<usize, RewindContext>,
     pub history: Vec<Value>,
     /// Service-provided compatible-API reasoning, kept outside model wire messages.
     #[serde(default)]
@@ -99,6 +133,10 @@ pub const REQUIRED_GOVERNANCE: &[&str] = &[
 pub fn fingerprint(config: &Config) -> Result<String> {
     Ok(hash(serde_json::to_string(config.active()?)?.as_bytes()))
 }
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
 impl Session {
     /// Prepare an explicit continuation of the current conversation. Pending
     /// decisions and uncertain tool outcomes require their own runtime actions.
@@ -132,6 +170,10 @@ impl Session {
             id: uuid::Uuid::new_v4().to_string(),
             status: Status::Ready,
             provider_fingerprint: fingerprint(config)?,
+            provider_identity: Some(replay::identity(config.active()?)),
+            portable_history: 0,
+            rewound_from: None,
+            rewind_contexts: Default::default(),
             history: vec![],
             reasoning_summaries: Default::default(),
             pending: vec![],
@@ -157,6 +199,93 @@ impl Session {
             context_checkpoint: None,
         })
     }
+
+    pub(crate) fn can_rewind(&self) -> bool {
+        self.pending.is_empty()
+            && self.deferred_steering.is_none()
+            && self.questions.iter().all(|question| question.resolved)
+            && !matches!(
+                self.status,
+                Status::Running
+                    | Status::WaitingClarification
+                    | Status::WaitingApproval
+                    | Status::WaitingDraftReview
+                    | Status::NeedsReconciliation
+            )
+    }
+
+    pub(crate) fn fork_at(&self, index: usize, config: &Config) -> Result<Self> {
+        ensure!(
+            self.can_rewind(),
+            "Finish the pending session work before rewinding"
+        );
+        self.history
+            .get(index)
+            .and_then(rewind_prompt)
+            .context("Rewind checkpoint no longer exists")?;
+        let mut branch = Self::new(config, &self.stage)?;
+        branch.provider_identity = self.provider_identity.clone();
+        branch
+            .provider_fingerprint
+            .clone_from(&self.provider_fingerprint);
+        branch.portable_history = self.portable_history.min(index);
+        branch.history.extend_from_slice(&self.history[..index]);
+        branch.reasoning_summaries = self
+            .reasoning_summaries
+            .range(..index)
+            .map(|(item, text)| (*item, text.clone()))
+            .collect();
+        branch.response_language.clone_from(&self.response_language);
+        if let Some(context) = self.rewind_contexts.get(&index) {
+            branch.selected_skills.clone_from(&context.skills);
+            branch.goal = context.goal.clone().map(Goal::new);
+        } else {
+            branch.goal = self
+                .goal
+                .as_ref()
+                .and_then(Goal::active_criteria)
+                .cloned()
+                .map(Goal::new);
+        }
+        branch.rewind_contexts = self
+            .rewind_contexts
+            .range(..index)
+            .map(|(item, context)| (*item, context.clone()))
+            .collect();
+        branch.rewound_from = Some(RewindOrigin {
+            session_id: self.id.clone(),
+            history_index: index,
+        });
+        Ok(branch)
+    }
+}
+
+const STEERING_HISTORY_INTRO: &str = "[Application control: User correction for the active turn. This changes instructions only. Existing tool authorization, preview review, goals, and clarification still apply.]\n\n";
+
+pub(crate) fn rewind_prompt(item: &Value) -> Option<&str> {
+    if item["role"] != "user" {
+        return None;
+    }
+    let content = item["content"].as_str().or_else(|| {
+        item["content"]
+            .as_array()?
+            .iter()
+            .find(|part| part["type"] == "text")?["text"]
+            .as_str()
+    })?;
+    let (prompt, locator) = content.rsplit_once("\n\n[Application source locator: ")?;
+    let (path, details) = locator.split_once("; SHA256: ")?;
+    let (_, target) = details.split_once("; answer target: ")?;
+    (clarification::is_captured_input(path)
+        && target
+            .lines()
+            .next()
+            .is_some_and(|line| line.ends_with(']')))
+    .then(|| {
+        prompt
+            .strip_prefix(STEERING_HISTORY_INTRO)
+            .unwrap_or(prompt)
+    })
 }
 
 pub struct Runtime {
@@ -230,6 +359,26 @@ impl Runtime {
             )
         })
     }
+    fn provider_changed(&self, s: &Session) -> Result<bool> {
+        let active = self.config.active()?;
+        Ok(match &s.provider_identity {
+            Some(identity) => *identity != replay::identity(active),
+            None => !replay::legacy_matches(&s.provider_fingerprint, active)?,
+        })
+    }
+
+    fn check_provider(&self, s: &Session) -> Result<()> {
+        if self.provider_changed(s)? {
+            replay::encode(
+                &s.history,
+                &self.config.active()?.protocol,
+                !s.pending.is_empty(),
+            )
+            .context("Saved conversation cannot continue with the configured provider")?;
+        }
+        Ok(())
+    }
+
     pub fn input(&self, s: &mut Session, input: &str) -> Result<()> {
         self.input_with_images(s, input, &[])
     }
@@ -310,6 +459,7 @@ impl Runtime {
             s.status == Status::WaitingClarification && s.pending.is_empty(),
             "No clarification pause to continue"
         );
+        self.check_provider(s)?;
         s.history.push(json!({"role":"user","content":"[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open.]"}));
         s.status = Status::Ready;
         self.save(s)
@@ -333,6 +483,7 @@ impl Runtime {
         target: Option<&str>,
         images: &[crate::chat_images::Image],
     ) -> Result<()> {
+        self.check_provider(s)?;
         ensure!(
             !input.trim().is_empty() || !images.is_empty(),
             "Input cannot be empty"
@@ -348,6 +499,7 @@ impl Runtime {
             ),
             "Handle the pending tool before sending a message"
         );
+        let rewind_context = RewindContext::capture(s);
         let requested = skills::requested(input)?;
         if !requested.is_empty() {
             Catalog::discover(&self.workspace)?.resolve(&requested)?;
@@ -360,7 +512,7 @@ impl Runtime {
         let images = crate::chat_images::save(&self.workspace, images)?;
         let descriptors = crate::chat_images::source_descriptors(&images);
         let captured = format!("{input}{descriptors}");
-        let source = format!("01_Sources/Assets/USER-{}.txt", uuid::Uuid::new_v4());
+        let source = format!("01_Sources/Assets/USER-{}.md", uuid::Uuid::new_v4());
         atomic_write(&self.workspace.path(&source)?, captured.as_bytes())?;
         if let Some(target) = target {
             let q = s
@@ -394,6 +546,7 @@ impl Runtime {
             hash(captured.as_bytes()),
             target.unwrap_or("none")
         );
+        s.rewind_contexts.insert(s.history.len(), rewind_context);
         s.history
             .push(crate::chat_images::message(content, &images));
         s.status = Status::Ready;
@@ -418,6 +571,7 @@ impl Runtime {
         .map(|_| ())
     }
     pub fn confirm_draft(&self, s: &mut Session, preview_id: &str) -> Result<()> {
+        self.check_provider(s)?;
         let preview = s
             .draft_preview
             .as_mut()
@@ -461,6 +615,7 @@ impl Runtime {
             crate::approval::deny(&self.workspace, &self.store, s, expected)?;
             return Ok(None);
         }
+        self.check_provider(s)?;
         ensure!(
             s.status == Status::WaitingApproval,
             "No call awaiting approval"
@@ -637,10 +792,7 @@ impl Runtime {
         cancel: &CancellationToken,
         turn: &Turn,
     ) -> Result<()> {
-        ensure!(
-            s.provider_fingerprint == fingerprint(&self.config)?,
-            "Provider profile changed; start a new session to avoid invalid protocol replay"
-        );
+        self.check_provider(s)?;
         self.refresh_questions(s)?;
         ensure!(
             matches!(s.status, Status::Ready | Status::Running),
@@ -775,7 +927,12 @@ impl Runtime {
             return Ok(event);
         }
 
-        let source = format!("01_Sources/Assets/USER-{}.txt", correction.id);
+        let legacy = format!("01_Sources/Assets/USER-{}.txt", correction.id);
+        let source = if self.workspace.path(&legacy)?.exists() {
+            legacy
+        } else {
+            format!("01_Sources/Assets/USER-{}.md", correction.id)
+        };
         let path = self.workspace.path(&source)?;
         if path.exists() {
             ensure!(
@@ -813,8 +970,10 @@ impl Runtime {
                 result: Some(output),
             });
         }
+        s.rewind_contexts
+            .insert(s.history.len(), RewindContext::capture(s));
         s.history.push(crate::chat_images::message(format!(
-            "[Application control: User correction for the active turn. This changes instructions only. Existing tool authorization, preview review, goals, and clarification still apply.]\n\n{}\n\n[Application source locator: {source}; SHA256: {digest}; answer target: none]",
+            "{STEERING_HISTORY_INTRO}{}\n\n[Application source locator: {source}; SHA256: {digest}; answer target: none]",
             correction.text,
         ), &[]));
         let receipt = Receipt {
@@ -1287,17 +1446,45 @@ impl Runtime {
             if steering.is_cancelled() {
                 return Ok(());
             }
-            let protocol = &self.config.active()?.protocol;
-            let replay = crate::compaction::prepare(&self.workspace, s, protocol)?;
-            let wire_history =
-                crate::chat_images::hydrate(&self.workspace, &replay.history, protocol)?;
-            if let Some((checkpoint, report)) = replay.update {
+            let active = self.config.active()?;
+            let protocol = &active.protocol;
+            let changed = self.provider_changed(s)?;
+            let portable = if changed {
+                s.history.len()
+            } else {
+                s.portable_history
+            };
+            let window = crate::compaction::prepare(&self.workspace, s)?;
+            let prefix = portable.saturating_sub(window.archived_items);
+            let wire_history = if prefix > 0 {
+                // A compacted window prepends one protocol-neutral digest message.
+                let cutoff = prefix + usize::from(window.archived_items > 0);
+                let historical = window
+                    .history
+                    .get(..cutoff)
+                    .context("Provider replay boundary is outside the saved history")?;
+                let mut wire = replay::encode(historical, protocol, false)?;
+                wire.extend_from_slice(&window.history[cutoff..]);
+                crate::chat_images::hydrate(&self.workspace, &wire, protocol)?
+            } else {
+                crate::chat_images::hydrate(&self.workspace, &window.history, protocol)?
+            };
+            if let Some((checkpoint, report)) = window.update {
                 s.context_checkpoint = Some(checkpoint);
                 self.save(s)?;
                 let _ = events.send(Event::ContextCompacted(report));
             }
             if steering.is_cancelled() {
                 return Ok(());
+            }
+            s.provider_identity = Some(replay::identity(active));
+            s.provider_fingerprint = fingerprint(&self.config)?;
+            s.portable_history = portable;
+            if changed {
+                let _ = events.send(Event::Notice(format!(
+                    "Continuing saved conversation with provider {} (model {}).",
+                    self.config.provider, active.model
+                )));
             }
             s.usage = None;
             // Persist the attempt before dispatch. A crash or missing usage cannot
@@ -1694,6 +1881,12 @@ impl Runtime {
             }
         );
         body.push('\n');
+        if let Some(origin) = &s.rewound_from {
+            body.push_str(&format!(
+                "\n## Conversation branch\n\n- Parent session {}\n- Replaced user input at history index {} (zero-based)\n",
+                origin.session_id, origin.history_index
+            ));
+        }
         body.push_str(
             &crate::budget::Report::new(&self.limits, Some(s))
                 .markdown()
@@ -1810,6 +2003,25 @@ impl Runtime {
 mod tests {
     use super::*;
     use crate::session_contract::{config, fixture};
+
+    #[test]
+    fn rewind_recovers_submitted_text_without_application_control_messages() {
+        let captured = |text: &str, target: &str| {
+            json!({
+                "role":"user","content":format!("{text}\n\n[Application source locator: 01_Sources/Assets/USER-test.md; SHA256: digest; answer target: {target}]")
+            })
+        };
+        let answer = captured("Actual answer", "07_Decisions/QUESTION-test.md");
+        assert_eq!(rewind_prompt(&answer), Some("Actual answer"));
+        let correction = captured(&format!("{STEERING_HISTORY_INTRO}User correction"), "none");
+        assert_eq!(rewind_prompt(&correction), Some("User correction"));
+        assert!(
+            rewind_prompt(
+                &json!({"role":"user","content":"[Application control: continue independently]"})
+            )
+            .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn persisted_session_states_keep_their_run_spelling_and_continuation_rules() {

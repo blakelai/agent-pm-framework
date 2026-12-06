@@ -3,12 +3,17 @@ use super::{
     editor::Editor,
     markdown::{self, Rendered},
     progress::Progress,
-    selection::Selection,
+    selection::{BlockSelection, Selection},
     tool_display,
     transcript::{self, Kind, Transcript},
 };
 use crate::retrieval::{Query, Snapshot};
-use crate::{provider::Usage, runtime::Session, skills::Catalog, workspace::Document};
+use crate::{
+    provider::Usage,
+    runtime::{RewindOrigin, Session, rewind_prompt},
+    skills::Catalog,
+    workspace::Document,
+};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -42,7 +47,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected original and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked original, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Left-drag in the transcript to highlight visible text, then release to copy it. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text; Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no input, attachment or clipboard read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions and /resume submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel, Enter or click to load, Esc to close.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected original and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked original, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text; Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no input, attachment or clipboard read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel, Enter or click to load, Esc to close.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -56,6 +61,21 @@ pub enum Focus {
     Composer,
     Transcript,
 }
+
+struct TranscriptClick {
+    at: Instant,
+    point: Position,
+    row: usize,
+    text: String,
+}
+
+struct Rewind {
+    indices: Vec<usize>,
+    selected: usize,
+    preview: Transcript,
+    reading_position: (usize, bool),
+    error: Option<String>,
+}
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Recovery,
@@ -64,6 +84,7 @@ pub enum Command {
     None,
     Submit(String),
     ResumeSession(String),
+    EditCheckpoint(usize),
     Steer {
         turn_id: String,
         input: String,
@@ -248,6 +269,11 @@ pub struct App {
     transcript_scroll: usize,
     pending_session_list: Option<usize>,
     selection: Option<Selection>,
+    transcript_click: Option<TranscriptClick>,
+    selected_block: Option<BlockSelection>,
+    rewind_esc: Option<(Instant, (usize, bool))>,
+    rewind: Option<Rewind>,
+    pub(super) rewind_draft: Option<RewindOrigin>,
     chat_rows: [Rect; 4],
     follow: bool,
     regions: Regions,
@@ -308,6 +334,11 @@ impl App {
             transcript_scroll: 0,
             pending_session_list: None,
             selection: None,
+            transcript_click: None,
+            selected_block: None,
+            rewind_esc: None,
+            rewind: None,
+            rewind_draft: None,
             chat_rows: [Rect::default(); 4],
             follow: true,
             regions: Regions::default(),
@@ -538,7 +569,13 @@ impl App {
                 }
             }
             crate::provider::Event::InputAccepted(ids) => {
-                self.attachments.retain(|image| !ids.contains(&image.id))
+                self.attachments.retain(|image| !ids.contains(&image.id));
+                self.rewind_draft = None;
+            }
+            crate::provider::Event::SessionForked(session) => {
+                self.resume_chat(&session);
+                self.session = Some(*session);
+                self.notice("Conversation branched from the selected checkpoint.");
             }
             crate::provider::Event::Text(text) => {
                 self.progress.update("Writing response");
@@ -692,6 +729,7 @@ impl App {
             .is_some_and(|(end, _)| now >= *end)
         {
             self.copy_feedback = None;
+            self.selected_block = None;
             dirty = true;
         }
         dirty
@@ -699,6 +737,11 @@ impl App {
     pub(super) fn reset_chat(&mut self) {
         self.discard_paste();
         self.selection = None;
+        self.transcript_click = None;
+        self.selected_block = None;
+        self.rewind_esc = None;
+        self.rewind = None;
+        self.rewind_draft = None;
         self.copy_feedback = None;
         self.output.clear();
         self.messages = Transcript::default();
@@ -724,6 +767,103 @@ impl App {
         self.completions.clear();
         self.refresh_completion();
     }
+
+    pub(super) fn open_rewind(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.busy
+                && self.input.text.is_empty()
+                && self.attachments.is_empty()
+                && !self.clipboard_pending
+                && self.rewind_draft.is_none(),
+            "Rewind is available with an empty composer when Chat is idle"
+        );
+        let session = self
+            .session
+            .as_ref()
+            .filter(|session| session.can_rewind())
+            .ok_or_else(|| {
+                anyhow::anyhow!("Open a saved session with no pending work to rewind")
+            })?;
+        let indices = session
+            .history
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| rewind_prompt(item).map(|_| index))
+            .collect::<Vec<_>>();
+        let selected = indices
+            .len()
+            .checked_sub(1)
+            .ok_or_else(|| anyhow::anyhow!("This session has no submitted messages to rewind"))?;
+        let reading_position = self
+            .rewind_esc
+            .take()
+            .map_or((self.transcript_scroll, self.follow), |(_, position)| {
+                position
+            });
+        self.rewind = Some(Rewind {
+            preview: Transcript::rewind_preview(session, indices[selected]),
+            indices,
+            selected,
+            reading_position,
+            error: None,
+        });
+        self.chat_cache = (usize::MAX, 0);
+        Ok(())
+    }
+
+    fn close_rewind(&mut self) {
+        if let Some(rewind) = self.rewind.take() {
+            (self.transcript_scroll, self.follow) = rewind.reading_position;
+            self.chat_cache = (usize::MAX, 0);
+        }
+    }
+
+    pub(super) fn rewind_error(&mut self, error: String) {
+        if let Some(rewind) = &mut self.rewind {
+            rewind.error = Some(error);
+        }
+    }
+
+    pub(super) fn edit_checkpoint(
+        &mut self,
+        origin: RewindOrigin,
+        text: &str,
+        images: Vec<crate::chat_images::Image>,
+    ) {
+        self.close_rewind();
+        self.focus = Focus::Composer;
+        self.input.insert(text);
+        self.attachments = images;
+        self.history.edited();
+        self.rewind_draft = Some(origin);
+        self.dismiss_completion();
+    }
+
+    fn rewind_key(&mut self, key: KeyEvent) -> Command {
+        let rewind = self.rewind.as_mut().unwrap();
+        match key.code {
+            KeyCode::Esc => self.close_rewind(),
+            KeyCode::Enter => return Command::EditCheckpoint(rewind.indices[rewind.selected]),
+            KeyCode::Left | KeyCode::Right => {
+                let next = if key.code == KeyCode::Left {
+                    rewind.selected.saturating_sub(1)
+                } else {
+                    (rewind.selected + 1).min(rewind.indices.len() - 1)
+                };
+                if next != rewind.selected {
+                    rewind.selected = next;
+                    rewind.error = None;
+                    rewind.preview = Transcript::rewind_preview(
+                        self.session.as_ref().unwrap(),
+                        rewind.indices[next],
+                    );
+                    self.chat_cache = (usize::MAX, 0);
+                }
+            }
+            _ => {}
+        }
+        Command::None
+    }
     pub(super) fn update_skills(&mut self, catalog: &Catalog) {
         self.completions = completion::skills(catalog);
         self.refresh_completion();
@@ -733,6 +873,7 @@ impl App {
         self.completion = if self.mode == Mode::Chat
             && self.focus == Focus::Composer
             && self.menu.is_none()
+            && self.rewind_draft.is_none()
             && self.dismissed_completion.as_ref() != Some(&signature)
         {
             completion::suggest(&self.input, &self.completions, self.active_turn.is_some())
@@ -811,6 +952,8 @@ impl App {
         }
         self.menu = None;
         self.selection = None;
+        self.close_rewind();
+        self.rewind_esc = None;
         self.dismiss_completion();
         if self.mode == Mode::Browse {
             self.browser_focus = self.focus;
@@ -1228,6 +1371,40 @@ impl App {
         }
     }
     fn workspace_event(&mut self, event: Event) -> Command {
+        if self.rewind.is_some() {
+            return match event {
+                Event::Key(key) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                    self.rewind_key(key)
+                }
+                _ => Command::None,
+            };
+        }
+        if !matches!(&event, Event::Key(key) if key.code == KeyCode::Esc && key.modifiers.is_empty())
+        {
+            self.rewind_esc = None;
+        }
+        if !matches!(
+            &event,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left)
+                    | MouseEventKind::Up(MouseButton::Left)
+                    | MouseEventKind::Moved,
+                ..
+            })
+        ) {
+            self.transcript_click = None;
+        }
+        if matches!(
+            &event,
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(_),
+                ..
+            }) | Event::Key(_)
+                | Event::Resize(..)
+                | Event::FocusLost
+        ) {
+            self.selected_block = None;
+        }
         if self.selection.is_some() {
             match &event {
                 Event::Mouse(mouse) => match mouse.kind {
@@ -1299,6 +1476,11 @@ impl App {
             Event::Key(key) if key.kind == KeyEventKind::Press => return self.key(key),
             Event::Mouse(mouse) => {
                 let p = Position::new(mouse.column, mouse.row);
+                if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && !self.regions.transcript.contains(p)
+                {
+                    self.transcript_click = None;
+                }
                 if let Some(menu) = &mut self.menu {
                     match mouse.kind {
                         MouseEventKind::ScrollUp => menu.selected = menu.selected.saturating_sub(1),
@@ -1503,13 +1685,44 @@ impl App {
         if let Some(row) = selection.clicked_row() {
             let row = self.transcript_scroll + row;
             if let Some((_, id)) = self.chat_headers.iter().find(|(r, _)| *r == row) {
+                self.transcript_click = None;
                 self.messages.toggle(*id);
+            } else {
+                return self.click_transcript_block(row, Position::new(mouse.column, mouse.row));
             }
             Command::None
         } else {
             selection
                 .text(&self.transcript, self.transcript_scroll)
                 .map_or(Command::None, Command::CopyTranscript)
+        }
+    }
+    fn click_transcript_block(&mut self, row: usize, point: Position) -> Command {
+        let previous = self.transcript_click.take();
+        let width = self.regions.transcript.width as usize;
+        let column = (point.x - self.regions.transcript.x) as usize;
+        let Some(block) = BlockSelection::at(&self.transcript, row, column, width) else {
+            return Command::None;
+        };
+        let click = TranscriptClick {
+            at: Instant::now(),
+            point,
+            row,
+            text: self.transcript.lines[row].to_string(),
+        };
+        if previous.is_some_and(|last| {
+            click.at.duration_since(last.at) <= Duration::from_millis(400)
+                && last.point.y == click.point.y
+                && last.point.x.abs_diff(click.point.x) <= 1
+                && last.row == click.row
+                && last.text == click.text
+        }) {
+            let text = block.text(&self.transcript);
+            self.selected_block = Some(block);
+            Command::CopyTranscript(text)
+        } else {
+            self.transcript_click = Some(click);
+            Command::None
         }
     }
     fn categories(&mut self) {
@@ -1537,6 +1750,7 @@ impl App {
         {
             self.input.clear();
             self.attachments.clear();
+            self.rewind_draft = None;
             self.discard_paste();
             self.history.edited();
             self.dismiss_completion();
@@ -1564,6 +1778,39 @@ impl App {
             return Command::None;
         }
         if self.mode == Mode::Chat {
+            if key.code == KeyCode::Esc
+                && key.modifiers.is_empty()
+                && !self.busy
+                && self.rewind_draft.take().is_some()
+            {
+                self.input.clear();
+                self.attachments.clear();
+                self.discard_paste();
+                self.history.edited();
+                return Command::None;
+            }
+            if key.code == KeyCode::Esc
+                && key.modifiers.is_empty()
+                && !self.busy
+                && self.focus == Focus::Composer
+                && self.input.text.is_empty()
+                && self.attachments.is_empty()
+                && !self.clipboard_pending
+                && self.rewind_draft.is_none()
+                && self.session.as_ref().is_some_and(Session::can_rewind)
+            {
+                let now = Instant::now();
+                if self.rewind_esc.is_some_and(|(first, _)| {
+                    now.duration_since(first) <= Duration::from_millis(500)
+                }) {
+                    if let Err(error) = self.open_rewind() {
+                        self.rewind_esc = None;
+                        self.status = error.to_string();
+                    }
+                    return Command::None;
+                }
+                self.rewind_esc = Some((now, (self.transcript_scroll, self.follow)));
+            }
             if key.code == KeyCode::Esc && !self.follow {
                 self.dismiss_completion();
                 self.latest();
@@ -1619,7 +1866,7 @@ impl App {
                         if key.code != KeyCode::Enter
                             || !matches!(
                                 self.input.text.trim_end(),
-                                "/session" | "/sessions" | "/resume"
+                                "/session" | "/sessions" | "/resume" | "/rewind"
                             )
                         {
                             self.accept_completion();
@@ -2268,7 +2515,8 @@ impl App {
             height
         };
         let progress_height =
-            u16::from(self.busy || self.progress.visible()).min(area.height.saturating_sub(height));
+            u16::from(self.busy || self.progress.visible() || self.rewind_draft.is_some())
+                .min(area.height.saturating_sub(height));
         let transcript_height = area
             .height
             .saturating_sub(height)
@@ -2278,10 +2526,24 @@ impl App {
             area.width.saturating_sub(1) as usize,
         );
         if self.chat_cache != key {
-            (self.transcript, self.chat_headers) = self.messages.render(key.1);
+            self.selected_block = None;
+            let source = self
+                .rewind
+                .as_ref()
+                .map_or(&self.messages, |rewind| &rewind.preview);
+            (self.transcript, self.chat_headers) = source.render(key.1);
             self.chat_cache = key;
         }
-        if transcript_height > 0
+        if let Some(rewind) = &self.rewind {
+            self.follow = false;
+            if let Some(&(row, _)) = self
+                .chat_headers
+                .iter()
+                .find(|(_, id)| Some(*id) == rewind.preview.highlighted)
+            {
+                self.transcript_scroll = row.saturating_sub(1);
+            }
+        } else if transcript_height > 0
             && let Some(id) = self.pending_session_list.take()
             && let Some(&(row, _)) = self.chat_headers.iter().find(|(_, entry)| *entry == id)
         {
@@ -2295,13 +2557,18 @@ impl App {
         }
         // Reserve the hint only while reading history, keeping at least one content row.
         // Resolve following before layout so reaching the bottom removes the hint in one frame.
-        let mut hint_height = u16::from(!self.follow && transcript_height > 1);
+        let mut hint_height =
+            u16::from(self.rewind.is_none() && !self.follow && transcript_height > 1);
         let max = self
             .transcript
             .lines
             .len()
             .saturating_sub((transcript_height - hint_height) as usize);
-        if !self.follow && transcript_height > 0 && self.transcript_scroll >= max {
+        if self.rewind.is_none()
+            && !self.follow
+            && transcript_height > 0
+            && self.transcript_scroll >= max
+        {
             self.latest();
             hint_height = 0;
         }
@@ -2357,9 +2624,16 @@ impl App {
             && self.completion.is_none()
             && self.menu.is_none();
         let cancel_hint = cancel_hint && self.approval.is_none();
+        let progress = if self.rewind_draft.is_some() && !self.busy {
+            transcript::ellipsize(
+                "Editing checkpoint · Enter branches · Esc cancels",
+                rows[2].width as usize,
+            )
+        } else {
+            self.progress.line(rows[2].width as usize, cancel_hint)
+        };
         f.render_widget(
-            Paragraph::new(self.progress.line(rows[2].width as usize, cancel_hint))
-                .style(Style::default().fg(Color::Gray)),
+            Paragraph::new(progress).style(Style::default().fg(Color::Gray)),
             rows[2],
         );
         if self.selection.is_none() {
@@ -2385,6 +2659,14 @@ impl App {
         if let Some(selection) = &self.selection {
             selection.paint(&self.transcript, self.transcript_scroll, f.buffer_mut());
         }
+        if let Some(block) = &self.selected_block {
+            block.paint(
+                &self.transcript,
+                self.regions.transcript,
+                self.transcript_scroll,
+                f.buffer_mut(),
+            );
+        }
         self.draw_scrollbar(
             f,
             rows[0],
@@ -2398,6 +2680,27 @@ impl App {
         }
         let bg = Style::default().bg(Color::DarkGray).fg(Color::White);
         f.render_widget(Block::default().style(bg), rows[3]);
+        if let Some(rewind) = &self.rewind {
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::raw(format!(
+                        " Rewind · {} of {}",
+                        rewind.selected + 1,
+                        rewind.indices.len()
+                    )),
+                    Line::raw(" ← Earlier · → Later · Enter Edit · Esc Back"),
+                    Line::raw(
+                        rewind
+                            .error
+                            .as_deref()
+                            .unwrap_or(" Vault files and completed operations stay as recorded."),
+                    ),
+                ])
+                .style(bg),
+                rows[3],
+            );
+            return;
+        }
         let mut x = rows[3].x;
         for (index, image) in self.attachments.iter().enumerate() {
             let label = format!(" [Image {} · {} ×] ", index + 1, image.label());
@@ -2507,6 +2810,77 @@ mod tests {
             x += symbol.width().max(1) as u16;
         }
         row
+    }
+
+    #[test]
+    fn double_click_copies_a_wrapped_block_and_preserves_the_composer() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        let prose = "中文 click this paragraph across multiple terminal rows";
+        app.append(prose);
+        app.input.insert("Existing draft");
+        draw(&mut app, 35, 16);
+        let row = app
+            .transcript
+            .lines
+            .iter()
+            .position(|line| line.to_string().contains("中文"))
+            .unwrap();
+        let point = Rect::new(
+            app.regions.transcript.x + 1,
+            app.regions.transcript.y + (row - app.transcript_scroll) as u16,
+            1,
+            1,
+        );
+        let click = |app: &mut App| {
+            assert_eq!(
+                app.event(mouse(MouseEventKind::Down(MouseButton::Left), point)),
+                Command::None
+            );
+            app.event(mouse(MouseEventKind::Up(MouseButton::Left), point))
+        };
+        assert_eq!(click(&mut app), Command::None);
+        assert_eq!(click(&mut app), Command::CopyTranscript(prose.into()));
+        assert!(app.selected_block.is_some());
+        assert_eq!(app.input.text, "Existing draft");
+        assert_eq!(app.focus, Focus::Composer);
+    }
+
+    #[test]
+    fn escape_twice_previews_checkpoints_with_left_and_right_and_restores_scroll() {
+        let cfg = crate::session_contract::config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let mut session = Session::new(&cfg, "workflow").unwrap();
+        session.history = vec![
+            serde_json::json!({"role":"user","content":"First checkpoint\n\n[Application source locator: 01_Sources/Assets/USER-1.txt; SHA256: test; answer target: none]"}),
+            serde_json::json!({"role":"assistant","content":"Later reply\n\n".repeat(3_100)}),
+            serde_json::json!({"role":"user","content":"Second checkpoint\n\n[Application source locator: 01_Sources/Assets/USER-2.md; SHA256: test; answer target: none]"}),
+            serde_json::json!({"role":"assistant","content":"Latest reply\n\n".repeat(20)}),
+        ];
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.resume_chat(&session);
+        app.session = Some(session);
+        draw(&mut app, 75, 14);
+        key(&mut app, KeyCode::PageUp);
+        let reading = app.transcript_scroll;
+        assert!(!app.follow);
+        assert_eq!(key(&mut app, KeyCode::Esc), Command::None);
+        assert!(app.rewind.is_none());
+        assert_eq!(key(&mut app, KeyCode::Esc), Command::None);
+        assert_eq!(app.rewind.as_ref().unwrap().selected, 1);
+        assert!(buffer_text(&draw(&mut app, 75, 14)).contains("Second checkpoint"));
+        key(&mut app, KeyCode::Left);
+        assert!(buffer_text(&draw(&mut app, 75, 14)).contains("First checkpoint"));
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::EditCheckpoint(0));
+        key(&mut app, KeyCode::Right);
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::EditCheckpoint(2));
+        key(&mut app, KeyCode::Esc);
+        assert!(!app.follow && app.rewind.is_none());
+        assert_eq!(app.transcript_scroll, reading);
+        assert!(app.input.text.is_empty());
     }
     #[test]
     fn expanded_failures_preserve_literal_file_paths_and_multiline_causes() {

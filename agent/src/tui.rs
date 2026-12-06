@@ -217,7 +217,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Outcome::RejectedInput{text,error}=>{
                         app.progress.finish("Input was not accepted · review the error");
                         if app.input.text.is_empty() { app.input.insert(&text); }
-                        app.notice(&format!("Input was not accepted; attachments retained: {error}\n\n{text}"));
+                        app.notice(&format!("Input was not accepted; draft retained: {error}\n\n{text}"));
                     },
                 }
                 app.finish_steering();
@@ -426,12 +426,19 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                     },
                     Command::Submit(input)=>{
-                        app.user_message(&input);
+                        if app.rewind_draft.is_none() && input.trim_end() != "/rewind" {
+                            app.user_message(&input);
+                        }
                         let result=dispatch(&workspace,&config_path,&mut app,&store,input.clone(),&tx,&done_tx);
                         match result {
                             Ok(Some(token))=>{cancellation=token;app.start_operation();app.messages.boundary();},
                             Ok(None)=>{},
                             Err(e)=>{app.input.insert(&input);app.notice(&format!("Error: {}", crate::diagnostics::format_error(&e)));},
+                        }
+                    },
+                    Command::EditCheckpoint(index)=>{
+                        if let Err(error) = edit_checkpoint(&workspace, &mut app, &store, index) {
+                            app.rewind_error(format!(" Checkpoint could not be opened: {}", crate::diagnostics::format_error(&error)));
                         }
                     },
                     Command::ResumeSession(id)=>{
@@ -601,6 +608,17 @@ fn dispatch(
     tx: &mpsc::UnboundedSender<Event>,
     done: &mpsc::UnboundedSender<Outcome>,
 ) -> Result<Option<CancellationToken>> {
+    if app.rewind_draft.is_some() {
+        return dispatch_inference(
+            workspace,
+            Config::load(config_path)?,
+            app,
+            Action::Message(input.clone()),
+            input,
+            tx,
+            done,
+        );
+    }
     if input == "/steer" || input.starts_with("/steer ") {
         bail!("Use /steer TEXT while a Chat turn is running");
     }
@@ -799,6 +817,10 @@ fn dispatch(
         app.sessions_menu(store.sessions()?);
         return Ok(None);
     }
+    if input == "/rewind" {
+        app.open_rewind()?;
+        return Ok(None);
+    }
     if input == "/new" {
         app.session = None;
         app.usage = None;
@@ -904,11 +926,6 @@ fn dispatch(
         });
         return Ok(Some(cancel));
     }
-    let mut config = config?;
-    if let Some(language) = &app.response_language {
-        config.response_language = language.clone();
-    }
-    app.model = config.active()?.model.clone();
     let submitted_text = input.clone();
     let action = match input.as_str() {
         "/continue" => Action::Continue,
@@ -932,21 +949,49 @@ fn dispatch(
             }
         }
     };
-    let images = if matches!(action, Action::Message(_) | Action::Answer(_, _)) {
+    dispatch_inference(workspace, config?, app, action, submitted_text, tx, done)
+}
+
+fn dispatch_inference(
+    workspace: &Workspace,
+    mut config: Config,
+    app: &mut App,
+    action: Action,
+    submitted_text: String,
+    tx: &mpsc::UnboundedSender<Event>,
+    done: &mpsc::UnboundedSender<Outcome>,
+) -> Result<Option<CancellationToken>> {
+    if let Some(language) = &app.response_language {
+        config.response_language = language.clone();
+    }
+    app.model = config.active()?.model.clone();
+    let has_input = matches!(action, Action::Message(_) | Action::Answer(_, _));
+    let images = if has_input {
         app.attachments.clone()
     } else {
         vec![]
     };
-    let mut session = app
-        .session
-        .clone()
-        .map(Ok)
-        .unwrap_or_else(|| Session::new(&config, &app.stage))?;
+    let branching = app.rewind_draft.is_some();
+    let mut session = if let Some(origin) = &app.rewind_draft {
+        let parent = app
+            .session
+            .as_ref()
+            .filter(|session| session.id == origin.session_id)
+            .context("The original conversation is no longer open")?;
+        parent.fork_at(origin.history_index, &config)?
+    } else {
+        app.session
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(|| Session::new(&config, &app.stage))?
+    };
     if let Action::Message(input) = &action {
         let requested = crate::skills::requested(input)?;
         Catalog::discover(workspace)?.resolve(&requested)?;
     }
-    app.session = Some(session.clone());
+    if !branching {
+        app.session = Some(session.clone());
+    }
     let workspace = workspace.clone();
     let tx = tx.clone();
     let done = done.clone();
@@ -970,6 +1015,9 @@ fn dispatch(
                 Action::Reconcile(result) => runtime.reconcile(&mut session, &result)?,
             }
             input_accepted = true;
+            if branching {
+                let _ = tx.send(Event::SessionForked(Box::new(session.clone())));
+            }
             if !images.is_empty() {
                 let _ = tx.send(Event::InputAccepted(
                     images.iter().map(|image| image.id.clone()).collect(),
@@ -982,7 +1030,7 @@ fn dispatch(
         .await;
         let _ = done.send(match result {
             Ok(()) => Outcome::Session(Box::new(session)),
-            Err(e) if !input_accepted && !images.is_empty() => Outcome::RejectedInput {
+            Err(e) if !input_accepted && has_input => Outcome::RejectedInput {
                 text: submitted_text,
                 error: crate::diagnostics::format_error(&e),
             },
@@ -990,6 +1038,37 @@ fn dispatch(
         });
     });
     Ok(Some(cancel))
+}
+
+fn edit_checkpoint(
+    workspace: &Workspace,
+    app: &mut App,
+    store: &Store,
+    index: usize,
+) -> Result<()> {
+    let parent = app.session.as_ref().context("No saved session")?;
+    let saved: Session = store.load(&parent.id)?;
+    anyhow::ensure!(
+        saved.can_rewind(),
+        "Finish the pending session work before rewinding"
+    );
+    let item = saved
+        .history
+        .get(index)
+        .filter(|item| parent.history.get(index) == Some(item))
+        .context("The saved checkpoint has changed")?;
+    let prompt =
+        crate::runtime::rewind_prompt(item).context("No submitted message at this checkpoint")?;
+    let images = chat_images::restore(workspace, item)?;
+    app.edit_checkpoint(
+        crate::runtime::RewindOrigin {
+            session_id: saved.id,
+            history_index: index,
+        },
+        prompt,
+        images,
+    );
+    Ok(())
 }
 
 fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
@@ -1215,6 +1294,96 @@ mod tests {
         );
         assert_awaiting_reconciliation(&w, &store);
     }
+
+    #[tokio::test]
+    async fn sending_a_rewind_edit_forks_the_saved_prefix_and_restores_images() {
+        use crate::session_contract::{config, fixture};
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+
+        let (_dir, w) = fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let routes = Router::new().route("/v1/chat/completions", post(move |Json(request): Json<Value>| {
+            let requests = requests.clone();
+            async move {
+                requests.send(request).unwrap();
+                ([("content-type", "text/event-stream")], "data: {\"choices\":[{\"delta\":{\"content\":\"Edited response\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let cfg = config(
+            format!("http://{addr}/v1"),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let runtime = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+        let mut parent = Session::new(&cfg, "workflow").unwrap();
+        runtime
+            .input(&mut parent, "Input before checkpoint")
+            .unwrap();
+        parent
+            .history
+            .push(json!({"role":"assistant","content":"Earlier answer"}));
+        let image = chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
+        runtime
+            .input_with_images(&mut parent, "Original draft", &[image])
+            .unwrap();
+        parent
+            .history
+            .push(json!({"role":"assistant","content":"Superseded answer"}));
+        parent.selected_skills.push("later-only-skill".into());
+        parent.status = Status::Completed;
+        runtime.save(&parent).unwrap();
+        let store = &runtime.store;
+        let mut app = App::new(vec![]);
+        resume_session(&mut app, store, &parent.id).unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        assert!(
+            dispatch(&w, &path, &mut app, store, "/rewind".into(), &tx, &done)
+                .unwrap()
+                .is_none()
+        );
+        edit_checkpoint(&w, &mut app, store, 2).unwrap();
+        assert_eq!(app.input.text, "Original draft");
+        assert_eq!(app.attachments[0].label(), "1×1 PNG");
+        assert_eq!(store.sessions().unwrap().len(), 1);
+        assert!(received.try_recv().is_err());
+        app.input.clear();
+        app.input.insert("Edited draft");
+        let input = app.input.take();
+        dispatch(&w, &path, &mut app, store, input, &tx, &done)
+            .unwrap()
+            .unwrap();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), outcomes.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        while let Ok(event) = events.try_recv() {
+            app.provider_event(event);
+        }
+        let Outcome::Session(branch) = outcome else {
+            panic!("Expected a completed branch")
+        };
+        assert_eq!(branch.status, Status::Completed, "{:?}", branch.error);
+        assert!(branch.selected_skills.is_empty());
+        assert_eq!(app.session.as_ref().unwrap().id, branch.id);
+        assert_ne!(branch.id, parent.id);
+        assert_eq!(branch.rewound_from.as_ref().unwrap().session_id, parent.id);
+        assert_eq!(&branch.history[..2], &parent.history[..2]);
+        assert_eq!(
+            store.load::<Session>(&parent.id).unwrap().history,
+            parent.history
+        );
+        assert!(app.attachments.is_empty() && app.rewind_draft.is_none());
+        let request = received.try_recv().unwrap().to_string();
+        assert!(request.contains("Edited draft") && request.contains("data:image/png;base64,"));
+        assert!(!request.contains("Original draft") && !request.contains("Superseded answer"));
+        server.abort();
+    }
     #[test]
     fn approval_snapshot_rejects_changed_calls_and_denial_needs_no_configuration() {
         let dir = tempfile::tempdir().unwrap();
@@ -1318,7 +1487,7 @@ args = ["SYNTHETIC_SECRET_DO_NOT_DISPLAY"]
             .await
             .unwrap()
             .unwrap();
-        let Outcome::Error(error) = outcome else {
+        let Outcome::RejectedInput { error, .. } = outcome else {
             panic!("Expected startup error")
         };
         assert!(

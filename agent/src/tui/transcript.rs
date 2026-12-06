@@ -46,6 +46,7 @@ pub struct Transcript {
     stream: Option<usize>,
     expand_new: bool,
     omitted: bool,
+    pub highlighted: Option<usize>,
 }
 impl Transcript {
     pub fn boundary(&mut self) {
@@ -191,7 +192,9 @@ impl Transcript {
                 "● "
             };
             let title = ellipsize(&format!("{prefix}{}", entry.title), width);
-            if entry.kind.foldable() || entry.kind == Kind::SessionList {
+            let start = rendered.lines.len();
+            let highlighted = Some(entry.id) == self.highlighted;
+            if entry.kind.foldable() || entry.kind == Kind::SessionList || highlighted {
                 headers.push((rendered.lines.len(), entry.id));
             }
             rendered.lines.push(Line::styled(
@@ -248,6 +251,7 @@ impl Transcript {
                 } else {
                     lines.truncate(2);
                 }
+                let mut block = None;
                 for (index, &(row, line)) in lines.iter().enumerate() {
                     let line = if omitted && entry.kind == Kind::Reasoning && index == 0 {
                         Line::raw(ellipsize(&format!("…{line}"), width))
@@ -267,7 +271,22 @@ impl Transcript {
                     } else {
                         "\n"
                     };
+                    let start = *block.get_or_insert(rendered.lines.len());
                     rendered.push_line(line, separator);
+                    if lines.get(index + 1).is_none_or(|(next, _)| {
+                        *next != row + 1 || body.block_at(row) != body.block_at(*next)
+                    }) {
+                        rendered.mark_block(start..rendered.lines.len());
+                        block = None;
+                    }
+                }
+            }
+            if highlighted {
+                for line in &mut rendered.lines[start..] {
+                    line.style = line.style.bg(Color::DarkGray);
+                    for span in &mut line.spans {
+                        span.style = span.style.bg(Color::DarkGray);
+                    }
                 }
             }
             rendered.lines.push(Line::default());
@@ -276,73 +295,7 @@ impl Transcript {
     }
     pub fn from_session(session: &Session) -> Self {
         let mut transcript = Self::default();
-        for (index, item) in session.history.iter().enumerate() {
-            if let Some(summary) = session
-                .reasoning_summaries
-                .get(&index)
-                .filter(|s| !s.is_empty())
-            {
-                transcript.push(Kind::Reasoning, "Thinking · service-provided", summary);
-            }
-            if item["type"] == "reasoning" {
-                let summary = item["summary"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| p["type"] == "summary_text")
-                    .filter_map(|p| p["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                if !summary.is_empty() {
-                    transcript.push(
-                        Kind::Reasoning,
-                        "Thinking · service-provided summary",
-                        &summary,
-                    );
-                }
-            }
-            let role = item["role"].as_str().unwrap_or("");
-            if matches!(role, "user" | "assistant") {
-                let mut body = message_text(item);
-                for label in crate::chat_images::labels(item) {
-                    body.push_str(&format!("\n\n{label}"));
-                }
-                if !body.is_empty() {
-                    transcript.push(
-                        if role == "user" {
-                            Kind::User
-                        } else {
-                            Kind::Assistant
-                        },
-                        if role == "user" { "You" } else { "Agent" },
-                        &body,
-                    );
-                }
-            }
-            if item["type"] == "function_call" {
-                transcript.tool(
-                    &Call {
-                        id: item["call_id"].as_str().unwrap_or("").into(),
-                        name: item["name"].as_str().unwrap_or("").into(),
-                        arguments: item["arguments"].as_str().unwrap_or("").into(),
-                    },
-                    "Requested",
-                    None,
-                );
-            }
-            for call in item["tool_calls"].as_array().into_iter().flatten() {
-                transcript.tool(
-                    &Call {
-                        id: call["id"].as_str().unwrap_or("").into(),
-                        name: call["function"]["name"].as_str().unwrap_or("").into(),
-                        arguments: call["function"]["arguments"].as_str().unwrap_or("").into(),
-                    },
-                    "Requested",
-                    None,
-                );
-            }
-            transcript.apply_result(item);
-        }
+        transcript.replay(session, 0..session.history.len());
         transcript.sync_tools(session);
         if let Some(error) = session.error.as_deref().filter(|e| !e.is_empty()) {
             transcript.push(
@@ -357,6 +310,90 @@ impl Transcript {
         }
         transcript.boundary();
         transcript
+    }
+    pub fn rewind_preview(session: &Session, index: usize) -> Self {
+        let mut transcript = Self::default();
+        // A bounded slice keeps even checkpoints outside the normal display selectable.
+        let start = index.saturating_sub(24);
+        transcript.highlighted = transcript.replay(session, start..index + 1);
+        transcript
+    }
+
+    fn replay(&mut self, session: &Session, range: std::ops::Range<usize>) -> Option<usize> {
+        let mut last_user = None;
+        for index in range {
+            let item = &session.history[index];
+            if let Some(summary) = session
+                .reasoning_summaries
+                .get(&index)
+                .filter(|s| !s.is_empty())
+            {
+                self.push(Kind::Reasoning, "Thinking · service-provided", summary);
+            }
+            if item["type"] == "reasoning" {
+                let summary = item["summary"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["type"] == "summary_text")
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                if !summary.is_empty() {
+                    self.push(
+                        Kind::Reasoning,
+                        "Thinking · service-provided summary",
+                        &summary,
+                    );
+                }
+            }
+            let role = item["role"].as_str().unwrap_or("");
+            if matches!(role, "user" | "assistant") {
+                let mut body = crate::runtime::rewind_prompt(item)
+                    .map_or_else(|| message_text(item), str::to_owned);
+                for label in crate::chat_images::labels(item) {
+                    body.push_str(&format!("\n\n{label}"));
+                }
+                if !body.is_empty() {
+                    let entry = self.push(
+                        if role == "user" {
+                            Kind::User
+                        } else {
+                            Kind::Assistant
+                        },
+                        if role == "user" { "You" } else { "Agent" },
+                        &body,
+                    );
+                    if role == "user" {
+                        last_user = Some(entry);
+                    }
+                }
+            }
+            if item["type"] == "function_call" {
+                self.tool(
+                    &Call {
+                        id: item["call_id"].as_str().unwrap_or("").into(),
+                        name: item["name"].as_str().unwrap_or("").into(),
+                        arguments: item["arguments"].as_str().unwrap_or("").into(),
+                    },
+                    "Requested",
+                    None,
+                );
+            }
+            for call in item["tool_calls"].as_array().into_iter().flatten() {
+                self.tool(
+                    &Call {
+                        id: call["id"].as_str().unwrap_or("").into(),
+                        name: call["function"]["name"].as_str().unwrap_or("").into(),
+                        arguments: call["function"]["arguments"].as_str().unwrap_or("").into(),
+                    },
+                    "Requested",
+                    None,
+                );
+            }
+            self.apply_result(item);
+        }
+        last_user
     }
     fn apply_result(&mut self, item: &Value) {
         let result = if item["role"] == "tool" {
@@ -416,9 +453,8 @@ pub fn message_text(item: &Value) -> String {
                 .join("\n")
         });
     content
-        .split("\n\n[Application source locator:")
-        .next()
-        .unwrap_or(&content)
+        .rsplit_once("\n\n[Application source locator:")
+        .map_or(content.as_str(), |(text, _)| text)
         .into()
 }
 pub fn ellipsize(text: &str, width: usize) -> String {

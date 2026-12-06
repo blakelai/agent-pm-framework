@@ -1,6 +1,6 @@
 //! A local, extractive checkpoint for provider replay. The session history is append-only.
 use crate::{
-    config::Protocol,
+    provider::replay,
     records,
     runtime::Session,
     workspace::{Workspace, hash, parse_note},
@@ -53,6 +53,7 @@ pub struct Report {
 
 pub(crate) struct ContextWindow<'a> {
     pub history: Cow<'a, [Value]>,
+    pub archived_items: usize,
     pub update: Option<(Checkpoint, Report)>,
 }
 
@@ -86,7 +87,6 @@ impl Checkpoint {
 pub(crate) fn prepare<'a>(
     workspace: &Workspace,
     session: &'a Session,
-    protocol: &Protocol,
 ) -> Result<ContextWindow<'a>> {
     ensure!(
         session.pending.is_empty(),
@@ -130,11 +130,12 @@ pub(crate) fn prepare<'a>(
                 ),
                 None => Cow::Borrowed(recent),
             },
+            archived_items,
             update: None,
         });
     }
 
-    let through = archived_items + safe_cut(recent, protocol)?;
+    let through = archived_items + safe_cut(recent)?;
     let latest_user = history.iter().rposition(|item| item["role"] == "user");
     let mut refs = References::new();
     let mut excerpts = Vec::new();
@@ -186,11 +187,12 @@ pub(crate) fn prepare<'a>(
     };
     Ok(ContextWindow {
         history: Cow::Owned(window),
+        archived_items: through,
         update: Some((checkpoint, report)),
     })
 }
 
-fn safe_cut(history: &[Value], protocol: &Protocol) -> Result<usize> {
+fn safe_cut(history: &[Value]) -> Result<usize> {
     let mut calls = BTreeSet::new();
     let mut boundaries = vec![];
     let mut consumed = 0;
@@ -199,47 +201,13 @@ fn safe_cut(history: &[Value], protocol: &Protocol) -> Result<usize> {
             boundaries.push((index, consumed));
         }
         consumed += item.to_string().len() + 1;
-        let result = match protocol {
-            Protocol::ChatCompletions => {
-                for call in item["tool_calls"].as_array().into_iter().flatten() {
-                    let id = call["id"]
-                        .as_str()
-                        .context("Tool call is missing its replay ID")?;
-                    ensure!(
-                        calls.insert(id),
-                        "Duplicate tool call in the same replay batch"
-                    );
-                }
-                if item["role"] == "tool" {
-                    Some(
-                        item["tool_call_id"]
-                            .as_str()
-                            .context("Tool result is missing its replay ID")?,
-                    )
-                } else {
-                    None
-                }
-            }
-            Protocol::Responses => match item["type"].as_str() {
-                Some("function_call") => {
-                    let id = item["call_id"]
-                        .as_str()
-                        .context("Function call is missing its replay ID")?;
-                    ensure!(
-                        calls.insert(id),
-                        "Duplicate function call in the same replay batch"
-                    );
-                    None
-                }
-                Some("function_call_output") => Some(
-                    item["call_id"]
-                        .as_str()
-                        .context("Function result is missing its replay ID")?,
-                ),
-                _ => None,
-            },
-        };
-        if let Some(id) = result {
+        for call in replay::calls(item) {
+            ensure!(
+                calls.insert(replay::call_id(call)?),
+                "Duplicate tool call in the same replay batch"
+            );
+        }
+        if let Some(id) = replay::result_id(item)? {
             ensure!(
                 calls.remove(id),
                 "Tool result has no matching call in local history"
@@ -635,10 +603,10 @@ mod tests {
             json!({"role":"assistant","tool_calls":[{"id":"call-a"},{"id":"call-b"}]}),
             json!({"role":"tool","tool_call_id":"call-a","content":"ok"}),
         ];
-        assert!(safe_cut(&history, &Protocol::ChatCompletions).is_err());
+        assert!(safe_cut(&history).is_err());
         history.push(json!({"role":"tool","tool_call_id":"call-b","content":"ok"}));
         history.push(json!({"role":"user","content":"x".repeat(RECENT_BYTES + 1)}));
-        assert_eq!(safe_cut(&history, &Protocol::ChatCompletions).unwrap(), 4);
+        assert_eq!(safe_cut(&history).unwrap(), 4);
     }
 
     #[test]
@@ -672,20 +640,11 @@ mod tests {
             ],"pending":[],"questions":[],"last_output":"","error":null,"stage":"workflow"
         }))
         .unwrap();
-        let protocol = Protocol::ChatCompletions;
-        let (checkpoint, _) = prepare(&workspace, &session, &protocol)
-            .unwrap()
-            .update
-            .unwrap();
+        let (checkpoint, _) = prepare(&workspace, &session).unwrap().update.unwrap();
         session.context_checkpoint = Some(checkpoint);
-        assert!(
-            prepare(&workspace, &session, &protocol)
-                .unwrap()
-                .update
-                .is_none()
-        );
+        assert!(prepare(&workspace, &session).unwrap().update.is_none());
         session.history[0]["content"] = json!("Different message");
-        let error = prepare(&workspace, &session, &protocol).err().unwrap();
+        let error = prepare(&workspace, &session).err().unwrap();
         assert!(
             error
                 .to_string()
