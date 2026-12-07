@@ -38,7 +38,7 @@ The probe calls the existing provider adapter directly. It does not read project
 
 The latest observation is stored under ignored `.pm-agent/probes/<profile-name-hash>.json`. A new run replaces the previous observation for that profile, including when it fails or is cancelled. This is private runtime JSON, not a project knowledge document, approval or shared baseline. No report is copied into the distributed framework automatically.
 
-Each record identifies the configured model, protocol, timestamps, request attempts, elapsed time and a fingerprint of the selected configuration. Endpoint, model, flags, timeout or key-environment-variable name changes mark the old result as historical. Missing current configuration makes freshness unavailable. Credential value changes and remote deployment changes cannot be detected by this fingerprint. A gateway's actual routed model is not independently verified.
+Each record identifies the configured model, protocol, timestamps, request attempts, elapsed time and a fingerprint of the selected configuration. Endpoint, model, reasoning effort, flags, timeout or key-environment-variable name changes mark the old result as historical. Missing current configuration makes freshness unavailable. Credential value changes and remote deployment changes cannot be detected by this fingerprint. A gateway's actual routed model is not independently verified.
 
 `probe --last` and `/probe last` make no model request and need no key value. Missing, corrupted, oversized or linked records are rejected rather than replaced with an older success. `doctor` remains a local configuration check, and starting the TUI never runs probes automatically.
 

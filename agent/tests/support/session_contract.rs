@@ -100,6 +100,7 @@ pub fn config(url: String, protocol: Protocol) -> Config {
                 protocol,
                 base_url: url,
                 model: "fixture-model".into(),
+                reasoning_effort: None,
                 api_key_env: None,
                 tools: true,
                 request_usage: true,

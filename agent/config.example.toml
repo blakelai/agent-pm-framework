@@ -3,6 +3,8 @@
 # inside a provider profile only when its gateway rejects stream_options.include_usage.
 # Missing usage stays unavailable; no token or context estimation is performed.
 # Provider requests default to 600 seconds. Set timeout_seconds in a profile to override it.
+# Set reasoning_effort in a profile to a value accepted by its model and endpoint.
+# When omitted, the service chooses the reasoning effort.
 # Explicit `probe` sends up to three synthetic requests; `probe --last` reads the
 # latest local result without requests. Probes do not modify these settings.
 provider = "ollama"
@@ -24,6 +26,7 @@ protocol = "responses"
 base_url = "https://api.openai.com/v1"
 model = ""
 api_key_env = "OPENAI_API_KEY"
+# reasoning_effort = "high"
 tools = true
 
 [providers.ollama]

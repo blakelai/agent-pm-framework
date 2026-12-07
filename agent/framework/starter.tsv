@@ -108,7 +108,7 @@ managed	agent/Session-Limits.md
 managed	agent/Skills.md
 managed	agent/Storage-Migrations.md
 managed	agent/Troubleshooting.md
-seed	agent/config.example.toml	f0dd049d8b4fdbc9054891b2c3c9c79dd3f6a23547ff3273d8f40d55dad0fa20
+seed	agent/config.example.toml	9cde2f71883e4056dcdf12058e67bbdb940c55e7910869e5ecfa7ceac05f4f15
 seed	index.md	770e2baf0fcdb68782e51b33c37df5da8d173f1d8def9f0b4c865986136875df
 seed	log.md	960409dce130f8b8f62511e329372615aba454ee059d6a33ae256492baa90bf6
 seed	tests/README.md	dd7cf847e53151e0e2a7ecfda47d9ef6b56bd05182d40963ad6ac1c8a32e8e2f

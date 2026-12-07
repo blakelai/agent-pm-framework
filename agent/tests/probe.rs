@@ -198,6 +198,7 @@ fn config(url: String, protocol: Protocol) -> Config {
                 protocol,
                 base_url: url,
                 model: "fixture-model".into(),
+                reasoning_effort: None,
                 api_key_env: None,
                 tools: true,
                 request_usage: true,
@@ -234,14 +235,30 @@ fn fixture() -> (tempfile::TempDir, Workspace) {
 async fn both_adapters_observe_text_calls_receipts_and_only_reported_usage() {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
         let (url, requests, server) = serve(protocol.clone(), Mode::Good).await;
-        let cfg = config(url, protocol);
+        let mut cfg = config(url, protocol.clone());
+        cfg.providers.get_mut("fixture").unwrap().reasoning_effort = Some("medium".into());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let r = probe::run(&cfg, None, &tx, &CancellationToken::new())
             .await
             .unwrap();
         assert!(r.passed());
         assert!(!r.cancelled());
-        assert_eq!(requests.lock().unwrap().len(), 3);
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 3);
+            for request in requests.iter() {
+                match protocol {
+                    Protocol::Responses => {
+                        assert_eq!(request["reasoning"], json!({"effort":"medium"}));
+                        assert!(request.get("reasoning_effort").is_none());
+                    }
+                    Protocol::ChatCompletions => {
+                        assert_eq!(request["reasoning_effort"], "medium");
+                        assert!(request.get("reasoning").is_none());
+                    }
+                }
+            }
+        }
         for check in &r.checks {
             assert_eq!(
                 check.usage,
@@ -349,6 +366,35 @@ async fn errors_do_not_retry_fallback_or_persist_service_payloads() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn rejected_reasoning_effort_provides_local_guidance_without_retrying() {
+    for (status, expected_hint) in [(400, true), (422, true), (429, false)] {
+        let protocol = Protocol::Responses;
+        let (url, requests, server) = serve(protocol.clone(), Mode::Http(status)).await;
+        let mut cfg = config(url, protocol);
+        cfg.providers.get_mut("fixture").unwrap().reasoning_effort = Some("high".into());
+        let report = probe::run(
+            &cfg,
+            None,
+            &tokio::sync::mpsc::unbounded_channel().0,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let text_check = &report.checks[0];
+        assert_eq!(text_check.state, CheckState::Failed);
+        assert_eq!(
+            text_check.detail.contains("reasoning_effort"),
+            expected_hint
+        );
+        assert!(text_check.detail.contains(&format!("HTTP {status}")));
+        assert!(!text_check.detail.contains("SENSITIVE_ERROR_BODY"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
 #[tokio::test]
 async fn cancellation_and_timeout_stop_without_a_followup_request() {
     let (url, requests, server) = serve(Protocol::ChatCompletions, Mode::Slow).await;
@@ -410,6 +456,16 @@ async fn local_records_are_bound_to_config_and_cannot_reuse_corrupt_or_linked_re
     .await
     .unwrap();
     let path = probe::save(&w, &r).unwrap();
+    assert_eq!(
+        probe::last(&w, &cfg, None).unwrap().configuration_matches,
+        Some(true)
+    );
+    cfg.providers.get_mut("fixture").unwrap().reasoning_effort = Some("high".into());
+    assert_eq!(
+        probe::last(&w, &cfg, None).unwrap().configuration_matches,
+        Some(false)
+    );
+    cfg.providers.get_mut("fixture").unwrap().reasoning_effort = None;
     assert_eq!(
         probe::last(&w, &cfg, None).unwrap().configuration_matches,
         Some(true)

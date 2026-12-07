@@ -3107,7 +3107,7 @@ async fn responses_adapter_replays_reasoning_and_tool_output() {
 }
 
 #[tokio::test]
-async fn legacy_timeout_change_resumes_native_responses_history() {
+async fn legacy_session_applies_reasoning_effort_and_preserves_native_responses_history() {
     let (_dir, w) = fixture();
     let response = format!(
         "data: {}\n\n",
@@ -3132,20 +3132,74 @@ async fn legacy_timeout_change_resumes_native_responses_history() {
     ]);
     let mut session: Session = serde_json::from_value(saved).unwrap();
     let original = session.id.clone();
-    cfg.providers.get_mut("fixture").unwrap().timeout_seconds = 600;
+    let profile = cfg.providers.get_mut("fixture").unwrap();
+    profile.timeout_seconds = 600;
+    profile.reasoning_effort = Some("high".into());
     let rt = Runtime::open(w, cfg).await.unwrap();
-    rt.input(&mut session, "Continue with a longer timeout")
+    rt.input(&mut session, "Continue with more reasoning effort")
         .unwrap();
     rt.run(&mut session, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(session.status, Status::Completed, "{:?}", session.error);
     assert_eq!(session.id, original);
+    let requests = requests.lock().unwrap();
     assert_eq!(
-        requests.lock().unwrap()[0]["input"][1]["encrypted_content"],
+        requests[0]["input"][1]["encrypted_content"],
         "same provider opaque"
     );
+    assert_eq!(requests[0]["reasoning"], json!({"effort":"high"}));
     server.abort();
+}
+
+#[tokio::test]
+async fn cli_uses_current_reasoning_effort_for_new_and_resumed_sessions() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let response = match protocol {
+            Protocol::ChatCompletions => chat("Done", vec![]),
+            Protocol::Responses => format!(
+                "data: {}\n\n",
+                json!({"type":"response.completed","response":{
+                    "status":"completed","output":[{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"Done"}]}]
+                }})
+            ),
+        };
+        let (url, _, requests, server) = server(vec![response.clone(), response]).await;
+        let mut cfg = config(url, protocol.clone());
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let first = chat_json_output(
+            json_chat(&w).arg("Original input").output().await.unwrap(),
+            0,
+            "completed",
+        );
+        let id = first[0]["session_id"].as_str().unwrap();
+
+        cfg.providers.get_mut("fixture").unwrap().reasoning_effort = Some("high".into());
+        atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let resumed = chat_json_output(
+            json_chat(&w)
+                .args(["--session", id, "Follow-up input"])
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "completed",
+        );
+        assert_eq!(resumed[0]["session_id"], id);
+
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].get("reasoning").is_none());
+        assert!(requests[0].get("reasoning_effort").is_none());
+        match protocol {
+            Protocol::Responses => assert_eq!(requests[1]["reasoning"], json!({"effort":"high"})),
+            Protocol::ChatCompletions => assert_eq!(requests[1]["reasoning_effort"], "high"),
+        }
+        server.abort();
+    }
 }
 
 #[tokio::test]

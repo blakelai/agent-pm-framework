@@ -19,6 +19,8 @@ pub(crate) fn identity(config: &ProviderConfig) -> String {
 
 pub(crate) fn legacy_matches(fingerprint: &str, config: &ProviderConfig) -> Result<bool> {
     let mut candidate = config.clone();
+    // Legacy session fingerprints predate the optional reasoning setting.
+    candidate.reasoning_effort = None;
     for seconds in [config.timeout_seconds, 120] {
         candidate.timeout_seconds = seconds;
         for usage in [true, false] {
