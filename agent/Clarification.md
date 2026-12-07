@@ -12,6 +12,8 @@ Missing information stays unknown. The application records which work a question
 
 `ask_clarification` persists a project-language question and displays its requested information. It always pauses the run and discards later calls in the same model response, including parallel writes. The user sees the question before any continuation.
 
+Each round starts with one focused question. Up to two closely related questions can accompany it in the optional `related` array. Each has its own evidence, missing detail, scope and optional `suggestion`. The next round depends on the answers received.
+
 New questions use the `clarification-v1` profile:
 
 | Property | Meaning |
@@ -30,7 +32,7 @@ In Chat, `/continue-independent` resumes local evidence-backed work without crea
 
 Use `/answer QUESTION-ID TEXT` to associate actual input with one question. CLI: `chat --session SESSION-ID --answer QUESTION-ID "Actual response"`. An exact question path is also accepted. Resume the originating session before answering its question. A manually authored open scoped question without a session can be associated with the current session through this explicit answer action.
 
-When exactly one question is open in a paused session, an ordinary reply answers that question. Multiple open questions require explicit selection. A task message in a session blocked by another session's question does not become that question's answer.
+In terminal Chat, the answer form opens for a new round. Tab and Shift+Tab move between questions. Type an answer, use Ctrl+R to copy and edit a suggestion, or Ctrl+D to mark the question pending confirmation. Ctrl+S submits all choices and resumes the Agent once. Esc returns to the composer and F12 reopens the form with its unsent answers during the session. Chat messages give separate instructions. In the CLI, when exactly one question is open in a paused session, an ordinary reply answers that question. Multiple open questions require explicit selection. A task message in a session blocked by another session's question does not become that question's answer.
 
 Actual replies are captured as UTF-8 Markdown source assets with their path, SHA256, session locator and time. Existing plain-text assets remain readable at their recorded paths. The response fingerprint covers the question body and original metadata, including scope. It excludes response/status fields. Changing the question, scope or captured response invalidates the old response. Receipt alone leaves the question open. `resolve_clarification` additionally needs a nonempty explanation of how the actual response supplies the missing premise. It never establishes project approval or human verification.
 

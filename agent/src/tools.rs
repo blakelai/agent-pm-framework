@@ -22,6 +22,17 @@ pub(crate) fn spec(
         parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
     }
 }
+fn clarification_spec() -> ToolSpec {
+    let fields = json!({"question":{"type":"string","minLength":1},"suggestion":{"type":"string","description":"Optional proposed answer for explicit user selection. Explain the basis in body."},"body":{"type":"string","description":"Complete Markdown explanation in project language: name the inspected source, what is known, the specific gap and the affected decision."},"blocking_scope":{"type":"string","enum":["project","records"],"description":"Defaults to project. Choose records only with evidence for a bounded scope; dependencies are also blocked."},"affected_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true},"affected_paths":{"type":"array","items":{"type":"string"},"uniqueItems":true}});
+    let mut properties = fields.clone();
+    properties["related"] = json!({"type":"array","maxItems":2,"description":"Additional closely related questions for this round, each with its own context and scope.","items":{"type":"object","properties":fields,"required":["question","body"],"additionalProperties":false}});
+    spec(
+        "ask_clarification",
+        "Ask one focused question in the project language. Include up to two related questions only when they unblock the same next decision. Reassess other gaps after the reply. Offer a reasoned proposal where useful. Users may answer freely or defer; never choose for them.",
+        properties,
+        &["question", "body"],
+    )
+}
 pub fn specs() -> Vec<ToolSpec> {
     vec![
         spec(
@@ -98,12 +109,7 @@ pub fn specs() -> Vec<ToolSpec> {
             json!({"path":{"type":"string","description":format!("Markdown draft path under one of: {}",crate::workspace::DRAFT_ROOTS.join(", "))},"content":{"type":"string","description":"Complete typed Markdown including doc_status: draft. PBIs additionally keep delivery_status: proposed; these are different fields."},"expected_hash":{"type":["string","null"]},"citations":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"sha256":{"type":"string"}},"required":["path","sha256"],"additionalProperties":false}}}),
             &["path", "content", "expected_hash", "citations"],
         ),
-        spec(
-            "ask_clarification",
-            "Ask the user for unclear, missing, conflicting or unreadable information. This pauses the run. Include an explicit question, needed material, inspected sources and affected work, in the project language. Never fill missing information by guessing.",
-            json!({"question":{"type":"string"},"body":{"type":"string","description":"Complete Markdown explanation in project language: known evidence, material requested, affected work and unknown owner/date."},"blocking_scope":{"type":"string","enum":["project","records"],"description":"Defaults to project. Choose records only with evidence for a bounded scope; dependencies are also blocked."},"affected_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true},"affected_paths":{"type":"array","items":{"type":"string"},"uniqueItems":true}}),
-            &["question", "body"],
-        ),
+        clarification_spec(),
         spec(
             "pm",
             "Execute a deterministic built-in project-management operation. Use args [\"--help\"] for one command's arguments without running it. Local reports, work packets, registered snapshots, evidence and baseline candidates run directly. New external sources, language changes and exports require operator authorization unless covered by an explicit saved tool permission. Unknown scheduling inputs remain unknown.",

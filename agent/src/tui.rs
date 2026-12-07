@@ -1,3 +1,4 @@
+mod answer_form;
 mod approval_prompt;
 mod completion;
 mod delivery;
@@ -53,6 +54,7 @@ enum Action {
     Message(String),
     Continue,
     Independent,
+    Round(Vec<crate::runtime::RoundReply>),
     Answer(String, String),
     Reconcile(String),
 }
@@ -465,6 +467,17 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             },
                         }
                     },
+                    Command::OpenRound=>{
+                        if let Err(e)=open_round(&workspace,&mut app){app.notice(&format!("{e:#}"));}
+                    },
+                    Command::SendRound(replies)=>{
+                        let result=Config::load(&config_path).and_then(|config|dispatch_inference(&workspace,config,&mut app,Action::Round(replies),"Submit clarification responses".into(),&tx,&done_tx));
+                        match result {
+                            Ok(Some(token))=>{cancellation=token; app.answer_form.as_mut().unwrap().visible=false;app.start_operation();},
+                            Err(error)=>{app.answer_form.as_mut().unwrap().visible=false;if let Some(choice)=error.downcast_ref::<TransferChoice>(){app.review_provider_transfer(choice.clone());}else{app.notice(&format!("{error:#}"));}},
+                            _=>{}
+                        }
+                    },
                     Command::Submit(input)=>{
                         if let Some(token)=submit(&workspace,&config_path,&mut app,&store,input,&tx,&done_tx) {
                             cancellation=token;
@@ -520,6 +533,19 @@ fn open_document(path: PathBuf) -> Result<()> {
         .wait()?;
     Ok(())
 }
+fn open_round(workspace: &Workspace, app: &mut App) -> Result<()> {
+    let session = app.session.as_ref().context("No active session")?;
+    anyhow::ensure!(
+        session.status == Status::WaitingClarification,
+        "No clarification round is waiting"
+    );
+    app.answer_form = Some(answer_form::AnswerForm::load(
+        workspace,
+        session,
+        &mut app.answer_form,
+    )?);
+    Ok(())
+}
 fn finish_chat_outcome(
     workspace: &Workspace,
     store: &Store,
@@ -541,7 +567,20 @@ fn finish_chat_outcome(
     } else {
         None
     };
+    let new_questions = session.status == Status::WaitingClarification
+        && app
+            .session
+            .as_ref()
+            .is_none_or(|old| old.questions.len() < session.questions.len());
     app.finish_session(session);
+    if new_questions
+        && app.mode == view::Mode::Chat
+        && matches!(app.panel, Panel::Workspace)
+        && app.form.is_none()
+        && let Err(e) = open_round(workspace, app)
+    {
+        app.notice(&format!("Answer form unavailable: {e:#}"));
+    }
     if let Some(error) = error {
         app.notice(&format!(
             "Error: {}",
@@ -1083,7 +1122,7 @@ fn dispatch_inference(
         }
     }
     confirm_destination(app, &config, &mut session, branching)?;
-    if !has_input {
+    if !has_input && !matches!(action, Action::Round(_)) {
         app.user_message(&submitted_text);
     }
     if !branching {
@@ -1102,7 +1141,26 @@ fn dispatch_inference(
             let runtime = Runtime::open_chat(workspace, config).await?;
             match action {
                 Action::Message(input) => {
-                    runtime.input_with_images(&mut session, &input, &images)?
+                    runtime.chat_instruction(&mut session, &input, &images)?
+                }
+                Action::Round(replies) => {
+                    runtime.submit_round(&mut session, &replies)?;
+                    let summary = replies
+                        .iter()
+                        .filter_map(|reply| {
+                            let q = session.questions.iter().find(|q| q.path == reply.path)?;
+                            Some(format!(
+                                "{}\n{}",
+                                q.question,
+                                reply.answer.as_deref().unwrap_or("Pending confirmation")
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    let _ = tx.send(Event::InputAccepted {
+                        text: Some(summary),
+                        images: vec![],
+                    });
                 }
                 Action::Independent => runtime.continue_independent(&mut session)?,
                 Action::Answer(id, text) => {
@@ -1205,18 +1263,15 @@ fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
     app.status = if session.status == Status::WaitingDraftReview {
         "Loaded the pending PRD draft preview".into()
     } else {
-        format!(
-            "Loaded {:?}; /continue or answer its pending question",
-            session.status
-        )
+        format!("Loaded {:?}; F12 answers pending questions", session.status)
     };
     app.stage = session.stage.clone();
     app.usage = session.usage.clone();
     app.resume_chat(&session);
-    for question in session.questions.iter().filter(|q| !q.resolved) {
+    let count = session.questions.iter().filter(|q| !q.resolved).count();
+    if count > 0 {
         app.notice(&format!(
-            "Open question: {}\n{}",
-            question.path, question.question
+            "{count} open question(s). F12 opens the current round in Chat."
         ));
     }
     app.session = Some(session);

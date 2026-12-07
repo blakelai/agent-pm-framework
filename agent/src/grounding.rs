@@ -22,7 +22,9 @@ or explicit premises and reasoning. Unknowns honestly left pending are acceptabl
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
 If any assertion is unsupported, contradictory or uncertain, return needs_clarification with its exact
 candidate quotation, explanation and specific questions/material requests. The question and body must use
-the packet's document_language, identify the affected draft, inspected sources, and work awaiting answers.
+the packet's document_language. For the user-facing question, select the first decision that blocks progress.
+In the body, name what the inspected source establishes, the precise missing premise and the affected work.
+Keep other gaps in findings for later rounds. Invite a free-form answer or pending confirmation.
 Do not answer the questions or invent owners/dates. If all assertions are supported or explicitly unknown,
 return supported with no findings and empty question/body. Report exactly once with submit_grounding_review.
 Assess EVERY packet.units entry exactly once. Each entry is one nonempty body line, not necessarily

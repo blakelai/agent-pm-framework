@@ -327,11 +327,17 @@ fn tool_artifacts(w: &Workspace, call: &Call, result: &Value) -> Vec<Artifact> {
                 Some("waiting_for_user" | "blocked_by_grounding")
             ) =>
         {
-            add(
-                ArtifactKind::Question,
-                result["question_path"].as_str(),
-                None,
-            );
+            if let Some(paths) = result["question_paths"].as_array() {
+                for path in paths {
+                    add(ArtifactKind::Question, path.as_str(), None);
+                }
+            } else {
+                add(
+                    ArtifactKind::Question,
+                    result["question_path"].as_str(),
+                    None,
+                );
+            }
         }
         "pm" => {
             for report in result["reports"].as_array().into_iter().flatten() {
