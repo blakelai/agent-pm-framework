@@ -7,19 +7,69 @@ use crate::{
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct PendingAnswer {
-    path: String,
+pub(super) struct AnswerReceipt {
+    pub(super) path: String,
     source: String,
     answer_hash: String,
+    // Older in-flight submissions did not pin the published question bytes.
+    #[serde(default)]
+    published_hash: Option<String>,
+}
+
+impl AnswerReceipt {
+    pub(super) fn verified_answer(
+        &self,
+        w: &Workspace,
+        d: &Document,
+        session: &str,
+    ) -> Result<String> {
+        ensure!(
+            d.kind == "question"
+                && d.path == self.path
+                && d.metadata["answer_path"] == self.source
+                && clarification::is_captured_input(&self.source)
+                && d.metadata["answer_source"] == format!("local-user/session/{session}"),
+            "Answer receipt no longer belongs to this question and session"
+        );
+        ensure!(
+            self.published_hash.as_ref().is_none_or(|h| h == &d.hash),
+            "Answered question version changed"
+        );
+        let answer = if d.metadata.get("clarification_schema").is_some() {
+            clarification::answer(w, d)?
+        } else {
+            ensure!(
+                self.published_hash.is_some(),
+                "Legacy answer has no pinned question version"
+            );
+            w.read(&self.source)?
+        };
+        ensure!(
+            hash(answer.as_bytes()) == self.answer_hash,
+            "Recorded answer source changed"
+        );
+        Ok(answer)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct PendingAnswer {
+    #[serde(flatten)]
+    receipt: AnswerReceipt,
     // Present on the last actual answer, including when no questions were deferred.
     finish: Option<Vec<String>>,
 }
 
-fn finish_round(s: &mut Session, deferred: &[String]) -> Result<()> {
+fn finish_round(w: &Workspace, s: &mut Session, deferred: &[String]) -> Result<()> {
+    s.refresh_questions(w)?;
+    if s.round_questions().any(|q| !deferred.contains(&q.path)) {
+        s.status = Status::WaitingClarification;
+        return Ok(());
+    }
     if !deferred.is_empty() {
         s.history.push(json!({"role":"user","content":format!("[Application control: The user deferred these questions: {}. Keep dependent work pending and proceed only with supported work.]", serde_json::to_string(deferred)?)}));
     }
-    s.saved_round_answers.clear();
+    s.round_answer_receipts.clear();
     s.status = Status::Ready;
     s.error = None;
     Ok(())
@@ -31,50 +81,58 @@ impl Session {
             return Ok(false);
         };
         ensure!(
-            clarification::is_captured_input(&pending.source),
+            clarification::is_captured_input(&pending.receipt.source),
             "Invalid pending answer source"
         );
         ensure!(
-            self.questions.iter().any(|q| q.path == pending.path),
+            self.questions
+                .iter()
+                .any(|q| q.path == pending.receipt.path),
             "Pending receipt belongs to an unknown question"
         );
-        let recorded = w.path(&pending.path)?.try_exists()?
-            && records::read(w, &pending.path)?.metadata["answer_path"] == pending.source;
+        let receipt = &pending.receipt;
+        let doc = if w.path(&receipt.path)?.try_exists()? {
+            Some(records::read(w, &receipt.path)?)
+        } else {
+            None
+        };
+        let linked = doc
+            .as_ref()
+            .is_some_and(|d| d.metadata["answer_path"] == receipt.source);
+        let answer = doc
+            .as_ref()
+            .and_then(|d| receipt.verified_answer(w, d, &self.id).ok());
+        let recorded = answer.is_some();
         let mut next = self.clone();
-        if recorded {
-            let answer = w.read(&pending.source)?;
-            ensure!(
-                hash(answer.as_bytes()) == pending.answer_hash,
-                "Recorded answer source changed: {}",
-                pending.source
-            );
+        if let Some(answer) = answer {
             let context = RewindContext::capture(&next);
             let q = next
                 .questions
                 .iter_mut()
-                .find(|q| q.path == pending.path)
+                .find(|q| q.path == pending.receipt.path)
                 .context("Missing question for the recorded answer")?;
             q.answer = Some(answer.clone());
             next.rewind_contexts.insert(next.history.len(), context);
             next.history.push(crate::chat_images::message(
                 format!(
                     "{answer}\n\n[Application source locator: {}; SHA256: {}; answer target: {}]",
-                    pending.source, pending.answer_hash, pending.path
+                    receipt.source, receipt.answer_hash, receipt.path
                 ),
                 &[],
             ));
-            next.saved_round_answers.push(pending.path.clone());
+            next.round_answer_receipts.push(pending.receipt.clone());
             if let Some(deferred) = &pending.finish {
-                finish_round(&mut next, deferred)?;
+                finish_round(w, &mut next, deferred)?;
             }
-        } else {
+        } else if !linked {
             // A captured source without a question receipt has not been submitted.
-            let file = w.path(&pending.source)?;
+            let file = w.path(&pending.receipt.source)?;
             if file.try_exists()? {
                 ensure!(
-                    hash(w.read(&pending.source)?.as_bytes()) == pending.answer_hash,
+                    hash(w.read(&pending.receipt.source)?.as_bytes())
+                        == pending.receipt.answer_hash,
                     "Unlinked answer asset changed: {}",
-                    pending.source
+                    pending.receipt.source
                 );
                 std::fs::remove_file(file)?;
             }
@@ -108,7 +166,11 @@ impl Runtime {
                 && s.round_questions()
                     .map(|q| &q.path)
                     .eq(replies.iter().map(|r| &r.path)),
-            "Question list changed. Press F12 to review the current round."
+            "Question list changed. Press F12 to review the current questions: {}.",
+            s.round_questions()
+                .map(|q| q.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         let records = Records::load(&self.workspace)?;
         replies
@@ -152,22 +214,34 @@ impl Runtime {
             .peekable();
         if answers.peek().is_none() {
             let mut next = s.clone();
-            finish_round(&mut next, &deferred)?;
+            finish_round(&self.workspace, &mut next, &deferred)?;
             self.save(&next)?;
             *s = next;
         }
         while let Some((answer, d)) = answers.next() {
             let path = d.path.clone();
             let source = format!("01_Sources/Assets/USER-{}.md", uuid::Uuid::new_v4());
-            let prior = if s.saved_round_answers.is_empty() {
+            let prior = if s.round_answer_receipts.is_empty() {
                 "none".to_owned()
             } else {
-                s.saved_round_answers.join(", ")
+                s.round_answer_receipts
+                    .iter()
+                    .map(|r| r.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             };
+            let note =
+                clarification::prepare_answer_note(&self.workspace, &d, &s.id, &source, answer)
+                    .with_context(|| {
+                        format!("Could not prepare {path}. Answers already saved: {prior}.")
+                    })?;
             s.pending_round_answer = Some(PendingAnswer {
-                path: path.clone(),
-                source: source.clone(),
-                answer_hash: hash(answer.as_bytes()),
+                receipt: AnswerReceipt {
+                    published_hash: Some(hash(note.as_bytes())),
+                    path: path.clone(),
+                    source: source.clone(),
+                    answer_hash: hash(answer.as_bytes()),
+                },
                 finish: answers.peek().is_none().then(|| deferred.clone()),
             });
             self.save(s).with_context(|| {
@@ -175,7 +249,7 @@ impl Runtime {
             })?;
             let write = (|| {
                 crate::workspace::atomic_create(&self.workspace.path(&source)?, answer.as_bytes())?;
-                clarification::write_answer(&self.workspace, d, &s.id, &source, answer)
+                clarification::write_version(&self.workspace, &d, &note)
             })();
             let recorded = s.reconcile_round_answer(&self.workspace, &self.store)
                 .with_context(|| {
@@ -188,6 +262,14 @@ impl Runtime {
                 "Receipt for {path} changed during submission. Earlier answers saved: {prior}. Press F12 to review remaining questions."
             );
         }
+        ensure!(
+            s.status == Status::Ready,
+            "Saved answers need confirmation for {}. Press F12 to review them.",
+            s.round_questions()
+                .map(|q| q.path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         Ok(())
     }
 }
@@ -300,15 +382,157 @@ mod tests {
         }
     }
 
+    async fn partial_round(
+        legacy_first: bool,
+    ) -> (tempfile::TempDir, Runtime, Session, Vec<RoundReply>) {
+        let (dir, rt, mut s, mut replies) = round_fixture().await;
+        let w = &rt.workspace;
+        if legacy_first {
+            let q = &mut replies[0];
+            let legacy = note(
+                json!({"type":"question","id":"QUESTION-OLD","title":"Who signs?"}),
+                "# Signatory",
+            )
+            .unwrap();
+            atomic_write(&w.path(&q.path).unwrap(), legacy.as_bytes()).unwrap();
+            q.hash = hash(legacy.as_bytes());
+        }
+        let plan = rt.prepare_round(&s, &replies).unwrap();
+        let second = &replies[1].path;
+        let changed = format!("{}\nUpdated deadline", w.read(second).unwrap());
+        atomic_write(&w.path(second).unwrap(), changed.as_bytes()).unwrap();
+        rt.apply_round(&mut s, plan).unwrap_err();
+        replies[1].hash = hash(changed.as_bytes());
+        let saved = rt.store.load(&s.id).unwrap();
+        (dir, rt, saved, replies)
+    }
+
+    fn edit_question(w: &Workspace, path: &str) {
+        let changed = format!("{}\nDifferent approval scope.", w.read(path).unwrap());
+        atomic_write(&w.path(path).unwrap(), changed.as_bytes()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reopen_and_submit_recheck_the_saved_first_answer_after_a_partial_write() {
+        for legacy in [false, true] {
+            for change_source in [false, true] {
+                let (_dir, rt, mut s, replies) = partial_round(legacy).await;
+                let w = &rt.workspace;
+                s.refresh_questions(w).unwrap();
+                assert_eq!(s.round_questions().count(), 1);
+                if change_source {
+                    let source = &s.round_answer_receipts[0].source;
+                    atomic_write(&w.path(source).unwrap(), b"Changed answer").unwrap();
+                } else {
+                    edit_question(w, &replies[0].path);
+                }
+                let mut reopened = s.clone();
+                reopened.refresh_questions(w).unwrap();
+                assert_eq!(reopened.round_questions().count(), 2);
+                let err = rt.submit_round(&mut s, &replies[1..]).unwrap_err();
+                assert!(format!("{err:#}").contains("Question list changed"));
+                assert_eq!(s.status, Status::WaitingClarification);
+                assert!(s.questions[0].answer.is_none());
+                assert!(s.questions[1].answer.is_none());
+                assert_eq!(s.history.len(), 1);
+                assert_eq!(
+                    records::read(w, &replies[1].path).unwrap().hash,
+                    replies[1].hash
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn final_answer_and_all_deferred_retries_recheck_prior_evidence_before_resuming() {
+        for defer in [false, true] {
+            let (_dir, rt, mut s, mut replies) = partial_round(false).await;
+            if defer {
+                replies[1].answer = None;
+            }
+            let plan = rt.prepare_round(&s, &replies[1..]).unwrap();
+            edit_question(&rt.workspace, &replies[0].path);
+            let err = rt.apply_round(&mut s, plan).unwrap_err();
+            assert!(format!("{err:#}").contains(&replies[0].path));
+            let mut saved: Session = rt.store.load(&s.id).unwrap();
+            assert_eq!(saved.status, Status::WaitingClarification);
+            assert_eq!(saved.round_questions().count(), if defer { 2 } else { 1 });
+            let second = records::read(&rt.workspace, &replies[1].path).unwrap();
+            replies[0].hash = records::read(&rt.workspace, &replies[0].path).unwrap().hash;
+            replies[0].answer = Some("Confirmed for the new approval scope".into());
+            let retry = if defer { &replies[..] } else { &replies[..1] };
+            rt.submit_round(&mut saved, retry).unwrap();
+            assert_eq!(saved.status, Status::Ready);
+            assert_eq!(
+                records::read(&rt.workspace, &replies[1].path).unwrap().hash,
+                second.hash
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recovered_final_receipt_keeps_the_round_open_if_earlier_evidence_changed() {
+        let (_dir, rt, mut s, replies) = partial_round(false).await;
+        let r = &replies[1];
+        let answer = r.answer.as_deref().unwrap();
+        let source = "01_Sources/Assets/USER-recovery-second.md";
+        let d = records::read(&rt.workspace, &r.path).unwrap();
+        let content =
+            clarification::prepare_answer_note(&rt.workspace, &d, &s.id, source, answer).unwrap();
+        s.pending_round_answer = Some(PendingAnswer {
+            receipt: AnswerReceipt {
+                path: r.path.clone(),
+                source: source.into(),
+                answer_hash: hash(answer.as_bytes()),
+                published_hash: Some(hash(content.as_bytes())),
+            },
+            finish: Some(vec![]),
+        });
+        rt.save(&s).unwrap();
+        atomic_write(&rt.workspace.path(source).unwrap(), answer.as_bytes()).unwrap();
+        clarification::write_version(&rt.workspace, &d, &content).unwrap();
+        edit_question(&rt.workspace, &replies[0].path);
+        let mut recovered: Session = rt.store.load(&s.id).unwrap();
+        assert!(
+            recovered
+                .reconcile_round_answer(&rt.workspace, &rt.store)
+                .unwrap()
+        );
+        assert_eq!(recovered.status, Status::WaitingClarification);
+        assert_eq!(
+            recovered
+                .round_questions()
+                .map(|q| &q.path)
+                .collect::<Vec<_>>(),
+            [&replies[0].path]
+        );
+        assert_eq!(recovered.history.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn sessions_with_only_saved_paths_require_confirmation_before_retry() {
+        let (_dir, rt, s, replies) = partial_round(true).await;
+        let mut old = serde_json::to_value(&s).unwrap();
+        old.as_object_mut().unwrap().remove("round_answer_receipts");
+        old["saved_round_answers"] = json!([replies[0].path]);
+        let mut restored: Session = serde_json::from_value(old).unwrap();
+        assert!(rt.submit_round(&mut restored, &replies[1..]).is_err());
+        assert_eq!(restored.round_questions().count(), 2);
+        assert!(restored.questions[0].answer.is_none());
+    }
+
     #[tokio::test]
     async fn recovery_before_publishing_discards_only_the_unlinked_source() {
         let (_dir, rt, mut s, replies) = round_fixture().await;
         let source = "01_Sources/Assets/USER-test-unlinked.md";
         let answer = "Uncommitted answer";
         s.pending_round_answer = Some(PendingAnswer {
-            path: replies[0].path.clone(),
-            source: source.into(),
-            answer_hash: hash(answer.as_bytes()),
+            receipt: AnswerReceipt {
+                published_hash: None,
+                path: replies[0].path.clone(),
+                source: source.into(),
+                answer_hash: hash(answer.as_bytes()),
+            },
             finish: None,
         });
         rt.save(&s).unwrap();
@@ -333,9 +557,12 @@ mod tests {
         let source = "01_Sources/Assets/USER-test-recovery.md";
         let answer = r.answer.as_deref().unwrap();
         s.pending_round_answer = Some(PendingAnswer {
-            path: r.path.clone(),
-            source: source.into(),
-            answer_hash: hash(answer.as_bytes()),
+            receipt: AnswerReceipt {
+                published_hash: None,
+                path: r.path.clone(),
+                source: source.into(),
+                answer_hash: hash(answer.as_bytes()),
+            },
             finish: Some(vec![replies[1].path.clone()]),
         });
         rt.save(&s).unwrap();

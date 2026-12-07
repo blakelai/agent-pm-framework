@@ -112,7 +112,14 @@ pub struct Session {
     #[serde(default)]
     pub clarification_round: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    saved_round_answers: Vec<String>,
+    round_answer_receipts: Vec<round::AnswerReceipt>,
+    // Migrate older partial sessions by asking for confirmation of unpinned answers.
+    #[serde(
+        default,
+        rename = "saved_round_answers",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    unverified_answer_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_round_answer: Option<round::PendingAnswer>,
     #[serde(default)]
@@ -189,6 +196,28 @@ impl Session {
             } else if d.metadata["workflow_status"] == "resolved" && q.answer.is_some() {
                 q.resolved = true;
             }
+            if let Some(index) = self
+                .round_answer_receipts
+                .iter()
+                .position(|r| r.path == q.path)
+                && self.round_answer_receipts[index]
+                    .verified_answer(w, &d, &self.id)
+                    .is_err()
+            {
+                self.round_answer_receipts.remove(index);
+                if !q.resolved {
+                    q.answer = None;
+                }
+            }
+        }
+        for path in std::mem::take(&mut self.unverified_answer_paths) {
+            if let Some(q) = self
+                .questions
+                .iter_mut()
+                .find(|q| q.path == path && !q.resolved)
+            {
+                q.answer = None;
+            }
         }
         Ok(())
     }
@@ -202,7 +231,7 @@ impl Session {
                         || self.clarification_round.contains(&q.path))
             })
             .take(3)
-            .filter(|q| !self.saved_round_answers.contains(&q.path))
+            .filter(|q| !self.round_answer_receipts.iter().any(|r| r.path == q.path))
     }
 
     /// Prepare an explicit continuation of the current conversation. Pending
@@ -251,7 +280,8 @@ impl Session {
             pending: vec![],
             questions: vec![],
             clarification_round: vec![],
-            saved_round_answers: vec![],
+            round_answer_receipts: vec![],
+            unverified_answer_paths: vec![],
             pending_round_answer: None,
             blocked_questions: vec![],
             last_output: String::new(),
@@ -2023,7 +2053,7 @@ impl Runtime {
                 .unwrap_or_default();
             prepared.push((path, question, document, format!("Question: {id}\n{question}\n\n{body}{proposal}\n\nUse /answer {id} TEXT or defer with /continue-independent.")));
         }
-        s.saved_round_answers.clear();
+        s.round_answer_receipts.clear();
         s.clarification_round.clear();
         for (path, question, document, notice) in prepared {
             atomic_write(&self.workspace.path(&path)?, document.as_bytes())?;

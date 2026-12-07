@@ -214,7 +214,15 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
     let d = records::read(w, path)?;
-    record_scoped_answer(w, d, session, source)
+    ensure!(
+        d.metadata.get("clarification_schema").is_some(),
+        "Expected a scoped question"
+    );
+    ensure!(
+        is_captured_input(source),
+        "Answer must use a captured user input"
+    );
+    write_answer(w, d, session, source, &w.read(source)?)
 }
 
 pub(crate) fn validate_recipient(records: &Records, d: &Document, session: &str) -> Result<()> {
@@ -239,56 +247,60 @@ pub(crate) fn validate_recipient(records: &Records, d: &Document, session: &str)
     Ok(())
 }
 
-fn record_scoped_answer(w: &Workspace, mut d: Document, session: &str, source: &str) -> Result<()> {
-    validate_recipient(&Records::load(w)?, &d, session)?;
-    ensure!(
-        d.metadata.get("clarification_schema").is_some(),
-        "Expected a scoped question"
-    );
+pub(crate) fn prepare_answer_note(
+    w: &Workspace,
+    d: &Document,
+    session: &str,
+    source: &str,
+    answer: &str,
+) -> Result<String> {
     ensure!(
         is_captured_input(source),
         "Answer must use a captured user input"
     );
-    d.metadata["session_id"] = json!(session);
-    let text = w.read(source)?;
-    ensure!(!text.trim().is_empty(), "Answer cannot be empty");
-    let mut meta = d.metadata.clone();
-    meta["answer_for_sha256"] = json!(basis(&d)?);
-    meta["answer_path"] = json!(source);
-    meta["answer_sha256"] = json!(workspace::hash(text.as_bytes()));
-    meta["answer_source"] = json!(format!("local-user/session/{session}"));
-    meta["answer_received_at"] = json!(records::timestamp());
-    meta.as_object_mut().unwrap().remove("resolution");
-    meta.as_object_mut().unwrap().remove("resolution_at");
-    write_version(w, &d, &workspace::note(meta, &d.body)?)
-}
-
-pub(crate) fn write_answer(
-    w: &Workspace,
-    mut d: Document,
-    session: &str,
-    source: &str,
-    answer: &str,
-) -> Result<()> {
+    ensure!(!answer.trim().is_empty(), "Answer cannot be empty");
+    let mut d = d.clone();
     if d.metadata.get("clarification_schema").is_some() {
-        return record_scoped_answer(w, d, session, source);
+        validate_recipient(&Records::load(w)?, &d, session)?;
+        d.metadata["session_id"] = json!(session);
+        d.metadata["answer_for_sha256"] = json!(basis(&d)?);
+        d.metadata["answer_sha256"] = json!(workspace::hash(answer.as_bytes()));
+        d.metadata.as_object_mut().unwrap().remove("resolution");
+        d.metadata.as_object_mut().unwrap().remove("resolution_at");
     }
-    d.metadata["answer_received_at"] = json!(chrono::Utc::now().to_rfc3339());
+    d.metadata["answer_received_at"] = json!(records::timestamp());
     d.metadata["answer_source"] = json!(format!("local-user/session/{session}"));
     d.metadata["answer_path"] = json!(source);
+    if d.metadata.get("clarification_schema").is_some() {
+        return workspace::note(d.metadata, &d.body);
+    }
     let heading = if w.language()? == "zh-TW" {
         "使用者回覆（尚待確認是否足以釐清）"
     } else {
         "User response (resolution pending)"
     };
-    let text = workspace::note(
-        d.metadata.clone(),
+    workspace::note(
+        d.metadata,
         &format!("{}\n\n## {heading}\n\n{answer}\n", d.body),
-    )?;
-    write_version(w, &d, &text)
+    )
 }
 
-fn write_version(w: &Workspace, d: &Document, text: &str) -> Result<()> {
+pub(crate) fn write_answer(
+    w: &Workspace,
+    d: Document,
+    session: &str,
+    source: &str,
+    answer: &str,
+) -> Result<()> {
+    let note = prepare_answer_note(w, &d, session, source, answer)?;
+    ensure!(
+        w.read(source)? == answer,
+        "Captured answer changed before publication"
+    );
+    write_version(w, &d, &note)
+}
+
+pub(crate) fn write_version(w: &Workspace, d: &Document, text: &str) -> Result<()> {
     workspace::atomic_write_with(&w.path(&d.path)?, text.as_bytes(), |_| {
         ensure!(
             workspace::hash(w.read(&d.path)?.as_bytes()) == d.hash,
