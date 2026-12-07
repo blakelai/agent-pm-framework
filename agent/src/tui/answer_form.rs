@@ -1,0 +1,324 @@
+//! A session-local draft for the current clarification round.
+use super::{editor::Editor, markdown, view::Command};
+use crate::{
+    records,
+    runtime::{RoundReply, Session},
+    workspace::{Document, Workspace},
+};
+use anyhow::{Result, ensure};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::{
+    layout::{Constraint, Layout},
+    widgets::{Block, Borders, Paragraph, Wrap},
+};
+
+struct Item {
+    doc: Document,
+    editor: Editor,
+    deferred: bool,
+}
+
+pub(super) struct AnswerForm {
+    session: String,
+    items: Vec<Item>,
+    index: usize,
+    pub visible: bool,
+    scroll: u16,
+    message: String,
+}
+impl AnswerForm {
+    pub fn load(w: &Workspace, session: &Session, old: &mut Option<Self>) -> Result<Self> {
+        let docs = session
+            .round_questions()
+            .map(|q| records::read(w, &q.path))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(!docs.is_empty(), "No current questions to answer");
+        let mut previous = old.take().filter(|f| f.session == session.id);
+        let index = previous
+            .as_ref()
+            .and_then(|f| {
+                docs.iter()
+                    .position(|doc| doc.path == f.items[f.index].doc.path)
+            })
+            .unwrap_or(0);
+        let items = docs
+            .into_iter()
+            .map(|doc| {
+                if let Some(f) = previous.as_mut()
+                    && let Some(i) = f
+                        .items
+                        .iter()
+                        .position(|x| x.doc.path == doc.path && x.doc.hash == doc.hash)
+                {
+                    return f.items.remove(i);
+                }
+                Item {
+                    doc,
+                    editor: Editor::default(),
+                    deferred: false,
+                }
+            })
+            .collect();
+        Ok(Self {
+            session: session.id.clone(),
+            items,
+            index,
+            visible: true,
+            scroll: 0,
+            message: String::new(),
+        })
+    }
+    pub fn event(&mut self, event: Event) -> Command {
+        if matches!(event, Event::Key(_) | Event::Paste(_)) {
+            self.message.clear();
+        }
+        let count = self.items.len();
+        let item = &mut self.items[self.index];
+        match event {
+            Event::Paste(text) => {
+                item.deferred = false;
+                item.editor.insert(&text);
+            }
+            Event::Key(k) if k.kind != KeyEventKind::Release => {
+                match (k.code, k.modifiers.contains(KeyModifiers::CONTROL)) {
+                    (KeyCode::Esc, _) => self.visible = false,
+                    (KeyCode::Tab, _) => {
+                        self.index = (self.index + 1) % count;
+                        self.scroll = 0;
+                    }
+                    (KeyCode::BackTab, _) => {
+                        self.index = (self.index + count - 1) % count;
+                        self.scroll = 0;
+                    }
+                    (KeyCode::PageDown, _) => self.scroll = self.scroll.saturating_add(3),
+                    (KeyCode::PageUp, _) => self.scroll = self.scroll.saturating_sub(3),
+                    (KeyCode::Char('d'), true) => item.deferred = !item.deferred,
+                    (KeyCode::Char('r'), true) => {
+                        if let Some(s) = item.doc.metadata["suggestion"].as_str() {
+                            item.deferred = false;
+                            item.editor.clear();
+                            item.editor.insert(s);
+                        }
+                    }
+                    (KeyCode::Char('s'), true) => {
+                        if let Some(i) = self
+                            .items
+                            .iter()
+                            .position(|x| !x.deferred && x.editor.text.trim().is_empty())
+                        {
+                            self.index = i;
+                            self.scroll = 0;
+                            self.message = "Enter an answer or choose pending confirmation.".into();
+                        } else {
+                            return Command::SendRound(
+                                self.items
+                                    .iter()
+                                    .map(|x| RoundReply {
+                                        path: x.doc.path.clone(),
+                                        hash: x.doc.hash.clone(),
+                                        answer: (!x.deferred).then(|| x.editor.text.clone()),
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    }
+                    _ => {
+                        if !item.deferred {
+                            item.editor.key(k);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Command::None
+    }
+    pub fn draw(&mut self, f: &mut ratatui::Frame) {
+        let item = &self.items[self.index];
+        let block = Block::default().borders(Borders::ALL).title(format!(
+            " Clarification · {} / {} ",
+            self.index + 1,
+            self.items.len()
+        ));
+        let inner = block.inner(f.area());
+        f.render_widget(block, f.area());
+        let [context, answer, feedback, keys] = Layout::vertical([
+            Constraint::Fill(2),
+            Constraint::Fill(1),
+            Constraint::Length(u16::from(!self.message.is_empty())),
+            Constraint::Length(3),
+        ])
+        .areas(inner);
+        let mut body = item.doc.body.trim().to_owned();
+        if let Some(s) = item.doc.metadata["suggestion"].as_str() {
+            body.push_str(&format!("\n\nSuggested answer (Ctrl+R to use)\n{s}"));
+        }
+        let lines = markdown::render(&body, usize::from(context.width.max(1))).lines;
+        self.scroll = self.scroll.min(
+            lines
+                .len()
+                .saturating_sub(context.height as usize)
+                .min(u16::MAX as usize) as u16,
+        );
+        f.render_widget(Paragraph::new(lines).scroll((self.scroll, 0)), context);
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .title(if item.deferred {
+                "Pending confirmation"
+            } else {
+                "Your answer"
+            });
+        let area = block.inner(answer);
+        f.render_widget(block, answer);
+        if !item.deferred && !area.is_empty() {
+            let (rows, (y, x)) = item.editor.rows(area.width as usize);
+            let offset = (y + 1).saturating_sub(area.height as usize);
+            f.render_widget(Paragraph::new(rows[offset..].join("\n")), area);
+            f.set_cursor_position((area.x + x as u16, area.y + (y - offset) as u16));
+        }
+        f.render_widget(Paragraph::new(self.message.as_str()), feedback);
+        f.render_widget(Paragraph::new("Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+S  Submit round\nEsc  Return to Chat   F12  Reopen").wrap(Wrap{trim:true}),keys);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        config::Protocol,
+        runtime::Question,
+        session_contract::{config, fixture},
+        workspace::{atomic_write, note},
+    };
+    use crossterm::event::KeyEvent;
+    use serde_json::json;
+
+    #[test]
+    fn reopening_refreshes_external_resolutions_and_keeps_only_current_drafts() {
+        use crate::{
+            clarification,
+            runtime::Status,
+            store::Store,
+            tui::{App, open_round},
+        };
+        let (_dir, w) = fixture();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut s = Session::new(
+            &config("http://localhost".into(), Protocol::ChatCompletions),
+            "workflow",
+        )
+        .unwrap();
+        s.status = Status::WaitingClarification;
+        for id in ["Q1", "Q2"] {
+            let path = format!("07_Decisions/{id}.md");
+            let meta = clarification::ask_metadata(&w, &json!({"question":id}), id, &s.id).unwrap();
+            atomic_write(
+                &w.path(&path).unwrap(),
+                note(meta, "Missing detail").unwrap().as_bytes(),
+            )
+            .unwrap();
+            s.questions.push(Question {
+                path,
+                question: id.into(),
+                answer: None,
+                resolved: false,
+            });
+        }
+        s.clarification_round = s.questions.iter().map(|q| q.path.clone()).collect();
+        // An older open question is available through /answer, outside this round.
+        let older = "07_Decisions/QUESTION-EARLIER.md";
+        atomic_write(
+            &w.path(older).unwrap(),
+            note(
+                json!({"type":"question","id":"QUESTION-EARLIER","title":"Earlier question"}),
+                "# Earlier question",
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        s.questions.push(Question {
+            path: older.into(),
+            question: "Earlier question".into(),
+            answer: None,
+            resolved: false,
+        });
+        let resolve = |idx: usize| {
+            let source = format!("01_Sources/Assets/USER-{idx}.md");
+            atomic_write(&w.path(&source).unwrap(), b"Confirmed").unwrap();
+            let path = &s.questions[idx].path;
+            clarification::record_answer(&w, path, &s.id, &source).unwrap();
+            clarification::resolve(&w, path, &s.id, "Confirmed by the user").unwrap();
+        };
+        let mut app = App::new(vec![]);
+        app.session = Some(s.clone());
+        open_round(&w, &store, &mut app).unwrap();
+        let f = app.answer_form.as_mut().unwrap();
+        f.event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        f.event(Event::Paste("Unsent second answer".into()));
+        f.event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        resolve(0);
+        open_round(&w, &store, &mut app).unwrap();
+        let f = app.answer_form.as_ref().unwrap();
+        assert_eq!(f.items.len(), 1);
+        assert_eq!(f.items[0].doc.path, s.questions[1].path);
+        assert_eq!(f.items[0].editor.text, "Unsent second answer");
+        resolve(1);
+        open_round(&w, &store, &mut app).unwrap();
+        assert!(app.answer_form.is_none());
+    }
+
+    #[test]
+    fn switch_close_and_reopen_preserves_drafts_and_requires_explicit_choices() {
+        let (_dir, w) = fixture();
+        let cfg = config("http://127.0.0.1:9".into(), Protocol::ChatCompletions);
+        let mut session = Session::new(&cfg, "workflow").unwrap();
+        for id in ["Q1", "Q2"] {
+            let path = format!("07_Decisions/{id}.md");
+            let text = note(
+                json!({"id":id,"type":"question","title":id,"suggestion":"Suggested"}),
+                "# Which owner?\n\nThe brief omits the owner.",
+            )
+            .unwrap();
+            atomic_write(&w.path(&path).unwrap(), text.as_bytes()).unwrap();
+            session.questions.push(Question {
+                path,
+                question: id.into(),
+                answer: None,
+                resolved: false,
+            });
+        }
+        let key = |c| Event::Key(KeyEvent::new(c, KeyModifiers::NONE));
+        let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        let mut f = AnswerForm::load(&w, &session, &mut None).unwrap();
+        assert_eq!(f.event(ctrl('s')), Command::None);
+        f.event(ctrl('r'));
+        f.event(Event::Paste(" and edited".into()));
+        f.event(key(KeyCode::Tab));
+        f.event(ctrl('d'));
+        f.event(key(KeyCode::Esc));
+        assert!(!f.visible);
+        let mut f = AnswerForm::load(&w, &session, &mut Some(f)).unwrap();
+        assert_eq!(f.index, 1);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| f.draw(frame)).unwrap();
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect::<String>();
+        assert!(
+            screen.contains("2 / 2")
+                && screen.contains("Pending confirmation")
+                && screen.contains("brief omits")
+        );
+        let Command::SendRound(replies) = f.event(ctrl('s')) else {
+            panic!("expected submission")
+        };
+        assert_eq!(replies[0].answer.as_deref(), Some("Suggested and edited"));
+        assert_eq!(replies[1].answer, None);
+    }
+}
