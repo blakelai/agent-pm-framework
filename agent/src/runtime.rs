@@ -1,3 +1,4 @@
+mod round;
 use crate::{
     approval::{Decision, GlobalApprovals, Grant},
     clarification,
@@ -110,6 +111,10 @@ pub struct Session {
     pub questions: Vec<Question>,
     #[serde(default)]
     pub clarification_round: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    saved_round_answers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_round_answer: Option<round::PendingAnswer>,
     #[serde(default)]
     pub blocked_questions: Vec<String>,
     pub last_output: String,
@@ -174,17 +179,30 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 impl Session {
+    pub(crate) fn refresh_questions(&mut self, w: &Workspace) -> Result<()> {
+        for q in &mut self.questions {
+            let d = crate::records::read(w, &q.path)?;
+            if d.metadata.get("clarification_schema").is_some() {
+                q.resolved = d.metadata["workflow_status"] == "resolved"
+                    && clarification::answer(w, &d).is_ok()
+                    && clarification::check(&crate::records::Records::load(w)?, &d).is_ok();
+            } else if d.metadata["workflow_status"] == "resolved" && q.answer.is_some() {
+                q.resolved = true;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn round_questions(&self) -> impl Iterator<Item = &Question> {
-        let active_round = self
-            .questions
-            .iter()
-            .any(|q| !q.resolved && self.clarification_round.contains(&q.path));
         self.questions
             .iter()
             .filter(move |q| {
-                !q.resolved && (!active_round || self.clarification_round.contains(&q.path))
+                !q.resolved
+                    && (self.clarification_round.is_empty()
+                        || self.clarification_round.contains(&q.path))
             })
             .take(3)
+            .filter(|q| !self.saved_round_answers.contains(&q.path))
     }
 
     /// Prepare an explicit continuation of the current conversation. Pending
@@ -233,6 +251,8 @@ impl Session {
             pending: vec![],
             questions: vec![],
             clarification_round: vec![],
+            saved_round_answers: vec![],
+            pending_round_answer: None,
             blocked_questions: vec![],
             last_output: String::new(),
             error: None,
@@ -575,7 +595,7 @@ impl Runtime {
         } else {
             None
         };
-        self.accept_input(s, input, target.as_deref(), images, Status::Ready)
+        self.accept_input(s, input, target.as_deref(), images)
     }
     pub fn answer(&self, s: &mut Session, id: &str, input: &str) -> Result<()> {
         self.answer_with_images(s, id, input, &[])
@@ -628,7 +648,7 @@ impl Runtime {
                 .resolved,
             "Question is already resolved"
         );
-        self.accept_input(s, input, Some(&path), images, Status::Ready)
+        self.accept_input(s, input, Some(&path), images)
     }
     pub(crate) fn chat_instruction(
         &self,
@@ -636,56 +656,10 @@ impl Runtime {
         input: &str,
         images: &[crate::chat_images::Image],
     ) -> Result<()> {
-        self.accept_input(s, input, None, images, Status::Ready)
-    }
-    pub(crate) fn submit_round(&self, s: &mut Session, replies: &[RoundReply]) -> Result<()> {
-        ensure!(
-            s.status == Status::WaitingClarification && s.pending.is_empty(),
-            "This clarification round has changed"
-        );
-        self.refresh_questions(s)?;
-        ensure!(
-            !replies.is_empty()
-                && s.round_questions()
-                    .map(|q| &q.path)
-                    .eq(replies.iter().map(|r| &r.path)),
-            "Expected one clarification round"
-        );
-        let mut deferred = Vec::new();
-        for reply in replies {
-            let d = crate::records::read(&self.workspace, &reply.path)?;
-            ensure!(
-                d.hash == reply.hash,
-                "Question changed. Reopen the answer form to review it."
-            );
-            if let Some(answer) = &reply.answer {
-                ensure!(
-                    !answer.trim().is_empty(),
-                    "An empty answer must be explicitly deferred"
-                );
-            } else {
-                deferred.push(&reply.path);
-            }
-        }
-        self.check_provider(s)?;
-        for reply in replies {
-            if let Some(answer) = &reply.answer {
-                self.accept_input(
-                    s,
-                    answer,
-                    Some(&reply.path),
-                    &[],
-                    Status::WaitingClarification,
-                )?;
-            }
-        }
-        if !deferred.is_empty() {
-            s.history.push(json!({"role":"user","content":format!("[Application control: The user deferred these questions: {}. Keep dependent work pending and proceed only with supported work.]", serde_json::to_string(&deferred)?)}));
-        }
-        s.status = Status::Ready;
-        self.save(s)
+        self.accept_input(s, input, None, images)
     }
     pub fn continue_independent(&self, s: &mut Session) -> Result<()> {
+        s.reconcile_round_answer(&self.workspace, &self.store)?;
         ensure!(
             s.status == Status::WaitingClarification && s.pending.is_empty(),
             "No clarification pause to continue"
@@ -696,16 +670,8 @@ impl Runtime {
         self.save(s)
     }
     fn refresh_questions(&self, s: &mut Session) -> Result<()> {
-        for q in &mut s.questions {
-            let d = crate::records::read(&self.workspace, &q.path)?;
-            if d.metadata.get("clarification_schema").is_some() {
-                q.resolved = d.metadata["workflow_status"] == "resolved"
-                    && clarification::answer(&self.workspace, &d).is_ok()
-                    && clarification::check(&crate::records::Records::load(&self.workspace)?, &d)
-                        .is_ok();
-            }
-        }
-        Ok(())
+        s.reconcile_round_answer(&self.workspace, &self.store)?;
+        s.refresh_questions(&self.workspace)
     }
     fn accept_input(
         &self,
@@ -713,8 +679,8 @@ impl Runtime {
         input: &str,
         target: Option<&str>,
         images: &[crate::chat_images::Image],
-        next_status: Status,
     ) -> Result<()> {
+        s.reconcile_round_answer(&self.workspace, &self.store)?;
         self.check_provider(s)?;
         ensure!(
             !input.trim().is_empty() || !images.is_empty(),
@@ -756,25 +722,8 @@ impl Runtime {
                 .iter_mut()
                 .find(|q| q.path == target && !q.resolved)
                 .context("Missing pending question")?;
-            let text = self.workspace.read(&q.path)?;
-            let (mut meta, mut body) = parse_note(&text)?;
-            if meta.get("clarification_schema").is_some() {
-                clarification::record_answer(&self.workspace, &q.path, &s.id, &source)?;
-            } else {
-                meta["answer_received_at"] = json!(chrono::Utc::now().to_rfc3339());
-                meta["answer_source"] = json!(format!("local-user/session/{}", s.id));
-                // The answer is source data; the model must explicitly evaluate sufficiency.
-                let heading = if self.workspace.language()? == "zh-TW" {
-                    "使用者回覆（尚待確認是否足以釐清）"
-                } else {
-                    "User response (resolution pending)"
-                };
-                body.push_str(&format!("\n\n## {heading}\n\n{captured}\n"));
-                atomic_write(
-                    &self.workspace.path(&q.path)?,
-                    note(meta, &body)?.as_bytes(),
-                )?;
-            }
+            let d = crate::records::read(&self.workspace, &q.path)?;
+            clarification::write_answer(&self.workspace, d, &s.id, &source, &captured)?;
             q.answer = Some(captured.clone());
         }
         let content = format!(
@@ -785,7 +734,7 @@ impl Runtime {
         s.rewind_contexts.insert(s.history.len(), rewind_context);
         s.history
             .push(crate::chat_images::message(content, &images));
-        s.status = next_status;
+        s.status = Status::Ready;
         s.error = None;
         self.save(s)
     }
@@ -2074,6 +2023,7 @@ impl Runtime {
                 .unwrap_or_default();
             prepared.push((path, question, document, format!("Question: {id}\n{question}\n\n{body}{proposal}\n\nUse /answer {id} TEXT or defer with /continue-independent.")));
         }
+        s.saved_round_answers.clear();
         s.clarification_round.clear();
         for (path, question, document, notice) in prepared {
             atomic_write(&self.workspace.path(&path)?, document.as_bytes())?;

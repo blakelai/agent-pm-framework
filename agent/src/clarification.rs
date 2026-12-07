@@ -213,13 +213,38 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
     Ok(text)
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
-    let mut d = records::read(w, path)?;
+    let d = records::read(w, path)?;
+    record_scoped_answer(w, d, session, source)
+}
+
+pub(crate) fn validate_recipient(records: &Records, d: &Document, session: &str) -> Result<()> {
+    ensure!(d.kind == "question", "Expected a question record");
+    let owner = &d.metadata["session_id"];
     ensure!(
-        (d.metadata["session_id"].is_null() || d.metadata["session_id"] == session)
-            && d.metadata["workflow_status"] == "open",
-        "Question is not open in this session"
+        owner.is_null() || owner == session,
+        "Question belongs to another session"
     );
-    scope(&Records::load(w)?, &d.metadata)?;
+    if d.metadata.get("clarification_schema").is_some() {
+        ensure!(
+            d.metadata["workflow_status"] == "open",
+            "Question is no longer open"
+        );
+        scope(records, &d.metadata)?;
+    } else {
+        ensure!(
+            d.metadata["workflow_status"] != "resolved",
+            "Question is already resolved"
+        );
+    }
+    Ok(())
+}
+
+fn record_scoped_answer(w: &Workspace, mut d: Document, session: &str, source: &str) -> Result<()> {
+    validate_recipient(&Records::load(w)?, &d, session)?;
+    ensure!(
+        d.metadata.get("clarification_schema").is_some(),
+        "Expected a scoped question"
+    );
     ensure!(
         is_captured_input(source),
         "Answer must use a captured user input"
@@ -235,12 +260,45 @@ pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> 
     meta["answer_received_at"] = json!(records::timestamp());
     meta.as_object_mut().unwrap().remove("resolution");
     meta.as_object_mut().unwrap().remove("resolution_at");
-    ensure!(
-        workspace::hash(w.read(path)?.as_bytes()) == d.hash,
-        "Question changed while recording the response; retry"
-    );
-    workspace::atomic_write(&w.path(path)?, workspace::note(meta, &d.body)?.as_bytes())
+    write_version(w, &d, &workspace::note(meta, &d.body)?)
 }
+
+pub(crate) fn write_answer(
+    w: &Workspace,
+    mut d: Document,
+    session: &str,
+    source: &str,
+    answer: &str,
+) -> Result<()> {
+    if d.metadata.get("clarification_schema").is_some() {
+        return record_scoped_answer(w, d, session, source);
+    }
+    d.metadata["answer_received_at"] = json!(chrono::Utc::now().to_rfc3339());
+    d.metadata["answer_source"] = json!(format!("local-user/session/{session}"));
+    d.metadata["answer_path"] = json!(source);
+    let heading = if w.language()? == "zh-TW" {
+        "使用者回覆（尚待確認是否足以釐清）"
+    } else {
+        "User response (resolution pending)"
+    };
+    let text = workspace::note(
+        d.metadata.clone(),
+        &format!("{}\n\n## {heading}\n\n{answer}\n", d.body),
+    )?;
+    write_version(w, &d, &text)
+}
+
+fn write_version(w: &Workspace, d: &Document, text: &str) -> Result<()> {
+    workspace::atomic_write_with(&w.path(&d.path)?, text.as_bytes(), |_| {
+        ensure!(
+            workspace::hash(w.read(&d.path)?.as_bytes()) == d.hash,
+            "Question changed while recording the response: {}. Reopen the form to review it.",
+            d.path
+        );
+        Ok(())
+    })
+}
+
 pub fn resolve(w: &Workspace, path: &str, session: &str, resolution: &str) -> Result<()> {
     let d = records::read(w, path)?;
     ensure!(

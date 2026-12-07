@@ -194,6 +194,81 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn reopening_refreshes_external_resolutions_and_keeps_only_current_drafts() {
+        use crate::{
+            clarification,
+            runtime::Status,
+            store::Store,
+            tui::{App, open_round},
+        };
+        let (_dir, w) = fixture();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut s = Session::new(
+            &config("http://localhost".into(), Protocol::ChatCompletions),
+            "workflow",
+        )
+        .unwrap();
+        s.status = Status::WaitingClarification;
+        for id in ["Q1", "Q2"] {
+            let path = format!("07_Decisions/{id}.md");
+            let meta = clarification::ask_metadata(&w, &json!({"question":id}), id, &s.id).unwrap();
+            atomic_write(
+                &w.path(&path).unwrap(),
+                note(meta, "Missing detail").unwrap().as_bytes(),
+            )
+            .unwrap();
+            s.questions.push(Question {
+                path,
+                question: id.into(),
+                answer: None,
+                resolved: false,
+            });
+        }
+        s.clarification_round = s.questions.iter().map(|q| q.path.clone()).collect();
+        // An older open question is available through /answer, outside this round.
+        let older = "07_Decisions/QUESTION-EARLIER.md";
+        atomic_write(
+            &w.path(older).unwrap(),
+            note(
+                json!({"type":"question","id":"QUESTION-EARLIER","title":"Earlier question"}),
+                "# Earlier question",
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        s.questions.push(Question {
+            path: older.into(),
+            question: "Earlier question".into(),
+            answer: None,
+            resolved: false,
+        });
+        let resolve = |idx: usize| {
+            let source = format!("01_Sources/Assets/USER-{idx}.md");
+            atomic_write(&w.path(&source).unwrap(), b"Confirmed").unwrap();
+            let path = &s.questions[idx].path;
+            clarification::record_answer(&w, path, &s.id, &source).unwrap();
+            clarification::resolve(&w, path, &s.id, "Confirmed by the user").unwrap();
+        };
+        let mut app = App::new(vec![]);
+        app.session = Some(s.clone());
+        open_round(&w, &store, &mut app).unwrap();
+        let f = app.answer_form.as_mut().unwrap();
+        f.event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        f.event(Event::Paste("Unsent second answer".into()));
+        f.event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        resolve(0);
+        open_round(&w, &store, &mut app).unwrap();
+        let f = app.answer_form.as_ref().unwrap();
+        assert_eq!(f.items.len(), 1);
+        assert_eq!(f.items[0].doc.path, s.questions[1].path);
+        assert_eq!(f.items[0].editor.text, "Unsent second answer");
+        resolve(1);
+        open_round(&w, &store, &mut app).unwrap();
+        assert!(app.answer_form.is_none());
+    }
+
+    #[test]
     fn switch_close_and_reopen_preserves_drafts_and_requires_explicit_choices() {
         let (_dir, w) = fixture();
         let cfg = config("http://127.0.0.1:9".into(), Protocol::ChatCompletions);

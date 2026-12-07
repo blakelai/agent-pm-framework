@@ -468,7 +468,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                     },
                     Command::OpenRound=>{
-                        if let Err(e)=open_round(&workspace,&mut app){app.notice(&format!("{e:#}"));}
+                        if let Err(e)=open_round(&workspace,&store,&mut app){app.notice(&format!("{e:#}"));}
                     },
                     Command::SendRound(replies)=>{
                         let result=Config::load(&config_path).and_then(|config|dispatch_inference(&workspace,config,&mut app,Action::Round(replies),"Submit clarification responses".into(),&tx,&done_tx));
@@ -533,12 +533,22 @@ fn open_document(path: PathBuf) -> Result<()> {
         .wait()?;
     Ok(())
 }
-fn open_round(workspace: &Workspace, app: &mut App) -> Result<()> {
-    let session = app.session.as_ref().context("No active session")?;
+fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()> {
+    let session = app.session.as_mut().context("No active session")?;
+    session.reconcile_round_answer(workspace, store)?;
+    session.refresh_questions(workspace)?;
+    if session.status == Status::Ready {
+        anyhow::bail!("No round awaiting answers. Use /continue to resume.");
+    }
     anyhow::ensure!(
         session.status == Status::WaitingClarification,
         "No clarification round is waiting"
     );
+    if session.round_questions().next().is_none() {
+        app.answer_form = None;
+        app.notice("No current questions to answer.");
+        return Ok(());
+    }
     app.answer_form = Some(answer_form::AnswerForm::load(
         workspace,
         session,
@@ -577,7 +587,7 @@ fn finish_chat_outcome(
         && app.mode == view::Mode::Chat
         && matches!(app.panel, Panel::Workspace)
         && app.form.is_none()
-        && let Err(e) = open_round(workspace, app)
+        && let Err(e) = open_round(workspace, store, app)
     {
         app.notice(&format!("Answer form unavailable: {e:#}"));
     }
