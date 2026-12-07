@@ -15,6 +15,8 @@ pub struct ProviderConfig {
     pub protocol: Protocol,
     pub base_url: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub api_key_env: Option<String>,
     #[serde(default = "yes")]
     pub tools: bool,
@@ -22,6 +24,18 @@ pub struct ProviderConfig {
     pub request_usage: bool,
     #[serde(default = "timeout")]
     pub timeout_seconds: u64,
+}
+impl ProviderConfig {
+    pub(crate) fn validate_reasoning_effort(&self) -> Result<()> {
+        if self
+            .reasoning_effort
+            .as_deref()
+            .is_some_and(|effort| effort.trim().is_empty())
+        {
+            bail!("reasoning_effort must be a non-empty string when set")
+        }
+        Ok(())
+    }
 }
 fn yes() -> bool {
     true
@@ -114,6 +128,7 @@ impl Config {
                 bail!("Set an explicit model in the active provider profile; no model is inferred")
             }
             validate_endpoint(&p.base_url).context("Check the provider's base_url")?;
+            p.validate_reasoning_effort()?;
             if p.timeout_seconds == 0 {
                 bail!("timeout_seconds must be positive")
             }
@@ -221,6 +236,34 @@ mod tests {
         assert_eq!(default.timeout_seconds, 600);
         assert_eq!(explicit.timeout_seconds, 120);
     }
+
+    #[test]
+    fn provider_reasoning_effort_is_optional_and_rejects_blank_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = "provider = 'fixture'\n[providers.fixture]\nprotocol = 'responses'\nbase_url = 'https://example.test/v1'\nmodel = 'fixture'\n";
+        std::fs::write(&path, config).unwrap();
+        let omitted = Config::load(&path).unwrap();
+        assert!(omitted.active().unwrap().reasoning_effort.is_none());
+        assert!(
+            !toml::to_string(&omitted)
+                .unwrap()
+                .contains("reasoning_effort")
+        );
+
+        std::fs::write(&path, format!("{config}reasoning_effort = 'xhigh'\n")).unwrap();
+        let explicit = Config::load(&path).unwrap();
+        let restored: Config = toml::from_str(&toml::to_string(&explicit).unwrap()).unwrap();
+        assert_eq!(
+            restored.active().unwrap().reasoning_effort.as_deref(),
+            Some("xhigh")
+        );
+
+        std::fs::write(&path, format!("{config}reasoning_effort = '  '\n")).unwrap();
+        let error = format!("{:#}", Config::load(&path).unwrap_err());
+        assert!(error.contains("reasoning_effort must be a non-empty string"));
+    }
+
     #[test]
     fn mcp_tool_selection_preserves_omitted_empty_and_explicit_lists_on_roundtrip() {
         for transport in [

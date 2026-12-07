@@ -69,6 +69,7 @@ async fn server(script: Vec<String>) -> (Config, Script, tokio::task::JoinHandle
                 protocol: Protocol::ChatCompletions,
                 base_url: url,
                 model: "synthetic-fixture".into(),
+                reasoning_effort: None,
                 api_key_env: None,
                 tools: true,
                 request_usage: true,

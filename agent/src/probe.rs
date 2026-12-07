@@ -1,7 +1,7 @@
 //! Explicit, isolated provider observations. Never executes project or MCP tools.
 use crate::{
     config::{Config, Protocol, ProviderConfig, validate_endpoint},
-    provider::{Completion, Event, Provider, ToolSpec, Usage},
+    provider::{Completion, Event, HttpRejection, Provider, ToolSpec, Usage},
     workspace::{self, Workspace},
 };
 use anyhow::{Context, Result, ensure};
@@ -96,16 +96,10 @@ fn empty(name: &str, detail: &str) -> Check {
 fn failure(error: &anyhow::Error) -> String {
     // Only locally classified diagnostics survive; never copy service bodies,
     // arbitrary tool arguments, generated text, URLs or credential values.
-    let message = error.to_string();
-    if let Some(code) = message
-        .strip_prefix("Provider HTTP ")
-        .and_then(|s| s.split_whitespace().next())
-        .and_then(|s| s.parse::<u16>().ok())
-    {
-        return format!(
-            "HTTP {code}. Check endpoint, authentication, model and provider logs. Not retried."
-        );
+    if let Some(rejection) = error.downcast_ref::<HttpRejection>() {
+        return rejection.to_string();
     }
+    let message = error.to_string();
     if message.starts_with("Set ") || message == "Configured API key is empty" {
         return "Configured API key environment variable is missing or empty.".into();
     }

@@ -2055,6 +2055,7 @@ command = "this-command-must-not-run"
                     protocol: crate::config::Protocol::ChatCompletions,
                     base_url: "http://127.0.0.1:9/v1".into(),
                     model: "fixture-model".into(),
+                    reasoning_effort: None,
                     api_key_env: None,
                     tools: true,
                     request_usage: true,

@@ -6,9 +6,10 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt;
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
@@ -93,6 +94,33 @@ pub struct Completion {
     pub usage: Option<Usage>,
 }
 
+#[derive(Debug)]
+pub(crate) struct HttpRejection {
+    status: StatusCode,
+    reasoning_effort_configured: bool,
+}
+impl fmt::Display for HttpRejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Provider HTTP {}. Check the endpoint, model, API key and provider logs.",
+            self.status
+        )?;
+        if self.reasoning_effort_configured
+            && matches!(
+                self.status,
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+            )
+        {
+            f.write_str(
+                " Check whether the model and endpoint support the profile's reasoning_effort.",
+            )?;
+        }
+        f.write_str(" Request was not retried.")
+    }
+}
+impl std::error::Error for HttpRejection {}
+
 pub struct Provider {
     config: ProviderConfig,
     client: reqwest::Client,
@@ -100,6 +128,7 @@ pub struct Provider {
 impl Provider {
     pub fn new(config: ProviderConfig) -> Result<Self> {
         validate_endpoint(&config.base_url)?;
+        config.validate_reasoning_effort()?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(config.timeout_seconds))
@@ -122,6 +151,12 @@ impl Provider {
                 request
             }
         };
+        if let Some(effort) = &self.config.reasoning_effort {
+            match self.config.protocol {
+                Protocol::Responses => body["reasoning"] = json!({"effort": effort}),
+                Protocol::ChatCompletions => body["reasoning_effort"] = json!(effort),
+            }
+        }
         if self.config.tools && !tools.is_empty() {
             body["tools"]=json!(tools.iter().map(|t| match self.config.protocol {
                 Protocol::Responses => json!({"type":"function","name":t.name,"description":t.description,"parameters":t.parameters,"strict":false}),
@@ -180,11 +215,13 @@ impl Provider {
         }
         let response = tokio::select! { _=cancel.cancelled()=>bail!("Cancelled"), r=req.send()=>r.context("Provider connection failed")? };
         // Do not persist server error bodies: a gateway may echo credentials or prompts.
-        ensure!(
-            response.status().is_success(),
-            "Provider HTTP {}; check endpoint, model, key and provider logs. Request was not retried.",
-            response.status()
-        );
+        if !response.status().is_success() {
+            return Err(HttpRejection {
+                status: response.status(),
+                reasoning_effort_configured: self.config.reasoning_effort.is_some(),
+            }
+            .into());
+        }
         ensure!(
             response
                 .headers()

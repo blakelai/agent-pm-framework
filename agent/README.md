@@ -47,6 +47,8 @@ Edit `.pm-agent/config.toml` locally. Select the provider profile, its actual mo
 
 The example local ports are editable configuration examples, not discovered services. Both adapters stream output and preserve function-call/result context. Responses uses local history and requests encrypted reasoning for stateless continuation. Compatible implementations that reject an optional Responses field should use their tested Chat Completions profile; there is no automatic protocol fallback. `tools = true` enables function declarations but does not certify a model's tool capability. Set it to false for text-only assistance.
 
+To request a reasoning effort, add `reasoning_effort = "high"` to the chosen `[providers.NAME]` profile and use a value supported by its model and endpoint. The application sends it as `reasoning.effort` for Responses and as `reasoning_effort` for Chat Completions. Omit the setting to use the service default. New and resumed conversations use the current profile. An HTTP 400 or 422 with the setting enabled includes a reminder to check model and endpoint support.
+
 ```sh
 agent/target/debug/pm-agent --vault . doctor
 agent/target/debug/pm-agent --vault . chat --stage prd "Review the supplied sources and ask about missing requirements."
@@ -310,7 +312,7 @@ Draft writes require typed frontmatter, project language metadata, draft state a
 
 An interrupted tool has an unknown outcome until reconciled. Restarting does not automatically repeat it. Rate limits, timeouts and provider errors are surfaced without retries. The Provider request timeout defaults to 600 seconds and can be overridden with `timeout_seconds`. Saved sessions use the current Provider configuration when they continue. Compatible messages and recorded tool exchanges carry forward across Providers. Provider-specific reasoning and original item IDs stay in the local history when converting older exchanges. The local context-size bound stops explicitly rather than silently dropping evidence. Request counts do not stop interactive work. A completed Agent turn is not a project approval, semantic verification or release.
 
-Confirm the exact configured endpoint before sending saved context to a new destination, or when the old destination cannot be established. The TUI shows the destination and retains the draft. For CLI continuation, use `chat --session ID --confirm-provider ENDPOINT`. Same-endpoint timeout and usage changes take effect directly.
+Confirm the exact configured endpoint before sending saved context to a new destination, or when the old destination cannot be established. The TUI shows the destination and retains the draft. For CLI continuation, use `chat --session ID --confirm-provider ENDPOINT`. Same-endpoint timeout, usage and reasoning effort changes take effect directly.
 
 ## Verification and references
 
