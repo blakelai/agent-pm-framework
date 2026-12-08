@@ -14,7 +14,7 @@ The runtime follows versioned `sources` links through upstream documents to thei
 
 The packet also inventories every nonempty body line, including headings, tables, code and comments. The reviewer must assess each unit exactly once and explain all assertions within it. Supported units require literal quotations from supplied sources and a rationale connecting those quotations to the claims. Other classifications distinguish explicit unknowns, structural text without assertions, and items requiring clarification. Every unresolved unit needs a matching candidate quotation in the findings, and the overall decision must agree with those findings. The runtime checks coverage, quote existence and consistency; it cannot prove that a quotation logically supports a claim or that the model classified the line correctly. Frontmatter remains in the complete candidate for review and is also checked by the existing draft contract; this line inventory covers the body.
 
-A supported review permits the existing draft writer to run after the packet is checked again for changes. Interactive Chat presents supported PRD drafts for explicit confirmation first, with one pending draft preview at a time. [Terminal draft review](https://github.com/blakelai/agent-pm-framework/blob/main/agent/Interaction.md#prd-draft-review)
+A supported review permits the existing draft writer to run after the packet is checked again for changes. Interactive Chat presents supported PRD drafts for explicit confirmation first, with one pending draft preview at a time. [Terminal draft review](Interaction.md#prd-draft-review)
 
 A review with unsupported or uncertain assertions quotes the candidate and supplies an actual question and material request in the project language. The runtime creates and surfaces a scoped Question for that draft, keeps downstream work pending, cancels remaining parallel calls and pauses. No answer, owner, date or approval is invented. The user can supply the answer or explicitly continue independent work through the existing clarification workflow.
 
@@ -32,5 +32,5 @@ This is an automated model check using the same configured provider and model wi
 
 The guard applies to Agent runtime draft writes. Human edits in Obsidian or typed forms, low-level library writers, historical drafts and direct deterministic PM operations are not retroactively reviewed by this mechanism. Ordinary assistant prose also remains subject to evidence policy rather than this document-write gate. Test fixtures exercise the enforcement path; live observations evaluate the selected model's judgments.
 
-See [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md), [clarification](Clarification.md), and [evaluation](https://github.com/blakelai/agent-pm-framework/blob/main/agent/Evaluation.md).
+See [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md), [clarification](Clarification.md), and [evaluation](Evaluation.md).
 

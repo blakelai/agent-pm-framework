@@ -24,4 +24,4 @@ Choose the Skill that matches the requested outcome. Follow the [Vault authoring
 | Estimate effort and forecast delivery | [pm-estimate](../.agents/skills/pm-estimate/SKILL.md) | [Forecasting](Playbooks/07-Estimate.md) |
 | Review changes, project status or release readiness | [pm-review](../.agents/skills/pm-review/SKILL.md) | [Review](Playbooks/08-Review.md) |
 
-Edit the visible Playbooks in Obsidian; avoid duplicating methods inside Skills. See [usage examples](https://github.com/blakelai/agent-pm-framework/blob/main/90_Agent/Working-with-Agents.md) and [evaluation method](https://github.com/blakelai/agent-pm-framework/blob/main/90_Agent/Evals/Evaluation-Method.md).
+Edit the visible Playbooks in Obsidian; avoid duplicating methods inside Skills. See [usage examples](Working-with-Agents.md) and [evaluation method](Evals/Evaluation-Method.md).

@@ -52,4 +52,4 @@ F9 or Questions in a document context menu opens a read-only view of scopes, aff
 
 `pm questions` and `/pm questions` expose the same current data without contacting a model or creating a report. Background refresh includes explicitly cited user-answer assets; invalid or changed responses become visible. No question is resolved by browsing.
 
-See [schema](../00_Governance/Schema.md), [question template](../80_Templates/Question.md), [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md) and [application usage](https://github.com/blakelai/agent-pm-framework/blob/main/agent/README.md).
+See [schema](../00_Governance/Schema.md), [question template](../80_Templates/Question.md), [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md) and [application usage](README.md).
