@@ -108,6 +108,15 @@ pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn trim_blank_body_lines(body: &str) -> &str {
+    let skipped: usize = body
+        .split_inclusive('\n')
+        .take_while(|line| line.trim().is_empty())
+        .map(str::len)
+        .sum();
+    &body[skipped..]
+}
+
 pub fn parse_note(text: &str) -> Result<(Value, String)> {
     let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let rest = normalized
@@ -121,7 +130,7 @@ pub fn parse_note(text: &str) -> Result<(Value, String)> {
         serde_yaml::from_str(head).context("Invalid or duplicate YAML properties")?;
     let meta: Value = serde_json::to_value(yaml)?;
     ensure!(meta.is_object(), "Properties must be an object");
-    Ok((meta, body.trim_start().to_string()))
+    Ok((meta, trim_blank_body_lines(body).to_owned()))
 }
 pub fn note(meta: Value, body: &str) -> Result<String> {
     // JSON scalar syntax matches the existing Python/Obsidian property contract.
@@ -131,7 +140,7 @@ pub fn note(meta: Value, body: &str) -> Result<String> {
         text.push_str(&format!("{key}: {}\n", serde_json::to_string(value)?));
     }
     text.push_str("---\n\n");
-    text.push_str(body.trim());
+    text.push_str(trim_blank_body_lines(body).trim_end());
     text.push('\n');
     Ok(text)
 }

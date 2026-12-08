@@ -68,7 +68,7 @@ pub(crate) fn read_text(workspace: &Workspace, path: &str) -> Result<String> {
 pub(crate) fn frontmatter(text: &str) -> Result<(Option<(&str, Mapping)>, &str)> {
     let mut lines = text.split_inclusive('\n');
     let opening = lines.next().unwrap_or_default();
-    if line_text(opening) != "---" {
+    if line_text(opening).trim_start_matches('\u{feff}') != "---" {
         return Ok((None, text));
     }
     let mut end = opening.len();

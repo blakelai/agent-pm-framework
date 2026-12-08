@@ -113,6 +113,208 @@ async fn native_validation_preserves_legacy_findings_and_strict_exit_contract() 
     }
 }
 #[tokio::test]
+async fn validation_resolves_escaped_wiki_aliases_in_tables_and_reports_broken_targets() {
+    let dir = fixtures(true);
+    let workspace = Workspace::open(&dir.path().join("base")).unwrap();
+    let document = "04_Requirements/PRD/PRD-001.md";
+    let path = workspace.path(document).unwrap();
+    let mut text = workspace.read(document).unwrap();
+    text.push_str(
+        r"
+
+| Document | Block |
+| --- | --- |
+| [[00_Governance/Project\|專案]] | [[02_Domain/alpha/CONTEXT#^term-test\|術語]] |
+",
+    );
+    fs::write(&path, &text).unwrap();
+    let result = run(&workspace, false).await;
+    assert_eq!(result["successful"], true, "{result}");
+
+    text.push_str(r"| [[Missing-Document\|文件]] | [[02_Domain/alpha/CONTEXT#^absent\|術語]] |");
+    fs::write(&path, &text).unwrap();
+    let result = run(&workspace, false).await;
+    assert_eq!(result["successful"], false, "{result}");
+    let messages: Vec<_> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "LINK" && f["file"] == document)
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("Missing-Document")));
+    assert!(messages.contains(&"Block reference not found"));
+}
+#[tokio::test]
+async fn validation_accepts_same_note_relative_shortest_path_and_attachment_links() {
+    let dir = fixtures(true);
+    let workspace = Workspace::open(&dir.path().join("base")).unwrap();
+    let document = "04_Requirements/PRD/PRD-001.md";
+    let path = workspace.path(document).unwrap();
+    fs::write(
+        workspace.path("Local Notes.md").unwrap(),
+        "---\ntype: Reference\ntitle: Local Notes\n---\n# Notes\n\nReview. ^review\n",
+    )
+    .unwrap();
+    let (mut metadata, body) = parse_note(&workspace.read(document).unwrap()).unwrap();
+    metadata["related_links"] = json!({"notes": [r"[[EVD-USER-001.md\|證據]]"]});
+    let mut text = note(metadata, &body).unwrap();
+    text.push_str(
+        r"
+
+## 說明
+
+內容 ^local-block
+
+[[#說明]] [[#^local-block|區塊]] [[./PRD-001.md]] [[../BRD/BRD-001]]
+[[EVD-USER-001.md]] [[alpha/CONTEXT.md#^term-test]] ![[test-source.txt]]
+[[Local Notes#^review]]
+",
+    );
+    fs::write(&path, &text).unwrap();
+    let result = run(&workspace, false).await;
+    assert_eq!(result["successful"], true, "{}", result["findings"]);
+
+    text.push_str("\n[[#^missing]] [[../no-such-note]] [[../../../outside]] [[CONTEXT.md]]\n");
+    text.push_str("\n~~~text\nA sample block ID. ^missing\n~~~\n");
+    fs::write(&path, &text).unwrap();
+    let result = run(&workspace, false).await;
+    let messages: Vec<_> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "LINK" && f["file"] == document)
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert!(messages.contains(&"Block reference not found"));
+    assert!(messages.iter().any(|m| m.contains("../no-such-note")));
+    assert!(messages.iter().any(|m| m.contains("outside")));
+    assert!(messages.iter().any(|m| m.contains("CONTEXT.md")));
+}
+
+#[tokio::test]
+async fn validation_checks_rendered_links_and_ignores_literal_examples() {
+    let dir = fixtures(true);
+    let workspace = Workspace::open(&dir.path().join("base")).unwrap();
+    let document = "04_Requirements/PRD/PRD-001.md";
+    let mut text = workspace.read(document).unwrap();
+    text.push_str(
+        r"
+
+`[[inline-example]] 舊稱` \[[escaped-example]] <!-- [[html-comment]] 舊稱 -->
+\%% [[after-escaped-percent]] `%%` [[after-code-percent]]
+%% [[inline-comment]] 舊稱 %% [[00_Governance/Project]]
+
+%%
+[[block-comment]] 舊稱
+%%
+
+~~~markdown
+[[tilde-example]] 舊稱
+~~~
+
+````markdown
+```md
+[[nested-fence-example]]
+```
+````
+
+    [[indented-example]] 舊稱
+
+| Example |
+| --- |
+| `[[table-code]]` |
+
+Text <!-- [[another-comment]] --> [[visible-missing]]
+
+> [[quoted-missing]]
+
+> ~~~
+> [[quoted-code]]
+> ~~~
+",
+    );
+    fs::write(workspace.path(document).unwrap(), text).unwrap();
+    let result = run(&workspace, false).await;
+    let findings = result["findings"].as_array().unwrap();
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f["code"] == "TERMINOLOGY" && f["file"] == document),
+        "{findings:?}"
+    );
+    let messages: Vec<_> = findings
+        .iter()
+        .filter(|f| f["code"] == "LINK" && f["file"] == document)
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("after-escaped-percent")));
+    assert!(messages.iter().any(|m| m.contains("after-code-percent")));
+    assert!(messages.iter().any(|m| m.contains("visible-missing")));
+    assert!(messages.iter().any(|m| m.contains("quoted-missing")));
+}
+
+#[tokio::test]
+async fn validation_preserves_indented_code_at_the_start_of_a_note() {
+    let dir = fixtures(true);
+    let workspace = Workspace::open(&dir.path().join("base")).unwrap();
+    let document = "04_Requirements/Leading-Code.md";
+    let text = concat!(
+        "---\nid: LEADING-CODE\ntype: Reference\ntitle: Leading code\nlanguage: zh-TW\n---\n",
+        "  \n\n    [[example-only]]\n\t[[also-code]]\n\n# Links\n\n[[actually-missing]]\n",
+    );
+    let path = workspace.path(document).unwrap();
+    fs::write(&path, text).unwrap();
+    let result = run(&workspace, false).await;
+    let findings: Vec<_> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "LINK" && f["file"] == document)
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(findings, ["Unresolved or ambiguous link: actually-missing"]);
+
+    let (meta, body) = parse_note(text).unwrap();
+    assert!(
+        body.starts_with("    [[example-only]]\n\t[[also-code]]"),
+        "{body:?}"
+    );
+    let (saved_meta, saved_body) = parse_note(&note(meta.clone(), &body).unwrap()).unwrap();
+    assert_eq!(saved_body, body);
+    assert_eq!(
+        pm_agent::records::content_hash(&saved_meta, &saved_body).unwrap(),
+        pm_agent::records::content_hash(&meta, body.trim_start()).unwrap(),
+    );
+}
+
+#[tokio::test]
+async fn validation_accepts_bom_crlf_and_comments_after_quoted_properties() {
+    let dir = fixtures(true);
+    let workspace = Workspace::open(&dir.path().join("base")).unwrap();
+    let brd = "04_Requirements/BRD/BRD-001.md";
+    let text = workspace.read(brd).unwrap().replace('\n', "\r\n");
+    fs::write(workspace.path(brd).unwrap(), format!("\u{feff}{text}")).unwrap();
+
+    let prd = "04_Requirements/PRD/PRD-001.md";
+    let text = workspace
+        .read(prd)
+        .unwrap()
+        .replace(
+            "id: \"PRD-001\"\n",
+            "id: \"PRD-001\" # Quoted property\nrelated_links: [\"[[BRD-001]]\"] # Inline list\n",
+        )
+        .replace("type: \"prd\"\n", "type: 'prd' # Single quotes\n");
+    fs::write(workspace.path(prd).unwrap(), text).unwrap();
+
+    let result = run(&workspace, false).await;
+    assert_eq!(result["successful"], true, "{}", result["findings"]);
+}
+
+#[tokio::test]
 async fn malformed_records_and_symlinks_are_reported_without_hiding_other_findings() {
     let dir = fixtures(true);
     let workspace = Workspace::open(&dir.path().join("base")).unwrap();
