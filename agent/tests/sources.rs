@@ -544,6 +544,37 @@ async fn okf_check_requires_a_list_entry_for_every_log_date() {
 }
 
 #[tokio::test]
+async fn okf_export_preserves_table_aliases_and_block_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::at(dir.path().join("vault"));
+    fs::create_dir_all(&w.root).unwrap();
+    fs::write(
+        w.root.join("Destination.md"),
+        "---\ntype: Custom\ntitle: Destination\n---\n# Destination\n\nDetails. ^details\n",
+    )
+    .unwrap();
+    fs::write(
+        w.root.join("Guide.md"),
+        concat!(
+            "---\ntype: Custom\ntitle: Guide\n---\n# Guide\n\n",
+            "| Document | Block |\n| --- | --- |\n",
+            r"| [[Destination\|Overview]] | [[Destination#^details\|Details]] |",
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let output = dir.path().join("bundle");
+    let result = run(&w, "okf-export", &["--output", output.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], true, "{result}");
+    let (_, body) = document(&output, "Guide.md");
+    assert!(
+        body.contains("| [Overview](Destination.md) | [Details](Destination.md#details) |"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn okf_export_rebases_markdown_reference_definitions_to_copied_attachments() {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
 

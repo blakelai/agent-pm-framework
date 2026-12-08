@@ -3,7 +3,7 @@ use crate::workspace::{Document, Workspace, atomic_write, hash, note, parse_note
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, path::Path};
 
 pub const MANAGED: &[&str] = &[
     "00_Governance",
@@ -74,7 +74,7 @@ pub fn parse_project_note(text: &str) -> Result<(Value, String)> {
         .unwrap()
         .0;
     if head.trim_start().starts_with('{') {
-        return Ok((serde_json::from_str(head)?, body));
+        return Ok((json_property(head)?, body));
     }
     let mut metadata = serde_json::Map::new();
     let mut last: Option<String> = None;
@@ -119,10 +119,10 @@ pub fn parse_project_note(text: &str) -> Result<(Value, String)> {
 fn scalar(text: &str) -> Result<Value> {
     let text = text.trim();
     if text.starts_with(['"', '[', '{']) {
-        return serde_json::from_str(text).context("Use JSON-style inline values");
+        return json_property(text);
     }
-    if text.starts_with('\'') && text.ends_with('\'') && text.len() >= 2 {
-        return Ok(json!(text[1..text.len() - 1].replace("''", "'")));
+    if text.starts_with('\'') {
+        return Ok(Value::String(serde_yaml::from_str(text)?));
     }
     let end = text.char_indices().find_map(|(i, c)| {
         (c == '#' && i > 0 && text[..i].ends_with(char::is_whitespace)).then_some(i)
@@ -156,6 +156,25 @@ fn scalar(text: &str) -> Result<Value> {
         ));
     }
     Ok(json!(text))
+}
+
+fn json_property(text: &str) -> Result<Value> {
+    let mut values = serde_json::Deserializer::from_str(text).into_iter();
+    let value = values
+        .next()
+        .context("Missing inline property value")?
+        .context("Use JSON-style inline values")?;
+    let trailing = &text[values.byte_offset()..];
+    ensure!(
+        trailing.is_empty()
+            || (trailing.starts_with(char::is_whitespace)
+                && trailing.lines().all(|line| {
+                    let line = line.trim_start();
+                    line.is_empty() || line.starts_with('#')
+                })),
+        "Unexpected content after inline property value"
+    );
+    Ok(value)
 }
 
 pub struct Records {
@@ -253,6 +272,27 @@ impl Records {
             self.all.iter().map(String::as_str),
         )
     }
+    pub(crate) fn resolve_body_link(&self, source: &str, reference: &str) -> Result<String> {
+        let (target, _) = split_wiki_alias(reference);
+        let path = target.split_once('#').map_or(target, |(path, _)| path);
+        if path.is_empty() && target.starts_with('#') {
+            return Ok(source.into());
+        }
+        if path.starts_with("./") || path.starts_with("../") {
+            let parent = Path::new(source)
+                .parent()
+                .context("Link source needs a parent")?;
+            let path = crate::okf::normalized(&parent.join(path))
+                .with_context(|| format!("Invalid relative link: {reference}"))?;
+            return resolve_file(
+                &self.workspace,
+                &path.to_string_lossy(),
+                reference,
+                std::iter::empty(),
+            );
+        }
+        self.resolve_path(reference)
+    }
     pub fn resolve(&self, reference: &str) -> Result<Document> {
         let path = self.resolve_path(reference)?;
         if let Some(document) = self.active.iter().find(|d| d.path == path) {
@@ -288,23 +328,41 @@ pub(crate) fn resolve_reference_path<'a>(
     paths: impl Iterator<Item = &'a str>,
 ) -> Result<String> {
     let path = reference.strip_prefix("[[").unwrap_or(reference);
-    let path = path
-        .strip_suffix("]]")
-        .unwrap_or(path)
-        .split(['|', '#'])
-        .next()
-        .unwrap_or("");
+    let path = path.strip_suffix("]]").unwrap_or(path);
+    let (target, _) = split_wiki_alias(path);
+    let path = target.split_once('#').map_or(target, |(path, _)| path);
+    resolve_file(workspace, path, reference, paths)
+}
+
+fn resolve_file<'a>(
+    workspace: &Workspace,
+    path: &str,
+    reference: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<String> {
     let direct = workspace.path(path)?;
     if direct.is_file() {
         return Ok(path.into());
     }
-    if !path.ends_with(".md") && workspace.path(&format!("{path}.md"))?.is_file() {
-        return Ok(format!("{path}.md"));
+    let markdown = format!("{path}.md");
+    if !path.ends_with(".md") && workspace.path(&markdown)?.is_file() {
+        return Ok(markdown);
     }
-    let name = format!("{path}.md");
-    let matches: Vec<_> = paths
-        .filter(|d| !path.contains('/') && d.rsplit('/').next() == Some(name.as_str()))
-        .collect();
+    let mut exact = vec![];
+    let mut implicit_extension = vec![];
+    for candidate in paths {
+        let candidate_path = Path::new(candidate);
+        if candidate_path.ends_with(path) {
+            exact.push(candidate);
+        } else if candidate_path.ends_with(&markdown) {
+            implicit_extension.push(candidate);
+        }
+    }
+    let matches = if exact.is_empty() {
+        implicit_extension
+    } else {
+        exact
+    };
     ensure!(
         matches.len() == 1,
         "Unresolved or ambiguous link: {reference}"
@@ -406,6 +464,15 @@ pub fn write_report(workspace: &Workspace, path: &str, id: &str, body: &str) -> 
     atomic_write(&workspace.path(path)?, content.as_bytes())?;
     Ok(json!({"path":path,"sha256":hash(content.as_bytes()),"content":content}))
 }
+pub(crate) fn split_wiki_alias(reference: &str) -> (&str, Option<&str>) {
+    // Markdown tables escape the alias separator so it stays in the same cell.
+    reference
+        .split_once('|')
+        .map_or((reference, None), |(target, alias)| {
+            (target.strip_suffix('\\').unwrap_or(target), Some(alias))
+        })
+}
+
 pub fn wiki_refs(text: &str) -> Vec<&str> {
     let mut refs = vec![];
     let mut rest = text;

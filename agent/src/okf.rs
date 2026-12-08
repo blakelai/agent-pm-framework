@@ -247,9 +247,7 @@ impl Links<'_> {
         });
         let text = WIKI.replace_all(&text, |c: &regex::Captures<'_>| {
             let raw = &c[1];
-            let (target, alias) = raw
-                .split_once('|')
-                .map_or((raw, None), |(t, a)| (t, Some(a)));
+            let (target, alias) = records::split_wiki_alias(raw);
             let label = alias.unwrap_or_else(|| {
                 target
                     .split('#')
