@@ -13,7 +13,7 @@ The approved direction is a local Rust TUI for macOS/Linux, sharing project docu
 | Module | Implemented behavior |
 |---|---|
 | Workspace | Obsidian-compatible document scan/read/search, source hashes, draft state and language checks, stale-write rejection, path/symlink restrictions |
-| TUI | Separate Browse/Chat modes, eleven document categories, shared Markdown rendering, mouse/scrollbars without stealing Chat input focus, collapsible/maximized reading, multiline input, word deletion, clipboard image attachments, command/Skill completion, input recall, structured collapsible activity and focus-aware cancellation/exit |
+| TUI | Separate Browse/Chat modes, eleven document categories, shared Markdown rendering, mouse/scrollbars without stealing Chat input focus, collapsible/maximized reading, multiline input, word deletion, file and clipboard image attachments, command/Skill completion, input recall, structured collapsible activity and focus-aware cancellation/exit |
 | Failure diagnostics | Preserved operation/path/cause chains, literal expandable Chat diagnostics and saved failure replay; offline selected-stage guidance checks, safe configuration parse locations and identified MCP startup stages |
 | File refresh | Background content polling for knowledge documents, baselines and catalogs; automatic browse/planning/delivery updates, retained drafts and stale-preview invalidation |
 | Structured editing | Human-operated forms for allocations, iterations, forecast dates, PBIs, risks and draft decisions; reviewed diffs, existing readiness/planning checks, optimistic conflict checks and edit records |

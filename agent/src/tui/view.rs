@@ -47,7 +47,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected original and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked original, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat reopens the clarification answer form. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text; Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no input, attachment or clipboard read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel, Enter or click to load, Esc to close.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat reopens the clarification answer form. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel, Enter or click to load, Esc to close.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -97,6 +97,7 @@ pub enum Command {
     Skills,
     RefreshSkills,
     PasteClipboard,
+    AttachImage(String),
     CopyTranscript(String),
     Edit(String),
     New(String),
@@ -238,8 +239,8 @@ pub struct App {
     query: Query,
     pub input: Editor,
     pub(super) attachments: Vec<crate::chat_images::Image>,
-    pub(super) clipboard_pending: bool,
-    clipboard_generation: u64,
+    pub(super) draft_read_pending: bool,
+    draft_read_generation: u64,
     copy_feedback: Option<(Instant, String)>,
     pub output: String,
     pub(super) messages: Transcript,
@@ -307,8 +308,8 @@ impl App {
             query: Query::default(),
             input: Editor::default(),
             attachments: vec![],
-            clipboard_pending: false,
-            clipboard_generation: 0,
+            draft_read_pending: false,
+            draft_read_generation: 0,
             copy_feedback: None,
             output: String::new(),
             messages: Transcript::default(),
@@ -689,30 +690,29 @@ impl App {
             preview_id: prompt.preview_id,
         })
     }
-    pub(super) fn start_clipboard(&mut self) -> u64 {
-        self.clipboard_pending = true;
-        self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
-        self.clipboard_generation
+    pub(super) fn start_draft_read(&mut self) -> u64 {
+        self.draft_read_pending = true;
+        self.draft_read_generation = self.draft_read_generation.wrapping_add(1);
+        self.draft_read_generation
     }
-    fn discard_paste(&mut self) {
-        self.clipboard_pending = false;
-        self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
+    fn discard_draft_read(&mut self) {
+        self.draft_read_pending = false;
+        self.draft_read_generation = self.draft_read_generation.wrapping_add(1);
     }
-    pub(super) fn finish_clipboard(
+    pub(super) fn finish_draft_read(
         &mut self,
         generation: u64,
         result: anyhow::Result<crate::chat_images::ClipboardContent>,
     ) {
-        if generation != self.clipboard_generation {
+        if generation != self.draft_read_generation {
             return;
         }
-        self.clipboard_pending = false;
+        self.draft_read_pending = false;
         match result {
             Ok(crate::chat_images::ClipboardContent::Image(image)) => {
                 if self.attachments.len() >= crate::chat_images::MAX_IMAGES {
                     self.status =
-                        "Four images are already attached; remove one before pasting another"
-                            .into();
+                        "Four images are already attached; remove one before adding another".into();
                 } else {
                     self.status = format!(
                         "Image attached · {} · Enter sends · Ctrl+X removes the last image",
@@ -751,7 +751,7 @@ impl App {
         dirty
     }
     pub(super) fn reset_chat(&mut self) {
-        self.discard_paste();
+        self.discard_draft_read();
         self.selection = None;
         self.transcript_click = None;
         self.selected_block = None;
@@ -791,7 +791,7 @@ impl App {
             !self.busy
                 && self.input.text.is_empty()
                 && self.attachments.is_empty()
-                && !self.clipboard_pending
+                && !self.draft_read_pending
                 && self.rewind_draft.is_none(),
             "Rewind is available with an empty composer when Chat is idle"
         );
@@ -1834,7 +1834,7 @@ impl App {
             self.rewind_draft = None;
             self.rewind_skills.clear();
             self.confirmed_transfer = None;
-            self.discard_paste();
+            self.discard_draft_read();
             self.history.edited();
             self.dismiss_completion();
             return Command::None;
@@ -1870,7 +1870,7 @@ impl App {
                 self.attachments.clear();
                 self.rewind_skills.clear();
                 self.confirmed_transfer = None;
-                self.discard_paste();
+                self.discard_draft_read();
                 self.history.edited();
                 return Command::None;
             }
@@ -1880,7 +1880,7 @@ impl App {
                 && self.focus == Focus::Composer
                 && self.input.text.is_empty()
                 && self.attachments.is_empty()
-                && !self.clipboard_pending
+                && !self.draft_read_pending
                 && self.rewind_draft.is_none()
                 && self.session.as_ref().is_some_and(Session::can_rewind)
             {
@@ -1903,7 +1903,7 @@ impl App {
             }
             if self.focus == Focus::Composer && key.modifiers.contains(KeyModifiers::CONTROL) {
                 if key.code == KeyCode::Char('v') {
-                    if !self.clipboard_pending {
+                    if !self.draft_read_pending {
                         self.dismiss_completion();
                         return Command::PasteClipboard;
                     }
@@ -1923,7 +1923,7 @@ impl App {
                 && self.focus == Focus::Composer
                 && self.input.text.is_empty()
                 && self.attachments.is_empty()
-                && !self.clipboard_pending
+                && !self.draft_read_pending
             {
                 return Command::Quit;
             }
@@ -2100,9 +2100,8 @@ impl App {
                     if matches!(self.input.text.trim(), "/exit" | "/quit") {
                         return Command::Quit;
                     }
-                    if self.clipboard_pending {
-                        self.status =
-                            "Waiting for clipboard content; Ctrl+C discards the draft".into();
+                    if self.draft_read_pending {
+                        self.status = "Waiting for input; Ctrl+C discards the draft".into();
                     } else if self.busy {
                         if let Some(turn) = &self.active_turn {
                             if self
@@ -2125,6 +2124,20 @@ impl App {
                         }
                     } else if !self.input.text.trim().is_empty() || !self.attachments.is_empty() {
                         self.latest();
+                        if self.rewind_draft.is_none()
+                            && let Some(path) = self.input.text.strip_prefix("/attach")
+                            && (path.is_empty() || path.starts_with(char::is_whitespace))
+                        {
+                            let path = path.trim();
+                            if path.is_empty() {
+                                self.status = "Use /attach PATH to load a local PNG or JPEG".into();
+                                return Command::None;
+                            }
+                            let path = path.to_owned();
+                            self.history.remember(&self.input.text);
+                            self.input.clear();
+                            return Command::AttachImage(path);
+                        }
                         self.history.remember(&self.input.text);
                         return Command::Submit(self.input.take());
                     }
@@ -2800,9 +2813,9 @@ impl App {
             }
             x = x.saturating_add(width);
         }
-        if self.clipboard_pending {
+        if self.draft_read_pending {
             f.render_widget(
-                Paragraph::new(" Reading clipboard… ").style(bg.fg(Color::Yellow)),
+                Paragraph::new(" Reading input… ").style(bg.fg(Color::Yellow)),
                 Rect::new(
                     x,
                     rows[3].y,
@@ -3092,8 +3105,8 @@ mod tests {
     fn paste_image(app: &mut App) -> String {
         let image = crate::chat_images::Image::from_rgba(2, 1, &[255; 8]).unwrap();
         let id = image.id.clone();
-        let ticket = app.start_clipboard();
-        app.finish_clipboard(
+        let ticket = app.start_draft_read();
+        app.finish_draft_read(
             ticket,
             Ok(crate::chat_images::ClipboardContent::Image(image)),
         );
@@ -3345,11 +3358,11 @@ mod tests {
         assert_eq!(ctrl(&mut a, 'v'), Command::None);
         a.switch(Mode::Chat);
         assert_eq!(ctrl(&mut a, 'v'), Command::PasteClipboard);
-        let pending = a.start_clipboard();
+        let pending = a.start_draft_read();
         assert_eq!(ctrl(&mut a, 'v'), Command::None);
         assert_eq!(key(&mut a, KeyCode::Enter), Command::None);
         assert_eq!(ctrl(&mut a, 'd'), Command::None);
-        a.finish_clipboard(pending, Err(anyhow::anyhow!("Clipboard unavailable")));
+        a.finish_draft_read(pending, Err(anyhow::anyhow!("Clipboard unavailable")));
         assert!(a.attachments.is_empty());
         assert!(a.status.contains("Clipboard unavailable"));
         let first = paste_image(&mut a);
@@ -3392,28 +3405,52 @@ mod tests {
         assert!(a.busy);
     }
     #[test]
+    fn attach_uses_the_full_path_and_waits_for_enter_to_send() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.event(Event::Paste("/attach Design/reference image.jpg".into()));
+        assert_eq!(
+            key(&mut app, KeyCode::Enter),
+            Command::AttachImage("Design/reference image.jpg".into())
+        );
+        assert!(app.input.text.is_empty());
+        let ticket = app.start_draft_read();
+        app.event(Event::Paste("Describe the image".into()));
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::None);
+        let image = crate::chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
+        app.finish_draft_read(
+            ticket,
+            Ok(crate::chat_images::ClipboardContent::Image(image)),
+        );
+        assert_eq!(app.attachments.len(), 1);
+        assert_eq!(
+            key(&mut app, KeyCode::Enter),
+            Command::Submit("Describe the image".into())
+        );
+    }
+    #[test]
     fn late_clipboard_results_cannot_restore_cleared_drafts_and_text_paste_does_not_submit() {
         let mut a = App::new(vec![]);
         a.switch(Mode::Chat);
-        let ticket = a.start_clipboard();
+        let ticket = a.start_draft_read();
         ctrl(&mut a, 'c');
-        a.finish_clipboard(
+        a.finish_draft_read(
             ticket,
             Ok(crate::chat_images::ClipboardContent::Text("late".into())),
         );
         assert!(a.input.text.is_empty());
         a.input.insert("prefix suffix");
         a.input.cursor = 6;
-        let ticket = a.start_clipboard();
-        a.finish_clipboard(
+        let ticket = a.start_draft_read();
+        a.finish_draft_read(
             ticket,
             Ok(crate::chat_images::ClipboardContent::Text("\n中文".into())),
         );
         assert_eq!(a.input.text, "prefix\n中文 suffix");
         assert!(a.session.is_none());
         paste_image(&mut a);
-        let ticket = a.start_clipboard();
-        a.finish_clipboard(ticket, Err(anyhow::anyhow!("Not an image")));
+        let ticket = a.start_draft_read();
+        a.finish_draft_read(ticket, Err(anyhow::anyhow!("Not an image")));
         assert_eq!(a.attachments.len(), 1);
         assert_eq!(a.input.text, "prefix\n中文 suffix");
     }

@@ -97,26 +97,32 @@ fn confirm_destination(
     }
     Ok(())
 }
-enum ClipboardRequest {
+enum ComposerRequest {
     Paste(u64),
+    Attach(u64, String),
     Copy(String),
 }
-enum ClipboardResult {
-    Paste(u64, Result<ClipboardContent>),
+enum ComposerResult {
+    Read(u64, Result<ClipboardContent>),
     Copy(Result<()>),
 }
 
-fn clipboard_worker(
-    mut requests: mpsc::UnboundedReceiver<ClipboardRequest>,
-    results: mpsc::UnboundedSender<ClipboardResult>,
+fn composer_worker(
+    workspace: Workspace,
+    mut requests: mpsc::UnboundedReceiver<ComposerRequest>,
+    results: mpsc::UnboundedSender<ComposerResult>,
 ) {
     let mut writer = ClipboardWriter::default();
     while let Some(request) = requests.blocking_recv() {
         let result = match request {
-            ClipboardRequest::Paste(generation) => {
-                ClipboardResult::Paste(generation, chat_images::clipboard())
+            ComposerRequest::Paste(generation) => {
+                ComposerResult::Read(generation, chat_images::clipboard())
             }
-            ClipboardRequest::Copy(text) => ClipboardResult::Copy(writer.set_text(text)),
+            ComposerRequest::Attach(generation, path) => ComposerResult::Read(
+                generation,
+                chat_images::Image::from_file(&workspace, &path).map(ClipboardContent::Image),
+            ),
+            ComposerRequest::Copy(text) => ComposerResult::Copy(writer.set_text(text)),
         };
         if results.send(result).is_err() {
             break;
@@ -175,20 +181,21 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
     let mut material_running = false;
     let mut material_ticket = 0u64;
     let (recovery_tx, mut recovery_rx) = mpsc::unbounded_channel();
-    let (clipboard_tx, mut clipboard_rx) = mpsc::unbounded_channel();
-    let (clipboard_requests, requests) = mpsc::unbounded_channel();
+    let (composer_tx, mut composer_rx) = mpsc::unbounded_channel();
+    let (composer_requests, requests) = mpsc::unbounded_channel();
     // An immediate paste is processed after the preceding transcript copy.
-    tokio::task::spawn_blocking(move || clipboard_worker(requests, clipboard_tx));
-    let mut clipboard_running = false;
+    let composer_workspace = workspace.clone();
+    tokio::task::spawn_blocking(move || composer_worker(composer_workspace, requests, composer_tx));
+    let mut draft_read_running = false;
     loop {
         tokio::select! {
-            Some(result) = clipboard_rx.recv() => {
+            Some(result) = composer_rx.recv() => {
                 match result {
-                    ClipboardResult::Paste(generation, result) => {
-                        clipboard_running = false;
-                        app.finish_clipboard(generation, result);
+                    ComposerResult::Read(generation, result) => {
+                        draft_read_running = false;
+                        app.finish_draft_read(generation, result);
                     }
-                    ClipboardResult::Copy(result) => app.finish_copy(result),
+                    ComposerResult::Copy(result) => app.finish_copy(result),
                 }
                 dirty = true;
             },
@@ -299,18 +306,23 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         let result=if target.starts_with("https://") || target.starts_with("http://") {open_document(PathBuf::from(target))} else {workspace.path(&target).and_then(open_document)};
                         if let Err(e)=result {app.notice(&format!("Error: Open document\n{}", crate::diagnostics::format_error(&e)));}
                     },
-                    Command::PasteClipboard=>{
-                        if clipboard_running { app.status="Previous clipboard read is finishing; try again shortly".into(); }
+                    command @ (Command::PasteClipboard | Command::AttachImage(_))=>{
+                        if draft_read_running { app.status="Previous read is finishing; try again shortly".into(); }
                         else {
-                            let generation = app.start_clipboard();
-                            clipboard_running = clipboard_requests.send(ClipboardRequest::Paste(generation)).is_ok();
-                            if !clipboard_running {
-                                app.finish_clipboard(generation, Err(anyhow::anyhow!("Clipboard worker unavailable")));
+                            let generation = app.start_draft_read();
+                            let request = if let Command::AttachImage(path) = command {
+                                ComposerRequest::Attach(generation, path)
+                            } else {
+                                ComposerRequest::Paste(generation)
+                            };
+                            draft_read_running = composer_requests.send(request).is_ok();
+                            if !draft_read_running {
+                                app.finish_draft_read(generation, Err(anyhow::anyhow!("Input worker unavailable")));
                             }
                         }
                     },
                     Command::CopyTranscript(text)=>{
-                        if clipboard_requests.send(ClipboardRequest::Copy(text)).is_err() {
+                        if composer_requests.send(ComposerRequest::Copy(text)).is_err() {
                             app.finish_copy(Err(anyhow::anyhow!("Clipboard worker unavailable")));
                         }
                     },

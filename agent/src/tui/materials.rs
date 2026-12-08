@@ -75,7 +75,7 @@ impl Materials {
     pub fn start(&mut self, ticket: u64) {
         self.report = None;
         self.pending = Some(ticket);
-        self.message = "Checking original, extracted text and linked evidence…".into();
+        self.message = "Checking the Vault asset, extracted text and linked evidence…".into();
     }
     pub fn finish(&mut self, ticket: u64, result: anyhow::Result<Inspection>) -> bool {
         if self.pending != Some(ticket) {
@@ -221,7 +221,7 @@ impl Materials {
                         }
                     }
                 }
-                self.message="Inspect a matching original and select the source or claim before starting a review.".into();
+                self.message="Inspect a matching Vault asset and select the source or claim before starting a review.".into();
             }
             'x' => return Command::CloseMaterials,
             _ => {}
@@ -239,7 +239,7 @@ impl Materials {
         }
         let Some(r) = &self.report else {
             return format!(
-                "# Material inspection\n\n{}\n\nNo byte check is available for the current selection.\n\n1 Overview · 2 Text · 3 Evidence · 4 Reviews\n\nEnter/R checks this material; O opens a matching original; N opens the current source/evidence note. Recorded review states do not certify the claims.",
+                "# Material inspection\n\n{}\n\nNo byte check is available for the current selection.\n\n1 Overview · 2 Text · 3 Evidence · 4 Reviews\n\nEnter/R checks this material; O opens a matching Vault asset; N opens the current source/evidence note. Recorded review states do not certify the claims.",
                 self.message
             );
         };
@@ -472,7 +472,7 @@ impl Materials {
             ],
             vec![
                 (" R Check ", 'r'),
-                (" O Original ", 'o'),
+                (" O Asset ", 'o'),
                 (" N Note ", 'n'),
                 (" V Review ", 'v'),
                 (" E Edit ", 'e'),
@@ -519,6 +519,7 @@ mod tests {
                 note_sha256: "note".into(),
                 asset: Some("01_Sources/Assets/one.png".into()),
                 source_sha256: Some("asset".into()),
+                asset_representation: None,
                 extraction_status: Some("pending_visual_review".into()),
                 review_status: Some("pending".into()),
             }],
@@ -534,6 +535,7 @@ mod tests {
         Inspection {
             checked_at: "synthetic".into(),
             source: catalog().entries.remove(0),
+            selected_file_names: vec![],
             review: summary(),
             reviews: vec![],
             total_reviews: 0,

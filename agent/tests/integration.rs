@@ -72,7 +72,9 @@ async fn image_inputs_roundtrip_both_protocols_and_resume_without_persisting_bas
         let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
         let mut session = Session::new(&cfg, "workflow").unwrap();
         let pixels = [255, 0, 0, 255, 0, 255, 0, 255];
-        let image = chat_images::Image::from_rgba(2, 1, &pixels).unwrap();
+        let path = "Reference image.png";
+        image::save_buffer(w.root.join(path), &pixels, 2, 1, image::ColorType::Rgba8).unwrap();
+        let image = chat_images::Image::from_file(&w, path).unwrap();
         rt.input_with_images(&mut session, "", &[image]).unwrap();
         let stored = session.history[0].clone();
         assert_eq!(chat_images::labels(&stored), ["[Image 1 · 2×1 PNG]"]);
@@ -81,6 +83,9 @@ async fn image_inputs_roundtrip_both_protocols_and_resume_without_persisting_bas
         let source =
             pm_agent::records::read(&w, reference["source_note"].as_str().unwrap()).unwrap();
         assert_eq!(source.metadata["review_status"], "pending");
+        assert_eq!(source.metadata["asset_representation"], "normalized_png");
+        assert_eq!(reference["selected_file_name"], path);
+        assert!(source.metadata["original_name"].is_null());
         rt.run(&mut session, None, &events().0, &CancellationToken::new())
             .await
             .unwrap();
@@ -1762,6 +1767,144 @@ fn json_chat(w: &Workspace) -> tokio::process::Command {
             w.root.join(".pm-agent/test-global.toml"),
         );
     command
+}
+
+#[tokio::test]
+async fn chat_cli_sends_local_png_and_jpeg_without_a_prompt_and_rejects_corrupt_files() {
+    use base64::Engine;
+    use image::ImageEncoder;
+    let (dir, w) = fixture();
+    let png = "Reference image.png";
+    image::save_buffer(
+        w.root.join(png),
+        &[1, 2, 3, 255],
+        1,
+        1,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    let jpeg = dir.path().join("Second image.jpg");
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(&jpeg).unwrap());
+    // Little-endian TIFF with one EXIF orientation entry (rotate 90 degrees clockwise).
+    encoder
+        .set_exif_metadata(
+            b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec(),
+        )
+        .unwrap();
+    encoder
+        .write_image(&[100; 6], 2, 1, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    let alias = dir.path().join("Same image.jpg");
+    std::fs::copy(&jpeg, &alias).unwrap();
+    let broken = "broken.png";
+    std::fs::write(w.root.join(broken), b"\x89PNG\r\n\x1a\n").unwrap();
+    let (url, _, requests, server) = server(vec![chat("Fixture image analysis", vec![])]).await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&cfg).unwrap().as_bytes(),
+    )
+    .unwrap();
+
+    let error = chat_json_output(
+        json_chat(&w)
+            .args(["--image", png, "--image", broken])
+            .output()
+            .await
+            .unwrap(),
+        1,
+        "failed",
+    );
+    let diagnostic = error.last().unwrap()["diagnostic"].as_str().unwrap();
+    assert!(diagnostic.contains(broken), "{diagnostic}");
+    assert!(
+        diagnostic.contains("Could not read image header"),
+        "{diagnostic}"
+    );
+    assert!(requests.lock().unwrap().is_empty());
+
+    let lines = chat_json_output(
+        json_chat(&w)
+            .args(["--image", png, "--image"])
+            .arg(&jpeg)
+            .arg("--image")
+            .arg(&alias)
+            .output()
+            .await
+            .unwrap(),
+        0,
+        "completed",
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["text"] == "Fixture image analysis")
+    );
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let session: Session = store
+        .load(lines[0]["session_id"].as_str().unwrap())
+        .unwrap();
+    let parts = session.history[0]["content"].as_array().unwrap();
+    let attached_jpeg = &parts[2]["image"];
+    let attached_alias = &parts[3]["image"];
+    assert_eq!(attached_jpeg["selected_file_name"], "Second image.jpg");
+    assert_eq!(attached_alias["selected_file_name"], "Same image.jpg");
+    assert_eq!(attached_jpeg["path"], attached_alias["path"]);
+    assert_eq!(attached_jpeg["source_note"], attached_alias["source_note"]);
+    let source =
+        pm_agent::records::read(&w, attached_jpeg["source_note"].as_str().unwrap()).unwrap();
+    assert_eq!(source.metadata["asset_representation"], "normalized_png");
+    assert!(source.metadata["original_name"].is_null());
+    assert!(source.title.ends_with("Second image.jpg"));
+    let asset_path = source.metadata["asset"].as_str().unwrap();
+    let png_hash = hash(&std::fs::read(w.path(asset_path).unwrap()).unwrap());
+    assert_eq!(source.metadata["sha256"], png_hash);
+    assert_ne!(png_hash, hash(&std::fs::read(&jpeg).unwrap()));
+    let report = pm_agent::materials::inspect(&w, source.id.as_deref().unwrap()).unwrap();
+    assert!(report.asset_matches);
+    assert_eq!(
+        report.selected_file_names,
+        ["Same image.jpg", "Second image.jpg"]
+    );
+    let overview = report.overview();
+    assert!(overview.contains("Vault asset (normalized PNG)"));
+    assert!(overview.contains(&format!("Recorded asset SHA-256: {png_hash}")));
+    assert!(overview.contains("Second image.jpg"));
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let user = requests[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "user")
+        .unwrap();
+    let content = user["content"].as_array().unwrap();
+    assert_eq!(content.len(), 4);
+    assert_eq!(content[2], content[3]);
+    for (part, dimensions) in content[1..].iter().zip([(1, 1), (1, 2), (1, 2)]) {
+        assert_eq!(part["type"], "image_url");
+        let data = part["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap();
+        let pixels = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        let decoded = image::load_from_memory(&pixels).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), dimensions);
+        assert_eq!(
+            decoded.to_rgba8().get_pixel(0, 0).0,
+            if dimensions == (1, 1) {
+                [1, 2, 3, 255]
+            } else {
+                [100, 100, 100, 255]
+            }
+        );
+    }
+    drop(requests);
+    server.abort();
 }
 
 fn chat_json_output(output: std::process::Output, code: i32, status: &str) -> Vec<Value> {

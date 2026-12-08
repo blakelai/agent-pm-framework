@@ -1,19 +1,25 @@
-//! Desktop clipboard access and pending PNG attachments.
+//! Local image files, desktop clipboard access and pending PNG attachments.
 use crate::{
     config::Protocol,
-    workspace::{Workspace, hash},
+    records,
+    workspace::{Document, Workspace, atomic_create, hash, note},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::ImageEncoder;
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io::Read, sync::Arc};
+use std::{
+    io::{Cursor, Read},
+    path::Path,
+    sync::Arc,
+};
 
 pub const MAX_IMAGES: usize = 4;
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES: usize = 20 * 1024 * 1024;
 const MAX_PIXELS: usize = 32_000_000;
+pub(crate) const ATTACHMENT_KIND: &str = "image_attachment";
 
 #[derive(Clone)]
 pub struct Image {
@@ -21,6 +27,7 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     png: Arc<[u8]>,
+    selected_file_name: Option<String>,
 }
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -33,6 +40,41 @@ impl std::fmt::Debug for Image {
     }
 }
 impl Image {
+    pub fn from_file(workspace: &Workspace, path: &str) -> Result<Self> {
+        Self::read_file(workspace, path).with_context(|| format!("Could not attach image {path:?}"))
+    }
+
+    fn read_file(workspace: &Workspace, selected_path: &str) -> Result<Self> {
+        let path = crate::sources::input_path(workspace, selected_path)?;
+        ensure!(path.is_file(), "Attachment must be a regular image file");
+        let bytes = crate::sources::bytes(&path, MAX_IMAGE_BYTES as u64)
+            .context("Image file must be readable and at most 8 MiB")?;
+        let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        ensure!(
+            matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg)),
+            "Supported image formats are PNG and JPEG"
+        );
+        let mut decoder = reader
+            .into_decoder()
+            .context("Could not read image header")?;
+        let (width, height) = decoder.dimensions();
+        ensure!(
+            width > 0 && height > 0 && u64::from(width) * u64::from(height) <= MAX_PIXELS as u64,
+            "Image must contain between 1 pixel and 32 megapixels"
+        );
+        let orientation = decoder.orientation()?;
+        let mut decoded = DynamicImage::from_decoder(decoder).context("Could not decode image")?;
+        decoded.apply_orientation(orientation);
+        let rgba = decoded.into_rgba8();
+        let mut image =
+            Self::from_rgba(rgba.width() as usize, rgba.height() as usize, rgba.as_raw())?;
+        image.selected_file_name = Path::new(selected_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(String::from);
+        Ok(image)
+    }
+
     pub fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> Result<Self> {
         let pixels = width
             .checked_mul(height)
@@ -43,7 +85,7 @@ impl Image {
         );
         ensure!(
             pixels.checked_mul(4) == Some(rgba.len()),
-            "Invalid RGBA clipboard data"
+            "Invalid RGBA image data"
         );
         let mut png = vec![];
         image::codecs::png::PngEncoder::new(&mut png).write_image(
@@ -54,13 +96,14 @@ impl Image {
         )?;
         ensure!(
             png.len() <= MAX_IMAGE_BYTES,
-            "PNG attachment exceeds 8 MiB; copy a smaller region"
+            "PNG attachment exceeds 8 MiB; use a smaller image"
         );
         Ok(Self {
             id: uuid::Uuid::new_v4().to_string(),
             width: width as u32,
             height: height as u32,
             png: png.into(),
+            selected_file_name: None,
         })
     }
     pub fn bytes(&self) -> usize {
@@ -128,13 +171,49 @@ pub struct SavedImage {
     pub height: u32,
     pub bytes: usize,
     pub source_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_file_name: Option<String>,
 }
+
+/// Store the selected name independently of the content-addressed source note.
+fn record_selected_name(
+    workspace: &Workspace,
+    source: &Document,
+    digest: &str,
+    name: &str,
+) -> Result<()> {
+    ensure!(
+        Path::new(name).file_name().and_then(|part| part.to_str()) == Some(name),
+        "Selected image name must be a basename"
+    );
+    let identity = hash(&serde_json::to_vec(&(&source.path, digest, name))?);
+    let id = format!("IMG-{}", &identity[..32]);
+    let relative = format!("01_Sources/Notes/{id}.md");
+    let path = workspace.path(&relative)?;
+    let content = note(
+        json!({
+            "id": id, "type": ATTACHMENT_KIND, "title": "Chat image attachment",
+            "source": records::link(source), "source_id": source.id,
+            "png_sha256": digest, "selected_file_name": name,
+        }),
+        "# Chat image attachment",
+    )?;
+    if !path.exists()
+        && let Err(error) = atomic_create(&path, content.as_bytes())
+        && !path.exists()
+    {
+        return Err(error);
+    }
+    ensure!(
+        workspace.read(&relative)? == content,
+        "Image attachment record differs from the selected file: {relative}"
+    );
+    Ok(())
+}
+
 /// Uses ordinary source intake, preserving its language and pending-review contract.
 pub fn save(workspace: &Workspace, images: &[Image]) -> Result<Vec<SavedImage>> {
-    ensure!(
-        images.len() <= MAX_IMAGES,
-        "At most four images may be attached to one message"
-    );
+    check_count(images.len())?;
     ensure!(
         images.iter().map(Image::bytes).sum::<usize>() <= MAX_REQUEST_BYTES,
         "Attached PNG data exceeds 20 MiB; use fewer images"
@@ -142,21 +221,16 @@ pub fn save(workspace: &Workspace, images: &[Image]) -> Result<Vec<SavedImage>> 
     let mut saved = vec![];
     for image in images {
         let digest = hash(&image.png);
-        let directory = tempfile::tempdir()?;
-        let input = directory.path().join("clipboard-image.png");
-        std::fs::write(&input, &image.png)?;
-        crate::sources::ingest(
+        let source_note = crate::sources::ingest_normalized_png(
             workspace,
-            input
-                .to_str()
-                .context("Clipboard staging path is not UTF-8")?,
+            &image.png,
+            image.selected_file_name.as_deref(),
         )?;
-        let source_note = format!("01_Sources/Notes/SRC-{}.md", &digest[..16]);
-        let source = crate::records::read(workspace, &source_note)?;
-        let path = source.metadata["asset"]
-            .as_str()
-            .context("Imported image has no asset")?
-            .into();
+        let source = records::read(workspace, &source_note)?;
+        if let Some(name) = &image.selected_file_name {
+            record_selected_name(workspace, &source, &digest, name)?;
+        }
+        let path = records::string(&source.metadata, "asset")?;
         saved.push(SavedImage {
             path,
             sha256: digest,
@@ -164,9 +238,18 @@ pub fn save(workspace: &Workspace, images: &[Image]) -> Result<Vec<SavedImage>> 
             height: image.height,
             bytes: image.bytes(),
             source_note,
+            selected_file_name: image.selected_file_name.clone(),
         });
     }
     Ok(saved)
+}
+
+pub fn check_count(count: usize) -> Result<()> {
+    ensure!(
+        count <= MAX_IMAGES,
+        "At most four images may be attached to one message"
+    );
+    Ok(())
 }
 pub fn source_descriptors(images: &[SavedImage]) -> String {
     images.iter().enumerate().map(|(i, image)| format!(
@@ -300,6 +383,7 @@ pub(crate) fn restore(workspace: &Workspace, item: &Value) -> Result<Vec<Image>>
                 width: saved.width,
                 height: saved.height,
                 png: read_saved_png(workspace, &saved)?.into(),
+                selected_file_name: saved.selected_file_name,
             })
         })
         .collect()
