@@ -9,6 +9,10 @@ use std::{
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const CONTRIBUTOR_GUIDE: &str = "agent/AGENTS.md";
+const APPLICATION_GUIDE: &str = "agent/README.md";
+const CONFIG_EXAMPLE: &str = "agent/config.example.toml";
+const CONTEXT_MAP: &str = "CONTEXT-MAP.md";
+const TEST_GUIDE: &str = "tests/README.md";
 const MARKER: &str = "00_Governance/Framework-Version.json";
 const HISTORICAL_PATH: &str = "90_Agent/Working-with-Agents.md";
 const HISTORICAL_BYTES: &[u8] = include_bytes!("fixtures/vault/working-with-agents-09b7053.md.in");
@@ -67,14 +71,23 @@ fn standalone_init_creates_a_clean_valid_vault_and_refuses_existing_contents() {
     assert_eq!(initialized["status"], "initialized");
     assert!(vault.join("80_Templates/PBI.md").is_file());
     assert!(vault.join("AGENTS.md").is_file());
-    assert!(!vault.join(CONTRIBUTOR_GUIDE).exists());
+    assert!(vault.join(CONTRIBUTOR_GUIDE).is_file());
+    assert!(vault.join(APPLICATION_GUIDE).is_file());
+    assert!(!vault.join(TEST_GUIDE).exists());
+    assert!(vault.join(CONTEXT_MAP).is_file());
+    assert!(!vault.join("log.md").exists());
+    assert!(
+        walkdir::WalkDir::new(&vault)
+            .into_iter()
+            .all(|entry| entry.unwrap().file_name() != ".gitkeep")
+    );
     assert!(
         vault
             .join(".agents/skills/pm-agent-tools/SKILL.md")
             .is_file()
     );
-    assert!(vault.join(".obsidian/app.json").is_file());
-    assert!(vault.join("07_Decisions").is_dir());
+    assert!(!vault.join(".obsidian").exists());
+    assert!(!vault.join(".gitignore").exists());
     assert!(!vault.join(".git").exists());
     assert!(!vault.join(".pm-agent").exists());
     let status = result(cli(root, &vault, &["vault", "status"]));
@@ -153,9 +166,12 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
         ),
         ("01_Sources/Assets/original.pdf", b"source bytes"),
         (".obsidian/app.json", b"{\"projectPreference\":true}"),
+        (".gitignore", b"local-ignore\n"),
     ];
     for (path, bytes) in data {
-        fs::write(vault.join(path), bytes).unwrap();
+        let target = vault.join(path);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, bytes).unwrap();
     }
 
     let status = result(cli(root, &vault, &["vault", "status"]));
@@ -165,7 +181,9 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
     assert_eq!(preview["can_apply"], false);
     assert_eq!(action(&preview, HISTORICAL_PATH), "update");
     assert_eq!(action(&preview, template), "conflict");
-    assert!(planned_file(&preview, CONTRIBUTOR_GUIDE).is_none());
+    assert_eq!(action(&preview, CONTRIBUTOR_GUIDE), "unchanged");
+    assert_eq!(action(&preview, APPLICATION_GUIDE), "unchanged");
+    assert!(planned_file(&preview, TEST_GUIDE).is_none());
     assert!(!vault.join(".pm-agent").exists());
     rejected(
         cli(
@@ -184,8 +202,19 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
 
     let contributor_bytes = b"# Local instructions for application development\n";
     fs::write(vault.join(CONTRIBUTOR_GUIDE), contributor_bytes).unwrap();
-    let preview = result(cli(root, &vault, &["vault", "upgrade", "--keep", template]));
-    assert!(planned_file(&preview, CONTRIBUTOR_GUIDE).is_none());
+    let preview = result(cli(
+        root,
+        &vault,
+        &[
+            "vault",
+            "upgrade",
+            "--keep",
+            template,
+            "--keep",
+            CONTRIBUTOR_GUIDE,
+        ],
+    ));
+    assert_eq!(action(&preview, CONTRIBUTOR_GUIDE), "preserve");
     assert_eq!(preview["can_apply"], true);
     assert_eq!(action(&preview, template), "preserve");
     let apply = &[
@@ -194,6 +223,8 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
         "--apply",
         "--keep",
         template,
+        "--keep",
+        CONTRIBUTOR_GUIDE,
         "--expect",
         preview["plan_sha256"].as_str().unwrap(),
     ];
@@ -305,7 +336,86 @@ fn upgrades_recognized_legacy_bytes_with_review_and_preserves_project_records() 
         status["framework_version"],
         initialized["framework_version"]
     );
-    assert_eq!(status["local_overrides"], 1);
+    assert_eq!(status["local_overrides"], 2);
+}
+
+#[test]
+fn versioned_upgrade_reviews_newly_managed_guides_and_preserves_seed_files() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let vault = root.join("versioned");
+    result(cli(root, &vault, &["vault", "init"]));
+
+    let releases: Vec<Value> =
+        serde_json::from_str(include_str!("../framework/releases.json")).unwrap();
+    let prior = releases
+        .iter()
+        .find(|release| release["managed"][APPLICATION_GUIDE].is_null())
+        .expect("previous release has initialization-only guides");
+    fs::write(vault.join(MARKER), serde_json::to_vec(prior).unwrap()).unwrap();
+    fs::write(vault.join(APPLICATION_GUIDE), b"local application guide").unwrap();
+    let context = vault.join(CONTEXT_MAP);
+    let local_context = format!(
+        "{}\n<!-- local terms -->\n",
+        fs::read_to_string(&context).unwrap()
+    );
+    fs::write(&context, &local_context).unwrap();
+    fs::remove_file(vault.join(CONTRIBUTOR_GUIDE)).unwrap();
+    fs::create_dir(vault.join("tests")).unwrap();
+    fs::write(vault.join(TEST_GUIDE), b"local test guide").unwrap();
+    fs::create_dir(vault.join("test")).unwrap();
+    fs::write(vault.join("test/notes.md"), b"local test notes").unwrap();
+
+    let preview = result(cli(root, &vault, &["vault", "upgrade"]));
+    assert_eq!(preview["source_version"], prior["version"]);
+    assert_eq!(preview["can_apply"], false);
+    assert_eq!(action(&preview, APPLICATION_GUIDE), "conflict");
+    assert_eq!(action(&preview, CONTRIBUTOR_GUIDE), "add");
+    for path in [CONTEXT_MAP, CONFIG_EXAMPLE, TEST_GUIDE, "test/notes.md"] {
+        assert!(planned_file(&preview, path).is_none());
+    }
+
+    let preview = result(cli(
+        root,
+        &vault,
+        &["vault", "upgrade", "--keep", APPLICATION_GUIDE],
+    ));
+    assert_eq!(preview["can_apply"], true);
+    let applied = result(cli(
+        root,
+        &vault,
+        &[
+            "vault",
+            "upgrade",
+            "--apply",
+            "--keep",
+            APPLICATION_GUIDE,
+            "--expect",
+            preview["plan_sha256"].as_str().unwrap(),
+        ],
+    ));
+    assert_eq!(applied["status"], "upgraded");
+    assert!(vault.join(CONTRIBUTOR_GUIDE).is_file());
+    assert_eq!(fs::read_to_string(context).unwrap(), local_context);
+    assert_eq!(
+        fs::read(vault.join(APPLICATION_GUIDE)).unwrap(),
+        b"local application guide"
+    );
+    assert_eq!(
+        fs::read(vault.join("test/notes.md")).unwrap(),
+        b"local test notes"
+    );
+    assert_eq!(
+        fs::read(vault.join(TEST_GUIDE)).unwrap(),
+        b"local test guide"
+    );
+    let marker: Value = serde_json::from_slice(&fs::read(vault.join(MARKER)).unwrap()).unwrap();
+    assert_eq!(marker["version"], preview["target_version"]);
+    assert!(marker["managed"][APPLICATION_GUIDE].is_string());
+    assert!(marker["managed"][CONTRIBUTOR_GUIDE].is_string());
+    for path in [CONTEXT_MAP, CONFIG_EXAMPLE, TEST_GUIDE, "test/notes.md"] {
+        assert!(marker["managed"][path].is_null());
+    }
 }
 
 #[test]
