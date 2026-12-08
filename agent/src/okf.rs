@@ -1,10 +1,10 @@
 //! Portable OKF bundles; raw attachments stay byte-identical, active records stay untouched.
 use crate::{
-    markdown::Prose,
+    markdown::{Prose, heading_label},
     profile,
     records::{self, Records},
     sources,
-    workspace::{Workspace, atomic_write, parse_note},
+    workspace::{Workspace, atomic_write, hash, parse_note},
 };
 use anyhow::{Context, Result, ensure};
 use pulldown_cmark::{Event, LinkType, Tag};
@@ -110,8 +110,146 @@ struct Links<'a> {
     records: Records,
     mapping: &'a BTreeMap<String, String>,
     legacy_fields: bool,
+    nested_headings: BTreeMap<String, NestedHeadingAnchors>,
 }
+
+struct NestedHeadingAnchors {
+    source_hash: String,
+    by_reference: BTreeMap<String, String>,
+    by_heading: BTreeMap<usize, String>,
+}
+
+impl NestedHeadingAnchors {
+    fn plan(source: &str, prose: &Prose<'_>, requests: BTreeSet<String>) -> Self {
+        let headings = prose.headings();
+        let resolved: BTreeMap<_, _> = requests
+            .into_iter()
+            .filter_map(|reference| {
+                let path: Vec<_> = reference.split('#').map(heading_label).collect();
+                if path.iter().any(String::is_empty) {
+                    return None;
+                }
+                let mut matches = headings
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, heading)| heading.path.ends_with(&path));
+                let (index, _) = matches.next()?;
+                matches.next().is_none().then_some((reference, index))
+            })
+            .collect();
+
+        let mut used: BTreeSet<String> =
+            prose.block_anchors().map(|(_, id)| id.to_owned()).collect();
+        used.extend(
+            headings
+                .iter()
+                .filter_map(|heading| heading.path.last())
+                .map(|title| heading_slug(title)),
+        );
+        used.extend(html_anchor_ids(prose));
+        let mut by_heading = BTreeMap::new();
+        for index in resolved.values().copied().collect::<BTreeSet<_>>() {
+            let slug = headings[index]
+                .path
+                .iter()
+                .map(|title| heading_slug(title))
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("-");
+            let base = format!("okf-heading-{slug}");
+            let mut id = base.clone();
+            let mut suffix = 2;
+            while !used.insert(id.clone()) {
+                id = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            by_heading.insert(index, id);
+        }
+        let by_reference = resolved
+            .into_iter()
+            .map(|(reference, index)| (reference, by_heading[&index].clone()))
+            .collect();
+        Self {
+            source_hash: hash(source.as_bytes()),
+            by_reference,
+            by_heading,
+        }
+    }
+}
+
+fn html_anchor_ids(prose: &Prose<'_>) -> Vec<String> {
+    static ID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)\s(?:id|name)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
+    });
+    let mut ids = vec![];
+    for event in prose.parser() {
+        if let Event::Html(html) | Event::InlineHtml(html) = event {
+            ids.extend(ID.captures_iter(&html).filter_map(|captures| {
+                captures
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .next()
+                    .map(|id| id.as_str().to_owned())
+            }));
+        }
+    }
+    ids
+}
+
+fn reserved_body(path: &str) -> bool {
+    matches!(
+        Path::new(path).file_name().and_then(|name| name.to_str()),
+        Some("index.md" | "log.md")
+    )
+}
+
+fn note_body<'a>(path: &str, source: &'a str) -> Result<&'a str> {
+    if reserved_body(path) {
+        return Ok(source);
+    }
+    Ok(profile::frontmatter(source)?.1)
+}
+
 impl Links<'_> {
+    fn plan_nested_headings(
+        &self,
+        concepts: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, NestedHeadingAnchors>> {
+        // Plan before writing so forward and backward references use the same IDs.
+        let mut requests = BTreeMap::<String, BTreeSet<String>>::new();
+        for original in concepts.iter().filter(|path| path.as_str() != "index.md") {
+            let source = profile::read_text(self.workspace, original)?;
+            if !source.contains("[[") {
+                continue;
+            }
+            let prose = Prose::new(note_body(original, &source)?);
+            for (event, span) in prose.parser().into_offset_iter() {
+                let Some((_, raw)) = prose.wiki_link(&event, span) else {
+                    continue;
+                };
+                let (target, _) = records::split_wiki_alias(raw);
+                if let Some((_, anchor)) = target.split_once('#')
+                    && anchor.contains('#')
+                    && !anchor.starts_with('^')
+                    && let Ok(path) = self.records.resolve_body_link(original, raw)
+                    && path != "index.md"
+                    && concepts.contains(&path)
+                {
+                    requests.entry(path).or_default().insert(anchor.to_owned());
+                }
+            }
+        }
+        requests
+            .into_iter()
+            .map(|(path, anchors)| {
+                let source = profile::read_text(self.workspace, &path)?;
+                let prose = Prose::new(note_body(&path, &source)?);
+                Ok((path, NestedHeadingAnchors::plan(&source, &prose, anchors)))
+            })
+            .collect()
+    }
+
     fn lookup(&self, path: &Path) -> Option<(&String, &String)> {
         let relative = path.strip_prefix(&self.workspace.root).ok()?.to_str()?;
         self.mapping.get_key_value(relative)
@@ -248,8 +386,11 @@ impl Links<'_> {
             href.push('#');
             if let Some(id) = anchor.strip_prefix('^') {
                 href.push_str(&encode(id));
+            } else if anchor.contains('#') {
+                let id = self.nested_headings.get(&path)?.by_reference.get(anchor)?;
+                href.push_str(&encode(id));
             } else {
-                href.push_str(&heading_fragment(anchor));
+                href.push_str(&encode(&heading_slug(anchor)));
             }
         }
         Some(format!("[{label}]({href})"))
@@ -298,7 +439,16 @@ impl Links<'_> {
                 .block_anchors()
                 .map(|(span, id)| (span, format!("<a id=\"{id}\"></a>"))),
         );
-        edits.sort_unstable_by_key(|(span, _)| span.start);
+        if let Some(anchors) = self.nested_headings.get(original) {
+            edits.extend(prose.headings().into_iter().enumerate().filter_map(
+                |(index, heading)| {
+                    let id = anchors.by_heading.get(&index)?;
+                    let end = heading.content_end;
+                    Some((end..end, format!(" <a id=\"{id}\"></a>")))
+                },
+            ));
+        }
+        edits.sort_unstable_by_key(|(span, _)| (span.start, span.end));
         let mut output = String::with_capacity(body.len());
         let mut cursor = 0;
         for (span, replacement) in edits {
@@ -314,9 +464,9 @@ impl Links<'_> {
     }
 }
 
-fn heading_fragment(anchor: &str) -> String {
-    let heading = anchor.rsplit('#').next().unwrap_or(anchor).trim();
-    let slug: String = heading
+fn heading_slug(title: &str) -> String {
+    title
+        .trim()
         .to_lowercase()
         .chars()
         .filter_map(|ch| {
@@ -326,8 +476,7 @@ fn heading_fragment(anchor: &str) -> String {
                 (ch.is_alphanumeric() || matches!(ch, '-' | '_')).then_some(ch)
             }
         })
-        .collect();
-    encode(&slug)
+        .collect()
 }
 
 fn legacy_paths(meta: &Mapping) -> bool {
@@ -429,12 +578,14 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
     };
     let (meta, _) = profile::frontmatter(&root_index)?;
     let (index_header, mut bundle_meta) = meta.unwrap_or(("", Mapping::new()));
-    let links = Links {
+    let mut links = Links {
         workspace,
         records: Records::for_validation(workspace, vec![], inventory.clone()),
         mapping: &mapping,
         legacy_fields: legacy_paths(&bundle_meta),
+        nested_headings: BTreeMap::new(),
     };
+    links.nested_headings = links.plan_nested_headings(&concepts)?;
     let version = Yaml::String(profile::VERSION.into());
     let changed = bundle_meta
         .insert("okf_version".into(), version.clone())
@@ -457,11 +608,14 @@ pub fn export(workspace: &Workspace, raw_output: &str) -> Result<Value> {
             continue;
         }
         let source = profile::read_text(workspace, original)?;
+        if let Some(anchors) = links.nested_headings.get(original) {
+            ensure!(
+                hash(source.as_bytes()) == anchors.source_hash,
+                "Heading target changed during export: {original}"
+            );
+        }
         let dest = bundle.path(&mapping[original])?;
-        if matches!(
-            Path::new(original).file_name().and_then(|n| n.to_str()),
-            Some("index.md" | "log.md")
-        ) {
+        if reserved_body(original) {
             atomic_write(&dest, links.body(original, &source).as_bytes())?;
             continue;
         }

@@ -1,5 +1,5 @@
 //! Locate rendered Markdown constructs without losing their positions in the source.
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use std::{borrow::Cow, iter::Peekable, ops::Range, sync::LazyLock};
 
@@ -36,6 +36,15 @@ pub(crate) struct Prose<'a> {
     visible: Cow<'a, str>,
     // Visible offset at each removed comment and the total bytes removed there.
     removed: Vec<(usize, usize)>,
+}
+
+pub(crate) struct Heading {
+    pub(crate) path: Vec<String>,
+    pub(crate) content_end: usize,
+}
+
+pub(crate) fn heading_label(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl<'a> Prose<'a> {
@@ -121,6 +130,55 @@ impl<'a> Prose<'a> {
             .strip_prefix("[[")?
             .strip_suffix("]]")?;
         Some((self.source_range(range)?, reference))
+    }
+
+    pub(crate) fn headings(&self) -> Vec<Heading> {
+        let mut headings = Vec::new();
+        let mut ancestors: Vec<(HeadingLevel, String)> = Vec::new();
+        let mut current = None;
+        for (event, span) in self.parser().into_offset_iter() {
+            match event {
+                Event::Start(Tag::Heading { level, .. }) => {
+                    current = Some((level, String::new(), span.start));
+                }
+                Event::End(TagEnd::Heading(_)) => {
+                    let Some((level, title, end)) = current.take() else {
+                        continue;
+                    };
+                    while ancestors
+                        .last()
+                        .is_some_and(|(parent, _)| *parent as u8 >= level as u8)
+                    {
+                        ancestors.pop();
+                    }
+                    let title = heading_label(&title);
+                    let has_title = !title.is_empty();
+                    ancestors.push((level, title));
+                    if has_title
+                        && let Some(last_byte) = end.checked_sub(1)
+                        && let Some(source) = self.source_range(last_byte..end)
+                    {
+                        headings.push(Heading {
+                            path: ancestors.iter().map(|(_, title)| title.clone()).collect(),
+                            content_end: source.end,
+                        });
+                    }
+                }
+                event => {
+                    if let Some((_, title, end)) = &mut current {
+                        *end = (*end).max(span.end);
+                        match event {
+                            Event::Text(text) | Event::Code(text) | Event::InlineMath(text) => {
+                                title.push_str(&text);
+                            }
+                            Event::SoftBreak | Event::HardBreak => title.push(' '),
+                            _ => (),
+                        }
+                    }
+                }
+            }
+        }
+        headings
     }
 
     pub(crate) fn block_anchors(&self) -> impl Iterator<Item = (Range<usize>, &str)> {

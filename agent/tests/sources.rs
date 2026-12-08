@@ -616,6 +616,87 @@ async fn okf_export_preserves_table_aliases_and_block_destinations() {
 }
 
 #[tokio::test]
+async fn okf_export_links_nested_headings_to_their_own_explicit_anchors() {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::at(dir.path().join("vault"));
+    fs::create_dir_all(w.root.join("guide")).unwrap();
+    fs::create_dir_all(w.root.join("notes")).unwrap();
+    fs::write(
+        w.root.join("notes/Destination.md"),
+        concat!(
+            "---\ntype: Custom\ntitle: Destination\n---\n# Guide\n\n",
+            "[[#Setup#Details|Local setup]] [[#Troubleshooting#Details|Local troubleshooting]]\n\n",
+            "[[#Missing#Details|Unknown parent]] [[#Duplicate#Details|Ambiguous]]\n\n",
+            "Existing block. ^okf-heading-guide-setup-details\n\n",
+            "## Setup\n\n### **Details** ###\n\nSetup section.\n\n",
+            "# Troubleshooting\n\nDetails\n-------\n\nTroubleshooting section.\n\n",
+            "## Duplicate\n\n### Details\n\nFirst copy.\n\n",
+            "## Duplicate\n\n### Details\n\nSecond copy.\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        w.root.join("guide/Guide.md"),
+        concat!(
+            "---\ntype: Custom\ntitle: Guide\n---\n# Guide\n\n",
+            "[[../notes/Destination#Setup#Details|Remote setup]] ",
+            "[[../notes/Destination#Troubleshooting#Details|Remote troubleshooting]]\n",
+        ),
+    )
+    .unwrap();
+
+    let output = dir.path().join("bundle");
+    let result = run(&w, "okf-export", &["--output", output.to_str().unwrap()]).await;
+    assert_eq!(result["successful"], true, "{result}");
+    let link_destinations = |body: &str| {
+        Parser::new(body)
+            .filter_map(|event| match event {
+                Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.into_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (_, target) = document(&output, "notes/Destination.md");
+    let local = link_destinations(&target);
+    assert_eq!(local.len(), 2, "{target}");
+    assert_ne!(local[0], local[1], "{target}");
+    let setup = local[0].strip_prefix('#').unwrap();
+    let troubleshooting = local[1].strip_prefix('#').unwrap();
+    assert_ne!(setup, "okf-heading-guide-setup-details");
+    assert!(
+        target.contains(&format!(
+            "## Setup\n\n### **Details** <a id=\"{setup}\"></a> ###"
+        )),
+        "{target}"
+    );
+    assert!(
+        target.contains(&format!(
+            "# Troubleshooting\n\nDetails <a id=\"{troubleshooting}\"></a>\n-------"
+        )),
+        "{target}"
+    );
+    assert!(
+        target.contains("[[#Missing#Details|Unknown parent]]"),
+        "{target}"
+    );
+    assert!(
+        target.contains("[[#Duplicate#Details|Ambiguous]]"),
+        "{target}"
+    );
+    let (_, source) = document(&output, "guide/Guide.md");
+    assert_eq!(
+        link_destinations(&source),
+        local
+            .iter()
+            .map(|dest| format!("../notes/Destination.md{dest}"))
+            .collect::<Vec<_>>(),
+        "{source}"
+    );
+}
+
+#[tokio::test]
 async fn okf_export_rebases_markdown_reference_definitions_to_copied_attachments() {
     use pulldown_cmark::{Event, LinkType, Parser, Tag};
 
