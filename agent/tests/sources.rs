@@ -545,20 +545,33 @@ async fn okf_check_requires_a_list_entry_for_every_log_date() {
 
 #[tokio::test]
 async fn okf_export_preserves_table_aliases_and_block_destinations() {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+
     let dir = tempfile::tempdir().unwrap();
     let w = Workspace::at(dir.path().join("vault"));
-    fs::create_dir_all(&w.root).unwrap();
+    fs::create_dir_all(w.root.join("guide")).unwrap();
+    fs::create_dir_all(w.root.join("notes")).unwrap();
     fs::write(
-        w.root.join("Destination.md"),
+        w.root.join("notes/Destination.md"),
         "---\ntype: Custom\ntitle: Destination\n---\n# Destination\n\nDetails. ^details\n",
     )
     .unwrap();
     fs::write(
-        w.root.join("Guide.md"),
+        w.root.join("guide/Guide.md"),
         concat!(
             "---\ntype: Custom\ntitle: Guide\n---\n# Guide\n\n",
+            "## Two words\n\nLocal details. ^local-block\n\n",
+            "[[#^local-block]] [[#Two words]] [[../notes/Destination#^details|Relative details]]\n\n",
             "| Document | Block |\n| --- | --- |\n",
             r"| [[Destination\|Overview]] | [[Destination#^details\|Details]] |",
+            "\n\n",
+            r"`[[Destination\|Overview]]`",
+            "\n\n",
+            r"Text <!-- [[Destination\|Overview]] -->",
+            "\n\n",
+            r"%% [[Destination\|Overview]] %% [[Destination|Visible]]",
+            "\n\n",
+            r"    [[Destination\|Overview]]",
             "\n",
         ),
     )
@@ -567,11 +580,39 @@ async fn okf_export_preserves_table_aliases_and_block_destinations() {
     let output = dir.path().join("bundle");
     let result = run(&w, "okf-export", &["--output", output.to_str().unwrap()]).await;
     assert_eq!(result["successful"], true, "{result}");
-    let (_, body) = document(&output, "Guide.md");
-    assert!(
-        body.contains("| [Overview](Destination.md) | [Details](Destination.md#details) |"),
+    let (_, body) = document(&output, "guide/Guide.md");
+    let destinations: Vec<_> = Parser::new_ext(&body, Options::ENABLE_TABLES)
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.into_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        destinations,
+        [
+            "#local-block",
+            "#two-words",
+            "../notes/Destination.md#details",
+            "../notes/Destination.md",
+            "../notes/Destination.md#details",
+            "../notes/Destination.md",
+        ],
         "{body}"
     );
+    assert!(
+        body.contains("Local details. <a id=\"local-block\"></a>"),
+        "{body}"
+    );
+    let (_, target) = document(&output, "notes/Destination.md");
+    assert!(target.contains("<a id=\"details\"></a>"), "{target}");
+    for example in [
+        r"`[[Destination\|Overview]]`",
+        r"<!-- [[Destination\|Overview]] -->",
+        r"%% [[Destination\|Overview]] %% [Visible](../notes/Destination.md)",
+        r"    [[Destination\|Overview]]",
+    ] {
+        assert!(body.contains(example), "Missing {example:?} in {body}");
+    }
 }
 
 #[tokio::test]

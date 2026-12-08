@@ -258,6 +258,40 @@ Text <!-- [[another-comment]] --> [[visible-missing]]
 }
 
 #[tokio::test]
+async fn validation_preserves_indented_code_at_the_start_of_a_note() {
+    let dir = fixtures(true);
+    let workspace = Workspace::open(&dir.path().join("base")).unwrap();
+    let document = "04_Requirements/Leading-Code.md";
+    let text = concat!(
+        "---\nid: LEADING-CODE\ntype: Reference\ntitle: Leading code\nlanguage: zh-TW\n---\n",
+        "  \n\n    [[example-only]]\n\t[[also-code]]\n\n# Links\n\n[[actually-missing]]\n",
+    );
+    let path = workspace.path(document).unwrap();
+    fs::write(&path, text).unwrap();
+    let result = run(&workspace, false).await;
+    let findings: Vec<_> = result["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "LINK" && f["file"] == document)
+        .map(|f| f["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(findings, ["Unresolved or ambiguous link: actually-missing"]);
+
+    let (meta, body) = parse_note(text).unwrap();
+    assert!(
+        body.starts_with("    [[example-only]]\n\t[[also-code]]"),
+        "{body:?}"
+    );
+    let (saved_meta, saved_body) = parse_note(&note(meta.clone(), &body).unwrap()).unwrap();
+    assert_eq!(saved_body, body);
+    assert_eq!(
+        pm_agent::records::content_hash(&saved_meta, &saved_body).unwrap(),
+        pm_agent::records::content_hash(&meta, body.trim_start()).unwrap(),
+    );
+}
+
+#[tokio::test]
 async fn validation_accepts_bom_crlf_and_comments_after_quoted_properties() {
     let dir = fixtures(true);
     let workspace = Workspace::open(&dir.path().join("base")).unwrap();

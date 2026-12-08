@@ -23,6 +23,7 @@ pub mod governance;
 pub mod grounding;
 pub mod inspection;
 mod locale;
+mod markdown;
 pub mod materials;
 pub mod mcp;
 pub mod okf;

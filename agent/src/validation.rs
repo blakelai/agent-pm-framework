@@ -2,13 +2,13 @@
 use crate::{
     baselines, governance,
     locale::Catalog,
+    markdown::{Prose, literal_ranges},
     profile,
     records::{self, Records, truth},
     traceability,
     workspace::{Document, Workspace},
 };
 use anyhow::{Context, Result, ensure};
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -18,8 +18,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
-    iter::Peekable,
-    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -171,67 +169,10 @@ fn glossaries(records: &Records) -> BTreeMap<String, Glossary<'_>> {
         })
         .collect()
 }
-const WIKI_MARKDOWN: Options = Options::ENABLE_WIKILINKS
-    .union(Options::ENABLE_TABLES)
-    .union(Options::ENABLE_FOOTNOTES)
-    .union(Options::ENABLE_MATH);
-
-fn markdown_literals(body: &str) -> impl Iterator<Item = Range<usize>> {
-    Parser::new_ext(body, WIKI_MARKDOWN)
-        .into_offset_iter()
-        .filter_map(|(event, range)| {
-            matches!(
-                event,
-                Event::Start(Tag::CodeBlock(_))
-                    | Event::Code(_)
-                    | Event::Html(_)
-                    | Event::InlineHtml(_)
-                    | Event::InlineMath(_)
-                    | Event::DisplayMath(_)
-            )
-            .then_some(range)
-        })
-}
-
-fn in_literal(literals: &mut Peekable<impl Iterator<Item = Range<usize>>>, offset: usize) -> bool {
-    while literals.peek().is_some_and(|range| range.end <= offset) {
-        literals.next();
-    }
-    literals.peek().is_some_and(|range| range.contains(&offset))
-}
-
-fn without_obsidian_comments(body: &str) -> Cow<'_, str> {
-    if !body.contains("%%") {
-        return Cow::Borrowed(body);
-    }
-    let mut literals = markdown_literals(body).peekable();
-    let mut delimiters = body.match_indices("%%").filter_map(|(offset, _)| {
-        let backslashes = body[..offset].bytes().rev().take_while(|&b| b == b'\\');
-        backslashes.count().is_multiple_of(2).then_some(offset)
-    });
-    let mut output = String::new();
-    let mut cursor = 0;
-    while let Some(start) = delimiters.next() {
-        if in_literal(&mut literals, start) {
-            continue;
-        }
-        let Some(end) = delimiters.next() else {
-            break;
-        };
-        output.push_str(&body[cursor..start]);
-        cursor = end + "%%".len();
-    }
-    if cursor == 0 {
-        return Cow::Borrowed(body);
-    }
-    output.push_str(&body[cursor..]);
-    Cow::Owned(output)
-}
-
 fn without_markdown_literals(body: &str) -> Cow<'_, str> {
     let mut output = String::new();
     let mut cursor = 0;
-    for range in markdown_literals(body) {
+    for range in literal_ranges(body) {
         if range.end <= cursor {
             continue;
         }
@@ -264,48 +205,20 @@ fn property_wiki_refs<'a>(value: &'a Value, refs: &mut Vec<&'a str>) {
 }
 
 fn has_block_anchor(body: &str, anchor: &str) -> bool {
-    if anchor.is_empty() || anchor.contains(['\r', '\n']) {
-        return false;
-    }
-    let body = without_obsidian_comments(body);
-    let mut literals = markdown_literals(&body).peekable();
-    body.match_indices(&format!("^{anchor}"))
-        .any(|(offset, marker)| {
-            (offset == 0 || body[..offset].ends_with(char::is_whitespace))
-                && body[offset + marker.len()..]
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .is_empty()
-                && !in_literal(&mut literals, offset)
-        })
+    Prose::new(body).block_anchors().any(|(_, id)| id == anchor)
 }
 
 fn check_links(records: &Records, d: &Document, findings: &mut Findings) {
     let mut properties = vec![];
     property_wiki_refs(&d.metadata, &mut properties);
-    let body = without_obsidian_comments(&d.body);
-    let links = Parser::new_ext(&body, WIKI_MARKDOWN)
+    let prose = Prose::new(&d.body);
+    let links = prose
+        .parser()
         .into_offset_iter()
-        .filter_map(|(event, range)| match event {
-            Event::Start(
-                Tag::Link {
-                    link_type: LinkType::WikiLink { .. },
-                    ..
-                }
-                | Tag::Image {
-                    link_type: LinkType::WikiLink { .. },
-                    ..
-                },
-            ) => {
-                let raw = &body[range];
-                raw.strip_prefix('!')
-                    .unwrap_or(raw)
-                    .strip_prefix("[[")?
-                    .strip_suffix("]]")
-            }
-            _ => None,
+        .filter_map(|(event, range)| {
+            prose
+                .wiki_link(&event, range)
+                .map(|(_, reference)| reference)
         });
     for (reference, in_body) in properties
         .into_iter()
@@ -379,8 +292,8 @@ fn terminology(d: &Document, contexts: &BTreeMap<String, Glossary<'_>>, findings
     if multi {
         findings.warn("MULTI_CONTEXT_REVIEW", &d.path, "Review terminology by passage in this multi-context document; global replacements are not inferred");
     }
-    let body = without_obsidian_comments(&d.body);
-    let authored = without_markdown_literals(&body)
+    let prose = Prose::new(&d.body);
+    let authored = without_markdown_literals(prose.text())
         .lines()
         .filter(|line| !line.starts_with('>'))
         .collect::<Vec<_>>()

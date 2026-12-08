@@ -1,12 +1,13 @@
 //! Portable OKF bundles; raw attachments stay byte-identical, active records stay untouched.
 use crate::{
+    markdown::Prose,
     profile,
     records::{self, Records},
     sources,
     workspace::{Workspace, atomic_write, parse_note},
 };
 use anyhow::{Context, Result, ensure};
-use pulldown_cmark::{Options, Parser};
+use pulldown_cmark::{Event, LinkType, Tag};
 use regex::Regex;
 use serde_json::{Value, json};
 use serde_yaml::{Mapping, Value as Yaml};
@@ -177,18 +178,12 @@ impl Links<'_> {
             .unwrap_or_else(|| target.to_owned())
     }
 
-    fn reference(&self, original: &str, definition: &str, dest: &str, output: &mut String) {
-        let Some(target) = self.target(original, dest, false) else {
-            output.push_str(definition);
-            return;
-        };
-        let Some(destination) = REFERENCE_DESTINATION
+    fn reference(&self, original: &str, definition: &str, dest: &str) -> Option<String> {
+        let target = self.target(original, dest, false)?;
+        let destination = REFERENCE_DESTINATION
             .captures(definition)
-            .and_then(|caps| caps.name("angle").or_else(|| caps.name("bare")))
-        else {
-            output.push_str(definition);
-            return;
-        };
+            .and_then(|caps| caps.name("angle").or_else(|| caps.name("bare")))?;
+        let mut output = String::new();
         output.push_str(&definition[..destination.start()]);
         // The parser decodes Markdown escapes and entities in the URL.
         for ch in target.chars() {
@@ -198,6 +193,7 @@ impl Links<'_> {
             output.push(ch);
         }
         output.push_str(&definition[destination.end()..]);
+        Some(output)
     }
 
     fn field(&self, original: &str, value: Option<&mut Yaml>) -> bool {
@@ -232,97 +228,106 @@ impl Links<'_> {
         }
         changed
     }
-    fn prose(&self, original: &str, text: &str) -> String {
-        static LINK: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(!?)\[([^\]]+)\]\(([^)]+)\)").unwrap());
-        static WIKI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[\[([^\]]+)\]\]").unwrap());
-        static ANCHOR: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?m)\^([A-Za-z0-9_-]+)\s*$").unwrap());
-        let text = LINK.replace_all(text, |c: &regex::Captures<'_>| {
-            if &c[1] == "!" {
-                c[0].to_owned()
+    fn wiki(&self, original: &str, raw: &str) -> Option<String> {
+        let path = self.records.resolve_body_link(original, raw).ok()?;
+        let (target, alias) = records::split_wiki_alias(raw);
+        let (file, anchor) = target.split_once('#').unwrap_or((target, ""));
+        let label = alias.unwrap_or_else(|| {
+            if file.is_empty() {
+                anchor.trim_start_matches('^')
             } else {
-                format!("[{}]({})", &c[2], self.href(original, &c[3]))
+                file.rsplit('/').next().unwrap_or(file)
             }
         });
-        let text = WIKI.replace_all(&text, |c: &regex::Captures<'_>| {
-            let raw = &c[1];
-            let (target, alias) = records::split_wiki_alias(raw);
-            let label = alias.unwrap_or_else(|| {
-                target
-                    .split('#')
-                    .next()
-                    .unwrap()
-                    .rsplit('/')
-                    .next()
-                    .unwrap()
-            });
-            match self.records.resolve_path(raw) {
-                Ok(path) => {
-                    let anchor = target
-                        .split_once('#')
-                        .map(|(_, a)| format!("#{a}"))
-                        .unwrap_or_default();
-                    format!(
-                        "[{label}]({})",
-                        self.href(original, &format!("/{}{anchor}", encode(&path)))
-                    )
-                }
-                Err(_) => c[0].to_owned(),
+        let mut href = if path == original && !anchor.is_empty() {
+            String::new()
+        } else {
+            self.target(original, &format!("/{}", encode(&path)), false)?
+        };
+        if !anchor.is_empty() {
+            href.push('#');
+            if let Some(id) = anchor.strip_prefix('^') {
+                href.push_str(&encode(id));
+            } else {
+                href.push_str(&heading_fragment(anchor));
             }
-        });
-        ANCHOR.replace_all(&text, "<a id=\"$1\"></a>").into_owned()
-    }
-    fn body(&self, original: &str, body: &str) -> String {
-        let parser = Parser::new_ext(body, Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES);
-        let mut definitions: Vec<_> = parser
-            .reference_definitions()
-            .iter()
-            .map(|(_, def)| def)
-            .collect();
-        definitions.sort_unstable_by_key(|def| def.span.start);
-        let mut output = String::new();
-        let mut cursor = 0;
-        for definition in definitions {
-            self.prose_with_fences(original, &body[cursor..definition.span.start], &mut output);
-            self.reference(
-                original,
-                &body[definition.span.clone()],
-                &definition.dest,
-                &mut output,
-            );
-            cursor = definition.span.end;
         }
-        self.prose_with_fences(original, &body[cursor..], &mut output);
-        output
+        Some(format!("[{label}]({href})"))
     }
 
-    fn prose_with_fences(&self, original: &str, body: &str, output: &mut String) {
-        // Preserve even an unfinished code fence verbatim; it is an example, not a graph edge.
-        let mut prose = String::new();
-        let mut fence: Option<(char, usize)> = None;
-        for line in body.split_inclusive('\n') {
-            let trimmed = line.trim_start();
-            let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
-            let count = marker
-                .map(|c| trimmed.chars().take_while(|x| *x == c).count())
-                .unwrap_or(0);
-            if let Some((ch, len)) = fence {
-                output.push_str(line);
-                if marker == Some(ch) && count >= len && trimmed[count..].trim().is_empty() {
-                    fence = None;
+    fn inline(&self, original: &str, link: &str) -> Option<String> {
+        static LINK: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\A\[([^\]]+)\]\(([^)]+)\)\z").unwrap());
+        let matched = LINK.captures(link)?;
+        let target = self.target(original, &matched[2], false)?;
+        Some(format!("[{}]({target})", &matched[1]))
+    }
+
+    fn body(&self, original: &str, body: &str) -> String {
+        let prose = Prose::new(body);
+        let parser = prose.parser();
+        let mut edits: Vec<_> = parser
+            .reference_definitions()
+            .iter()
+            .filter_map(|(_, definition)| {
+                let span = prose.source_range(definition.span.clone())?;
+                let replacement =
+                    self.reference(original, &body[span.clone()], &definition.dest)?;
+                Some((span, replacement))
+            })
+            .collect();
+        for (event, span) in parser.into_offset_iter() {
+            if let Some((span, raw)) = prose.wiki_link(&event, span.clone()) {
+                if let Some(replacement) = self.wiki(original, raw) {
+                    edits.push((span, replacement));
                 }
-            } else if count >= 3 {
-                output.push_str(&self.prose(original, &prose));
-                prose.clear();
-                output.push_str(line);
-                fence = Some((marker.unwrap(), count));
-            } else {
-                prose.push_str(line);
+            } else if matches!(
+                event,
+                Event::Start(Tag::Link {
+                    link_type: LinkType::Inline,
+                    ..
+                })
+            ) && let Some(span) = prose.source_range(span)
+                && let Some(replacement) = self.inline(original, &body[span.clone()])
+            {
+                edits.push((span, replacement));
             }
         }
-        output.push_str(&self.prose(original, &prose));
+        edits.extend(
+            prose
+                .block_anchors()
+                .map(|(span, id)| (span, format!("<a id=\"{id}\"></a>"))),
+        );
+        edits.sort_unstable_by_key(|(span, _)| span.start);
+        let mut output = String::with_capacity(body.len());
+        let mut cursor = 0;
+        for (span, replacement) in edits {
+            if span.start < cursor {
+                continue;
+            }
+            output.push_str(&body[cursor..span.start]);
+            output.push_str(&replacement);
+            cursor = span.end;
+        }
+        output.push_str(&body[cursor..]);
+        output
     }
+}
+
+fn heading_fragment(anchor: &str) -> String {
+    let heading = anchor.rsplit('#').next().unwrap_or(anchor).trim();
+    let slug: String = heading
+        .to_lowercase()
+        .chars()
+        .filter_map(|ch| {
+            if ch.is_whitespace() {
+                Some('-')
+            } else {
+                (ch.is_alphanumeric() || matches!(ch, '-' | '_')).then_some(ch)
+            }
+        })
+        .collect();
+    encode(&slug)
 }
 
 fn legacy_paths(meta: &Mapping) -> bool {
