@@ -71,6 +71,7 @@ fn standalone_init_creates_a_clean_valid_vault_and_refuses_existing_contents() {
     assert_eq!(initialized["status"], "initialized");
     assert!(vault.join("80_Templates/PBI.md").is_file());
     assert!(vault.join("AGENTS.md").is_file());
+    assert!(!vault.join("README.md").exists());
     assert!(!vault.join(CONTRIBUTOR_GUIDE).exists());
     assert!(vault.join(APPLICATION_GUIDE).is_file());
     assert!(!vault.join(TEST_GUIDE).exists());
@@ -454,6 +455,52 @@ fn versioned_upgrade_reviews_newly_managed_guides_and_preserves_seed_files() {
     ] {
         assert!(marker["managed"][path].is_null());
     }
+}
+
+#[test]
+fn upgrade_reviews_retired_repository_readme_before_removing_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let vault = root.join("vault");
+    result(cli(root, &vault, &["vault", "init"]));
+
+    let path = "README.md";
+    let prior_readme = include_bytes!("../../README.md");
+    let prior_hash = pm_agent::workspace::hash(prior_readme);
+    let releases: Vec<Value> =
+        serde_json::from_str(include_str!("../framework/releases.json")).unwrap();
+    let prior = releases
+        .iter()
+        .find(|release| release["managed"][path].as_str() == Some(prior_hash.as_str()))
+        .expect("a prior release managed the repository README");
+    fs::write(vault.join(MARKER), serde_json::to_vec(prior).unwrap()).unwrap();
+    fs::write(vault.join(path), prior_readme).unwrap();
+
+    let preview = result(cli(root, &vault, &["vault", "upgrade"]));
+    assert_eq!(action(&preview, path), "remove");
+    assert!(vault.join(path).is_file());
+
+    let local = b"# Local project README\n";
+    fs::write(vault.join(path), local).unwrap();
+    let preview = result(cli(root, &vault, &["vault", "upgrade"]));
+    assert_eq!(action(&preview, path), "conflict");
+    let kept = result(cli(root, &vault, &["vault", "upgrade", "--keep", path]));
+    assert_eq!(action(&kept, path), "preserve");
+    let applied = result(cli(
+        root,
+        &vault,
+        &[
+            "vault",
+            "upgrade",
+            "--apply",
+            "--keep",
+            path,
+            "--expect",
+            kept["plan_sha256"].as_str().unwrap(),
+        ],
+    ));
+    assert_eq!(applied["status"], "upgraded");
+    assert_eq!(fs::read(vault.join(path)).unwrap(), local);
 }
 
 #[test]

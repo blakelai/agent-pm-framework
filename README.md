@@ -53,7 +53,7 @@ agent/target/debug/pm-agent --vault . pm validate
 agent/target/debug/pm-agent --vault . tui
 ```
 
-See [application setup](agent/README.md) for model configuration, [the tool manual](tools/README.md) for commands and exit codes, and [test setup in the source repository](https://github.com/blakelai/agent-pm-framework/blob/main/tests/README.md) for development-only dependencies.
+See [application setup](agent/README.md) for model configuration, [the tool manual](tools/README.md) for commands and exit codes, and [test setup](tests/README.md) for development-only dependencies.
 
 A fresh workspace reports `PROJECT_SETUP` until the charter is configured. Forecasting is blocked until the forecast date, iterations and allocations are supplied. Generated reports and imported project data belong to the project copy; they are not framework release artifacts.
 
@@ -65,7 +65,7 @@ The [OKF v0.3 profile](90_Agent/OKF-Profile.md) applies to authored knowledge. `
 
 ## Development
 
-Use the [application contributor guide in the source repository](https://github.com/blakelai/agent-pm-framework/blob/main/agent/AGENTS.md) for changes under `agent/`.
+Use the [application contributor guide](agent/AGENTS.md) for changes under `agent/`.
 
 The [Rust PM Agent](agent/README.md) adds a terminal workbench, model adapters, a durable Agent runtime and MCP connections to this framework. See its [implementation milestones](agent/Implementation.md) for the current executable increment and remaining work.
 

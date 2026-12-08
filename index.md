@@ -66,7 +66,7 @@ okf_version: "0.3"
 - [Agent PM Vault](AGENTS.md) - Reference
 - [Context map](CONTEXT-MAP.md) - Reference
 - [Project workspace](HOME.md) - Reference
-- [Agent PM Framework](README.md) - Reference
+- [Agent PM Framework source repository](https://github.com/blakelai/agent-pm-framework) - Reference
 - [Design references](References.md) - Reference
 - [Local tools](tools/README.md) - Reference
 - [Evidence and clarification policy](90_Agent/Evidence-and-Clarification-Policy.md) - Reference
