@@ -1,5 +1,5 @@
 use pm_agent::{
-    materials, records, sources, tools,
+    chat_images, materials, records, sources, tools,
     workspace::{Workspace, atomic_write, hash, note},
 };
 use serde_json::json;
@@ -119,6 +119,51 @@ fn material_inspection_preserves_bytes_language_review_state_and_claim_locators(
         records::Records::load(&w).unwrap().by_id(id).unwrap().hash,
         before_source.hash
     );
+}
+
+#[test]
+fn material_overview_retains_provenance_when_chat_reuses_a_direct_import() {
+    let (_donor_dir, donor) = fixture();
+    let selected_name = "chat-selection.jpg";
+    image::save_buffer(
+        donor.path(selected_name).unwrap(),
+        &[39, 111, 19],
+        1,
+        1,
+        image::ColorType::Rgb8,
+    )
+    .unwrap();
+    let image = chat_images::Image::from_file(&donor, selected_name).unwrap();
+    let normalized = chat_images::save(&donor, std::slice::from_ref(&image)).unwrap();
+    let png = std::fs::read(donor.path(&normalized[0].path).unwrap()).unwrap();
+
+    let (_dir, workspace) = fixture();
+    atomic_write(&workspace.path("direct-import.png").unwrap(), &png).unwrap();
+    let imported = sources::ingest(&workspace, "direct-import.png").unwrap();
+    let source_path = imported["report"]["path"].as_str().unwrap();
+    let source_before = workspace.read(source_path).unwrap();
+    let source = records::read(&workspace, source_path).unwrap();
+    assert_eq!(source.metadata["original_name"], "direct-import.png");
+    assert!(source.metadata["asset_representation"].is_null());
+
+    let attached = chat_images::save(&workspace, &[image]).unwrap();
+    let attachment = &attached[0];
+    assert_eq!(attachment.source_note, source_path);
+    assert_eq!(attachment.sha256, hash(&png));
+    assert_eq!(workspace.read(source_path).unwrap(), source_before);
+
+    let report = materials::inspect(&workspace, source.id.as_deref().unwrap()).unwrap();
+    assert!(report.asset_matches);
+    assert_eq!(
+        report.asset_sha256.as_deref(),
+        Some(attachment.sha256.as_str())
+    );
+    assert_eq!(report.selected_file_names, [selected_name]);
+    let overview = report.overview();
+    assert!(overview.contains(&format!("- Vault asset: {}", attachment.path)));
+    assert!(overview.contains(&format!("Recorded asset SHA-256: {}", attachment.sha256)));
+    assert!(overview.contains("## Selected files"));
+    assert!(overview.contains(selected_name));
 }
 
 #[test]

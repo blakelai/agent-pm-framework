@@ -45,7 +45,7 @@ Inspection may complete while reporting missing files or mismatched hashes. Insp
 
 Vault assets must be regular, unlinked files under `01_Sources/Assets`, within the existing 50 MB bound. Observed hashes are compared with source records. A failed check withholds the extraction preview. Opening an asset repeats note and byte checks and permits document/image/text extensions only; changes, escaping paths, links and mismatched bytes block opening.
 
-Chat attachments display the stored normalized PNG, its SHA-256, and the selected basenames. Several filenames may refer to the same PNG.
+Materials displays the Vault asset, its SHA-256 and the basenames selected in Chat. Assets first registered as normalized PNGs carry that label. Several filenames may refer to the same PNG.
 
 Derived text follows the ingestion path `01_Sources/Extracted/SRC-ID.md`. Its observed hash does not prove fidelity to the original. Original language and embedded instructions remain source data. Missing, invalid UTF-8 or oversized text is unavailable. Text and claim bodies use UTF-8-safe previews of at most 16,000 bytes, labeled when truncated.
 

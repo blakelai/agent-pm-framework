@@ -365,9 +365,7 @@ impl Inspection {
     pub fn overview(&self) -> String {
         let s = &self.source;
         let field = |v: &Option<String>| v.as_deref().unwrap_or("not supplied").to_string();
-        let asset_label = if s.asset_representation.as_deref() == Some("normalized_png")
-            || !self.selected_file_names.is_empty()
-        {
+        let asset_label = if s.asset_representation.as_deref() == Some("normalized_png") {
             "Vault asset (normalized PNG)"
         } else {
             "Vault asset"
