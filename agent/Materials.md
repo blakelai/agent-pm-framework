@@ -16,10 +16,10 @@ In Browse, press F10 or select Materials from the document's right-click menu. S
 | Control | Action |
 |---|---|
 | Up/Down or mouse click | Select a material |
-| Enter / R | Inspect original, extraction and linked claims |
+| Enter / R | Inspect the Vault asset, extraction and linked claims |
 | 1 / 2 / 3 / 4, Alt+1…4, or buttons | Overview / Text / Evidence / Reviews |
 | [ / ], or Previous / Next buttons | Select another displayed claim or review |
-| O / Original | Recheck and open the original in its desktop application |
+| O / Asset | Recheck and open the Vault asset in its desktop application |
 | N / Note | Open the source, selected evidence claim or selected review note |
 | V / Review | Create a version-bound review of the selected source or claim |
 | E / Edit | Edit a draft in Reviews; recorded reviews remain historical |
@@ -28,7 +28,7 @@ In Browse, press F10 or select Materials from the document's right-click menu. S
 | Right-click a material | Select it and request inspection |
 | F4 / F6 | Maximize details / toggle file-type icons |
 
-Chat drafts are retained. Starting this view is disabled while an Agent operation is active. Original image/PDF/Office rendering uses the desktop application; terminal previews render extracted Markdown and claim text.
+Chat drafts are retained. Starting this view is disabled while an Agent operation is active. The desktop application renders images, PDFs and Office files; terminal previews render extracted Markdown and claim text.
 
 ## CLI and Agent tool
 
@@ -37,13 +37,15 @@ pm-agent --vault PATH pm materials
 pm-agent --vault PATH pm materials SRC-ID
 ```
 
-Omit the ID for catalog metadata. Supply an ID for the check time, observed hashes, text, claim locators and current and historical reviews. The Agent calls `pm` with `command: materials`. The command inspects existing data locally and returns its result directly. Use the TUI to open originals and the [review editor](Material-Reviews.md#review-through-the-tui) to record reviews.
+Omit the ID for catalog metadata. Supply an ID for the check time, observed hashes, text, claim locators and current and historical reviews. The Agent calls `pm` with `command: materials`. The command inspects existing data locally and returns its result directly. Use the TUI to open Vault assets and the [review editor](Material-Reviews.md#review-through-the-tui) to record reviews.
 
 Inspection may complete while reporting missing files or mismatched hashes. Inspect `asset_matches`, `problems` and each claim's problems; exit code zero does not establish fidelity. Unknown or ambiguous IDs and invalid record structure fail the command.
 
 ## Evidence boundaries
 
-Originals must be regular, unlinked files under `01_Sources/Assets`, within the existing 50 MB bound. Observed hashes are compared with source records. A failed check withholds the extraction preview. Original opening repeats note and byte checks and permits document/image/text extensions only; changes, escaping paths, links and mismatched bytes block opening.
+Vault assets must be regular, unlinked files under `01_Sources/Assets`, within the existing 50 MB bound. Observed hashes are compared with source records. A failed check withholds the extraction preview. Opening an asset repeats note and byte checks and permits document/image/text extensions only; changes, escaping paths, links and mismatched bytes block opening.
+
+Chat attachments display the stored normalized PNG, its SHA-256, and the selected basenames. Several filenames may refer to the same PNG.
 
 Derived text follows the ingestion path `01_Sources/Extracted/SRC-ID.md`. Its observed hash does not prove fidelity to the original. Original language and embedded instructions remain source data. Missing, invalid UTF-8 or oversized text is unavailable. Text and claim bodies use UTF-8-safe previews of at most 16,000 bytes, labeled when truncated.
 

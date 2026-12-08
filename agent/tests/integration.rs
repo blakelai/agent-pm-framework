@@ -83,7 +83,9 @@ async fn image_inputs_roundtrip_both_protocols_and_resume_without_persisting_bas
         let source =
             pm_agent::records::read(&w, reference["source_note"].as_str().unwrap()).unwrap();
         assert_eq!(source.metadata["review_status"], "pending");
-        assert_eq!(source.metadata["original_name"], path);
+        assert_eq!(source.metadata["asset_representation"], "normalized_png");
+        assert_eq!(reference["selected_file_name"], path);
+        assert!(source.metadata["original_name"].is_null());
         rt.run(&mut session, None, &events().0, &CancellationToken::new())
             .await
             .unwrap();
@@ -1792,6 +1794,8 @@ async fn chat_cli_sends_local_png_and_jpeg_without_a_prompt_and_rejects_corrupt_
     encoder
         .write_image(&[100; 6], 2, 1, image::ExtendedColorType::Rgb8)
         .unwrap();
+    let alias = dir.path().join("Same image.jpg");
+    std::fs::copy(&jpeg, &alias).unwrap();
     let broken = "broken.png";
     std::fs::write(w.root.join(broken), b"\x89PNG\r\n\x1a\n").unwrap();
     let (url, _, requests, server) = server(vec![chat("Fixture image analysis", vec![])]).await;
@@ -1823,6 +1827,8 @@ async fn chat_cli_sends_local_png_and_jpeg_without_a_prompt_and_rejects_corrupt_
         json_chat(&w)
             .args(["--image", png, "--image"])
             .arg(&jpeg)
+            .arg("--image")
+            .arg(&alias)
             .output()
             .await
             .unwrap(),
@@ -1834,6 +1840,37 @@ async fn chat_cli_sends_local_png_and_jpeg_without_a_prompt_and_rejects_corrupt_
             .iter()
             .any(|line| line["text"] == "Fixture image analysis")
     );
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let session: Session = store
+        .load(lines[0]["session_id"].as_str().unwrap())
+        .unwrap();
+    let parts = session.history[0]["content"].as_array().unwrap();
+    let attached_jpeg = &parts[2]["image"];
+    let attached_alias = &parts[3]["image"];
+    assert_eq!(attached_jpeg["selected_file_name"], "Second image.jpg");
+    assert_eq!(attached_alias["selected_file_name"], "Same image.jpg");
+    assert_eq!(attached_jpeg["path"], attached_alias["path"]);
+    assert_eq!(attached_jpeg["source_note"], attached_alias["source_note"]);
+    let source =
+        pm_agent::records::read(&w, attached_jpeg["source_note"].as_str().unwrap()).unwrap();
+    assert_eq!(source.metadata["asset_representation"], "normalized_png");
+    assert!(source.metadata["original_name"].is_null());
+    assert!(source.title.ends_with("Second image.jpg"));
+    let asset_path = source.metadata["asset"].as_str().unwrap();
+    let png_hash = hash(&std::fs::read(w.path(asset_path).unwrap()).unwrap());
+    assert_eq!(source.metadata["sha256"], png_hash);
+    assert_ne!(png_hash, hash(&std::fs::read(&jpeg).unwrap()));
+    let report = pm_agent::materials::inspect(&w, source.id.as_deref().unwrap()).unwrap();
+    assert!(report.asset_matches);
+    assert_eq!(
+        report.selected_file_names,
+        ["Same image.jpg", "Second image.jpg"]
+    );
+    let overview = report.overview();
+    assert!(overview.contains("Vault asset (normalized PNG)"));
+    assert!(overview.contains(&format!("Recorded asset SHA-256: {png_hash}")));
+    assert!(overview.contains("Second image.jpg"));
+
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     let user = requests[0]["messages"]
@@ -1843,8 +1880,9 @@ async fn chat_cli_sends_local_png_and_jpeg_without_a_prompt_and_rejects_corrupt_
         .find(|message| message["role"] == "user")
         .unwrap();
     let content = user["content"].as_array().unwrap();
-    assert_eq!(content.len(), 3);
-    for (part, dimensions) in content[1..].iter().zip([(1, 1), (1, 2)]) {
+    assert_eq!(content.len(), 4);
+    assert_eq!(content[2], content[3]);
+    for (part, dimensions) in content[1..].iter().zip([(1, 1), (1, 2), (1, 2)]) {
         assert_eq!(part["type"], "image_url");
         let data = part["image_url"]["url"]
             .as_str()

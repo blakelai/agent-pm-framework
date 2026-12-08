@@ -1,7 +1,8 @@
 //! Local image files, desktop clipboard access and pending PNG attachments.
 use crate::{
     config::Protocol,
-    workspace::{Workspace, hash},
+    records,
+    workspace::{Document, Workspace, atomic_create, hash, note},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{Cursor, Read},
-    path::PathBuf,
+    path::Path,
     sync::Arc,
 };
 
@@ -18,6 +19,7 @@ pub const MAX_IMAGES: usize = 4;
 pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES: usize = 20 * 1024 * 1024;
 const MAX_PIXELS: usize = 32_000_000;
+pub(crate) const ATTACHMENT_KIND: &str = "image_attachment";
 
 #[derive(Clone)]
 pub struct Image {
@@ -25,7 +27,7 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     png: Arc<[u8]>,
-    file_name: Option<PathBuf>,
+    selected_file_name: Option<String>,
 }
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -42,8 +44,8 @@ impl Image {
         Self::read_file(workspace, path).with_context(|| format!("Could not attach image {path:?}"))
     }
 
-    fn read_file(workspace: &Workspace, path: &str) -> Result<Self> {
-        let path = crate::sources::input_path(workspace, path)?;
+    fn read_file(workspace: &Workspace, selected_path: &str) -> Result<Self> {
+        let path = crate::sources::input_path(workspace, selected_path)?;
         ensure!(path.is_file(), "Attachment must be a regular image file");
         let bytes = crate::sources::bytes(&path, MAX_IMAGE_BYTES as u64)
             .context("Image file must be readable and at most 8 MiB")?;
@@ -66,10 +68,10 @@ impl Image {
         let rgba = decoded.into_rgba8();
         let mut image =
             Self::from_rgba(rgba.width() as usize, rgba.height() as usize, rgba.as_raw())?;
-        image.file_name = path
+        image.selected_file_name = Path::new(selected_path)
             .file_name()
             .and_then(|name| name.to_str())
-            .map(|name| PathBuf::from(name).with_extension("png"));
+            .map(String::from);
         Ok(image)
     }
 
@@ -101,7 +103,7 @@ impl Image {
             width: width as u32,
             height: height as u32,
             png: png.into(),
-            file_name: None,
+            selected_file_name: None,
         })
     }
     pub fn bytes(&self) -> usize {
@@ -169,7 +171,46 @@ pub struct SavedImage {
     pub height: u32,
     pub bytes: usize,
     pub source_note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_file_name: Option<String>,
 }
+
+/// Store the selected name independently of the content-addressed source note.
+fn record_selected_name(
+    workspace: &Workspace,
+    source: &Document,
+    digest: &str,
+    name: &str,
+) -> Result<()> {
+    ensure!(
+        Path::new(name).file_name().and_then(|part| part.to_str()) == Some(name),
+        "Selected image name must be a basename"
+    );
+    let identity = hash(&serde_json::to_vec(&(&source.path, digest, name))?);
+    let id = format!("IMG-{}", &identity[..32]);
+    let relative = format!("01_Sources/Notes/{id}.md");
+    let path = workspace.path(&relative)?;
+    let content = note(
+        json!({
+            "id": id, "type": ATTACHMENT_KIND, "title": "Chat image attachment",
+            "source": records::link(source), "source_id": source.id,
+            "png_sha256": digest, "selected_file_name": name,
+        }),
+        "# Chat image attachment",
+    )?;
+    if !path.exists()
+        && let Err(error) = atomic_create(&path, content.as_bytes())
+        && !path.exists()
+    {
+        return Err(error);
+    }
+    ensure!(
+        workspace.read(&relative)? == content,
+        "Image attachment record differs from the selected file: {relative}"
+    );
+    Ok(())
+}
+
 /// Uses ordinary source intake, preserving its language and pending-review contract.
 pub fn save(workspace: &Workspace, images: &[Image]) -> Result<Vec<SavedImage>> {
     check_count(images.len())?;
@@ -180,26 +221,16 @@ pub fn save(workspace: &Workspace, images: &[Image]) -> Result<Vec<SavedImage>> 
     let mut saved = vec![];
     for image in images {
         let digest = hash(&image.png);
-        let directory = tempfile::tempdir()?;
-        let input = directory.path().join(
-            image
-                .file_name
-                .as_deref()
-                .unwrap_or_else(|| std::path::Path::new("clipboard-image.png")),
-        );
-        std::fs::write(&input, &image.png)?;
-        crate::sources::ingest(
+        let source_note = crate::sources::ingest_normalized_png(
             workspace,
-            input
-                .to_str()
-                .context("Clipboard staging path is not UTF-8")?,
+            &image.png,
+            image.selected_file_name.as_deref(),
         )?;
-        let source_note = format!("01_Sources/Notes/SRC-{}.md", &digest[..16]);
-        let source = crate::records::read(workspace, &source_note)?;
-        let path = source.metadata["asset"]
-            .as_str()
-            .context("Imported image has no asset")?
-            .into();
+        let source = records::read(workspace, &source_note)?;
+        if let Some(name) = &image.selected_file_name {
+            record_selected_name(workspace, &source, &digest, name)?;
+        }
+        let path = records::string(&source.metadata, "asset")?;
         saved.push(SavedImage {
             path,
             sha256: digest,
@@ -207,6 +238,7 @@ pub fn save(workspace: &Workspace, images: &[Image]) -> Result<Vec<SavedImage>> 
             height: image.height,
             bytes: image.bytes(),
             source_note,
+            selected_file_name: image.selected_file_name.clone(),
         });
     }
     Ok(saved)
@@ -351,7 +383,7 @@ pub(crate) fn restore(workspace: &Workspace, item: &Value) -> Result<Vec<Image>>
                 width: saved.width,
                 height: saved.height,
                 png: read_saved_png(workspace, &saved)?.into(),
-                file_name: None,
+                selected_file_name: saved.selected_file_name,
             })
         })
         .collect()

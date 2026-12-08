@@ -82,11 +82,40 @@ fn wiki(path: &str) -> String {
     format!("[[{}]]", path.strip_suffix(".md").unwrap_or(path))
 }
 
+enum AssetOrigin<'a> {
+    Original(&'a Path),
+    NormalizedPng { selected_file_name: Option<&'a str> },
+}
+
 pub fn ingest(workspace: &Workspace, file: &str) -> Result<Value> {
     let catalog = Catalog::load(workspace)?;
     let file = input_path(workspace, file)?;
     let raw = bytes(&file, 50_000_000)?;
-    let sha = hash(&raw);
+    let target = ingest_asset(workspace, &catalog, &raw, AssetOrigin::Original(&file))?;
+    saved(workspace, &target)
+}
+
+/// Register the PNG generated for Chat as a derived asset.
+pub(crate) fn ingest_normalized_png(
+    workspace: &Workspace,
+    png: &[u8],
+    selected_file_name: Option<&str>,
+) -> Result<String> {
+    ingest_asset(
+        workspace,
+        &Catalog::load(workspace)?,
+        png,
+        AssetOrigin::NormalizedPng { selected_file_name },
+    )
+}
+
+fn ingest_asset(
+    workspace: &Workspace,
+    catalog: &Catalog,
+    raw: &[u8],
+    origin: AssetOrigin<'_>,
+) -> Result<String> {
+    let sha = hash(raw);
     let id = format!("SRC-{}", &sha[..16]);
     let target = format!("01_Sources/Notes/{id}.md");
     let target_path = workspace.path(&target)?;
@@ -105,9 +134,12 @@ pub fn ingest(workspace: &Workspace, file: &str) -> Result<Value> {
             hash(&bytes(&workspace.path(&asset)?, 50_000_000)?) == sha,
             "Existing source asset hash mismatch"
         );
-        return saved(workspace, &target);
+        return Ok(target);
     }
-    let ext = extraction::extension(&file);
+    let ext = match origin {
+        AssetOrigin::Original(file) => extraction::extension(file),
+        AssetOrigin::NormalizedPng { .. } => "png".into(),
+    };
     let asset = format!(
         "01_Sources/Assets/{sha}{}",
         if ext.is_empty() {
@@ -120,7 +152,7 @@ pub fn ingest(workspace: &Workspace, file: &str) -> Result<Value> {
     // Resolve every destination before publishing any bytes.
     let asset_path = workspace.path(&asset)?;
     let extracted_path = workspace.path(&extracted)?;
-    let (chunks, state, failure) = match extraction::extract(&raw, &ext) {
+    let (chunks, state, failure) = match extraction::extract(raw, &ext) {
         Ok(result) => (result.chunks, result.status, None),
         Err(error) => (vec![], "extraction_failed", Some(format!("{error:#}"))),
     };
@@ -139,14 +171,25 @@ pub fn ingest(workspace: &Workspace, file: &str) -> Result<Value> {
             .collect::<Vec<_>>()
             .join("\n\n")
     );
-    let name = file
-        .file_name()
-        .and_then(|s| s.to_str())
-        .context("Source name must be UTF-8")?;
+    let (name, asset_heading) = match origin {
+        AssetOrigin::Original(file) => {
+            let name = file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .context("Source name must be UTF-8")?;
+            (name.to_owned(), catalog.text("original")?)
+        }
+        AssetOrigin::NormalizedPng { selected_file_name } => (
+            selected_file_name
+                .unwrap_or("PNG")
+                .replace(char::is_control, "�"),
+            "PNG".into(),
+        ),
+    };
     let title = format!("{}: {name}", catalog.text("material")?);
     let mut body = format!(
         "# {title}\n\n## {}\n\n{}{}\n\n## {}\n\n{}\n\n## {}\n\n{}\n",
-        catalog.text("original")?,
+        asset_heading,
         if IMAGES.contains(&ext.as_str()) || ext == "pdf" {
             "!"
         } else {
@@ -164,21 +207,24 @@ pub fn ingest(workspace: &Workspace, file: &str) -> Result<Value> {
             catalog.text("extract_failure")?
         ));
     }
-    let content = note(
-        json!({"id":id,"type":"source","title":title,"workflow_status":"draft","source_kind":"user_material","language":catalog.language,"original_name":name,"sha256":sha,"asset":asset,"extraction_status":state,"review_status":"pending","imported_at":records::timestamp()}),
-        &body,
-    )?;
+    let mut metadata = json!({"id":id,"type":"source","title":title,"workflow_status":"draft","source_kind":"user_material","language":catalog.language,"sha256":sha,"asset":asset,"extraction_status":state,"review_status":"pending","imported_at":records::timestamp()});
+    if matches!(origin, AssetOrigin::Original(_)) {
+        metadata["original_name"] = json!(name);
+    } else {
+        metadata["asset_representation"] = json!("normalized_png");
+    }
+    let content = note(metadata, &body)?;
     if asset_path.exists() {
         ensure!(
             bytes(&asset_path, 50_000_000)? == raw,
             "Existing asset hash mismatch"
         );
     } else {
-        create(&asset_path, &raw)?;
+        create(&asset_path, raw)?;
     }
     atomic_write(&extracted_path, extract.as_bytes())?;
     create(&target_path, content.as_bytes())?;
-    saved(workspace, &target)
+    Ok(target)
 }
 
 pub fn add_repo(

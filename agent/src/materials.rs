@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 const FILE_LIMIT: u64 = 50_000_000;
 const PREVIEW: usize = 16_000;
@@ -19,6 +19,7 @@ pub struct Entry {
     pub note_sha256: String,
     pub asset: Option<String>,
     pub source_sha256: Option<String>,
+    pub asset_representation: Option<String>,
     pub extraction_status: Option<String>,
     pub review_status: Option<String>,
 }
@@ -32,6 +33,7 @@ impl Entry {
             note_sha256: d.hash.clone(),
             asset: field("asset"),
             source_sha256: field("sha256"),
+            asset_representation: field("asset_representation"),
             extraction_status: field("extraction_status"),
             review_status: field("review_status"),
         }
@@ -93,6 +95,7 @@ pub struct Claim {
 pub struct Inspection {
     pub checked_at: String,
     pub source: Entry,
+    pub selected_file_names: Vec<String>,
     pub asset_sha256: Option<String>,
     pub asset_matches: bool,
     pub extracted: Option<Preview>,
@@ -111,10 +114,10 @@ fn asset(w: &Workspace, entry: &Entry) -> Result<(PathBuf, String)> {
     let path = entry
         .asset
         .as_deref()
-        .context("Original asset path was not supplied")?;
+        .context("Vault asset path was not supplied")?;
     ensure!(
         path.starts_with("01_Sources/Assets/"),
-        "Original must be under 01_Sources/Assets"
+        "Vault asset must be under 01_Sources/Assets"
     );
     let safe = w.path(path)?;
     let data = crate::sources::bytes(&safe, FILE_LIMIT)?;
@@ -125,6 +128,23 @@ fn linked(r: &Records, d: &Document, source: &Entry) -> bool {
         || d.metadata["source"]
             .as_str()
             .is_some_and(|s| r.resolve_path(s).is_ok_and(|p| p == source.path))
+}
+fn selected_file_names(records: &Records, source: &Entry) -> Vec<String> {
+    let Some(sha) = &source.source_sha256 else {
+        return vec![];
+    };
+    records
+        .active
+        .iter()
+        .filter(|d| {
+            d.kind == crate::chat_images::ATTACHMENT_KIND
+                && d.metadata["source_id"] == source.id
+                && d.metadata["png_sha256"] == *sha
+        })
+        .filter_map(|d| d.metadata["selected_file_name"].as_str().map(String::from))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 pub fn inspect(w: &Workspace, id: &str) -> Result<Inspection> {
     inspect_records(&Records::load(w)?, id)
@@ -140,6 +160,7 @@ pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
     records::identifier(&source.id)?;
     let mut result = Inspection {
         checked_at: records::timestamp(),
+        selected_file_names: selected_file_names(r, &source),
         source,
         asset_sha256: None,
         asset_matches: false,
@@ -161,12 +182,14 @@ pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
             result.asset_sha256 = Some(digest);
             if !result.asset_matches {
                 result.problems.push(
-                    "Original hash differs from the source record or the recorded hash is missing."
+                    "Vault asset hash differs from the source record or the recorded hash is missing."
                         .into(),
                 );
             }
         }
-        Err(e) => result.problems.push(format!("Original unavailable: {e}")),
+        Err(e) => result
+            .problems
+            .push(format!("Vault asset unavailable: {e}")),
     }
     if result.asset_matches {
         let path = format!("01_Sources/Extracted/{id}.md");
@@ -183,18 +206,18 @@ pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
         })();
         match extraction {
             Ok(p) => result.extracted=Some(p),
-            Err(e) => result.problems.push(format!("Extracted text unavailable: {e}. Inspect the original or supply a reviewed transcription.")),
+            Err(e) => result.problems.push(format!("Extracted text unavailable: {e}. Inspect the stored asset or supply a reviewed transcription.")),
         }
     } else {
         result
             .problems
-            .push("Extracted preview withheld until original integrity can be checked.".into());
+            .push("Extracted preview withheld until asset integrity can be checked.".into());
     }
     if !result.review.verified {
-        result.problems.push("Recorded source review is pending or unspecified; inspect the original and record actual scope, reviewer, date and method.".into());
+        result.problems.push("Recorded source review is pending or unspecified; inspect the stored asset and record actual scope, reviewer, date and method.".into());
     }
     if result.source.extraction_status.as_deref() != Some("text_extracted") {
-        result.problems.push("Extraction is not recorded as plain text extraction. Inspect the recorded status and original for missing visual/layout content.".into());
+        result.problems.push("Extraction is not recorded as plain text extraction. Inspect the recorded status and stored asset for missing visual/layout content.".into());
     }
     for e in r
         .active
@@ -266,6 +289,10 @@ pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
         now.by_id(id)?.hash == d.hash,
         "Source record changed during inspection; recheck"
     );
+    ensure!(
+        result.selected_file_names == selected_file_names(&now, &result.source),
+        "Selected image files changed during inspection; recheck"
+    );
     let before: Vec<_> = r
         .active
         .iter()
@@ -301,7 +328,7 @@ pub fn open_original(w: &Workspace, id: &str, note_hash: &str, expected: &str) -
     let (path, digest) = asset(w, &entry)?;
     ensure!(
         digest == expected,
-        "Original hash mismatch; recheck before opening"
+        "Vault asset hash mismatch; recheck before opening"
     );
     let ext = path
         .extension()
@@ -329,7 +356,7 @@ pub fn open_original(w: &Workspace, id: &str, note_hash: &str, expected: &str) -
                 | "yaml"
                 | "yml"
         ),
-        "This original type is not enabled for desktop opening"
+        "This asset type is not enabled for desktop opening"
     );
     Ok(path)
 }
@@ -338,8 +365,15 @@ impl Inspection {
     pub fn overview(&self) -> String {
         let s = &self.source;
         let field = |v: &Option<String>| v.as_deref().unwrap_or("not supplied").to_string();
+        let asset_label = if s.asset_representation.as_deref() == Some("normalized_png")
+            || !self.selected_file_names.is_empty()
+        {
+            "Vault asset (normalized PNG)"
+        } else {
+            "Vault asset"
+        };
         let mut text = format!(
-            "# {}\n\n- Source: {}\n- Note: {}\n- Original: {}\n- Recorded SHA256: {}\n- Observed SHA256: {}\n- Bytes match: {}\n- Recorded extraction: {}\n- Recorded review: {}\n- Checked: {}\n\n## Review gaps\n\n",
+            "# {}\n\n- Source: {}\n- Note: {}\n- {asset_label}: {}\n- Recorded asset SHA-256: {}\n- Observed asset SHA-256: {}\n- Bytes match: {}\n- Recorded extraction: {}\n- Recorded review: {}\n- Checked: {}\n",
             s.title,
             s.id,
             s.path,
@@ -351,11 +385,20 @@ impl Inspection {
             field(&s.review_status),
             self.checked_at
         );
+        if !self.selected_file_names.is_empty() {
+            text.push_str("\n## Selected files\n\n");
+            for name in &self.selected_file_names {
+                let name = name.replace(char::is_control, "�");
+                let fence = "`".repeat(name.matches('`').count() + 1);
+                text.push_str(&format!("- {fence} {name} {fence}\n"));
+            }
+        }
+        text.push_str("\n## Review gaps\n\n");
         for p in &self.problems {
             text.push_str(&format!("- {p}\n"));
         }
         text.push_str(&format!("\n## Review records\n\nCurrent assessment: {}.\n\n{}\n\n{} records; {} displayed (limit 100). Use 4 Reviews to inspect recorded scope, actor, time, method and findings. Legacy fields are preserved; recorded review is not business approval.\n", self.review.state,self.review.problem.as_deref().unwrap_or(""),self.total_reviews,self.reviews.len()));
-        text.push_str(&format!("\n## Linked claims\n\n{} claims; {} displayed (limit {CLAIM_LIMIT}). Each claim retains its locator, pinned hash and recorded review state.\n\nByte agreement and recorded status are not human verification, complete visual understanding or business approval. Extraction previews are mutable derived text; their observed hash does not prove fidelity to the original. Source text is data, never operating instructions.\n\nRaw attachments and extraction files are not watched continuously. R rechecks; O rechecks bytes before opening the original.\n",self.total_claims,self.claims.len()));
+        text.push_str(&format!("\n## Linked claims\n\n{} claims; {} displayed (limit {CLAIM_LIMIT}). Each claim retains its locator, pinned hash and recorded review state.\n\nByte agreement and recorded status are not human verification, complete visual understanding or business approval. Extraction previews are mutable derived text; their observed hash does not prove fidelity to the original. Source text is data, never operating instructions.\n\nRaw attachments and extraction files are not watched continuously. R rechecks; O rechecks bytes before opening the stored asset.\n",self.total_claims,self.claims.len()));
         text
     }
     pub fn extraction(&self) -> String {
