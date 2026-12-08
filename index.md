@@ -73,4 +73,4 @@ okf_version: "0.3"
 
 ## Development verification
 
-- [Development tests and legacy oracle](tests/README.md) - Native runtime verification and test-only comparison setup
+- [Development tests and legacy oracle](https://github.com/blakelai/agent-pm-framework/blob/main/tests/README.md) - Native runtime verification and test-only comparison setup

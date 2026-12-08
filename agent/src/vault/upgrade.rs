@@ -709,29 +709,29 @@ pub(super) fn apply(
 ) -> Result<Value> {
     let stdin = io::stdin();
     let stderr = io::stderr();
-    let interactive = stdin.is_terminal() && stderr.is_terminal();
+    let interactive = expected.is_none() && stdin.is_terminal() && stderr.is_terminal();
     ensure!(
         interactive || expected.is_some(),
         "Use --apply with --expect outside an interactive terminal"
     );
     require_no_pending(workspace)?;
     let mut preview = preview(workspace, keep)?;
-    if !interactive {
+    if let Some(expected) = expected {
         ensure_no_acl_blockers(&preview)?;
+        ensure!(
+            preview.plan_sha256 == expected,
+            "Vault upgrade plan changed; preview again"
+        );
     }
-    ensure!(
-        expected.is_none_or(|expected| preview.plan_sha256 == expected),
-        "Vault upgrade plan changed; preview again"
-    );
     if preview.plan.source_version.as_ref() == Some(&preview.plan.target_version) {
         return Ok(json!({"status": "current", "framework_version": preview.plan.target_version}));
     }
+    let reviewed_hash = preview.plan_sha256.clone();
     if interactive {
         ask_file_decisions(&mut preview.plan, &mut stdin.lock(), &mut stderr.lock())?;
+        preview = preview_plan(workspace, preview.plan)?;
+        ensure_no_acl_blockers(&preview)?;
     }
-    let reviewed_hash = preview.plan_sha256;
-    let preview = preview_plan(workspace, preview.plan)?;
-    ensure_no_acl_blockers(&preview)?;
     ensure!(
         preview.can_apply,
         "Resolve all Vault upgrade conflicts before applying"

@@ -9,6 +9,7 @@ managed	.agents/skills/pm-prd/SKILL.md
 managed	.agents/skills/pm-review/SKILL.md
 managed	.agents/skills/pm-system-analysis/SKILL.md
 managed	.agents/skills/pm-workflow/SKILL.md
+seed	.gitignore	f017750de110a4f14a87ecb26bca4310b5171863a38411909c81bef5b2c44e8f
 managed	00_Governance/Baselines-and-Changes.md
 managed	00_Governance/Discovery-and-Prioritization.md
 managed	00_Governance/Language-Settings.md
@@ -66,7 +67,6 @@ managed	Framework.canvas
 seed	HOME.md	67fb9e62ba8163275d7786194dc761ac5ba5ef8d4fb710145604f30c8eee9eb9
 managed	README.md
 managed	References.md
-managed	agent/AGENTS.md
 managed	agent/Automatic-Refresh.md
 managed	agent/Backup-and-Restore.md
 managed	agent/Clarification.md
@@ -88,7 +88,7 @@ managed	agent/Skills.md
 managed	agent/Storage-Migrations.md
 managed	agent/Troubleshooting.md
 seed	agent/config.example.toml	9cde2f71883e4056dcdf12058e67bbdb940c55e7910869e5ecfa7ceac05f4f15
-seed	index.md	770e2baf0fcdb68782e51b33c37df5da8d173f1d8def9f0b4c865986136875df
+seed	index.md	47a308656d1f4dbef00057b1bb0461db06fdff4e16937057f54a526408ba6be8
 managed	tools/README.md
 managed	tools/locales/en.json
 managed	tools/locales/zh-TW.json

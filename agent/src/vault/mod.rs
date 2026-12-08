@@ -21,7 +21,7 @@ pub enum Command {
         /// Apply the reviewed plan in place.
         #[arg(long)]
         apply: bool,
-        /// SHA-256 of the preview. Required without an interactive terminal.
+        /// Apply this exact preview without prompting. Required outside an interactive terminal.
         #[arg(long, requires = "apply")]
         expect: Option<String>,
         /// Keep the current contents or absence of a conflicting file. Repeat per path.

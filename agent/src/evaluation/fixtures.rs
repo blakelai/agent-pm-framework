@@ -39,8 +39,11 @@ pub fn seed(source: &Workspace, dest: &Workspace) -> Result<()> {
         ".agents/skills/pm-agent-tools/SKILL.md",
     ]
     .into_iter()
-    .chain(crate::vault_paths::GUIDES.iter().copied())
-    {
+    .chain(crate::vault_paths::GUIDES.iter().copied().filter(|path| {
+        crate::vault::starter::ASSETS
+            .iter()
+            .any(|asset| asset.path == *path)
+    })) {
         put(dest, path, source.read(path)?.as_bytes())?;
     }
     put_note(

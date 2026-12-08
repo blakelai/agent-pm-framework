@@ -54,6 +54,8 @@ pm-agent --vault "$project" pm validate
 pm-agent --vault "$project" tui
 ```
 
+The starter includes a local `.gitignore` for private runtime state and environment files. Before the first commit, check that `.pm-agent/`, `.env`, and credential-bearing `.env.*` files are ignored.
+
 Open the new directory in Obsidian and follow [Project setup](../00_Governance/Project-Setup.md). `PROJECT_SETUP` is expected until real project inputs are supplied. Set the document language and configure the provider separately using [application setup](README.md). Model IDs in the example configuration are blank.
 
 The starter contains framework documents, native Skills, locale catalogs, guides and the root Vault instructions. The package retains the same starter as a separate directory for inspection. Its scope excludes runtime state, secrets, Obsidian settings, Git history, source repositories, application source/build output and development test files. Source-build instructions apply to a full repository checkout.
@@ -70,9 +72,9 @@ pm-agent --vault "$project" vault upgrade --apply
 
 Preview reports each managed path as added, updated, removed, unchanged, preserved, or conflicting. In an unversioned Vault, exact file matches with known earlier starters help identify likely source revisions. Mixed or customized Vaults can have multiple candidates or none. The preview classifies known historical bytes as eligible for replacement or removal. A path missing from an unversioned Vault can be added automatically when the identified candidates also lacked that path.
 
-In an interactive terminal, `--apply` asks about each overwrite, removal, or conflict, including whether to restore a file that was deleted locally. Enter `y` to accept the bundled change, `n` or Return to preserve the local state, or `q` to cancel the entire upgrade. Conflict-free additions are applied automatically. PM Agent collects all answers and checks that the files still match the reviewed plan before applying any changes. To inspect the bundled contents first, initialize a separate empty Vault with the same executable.
+In an interactive terminal, `--apply` without `--expect` asks about each overwrite, removal, or conflict, including whether to restore a file that was deleted locally. Enter `y` to accept the bundled change, `n` or Return to preserve the local state, or `q` to cancel the entire upgrade. Conflict-free additions are applied automatically. PM Agent collects all answers and checks that the files still match the reviewed plan before applying any changes. To inspect the bundled contents first, initialize a separate empty Vault with the same executable.
 
-For non-interactive use, review the preview and pass its `plan_sha256` to `vault upgrade --apply --expect PLAN_SHA256`. Repeat `--keep PATH` in both commands for each conflict whose local state you want to preserve. To adopt bundled contents for a conflict without a terminal, copy the reviewed file from a separately initialized starter into the project, then preview again.
+For an exact-plan upgrade, review the preview and pass its `plan_sha256` to `vault upgrade --apply --expect PLAN_SHA256`. This mode never prompts and is required outside an interactive terminal. Repeat `--keep PATH` in both commands for each conflict whose local state you want to preserve. To adopt bundled contents for a conflict without a terminal, copy the reviewed file from a separately initialized starter into the project, then preview again.
 
 The starter copies entries marked `seed` at initialization. Vault upgrades leave those files under local control, including files that earlier releases managed.
 
