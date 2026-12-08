@@ -4,13 +4,13 @@ use super::{
     starter::{self, ASSETS, MARKER, MAX_ASSET, Release},
 };
 use crate::workspace::{Workspace, WorkspaceLock, atomic_create_with, atomic_write_with, hash};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{ErrorKind, Read},
+    io::{self, BufRead, ErrorKind, IsTerminal, Read, Write},
     path::Path,
 };
 use uuid::Uuid;
@@ -270,24 +270,6 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
         });
     }
     ensure!(kept.is_empty(), "Unknown --keep paths: {kept:?}");
-    let mut acl_blockers = BTreeMap::new();
-    for entry in files.iter().filter(|entry| entry.action.writes()) {
-        let path = workspace.path(&entry.path)?;
-        if let Err(error) = acl::verify_change(&path, entry.target_sha256.is_some()) {
-            acl_blockers.insert(entry.path.clone(), format!("{error:#}"));
-        }
-    }
-    if loaded.base.as_ref().map(|base| &base.version) != Some(&loaded.target.version) {
-        for relative in [MARKER, PENDING] {
-            if let Err(error) = acl::verify_change(&workspace.path(relative)?, true) {
-                acl_blockers.insert(relative.into(), format!("{error:#}"));
-            }
-        }
-        let state = workspace.path(".pm-agent")?;
-        if let Err(error) = acl::verify_existing(&state) {
-            acl_blockers.insert(".pm-agent".into(), format!("{error:#}"));
-        }
-    }
     let plan = Plan {
         vault: workspace.root.clone(),
         source_version: loaded.base.as_ref().map(|release| release.version.clone()),
@@ -301,8 +283,33 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
         },
         matching_legacy_files,
         files,
-        acl_blockers,
+        acl_blockers: BTreeMap::new(),
     };
+    preview_plan(workspace, plan)
+}
+
+fn preview_plan(workspace: &Workspace, mut plan: Plan) -> Result<Preview> {
+    plan.acl_blockers.clear();
+    for entry in plan.files.iter().filter(|entry| entry.action.writes()) {
+        let path = workspace.path(&entry.path)?;
+        if let Err(error) = acl::verify_change(&path, entry.target_sha256.is_some()) {
+            plan.acl_blockers
+                .insert(entry.path.clone(), format!("{error:#}"));
+        }
+    }
+    if plan.source_version.as_ref() != Some(&plan.target_version) {
+        for relative in [MARKER, PENDING] {
+            if let Err(error) = acl::verify_change(&workspace.path(relative)?, true) {
+                plan.acl_blockers
+                    .insert(relative.into(), format!("{error:#}"));
+            }
+        }
+        let state = workspace.path(".pm-agent")?;
+        if let Err(error) = acl::verify_existing(&state) {
+            plan.acl_blockers
+                .insert(".pm-agent".into(), format!("{error:#}"));
+        }
+    }
     let can_apply = plan.acl_blockers.is_empty()
         && plan
             .files
@@ -631,38 +638,111 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
     clear_pending(workspace)
 }
 
-fn reviewed_upgrade(
-    workspace: &Workspace,
-    keep: &[String],
-    expected: &str,
-) -> Result<(Loaded, Preview)> {
-    let loaded = Loaded::from_vault(workspace)?;
-    let preview = review(workspace, &loaded, keep)?;
+fn ensure_no_acl_blockers(preview: &Preview) -> Result<()> {
     ensure!(
         preview.plan.acl_blockers.is_empty(),
         "Vault upgrade blocked by ACLs: {:?}",
         preview.plan.acl_blockers
     );
+    Ok(())
+}
+
+fn ask_file_decisions(
+    plan: &mut Plan,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<()> {
+    let mut answer = String::new();
+    for entry in &mut plan.files {
+        if !matches!(
+            entry.action,
+            Action::Update | Action::Remove | Action::Conflict
+        ) {
+            continue;
+        }
+        let bundled_action = action(
+            entry.current_sha256.as_deref(),
+            entry.target_sha256.as_deref(),
+        );
+        let question = match bundled_action {
+            Action::Add => "Restore from the bundled Framework?",
+            Action::Remove => "Remove this file from the Vault?",
+            _ => "Overwrite with the bundled Framework file?",
+        };
+        let label = if entry.action == Action::Conflict {
+            " (conflict)"
+        } else {
+            ""
+        };
+        loop {
+            write!(output, "{}{label}: {question} [y/N/q] ", entry.path)?;
+            output.flush()?;
+            answer.clear();
+            ensure!(
+                input.read_line(&mut answer)? != 0,
+                "Vault upgrade cancelled"
+            );
+            match answer.trim().to_ascii_lowercase().as_str() {
+                "y" | "yes" => {
+                    if entry.action == Action::Conflict {
+                        entry.reason = Some("operator_accept_bundled".into());
+                    }
+                    entry.action = bundled_action;
+                }
+                "" | "n" | "no" => {
+                    entry.action = Action::Preserve;
+                    entry.reason = Some("operator_keep".into());
+                }
+                "q" | "quit" => bail!("Vault upgrade cancelled"),
+                _ => continue,
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply(
+    workspace: &Workspace,
+    keep: &[String],
+    expected: Option<&str>,
+) -> Result<Value> {
+    let stdin = io::stdin();
+    let stderr = io::stderr();
+    let interactive = expected.is_none() && stdin.is_terminal() && stderr.is_terminal();
     ensure!(
-        preview.plan_sha256 == expected,
-        "Vault upgrade plan changed; preview again"
+        interactive || expected.is_some(),
+        "Use --apply with --expect outside an interactive terminal"
     );
+    require_no_pending(workspace)?;
+    let mut preview = preview(workspace, keep)?;
+    if let Some(expected) = expected {
+        ensure_no_acl_blockers(&preview)?;
+        ensure!(
+            preview.plan_sha256 == expected,
+            "Vault upgrade plan changed; preview again"
+        );
+    }
+    if preview.plan.source_version.as_ref() == Some(&preview.plan.target_version) {
+        return Ok(json!({"status": "current", "framework_version": preview.plan.target_version}));
+    }
+    let reviewed_hash = preview.plan_sha256.clone();
+    if interactive {
+        ask_file_decisions(&mut preview.plan, &mut stdin.lock(), &mut stderr.lock())?;
+        preview = preview_plan(workspace, preview.plan)?;
+        ensure_no_acl_blockers(&preview)?;
+    }
     ensure!(
         preview.can_apply,
         "Resolve all Vault upgrade conflicts before applying"
     );
-    Ok((loaded, preview))
-}
-
-pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> Result<Value> {
-    require_no_pending(workspace)?;
-    let (_, preview) = reviewed_upgrade(workspace, keep, expected)?;
-    if preview.plan.source_version.as_ref() == Some(&preview.plan.target_version) {
-        return Ok(json!({"status": "current", "framework_version": preview.plan.target_version}));
-    }
     let _lock = WorkspaceLock::acquire(workspace)?;
     crate::scenarios::require_no_pending_apply(workspace)?;
-    let (loaded, preview) = reviewed_upgrade(workspace, keep, expected)?;
+    let loaded = Loaded::from_vault(workspace)?;
+    ensure!(
+        review(workspace, &loaded, keep)?.plan_sha256 == reviewed_hash,
+        "Vault upgrade plan changed; preview again"
+    );
     let marker = loaded.target.bytes()?;
     let before_errors = error_findings(workspace)?;
     let journal = Journal::prepare(workspace, loaded, &preview)?;
@@ -732,7 +812,7 @@ pub(super) fn apply(workspace: &Workspace, keep: &[String], expected: &str) -> R
     Ok(json!({
         "status": "upgraded",
         "framework_version": preview.plan.target_version,
-        "plan_sha256": expected,
+        "plan_sha256": preview.plan_sha256,
         "changed_files": journal.files.len(),
         "preexisting_validation_errors": before_errors.len(),
         "backup": backup,

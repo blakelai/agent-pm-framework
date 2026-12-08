@@ -202,7 +202,7 @@ async fn discovery_rejects_linked_inputs_and_keeps_application_internals_private
         w.documents()
             .unwrap()
             .iter()
-            .any(|d| d.path == "agent/Materials.md")
+            .any(|d| d.path == "agent/Material-Reviews.md")
     );
     let spec = tools::specs()
         .into_iter()
@@ -239,7 +239,7 @@ async fn evaluation_includes_source_guides_reached_by_the_agent() {
         "03_Systems/Integration-Review.md",
         "02_Domain/Code-Mappings.md",
         "08_Verification/Acceptance-and-Release.md",
-        "agent/Materials.md",
+        "agent/Material-Reviews.md",
         ".agents/skills/pm-agent-tools/SKILL.md",
     ] {
         assert!(

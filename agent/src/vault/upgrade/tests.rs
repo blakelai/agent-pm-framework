@@ -25,6 +25,80 @@ fn plans_only_replace_known_bytes_and_preserve_an_unchanged_upstream_override() 
     );
 }
 
+#[test]
+fn terminal_review_collects_overwrite_restore_and_keep_decisions() {
+    let scratch = tempfile::tempdir().unwrap();
+    let vault = starter::init(&scratch.path().join("vault")).unwrap();
+    let workspace = Workspace::open(&vault).unwrap();
+    fs::remove_file(vault.join(MARKER)).unwrap();
+    let overwrite = vault.join("80_Templates/PBI.md");
+    let restore = vault.join("00_Governance/Schema.md");
+    let keep = vault.join("90_Agent/Skills-Index.md");
+    fs::write(&overwrite, b"custom template").unwrap();
+    fs::remove_file(&restore).unwrap();
+    fs::write(&keep, b"custom guide").unwrap();
+
+    let before = preview(&workspace, &[]).unwrap();
+    let conflict_paths: Vec<_> = before
+        .plan
+        .files
+        .iter()
+        .filter(|entry| entry.action == Action::Conflict)
+        .map(|entry| entry.path.as_str())
+        .collect();
+    assert_eq!(
+        conflict_paths,
+        [
+            "00_Governance/Schema.md",
+            "80_Templates/PBI.md",
+            "90_Agent/Skills-Index.md"
+        ]
+    );
+    let mut plan = before.plan;
+    let mut prompts = Vec::new();
+    ask_file_decisions(&mut plan, &mut &b"yes\ninvalid\ny\n\n"[..], &mut prompts).unwrap();
+    let text = String::from_utf8(prompts).unwrap();
+    assert!(text.contains("Restore from the bundled Framework?"));
+    assert_eq!(text.matches("80_Templates/PBI.md").count(), 2);
+    let resolved = preview_plan(&workspace, plan).unwrap();
+    assert!(resolved.can_apply);
+    for (path, expected) in [
+        ("00_Governance/Schema.md", Action::Add),
+        ("80_Templates/PBI.md", Action::Update),
+        ("90_Agent/Skills-Index.md", Action::Preserve),
+    ] {
+        assert_eq!(
+            resolved
+                .plan
+                .files
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap()
+                .action,
+            expected
+        );
+    }
+    assert_eq!(fs::read(overwrite).unwrap(), b"custom template");
+    assert!(!restore.exists());
+    assert_eq!(fs::read(keep).unwrap(), b"custom guide");
+    assert!(!vault.join(".pm-agent").exists());
+}
+
+#[test]
+fn terminal_review_cancels_on_quit_or_end_of_input() {
+    let scratch = tempfile::tempdir().unwrap();
+    let vault = starter::init(&scratch.path().join("vault")).unwrap();
+    let workspace = Workspace::open(&vault).unwrap();
+    fs::remove_file(vault.join(MARKER)).unwrap();
+    fs::write(vault.join("80_Templates/PBI.md"), b"custom template").unwrap();
+    for mut input in [&b"q\n"[..], &b""[..]] {
+        let mut plan = preview(&workspace, &[]).unwrap().plan;
+        let error = ask_file_decisions(&mut plan, &mut input, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("Vault upgrade cancelled"));
+    }
+    assert!(!vault.join(".pm-agent").exists());
+}
+
 fn interrupted() -> (
     tempfile::TempDir,
     Workspace,

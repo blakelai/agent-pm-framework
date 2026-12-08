@@ -59,12 +59,8 @@ pub(super) fn releases() -> Vec<Release> {
         .expect("valid embedded release history");
     for release in &history {
         assert_eq!(*release, Release::from_managed(release.managed.clone()));
-        assert!(release.managed.keys().all(|path| {
-            !ASSETS
-                .iter()
-                .any(|asset| asset.path == path && !asset.managed)
-                && path != MARKER
-        }));
+        // Historical manifests keep their original hashes for version recognition.
+        assert!(!release.managed.contains_key(MARKER));
     }
     history
 }

@@ -16,12 +16,12 @@ pub enum Command {
     Init,
     /// Show the Vault version, bundled version, and upgrade readiness.
     Status,
-    /// Preview an upgrade or apply an exact reviewed plan.
+    /// Preview an upgrade, or apply it with terminal prompts.
     Upgrade {
         /// Apply the reviewed plan in place.
-        #[arg(long, requires = "expect")]
+        #[arg(long)]
         apply: bool,
-        /// SHA-256 of the plan returned by the preview.
+        /// Apply this exact preview without prompting. Required outside an interactive terminal.
         #[arg(long, requires = "apply")]
         expect: Option<String>,
         /// Keep the current contents or absence of a conflicting file. Repeat per path.
@@ -50,7 +50,7 @@ pub fn run(path: &Path, command: &Command) -> Result<Value> {
             expect,
             keep,
         } => match (apply, expect) {
-            (true, Some(expected)) => upgrade::apply(&workspace, keep, expected),
+            (true, expected) => upgrade::apply(&workspace, keep, expected.as_deref()),
             (false, None) => Ok(serde_json::to_value(upgrade::preview(&workspace, keep)?)?),
             _ => bail!("Use --apply with --expect"),
         },
