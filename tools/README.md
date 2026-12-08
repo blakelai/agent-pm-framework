@@ -7,7 +7,7 @@ generated: {"by": "agent:codex", "at": "2026-12-05T13:40:33+08:00"}
 
 # Local tools
 
-Use [pm-agent-tools](../.agents/skills/pm-agent-tools/SKILL.md) to select an operation. Deterministic commands run locally in Rust via the Agent's `pm` tool or `pm-agent --vault /path/to/vault pm COMMAND ...`. Follow [installation](../agent/Installation.md#verify-and-install) or use `agent/target/debug/pm-agent` from a built checkout. Resolve relative source paths against the selected Vault.
+Use [pm-agent-tools](../.agents/skills/pm-agent-tools/SKILL.md) to select an operation. Deterministic commands run locally in Rust via the Agent's `pm` tool or `pm-agent --vault /path/to/vault pm COMMAND ...`. See [Vault initialization and upgrade](#vault-initialization-and-upgrade). Resolve relative source paths against the selected Vault.
 
 ## Vault initialization and upgrade
 
@@ -154,8 +154,8 @@ Commands containing paths and IDs are interface examples; replace them with actu
 | plan | Project-language forecast from remaining effort and capacity; no optimization or delivery probability |
 | status / impact | Writes an English recorded-state or downstream-review report for human assessment |
 | questions | Read-only question scopes, dependency blockers and response checks. See [Browse questions](../agent/Clarification.md#browse-questions). |
-| materials | Read-only catalog or original, extraction and evidence inspection. See [Materials CLI](../agent/Materials.md#cli-and-agent-tool) and [review records](../agent/Material-Reviews.md#record-and-verification-contract). |
-| inspect | Read-only reference chains and baseline or source comparisons. See [Inspection CLI](../agent/Inspection.md#agent-and-cli). |
+| materials | Read-only catalog or original, extraction and evidence inspection. See [review records](../agent/Material-Reviews.md#record-and-verification-contract). |
+| inspect | Read-only reference chains and baseline or source comparisons. |
 | delivery | Read-only Change, UAT, Release and Benefit states, problems and next-gate inputs. See [Delivery CLI](../agent/Delivery-Workflows.md#agent-access-validation-and-compatibility). |
 | baseline | Exact candidate snapshots; no identity or approval enforcement |
 | okf-export | New OKF v0.3 knowledge bundle outside the Vault, with existing root-index metadata and remapped attachment references |

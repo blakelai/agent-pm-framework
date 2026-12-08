@@ -46,4 +46,4 @@ The editor rechecks targets, originals and any used extraction at preview and sa
 
 The Agent may read the records through the existing document tools or pm materials. Its draft tool cannot save material review outcomes, and no new model-write permission is introduced. Repository/OpenWiki evidence keeps its separate snapshot-based inspection contract. Review lists display up to 100 records per material. Each review preview is bounded at 16,000 UTF-8 bytes plus its truncation notice; original notes retain all fields and text. Other records remain accessible through Browse and their original notes.
 
-Automatic vision/OCR, authenticated review signatures and semantic evaluation with real project materials remain future work. See [Materials](Materials.md), [Editing](Editing.md) and [implementation milestones](Implementation.md).
+Automatic vision/OCR, authenticated review signatures and semantic evaluation with real project materials remain future work.
