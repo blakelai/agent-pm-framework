@@ -93,6 +93,7 @@ New sessions save the selected language and include its instruction in the initi
 | Alt+Enter / supported Shift+Enter / Ctrl+J | Insert a newline; multiline paste never sends |
 | Ctrl+W in Chat | Delete the whitespace-delimited word before the cursor |
 | Ctrl+V in Chat | Paste a clipboard image as a pending attachment, or insert clipboard text |
+| `/attach PATH` in Chat | Load a local PNG or JPEG as a pending attachment |
 | Ctrl+X / click an attachment | Remove the last pending image / the clicked image |
 | Click / scroll Chat transcript | Read or expand details while the composer stays ready for typing |
 | Left-drag and release in Chat transcript | Highlight rendered text and copy it to the system clipboard |
@@ -115,7 +116,11 @@ A separate progress row above the composer stays visible while browsing earlier 
 
 See the [interaction contract](Interaction.md) for focus priority, terminal compatibility, link handling and cancellation semantics.
 
-Clipboard images require a local desktop clipboard and a service/model accepting image inputs. Enter submits pending images, with or without text; they become hash-checked source assets that persist with the session. New sources still require review. Ctrl+D exits only when there is no text, image or clipboard read in progress. See [clipboard images](Interaction.md#clipboard-images) for removal, limits, Linux compositor support and provider behavior.
+In Chat, enter `/attach PATH` to load a PNG or JPEG, then type what the model should analyze and press Enter. From the CLI, repeat `--image PATH` to include multiple images. Relative paths start at the Vault root. Use a provider and model that accept image inputs. Submitted images become hash-checked source assets that persist with the session and can be reviewed in Materials. [Image attachments](Interaction.md#image-attachments)
+
+```sh
+pm-agent --vault /path/to/vault chat --image "Screenshots/Sign-in screen.png" "Describe the user flow visible in this screenshot."
+```
 
 F8 or the document context menu opens [Impact and Compare](Inspection.md). Follow recorded reference chains, explicitly select a baseline to compare, or compare repository evidence against the latest synchronized snapshot. **4 Change review** compares the active document with an approved baseline and shows pinned evidence, affected requirements, PBIs and tests. Changes clear stale results and R revalidates. Use `change-review compare` and `change-review record` to select captured versions and save a report with operator-supplied semantic findings. [Version-pinned change review](Inspection.md#version-pinned-change-review)
 

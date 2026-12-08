@@ -11,7 +11,7 @@ The user-approved interface separates project browsing and Agent chat. It preser
 
 ## Modes and navigation
 
-F2 or a click on the top mode labels switches modes. Browse starts with the document list focused; Chat starts with the composer focused. F1 opens help. Ctrl+Q exits only when idle; Browse also accepts q. Chat accepts `/exit` (or `/quit`) and Ctrl+D with an exactly empty composer, no attachments and no pending clipboard read. Ctrl+D does not discard a nonempty draft and has no exit action in explicit keyboard transcript focus.
+F2 or a click on the top mode labels switches modes. Browse starts with the document list focused; Chat starts with the composer focused. F1 opens help. Ctrl+Q exits only when idle; Browse also accepts q. Chat accepts `/exit` (or `/quit`) and Ctrl+D with an exactly empty composer, no attachments and no pending input read. Ctrl+D does not discard a nonempty draft and has no exit action in explicit keyboard transcript focus.
 
 Browse uses Alt+1–9 for the first nine categories, Alt+0 for the complete eleven-category menu, and Alt+Left/Right to cycle. Category labels are clickable; overflow remains available through More. F6 switches emoji on/off. Type-based document icons retain readable titles.
 
@@ -69,17 +69,25 @@ Type `/steer TEXT` in the composer and press Enter while Chat is working. Ordina
 
 A correction can supersede incomplete model output, undispatched tool calls and a draft proposal before it is written. A revised PRD goes through source review and receives a fresh preview. If the correction interrupts an already dispatched tool with an unknown outcome, record the actual result with `/reconcile` before work continues. Once the approval or draft picker is visible, it follows the normal confirm or discard controls. [CLI correction frames](README.md#correct-a-running-chat-turn)
 
-## Clipboard images
+## Image attachments
+
+Enter `/attach PATH` in Chat to load a local PNG or JPEG into the composer. Use a path relative to the Vault root or an absolute path. In the composer, enter spaces in a filename as written, without shell quotes. After the attachment appears, type your question and press Enter to send both. In headless Chat, supply `--image PATH` once per file and quote paths with spaces according to your shell. The prompt is optional, including when answering with `--session ID --answer QUESTION-ID --image PATH`.
+
+Local image files are read by format signature, limited to 8 MiB, and converted to PNG with the recorded orientation applied. The model receives pixels through the existing image input channel.
+
+### Clipboard images
 
 Ctrl+V in the composer reads the system clipboard once on a background worker. A decoded image becomes a pending PNG attachment, with its number and dimensions shown above the text inside the gray composer. If no image is available, readable clipboard text is inserted at the cursor without submission. The application never polls or overwrites the clipboard. It does not fetch remote image URLs or interpret clipboard filenames as image bytes.
 
-Click an attachment chip to remove it, or use Ctrl+X to remove the last pending image. Ctrl+C clears text and images and discards a delayed clipboard result. Enter waits for a pending read to finish; it then sends the text and images together, including an image-only message. Up to four images may be attached to one message. Each normalized PNG is limited to 8 MiB and 32 megapixels; the total raw PNG payload in a request is limited to 20 MiB. These byte limits are unrelated to service-reported Context usage. Pixels are not resized to meet a limit. Very narrow terminals may hide chips; Ctrl+X and Ctrl+C remain available.
+### Sending and reviewing images
+
+Click an attachment chip to remove it, or use Ctrl+X to remove the last pending image. Ctrl+C clears text and images and discards delayed attachment and paste results. Press Enter after a pending read finishes to send the text and images together. You can also send images by themselves. Up to four images may be attached to one message. Each normalized PNG is limited to 8 MiB and 32 megapixels. The total raw PNG payload in a request is limited to 20 MiB. Very narrow terminals may hide chips. Ctrl+X and Ctrl+C remain available.
 
 Local commands retain pending attachments; `/answer QUESTION-ID` can send an image without additional text. Chat displays the submitted message and removes its attachments from the composer after the runtime accepts it. Newer images pasted while it starts remain pending for the next message. An input rejection preserves attachments and restores its text when the composer is empty. If a provider later rejects the request, the accepted input and images remain in the session; `/continue` retains them. There is no automatic retry that silently omits images.
 
 Submitted PNGs use ordinary `01_Sources/Assets` storage and source notes, so the existing Vault backup and Materials workflows include them. Sessions save local references, dimensions and SHA-256 hashes, not base64. Every request rechecks the asset before constructing the protocol payload. Missing, changed or out-of-scope images block sending; no image is silently dropped. Session replay displays attachment labels, not pixels. Unsent attachments are held in memory and are not restored after exit.
 
-Pasting is not visual review, OCR, source approval or clarification resolution. New source records remain pending review; reusing an existing image does not change its review state. The draft grounding gate still requires supported, reviewable text evidence for claims. Image-dependent facts must pass the existing material review and evidence workflow before becoming project assertions.
+New sources enter the material review workflow with review pending. The draft grounding gate still requires supported, reviewable text evidence for claims. Image-dependent facts must pass the existing material review and evidence workflow before becoming project assertions.
 
 The selected service and model must accept image inputs. Responses uses `input_image` and Chat Completions uses `image_url`, with PNG data URLs, following the official [image input formats](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat), checked on 2026-11-01. Protocol fixture tests do not establish a particular model's visual interpretation accuracy.
 

@@ -3,6 +3,7 @@ mod json_lines;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use pm_agent::{
+    chat_images::{self, Image},
     config::Config,
     provider::Event,
     runtime::{Runtime, Session, Status},
@@ -17,8 +18,12 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Args)]
+#[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
+    /// Attach a local PNG or JPEG for the model. Repeat for multiple images.
+    #[arg(long = "image", value_name = "PATH", conflicts_with_all = ["approve", "apply_draft", "deny", "discard_pending", "reconcile", "independent"])]
+    images: Vec<String>,
     #[arg(long, default_value = "workflow")]
     stage: String,
     #[arg(long = "skill")]
@@ -43,8 +48,8 @@ pub struct ChatArgs {
     /// Continue evidence-backed independent work without answering open questions.
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "answer", "approve", "deny", "reconcile"])]
     independent: bool,
-    /// Associate the prompt with this question ID or exact path.
-    #[arg(long, requires_all = ["session", "prompt"], conflicts_with_all = ["approve", "deny", "reconcile"])]
+    /// Associate the message with this question ID or exact path.
+    #[arg(long, requires_all = ["session", "input"], conflicts_with_all = ["approve", "deny", "reconcile"])]
     answer: Option<String>,
     /// Stream versioned execution events as JSON Lines on stdout.
     #[arg(long)]
@@ -157,6 +162,7 @@ async fn run_chat(
     // A saved pause can be inspected with JSON without loading provider or MCP configuration.
     if let Some(stream) = json
         && args.prompt.is_none()
+        && args.images.is_empty()
         && !args.approve
         && args.apply_draft.is_none()
         && args.reconcile.is_none()
@@ -195,6 +201,12 @@ async fn run_chat(
     session.check_provider_transfer(&config).context(
         "Resume with --confirm-provider ENDPOINT after reviewing where saved messages, tool results and images will be sent",
     )?;
+    chat_images::check_count(args.images.len())?;
+    let images = args
+        .images
+        .iter()
+        .map(|path| Image::from_file(&workspace, path))
+        .collect::<Result<Vec<_>>>()?;
     let runtime = Runtime::open_chat(workspace, config).await?;
     if !args.skills.is_empty() {
         ensure!(
@@ -223,11 +235,12 @@ async fn run_chat(
     }
     if args.independent {
         runtime.continue_independent(&mut session)?;
-    } else if let Some(prompt) = &args.prompt {
+    } else if args.prompt.is_some() || !images.is_empty() {
+        let prompt = args.prompt.as_deref().unwrap_or_default();
         if let Some(id) = &args.answer {
-            runtime.answer(&mut session, id, prompt)?;
+            runtime.answer_with_images(&mut session, id, prompt, &images)?;
         } else {
-            runtime.input(&mut session, prompt)?;
+            runtime.input_with_images(&mut session, prompt, &images)?;
         }
     } else {
         session.request_continue();
