@@ -66,11 +66,11 @@ okf_version: "0.3"
 - [Agent PM Vault](AGENTS.md) - Reference
 - [Context map](CONTEXT-MAP.md) - Reference
 - [Project workspace](HOME.md) - Reference
-- [Agent PM Framework source repository](https://github.com/blakelai/agent-pm-framework) - Reference
+- [Agent PM Framework](README.md) - Reference
 - [Design references](References.md) - Reference
 - [Local tools](tools/README.md) - Reference
 - [Evidence and clarification policy](90_Agent/Evidence-and-Clarification-Policy.md) - Reference
 
 ## Development verification
 
-- [Development tests and legacy oracle](https://github.com/blakelai/agent-pm-framework/blob/main/tests/README.md) - Native runtime verification and test-only comparison setup
+- [Development tests and legacy oracle](tests/README.md) - Native runtime verification and test-only comparison setup

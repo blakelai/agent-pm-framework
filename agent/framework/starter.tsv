@@ -47,7 +47,6 @@ managed	80_Templates/SYS.md
 managed	80_Templates/Test-Run.md
 managed	80_Templates/TestCase.md
 managed	80_Templates/UAT.md
-managed	90_Agent/Evals/Evaluation-Method.md
 managed	90_Agent/Evidence-and-Clarification-Policy.md
 managed	90_Agent/Language-Policy.md
 managed	90_Agent/OKF-Profile.md
@@ -60,34 +59,13 @@ managed	90_Agent/Playbooks/06-Backlog.md
 managed	90_Agent/Playbooks/07-Estimate.md
 managed	90_Agent/Playbooks/08-Review.md
 managed	90_Agent/Skills-Index.md
-managed	90_Agent/Working-with-Agents.md
 managed	AGENTS.md
 seed	CONTEXT-MAP.md	1d040879b43a9a84ef051d8da8d6a811eaca27a54d7b591df4d51556f86bcf2e
-managed	Framework.canvas
-seed	HOME.md	67fb9e62ba8163275d7786194dc761ac5ba5ef8d4fb710145604f30c8eee9eb9
-managed	References.md
-managed	agent/Automatic-Refresh.md
-managed	agent/Backup-and-Restore.md
 managed	agent/Clarification.md
 managed	agent/Delivery-Workflows.md
-managed	agent/Editing.md
-managed	agent/Evaluation.md
 managed	agent/Grounding.md
-managed	agent/Implementation.md
-managed	agent/Inspection.md
-managed	agent/Installation.md
-managed	agent/Interaction.md
 managed	agent/Material-Reviews.md
-managed	agent/Materials.md
-managed	agent/Planning-View.md
-managed	agent/Provider-Probes.md
-managed	agent/README.md
-managed	agent/Session-Limits.md
-managed	agent/Skills.md
-managed	agent/Storage-Migrations.md
-managed	agent/Troubleshooting.md
 seed	agent/config.example.toml	9cde2f71883e4056dcdf12058e67bbdb940c55e7910869e5ecfa7ceac05f4f15
-seed	index.md	4bcea9d1c2a214b1ae6fdd3a0d04c125013cf1de8318da01424f6876cda57c54
 managed	tools/README.md
 managed	tools/locales/en.json
 managed	tools/locales/zh-TW.json

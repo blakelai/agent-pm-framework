@@ -16,8 +16,6 @@ pub fn cases() -> Vec<Case> {
 pub fn seed(source: &Workspace, dest: &Workspace) -> Result<()> {
     for path in [
         "AGENTS.md",
-        "HOME.md",
-        "References.md",
         "tools/README.md",
         "00_Governance/Language-Settings.md",
         "00_Governance/Project-Setup.md",
@@ -30,12 +28,10 @@ pub fn seed(source: &Workspace, dest: &Workspace) -> Result<()> {
         "03_Systems/Integration-Review.md",
         "08_Verification/Acceptance-and-Release.md",
         "09_Operations/Benefits-and-Costs.md",
-        "90_Agent/Working-with-Agents.md",
         "90_Agent/Evidence-and-Clarification-Policy.md",
         "90_Agent/OKF-Profile.md",
         "90_Agent/Language-Policy.md",
         "90_Agent/Skills-Index.md",
-        "90_Agent/Evals/Evaluation-Method.md",
         ".agents/skills/pm-agent-tools/SKILL.md",
     ]
     .into_iter()

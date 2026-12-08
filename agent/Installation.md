@@ -54,11 +54,9 @@ pm-agent --vault "$project" pm validate
 pm-agent --vault "$project" tui
 ```
 
-The starter includes a local `.gitignore` for private runtime state and environment files. Before the first commit, check that `.pm-agent/`, `.env`, and credential-bearing `.env.*` files are ignored.
-
 Open the new directory in Obsidian and follow [Project setup](../00_Governance/Project-Setup.md). `PROJECT_SETUP` is expected until real project inputs are supplied. Set the document language and configure the provider separately using [application setup](README.md). Model IDs in the example configuration are blank.
 
-The starter contains framework documents, native Skills, locale catalogs, guides and the root Vault instructions. The package retains the same starter as a separate directory for inspection. Its scope excludes runtime state, secrets, Obsidian settings, Git history, source repositories, application source/build output and development test files. Source-build instructions apply to a full repository checkout.
+The starter contains tracked framework documents, native Skills, locale catalogs, guides and four initial Obsidian settings files. The root Vault instructions are included. The package retains the same starter as a separate directory for inspection. Its scope excludes runtime state, secrets, workspace-specific Obsidian files, Git history, source repositories, application source/build output and development test implementations. The test guide is retained for documentation links. Source-build instructions apply to a full repository checkout.
 
 ## Upgrade a Vault
 
@@ -67,16 +65,12 @@ Install the executable that provides the desired Framework version. Vault versio
 ```sh
 pm-agent --vault "$project" vault status
 pm-agent --vault "$project" vault upgrade
-pm-agent --vault "$project" vault upgrade --apply
+pm-agent --vault "$project" vault upgrade --apply --expect PLAN_SHA256
 ```
 
-Preview reports each managed path as added, updated, removed, unchanged, preserved, or conflicting. In an unversioned Vault, exact file matches with known earlier starters help identify likely source revisions. Mixed or customized Vaults can have multiple candidates or none. The preview classifies known historical bytes as eligible for replacement or removal. A path missing from an unversioned Vault can be added automatically when the identified candidates also lacked that path.
+Preview reports each managed path as added, updated, removed, unchanged, preserved, or conflicting. In an unversioned Vault, exact file matches with known earlier starters help identify likely source revisions. Mixed or customized Vaults can have multiple candidates or none. Only recognized historical bytes qualify for replacement or removal. A path missing from an unversioned Vault can be added automatically when the identified candidates also lacked that path.
 
-In an interactive terminal, `--apply` without `--expect` asks about each overwrite, removal, or conflict, including whether to restore a file that was deleted locally. Enter `y` to accept the bundled change, `n` or Return to preserve the local state, or `q` to cancel the entire upgrade. Conflict-free additions are applied automatically. PM Agent collects all answers and checks that the files still match the reviewed plan before applying any changes. To inspect the bundled contents first, initialize a separate empty Vault with the same executable.
-
-For an exact-plan upgrade, review the preview and pass its `plan_sha256` to `vault upgrade --apply --expect PLAN_SHA256`. This mode never prompts and is required outside an interactive terminal. Repeat `--keep PATH` in both commands for each conflict whose local state you want to preserve. To adopt bundled contents for a conflict without a terminal, copy the reviewed file from a separately initialized starter into the project, then preview again.
-
-The starter copies entries marked `seed` at initialization. Vault upgrades leave those files under local control, including files that earlier releases managed.
+Review conflicting files with the project owner. To keep a customized file or a deliberate local deletion, repeat `--keep PATH` for each conflict in both the preview and apply commands. To use the bundled contents, copy the selected file from a separately initialized starter into the project after reviewing it, then preview again. Every conflict must be resolved before apply, and changes to reviewed bytes require a fresh preview. Later releases can ask again when an upstream file with a local override changes.
 
 Upgrade only manages the paths listed in the Framework release manifests. The project charter, language settings, planning inputs, records, source materials, baselines, Obsidian preferences and runtime database are outside its write scope. It does not run the SQLite migration. Pause external editors and close PM Agent writers before applying the preview. The command retains affected files and their access metadata in a private record under `.pm-agent/vault-upgrades/` and checks for new validation errors before recording the new version. On Unix, replacing or recovering an existing file preserves its mode, owner and group. A change to reviewed permissions requires a fresh preview. On Linux and macOS, Vault lifecycle commands check native ACLs before replacing paths. Upgrade previews list paths that require manual migration under `acl_blockers` when they have an extended ACL, would inherit an ACL, or cannot be checked reliably. The entire upgrade stops before writing managed files if a path is blocked. Existing project validation errors are reported and allowed if the upgrade introduces none.
 

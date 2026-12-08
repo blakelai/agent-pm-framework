@@ -9,13 +9,13 @@ use std::{
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 const CONTRIBUTOR_GUIDE: &str = "agent/AGENTS.md";
-const APPLICATION_GUIDE: &str = "agent/README.md";
+const APPLICATION_GUIDE: &str = "agent/Delivery-Workflows.md";
 const CONFIG_EXAMPLE: &str = "agent/config.example.toml";
 const CONTEXT_MAP: &str = "CONTEXT-MAP.md";
 const TEST_GUIDE: &str = "tests/README.md";
 const MARKER: &str = "00_Governance/Framework-Version.json";
-const HISTORICAL_PATH: &str = "90_Agent/Working-with-Agents.md";
-const HISTORICAL_BYTES: &[u8] = include_bytes!("fixtures/vault/working-with-agents-09b7053.md.in");
+const HISTORICAL_PATH: &str = "90_Agent/Skills-Index.md";
+const HISTORICAL_BYTES: &[u8] = include_bytes!("fixtures/vault/skills-index-09b7053.md.in");
 
 fn cli(cwd: &Path, vault: &Path, command: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pm-agent"))
@@ -71,7 +71,22 @@ fn standalone_init_creates_a_clean_valid_vault_and_refuses_existing_contents() {
     assert_eq!(initialized["status"], "initialized");
     assert!(vault.join("80_Templates/PBI.md").is_file());
     assert!(vault.join("AGENTS.md").is_file());
-    assert!(!vault.join("README.md").exists());
+    for path in [
+        "README.md",
+        "index.md",
+        "HOME.md",
+        "References.md",
+        "Framework.canvas",
+        "agent/README.md",
+        "agent/Installation.md",
+        "90_Agent/Evals/Evaluation-Method.md",
+        "90_Agent/Working-with-Agents.md",
+    ] {
+        assert!(
+            !vault.join(path).exists(),
+            "Unexpected Starter file: {path}"
+        );
+    }
     assert!(!vault.join(CONTRIBUTOR_GUIDE).exists());
     assert!(vault.join(APPLICATION_GUIDE).is_file());
     assert!(!vault.join(TEST_GUIDE).exists());
@@ -144,6 +159,7 @@ fn freshly_initialized_vault_prepares_evaluation_without_development_files() {
     assert!(case.join(APPLICATION_GUIDE).is_file());
     assert!(!case.join(TEST_GUIDE).exists());
     assert!(!case.join(CONTRIBUTOR_GUIDE).exists());
+    assert!(!case.join("agent/README.md").exists());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

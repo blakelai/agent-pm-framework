@@ -25,7 +25,7 @@ test "$("$binary" --version)" = "pm-agent $(cat "$package/VERSION")"
 active_link=$(readlink "$binary")
 active_checksum=$("${checksum[@]}" "$binary")
 cp -R "$package" "$scratch/corrupted"
-printf '\nCorrupted package fixture.\n' >> "$scratch/corrupted/framework/agent/README.md"
+printf '\nCorrupted package fixture.\n' >> "$scratch/corrupted/framework/AGENTS.md"
 if bash "$scratch/corrupted/install.sh" --prefix "$prefix" > "$scratch/tamper.log" 2>&1; then
   printf '%s\n' 'The installer accepted a corrupted package.' >&2
   exit 1

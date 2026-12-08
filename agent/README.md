@@ -178,7 +178,7 @@ Every PM operation uses the compiled Rust implementation. There is no Python dis
 | Planning and governance | `plan`, `validate`, `coverage`, `status`, `delivery`, `questions`, `inspect`, `impact`, `baseline`, `fingerprint`, `settings`, `prepare` |
 | Knowledge exchange | `okf-export`, `okf-check` |
 
-The original implementation now lives only in `tests/legacy` as an independent regression oracle. Python is a development-test dependency, documented in [test setup in the source repository](https://github.com/blakelai/agent-pm-framework/blob/main/tests/README.md); the binary does not embed or invoke those files.
+The original implementation now lives only in `tests/legacy` as an independent regression oracle. Python is a development-test dependency, documented in [test setup](../tests/README.md); the binary does not embed or invoke those files.
 
 `/pm plan` and CLI `pm plan` calculate and write the forecast in Rust, without Python or a model. The result includes structured capacity and item data alongside the Markdown report. It uses the existing three-point estimates, remaining availability, cross-project FTE checks, dependency rules and explicit unknown values. An invalid planning input writes a blocked report. An unavailable or invalid language catalog leaves the prior report intact and returns an error; it never silently publishes an English fallback.
 

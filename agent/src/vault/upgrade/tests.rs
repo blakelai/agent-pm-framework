@@ -33,7 +33,7 @@ fn terminal_review_collects_overwrite_restore_and_keep_decisions() {
     fs::remove_file(vault.join(MARKER)).unwrap();
     let overwrite = vault.join("80_Templates/PBI.md");
     let restore = vault.join("00_Governance/Schema.md");
-    let keep = vault.join("90_Agent/Working-with-Agents.md");
+    let keep = vault.join("90_Agent/Skills-Index.md");
     fs::write(&overwrite, b"custom template").unwrap();
     fs::remove_file(&restore).unwrap();
     fs::write(&keep, b"custom guide").unwrap();
@@ -51,7 +51,7 @@ fn terminal_review_collects_overwrite_restore_and_keep_decisions() {
         [
             "00_Governance/Schema.md",
             "80_Templates/PBI.md",
-            "90_Agent/Working-with-Agents.md"
+            "90_Agent/Skills-Index.md"
         ]
     );
     let mut plan = before.plan;
@@ -65,7 +65,7 @@ fn terminal_review_collects_overwrite_restore_and_keep_decisions() {
     for (path, expected) in [
         ("00_Governance/Schema.md", Action::Add),
         ("80_Templates/PBI.md", Action::Update),
-        ("90_Agent/Working-with-Agents.md", Action::Preserve),
+        ("90_Agent/Skills-Index.md", Action::Preserve),
     ] {
         assert_eq!(
             resolved
