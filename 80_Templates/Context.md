@@ -18,9 +18,8 @@ Define the business responsibility, actors and the point at which meanings chang
 
 **Canonical term**:
 Write one precise definition reviewed with domain experts. ^term-new
-_Avoid_: deprecated alias
 
-Keep stable term anchors, source-backed original aliases and separate definitions for different contexts. Replace this placeholder term when instantiating the template. Include an Avoid line only when source evidence or a terminology decision explicitly deprecates that alias; otherwise remove the placeholder line and record the missing alias decision under unresolved meanings.
+Keep stable term anchors, source-backed original aliases and separate definitions for different contexts. Replace this placeholder term when instantiating the template. Add an `_Avoid_:` line only for an alias explicitly deprecated by evidence or decision. Under unresolved meanings, describe any concrete ambiguity and the requirement, mapping or operation it affects.
 
 ## Evidence and unresolved meanings
 

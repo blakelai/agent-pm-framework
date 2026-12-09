@@ -2,8 +2,8 @@
 type: "decision"
 id: "DEC-NEW"
 decision_type: "baseline_approval"
-baseline_id: "TBD"
-baseline_sha256: "TBD"
+baseline_id: null
+baseline_sha256: null
 decided_by: null
 decided_at: null
 decision_evidence: []

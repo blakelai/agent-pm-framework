@@ -164,7 +164,7 @@ def export(root, output):
                 if '#' in target_part:full+='#'+target_part.split('#',1)[1]
                 return '['+label+']('+resolve(original,full)+')'
             chunk=re.sub(r'!?\[\[([^\]]+)\]\]',wiki,chunk)
-            return re.sub(r'\^([A-Za-z0-9_-]+)\s*$',r'<a id="\1"></a>',chunk,flags=re.M)
+            return re.sub(r'\^([A-Za-z0-9_-]+)[ \t]*$',r'<a id="\1"></a>',chunk,flags=re.M)
         body=outside_fences(body,links)
         # Retain PM extensions while exposing their graph in ordinary Markdown.
         refs=[]

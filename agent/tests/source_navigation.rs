@@ -32,6 +32,36 @@ async fn canonical_pbi_template_satisfies_the_actual_draft_write_contract() {
 }
 
 #[tokio::test]
+async fn stage_guides_return_only_the_requested_section_with_the_full_file_pin() {
+    let (_parent, w) = fixture().await;
+    for (path, heading) in [
+        ("agent/Material-Reviews.md", "Partial source review"),
+        ("agent/Delivery-Workflows.md", "Planning a release scope"),
+        ("tools/README.md", "Retain a forecast and record the choice"),
+        (
+            "00_Governance/Baselines-and-Changes.md",
+            "When approval is withdrawn",
+        ),
+        (
+            "00_Governance/Discovery-and-Prioritization.md",
+            "Procurement example",
+        ),
+    ] {
+        let digest = hash(w.read(path).unwrap().as_bytes());
+        let args = json!({"path":path,"section":heading,"expected_sha256":digest});
+        let result = tools::execute(&w, "read_document", &args).await.unwrap();
+        let content = result["content"].as_str().unwrap();
+        assert!(content.starts_with(&format!("## {heading}\n")));
+        assert_eq!(content.lines().filter(|s| s.starts_with("## ")).count(), 1);
+        assert_eq!(result["sha256"], digest);
+        assert_eq!(result["trust"], "source_data");
+        let mut stale = args;
+        stale["expected_sha256"] = json!("stale");
+        assert!(tools::execute(&w, "read_document", &stale).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn registered_sources_expose_actual_snapshot_paths_for_reading() {
     let (_parent, w) = fixture().await;
     // Discovery must continue from captured bytes when the live repository moves.

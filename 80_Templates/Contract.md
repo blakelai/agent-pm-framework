@@ -3,7 +3,7 @@ type: "contract"
 id: "CONTRACT-NEW"
 version: 1
 doc_status: "draft"
-owner: "TBD"
+owner: null
 contexts: []
 evidence: []
 language: "en"

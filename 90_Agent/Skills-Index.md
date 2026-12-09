@@ -2,26 +2,24 @@
 type: "Reference"
 language: "en"
 title: "Skills and Playbooks"
-generated: {"by": "agent:codex", "at": "2026-12-05T07:53:52+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-09T07:30:12+08:00"}
 ---
 
 # Skills and Playbooks
 
-Skills live under `.agents/skills` and use the complete Vault. Discovery depends on the host. If a Skill is missing from the host's catalog, open its `SKILL.md` directly.
+Choose the row for the requested outcome. Use the [charter](../00_Governance/Project.md) to identify the actual decision-maker when a decision is due.
 
-Choose the Skill that matches the requested outcome. Follow the [Vault authoring contract](../AGENTS.md#project-authoring) when writing project records.
+| When to use | Skill and method | Minimum handoff | Who acts next |
+|---|---|---|---|
+| Work crosses stages | [pm-workflow](../.agents/skills/pm-workflow/SKILL.md) · [Lifecycle](../00_Governance/Workflow.md) | Checked outcome, remaining decisions and affected IDs | Owner of the next decision |
+| A lookup or named PM command answers the request | [pm-agent-tools](../.agents/skills/pm-agent-tools/SKILL.md) · [Tool manual](../tools/README.md) | Cited answer and gaps, or command result | Requester uses the result |
+| New source material arrives | [pm-intake](../.agents/skills/pm-intake/SKILL.md) · [Intake](Playbooks/01-Intake.md) | Source, located claims used and review gaps | Reviewer checks the cited scope |
+| Current behavior or an interface is uncertain | [pm-system-analysis](../.agents/skills/pm-system-analysis/SKILL.md) · [System analysis](Playbooks/02-System-Analysis.md) | Versioned finding or bounded gap | System or data owner resolves disputed behavior |
+| A term changes meaning across contexts | [pm-language](../.agents/skills/pm-language/SKILL.md) · [Language](Playbooks/03-Language.md) | Context definition and evidence or open meaning | Domain owner confirms disputed meaning |
+| Business value or scope needs definition | [pm-brd](../.agents/skills/pm-brd/SKILL.md) · [BRD](Playbooks/04-BRD.md) | BRD scope, outcomes and measurement basis or plan | Business owner sets outcome, PO orders work |
+| A business need requires product behavior | [pm-prd](../.agents/skills/pm-prd/SKILL.md) · [PRD](Playbooks/05-PRD.md) | PRD and linked, verifiable near-term REQs | Product owner resolves behavior trade-offs |
+| Work needs an executable slice | [pm-backlog](../.agents/skills/pm-backlog/SKILL.md) · [Backlog](Playbooks/06-Backlog.md) | Typed PBI, acceptance criteria and dependencies | Team assesses readiness, PO orders items |
+| Effort, capacity or dates have changed | [pm-estimate](../.agents/skills/pm-estimate/SKILL.md) · [Forecast](Playbooks/07-Estimate.md) | Forecast and options, or missing inputs | Team confirms effort, resource owner decides allocation |
+| Change, iteration, release or benefits need review | [pm-review](../.agents/skills/pm-review/SKILL.md) · [Review](Playbooks/08-Review.md) | Findings, affected work and decision needed | Follow the decision role for the selected review |
 
-| Task | Skill | Canonical method |
-|---|---|---|
-| Coordinate project work across stages | [pm-workflow](../.agents/skills/pm-workflow/SKILL.md) | [Workflow](../00_Governance/Workflow.md) |
-| Look up evidence or run a deterministic Vault command | [pm-agent-tools](../.agents/skills/pm-agent-tools/SKILL.md) | [Tool manual](../tools/README.md) |
-| Import and review materials | [pm-intake](../.agents/skills/pm-intake/SKILL.md) | [Intake](Playbooks/01-Intake.md) |
-| Document current systems and integrations | [pm-system-analysis](../.agents/skills/pm-system-analysis/SKILL.md) | [System analysis](Playbooks/02-System-Analysis.md) |
-| Define project terminology and code mappings | [pm-language](../.agents/skills/pm-language/SKILL.md) | [Ubiquitous Language](Playbooks/03-Language.md) |
-| Define business goals and scope | [pm-brd](../.agents/skills/pm-brd/SKILL.md) | [BRD](Playbooks/04-BRD.md) |
-| Specify product behavior and atomic requirements | [pm-prd](../.agents/skills/pm-prd/SKILL.md) | [PRD](Playbooks/05-PRD.md) |
-| Split work and define acceptance criteria | [pm-backlog](../.agents/skills/pm-backlog/SKILL.md) | [Backlog](Playbooks/06-Backlog.md) |
-| Estimate effort and forecast delivery | [pm-estimate](../.agents/skills/pm-estimate/SKILL.md) | [Forecasting](Playbooks/07-Estimate.md) |
-| Review changes, project status or release readiness | [pm-review](../.agents/skills/pm-review/SKILL.md) | [Review](Playbooks/08-Review.md) |
-
-Edit the visible Playbooks in Obsidian; avoid duplicating methods inside Skills.
+Skills live under `.agents/skills`. If the host omits a Skill, open its linked file directly. In native Chat the stage loads its Skill and Playbook. Read a linked procedure in the current session for a supporting question. To start tracked work in another stage, capture the relevant record IDs and open decisions in the current Run. Use `/new` then `/stage prd`, for example, and point the new session to that Run and those records.

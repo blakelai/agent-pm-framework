@@ -2,7 +2,7 @@
 id: "TC-NEW"
 type: "testcase"
 requirements: []
-owner: "TBD"
+owner: null
 language: "en"
 workflow_status: "draft"
 title: "Test case"

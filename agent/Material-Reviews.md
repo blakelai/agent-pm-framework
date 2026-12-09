@@ -40,6 +40,10 @@ Successor links determine the current recorded review. Dates alone never select 
 
 Without new recorded review history, legacy source review_status and evidence workflow_status remain supported and are labeled legacy_verified when applicable. New recorded history takes precedence, including negative or invalid results. Legacy flags are preserved unchanged. Consumers should inspect the current review assessment instead of inferring it from those older fields.
 
+## Partial source review
+
+Synthetic example. A reviewer compares slide 7 of a 20-slide deck with the original. On the source review, set coverage to partial, locate slide 7, describe what matched and list slides 1–6 and 8–20 in follow_up. The source still needs full review. For a claim drawn from slide 7, create an Evidence note with that locator. If the reviewer also checks the entire claim, record a separate review of that claim. Even a full verified claim review leaves the outstanding source review visible. See the [record and verification contract](#record-and-verification-contract) for how the current reviews are assessed.
+
 ## Boundaries and recovery
 
 The editor rechecks targets, originals and any used extraction at preview and save. Knowledge changes clear open previews while keeping form input. Raw assets are not continuously watched; explicit inspection and save checks detect changes. These are optimistic filesystem checks, not transactions or cryptographic attestations. Editing Markdown outside the application can change history; validate flags structural and version problems but cannot prove who performed an event.

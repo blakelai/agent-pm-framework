@@ -1,7 +1,7 @@
 ---
 id: "PRD-NEW"
 type: "prd"
-owner: "TBD"
+owner: null
 contexts: []
 evidence: []
 parents: []

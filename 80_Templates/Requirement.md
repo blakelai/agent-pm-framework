@@ -4,7 +4,7 @@ id: "REQ-NEW"
 version: 1
 doc_status: "draft"
 requirement_kind: "FR"
-owner: "TBD"
+owner: null
 contexts: []
 parents: []
 evidence: []

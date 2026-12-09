@@ -22,6 +22,16 @@ class StarterTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_template_placeholders_do_not_supply_missing_facts(self):
+        for path in (self.root / '80_Templates').glob('*.md'):
+            with self.subTest(template=path.name):
+                fields, _ = read_note(path)
+                self.assertNotIn('TBD', fields.values())
+                for key in ('owner', 'baseline_id', 'baseline_sha256', 'result',
+                            'decided_at', 'executed_at', 'measured_at', 'released_at'):
+                    if key in fields:
+                        self.assertIsNone(fields[key], key)
+
     def test_starter_has_no_demo_records(self):
         for folder in ['01_Sources/Assets','01_Sources/Extracted','01_Sources/Notes',
                        '01_Sources/Evidence','03_Systems/Repositories','03_Systems/Analysis',
@@ -78,6 +88,11 @@ class StarterTests(unittest.TestCase):
         self.assertNotIn('[[06_Delivery/Plan-Report]]',body)
 
     def test_document_and_canvas_links_resolve(self):
+        # Check PRD links from the location where an author instantiates the template.
+        prd = self.root / '04_Requirements/PRD/PRD-TEST.md'
+        prd.parent.mkdir(parents=True, exist_ok=True)
+        meta, body = read_note(self.root / '80_Templates/PRD.md')
+        save_note(prd, dict(meta, id='PRD-TEST'), body)
         for p in self.root.rglob('*'):
             if p.suffix not in {'.md','.canvas'}: continue
             body=re.sub(r'```.*?```|~~~.*?~~~','',p.read_text(),flags=re.S)

@@ -2,7 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Local tools"
-generated: {"by": "agent:codex", "at": "2026-12-05T13:40:33+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-09T20:32:32+08:00"}
 ---
 
 # Local tools
@@ -108,9 +108,21 @@ A synthetic `finding.json` for project language `en` is shown below. Copy the `p
 
 Each assignment addresses one repository snapshot and up to eight files with 192 KiB of worker input text. For large files add `"line_ranges": {"src/duration.rs": {"start": 100, "end": 180}}` to the plan. Cite absolute file line numbers; each pin covers the whole file. Research records live under `01_Sources/Evidence/<id>.md`. The first citation supplies the standard Evidence locator, and all consulted files retain version pins. An identical record can be submitted again; a changed conclusion needs a new ID. A later `context` lookup reports whether the files still match the latest capture and names changed or missing dependencies. New files outside the original scope and unsynchronized deployments require a separate assessment. Exact quotations establish provenance; the parent assesses whether they support the conclusion.
 
+## Retain a forecast and record the choice
+
+Synthetic example. A role has two days available. A revised estimate raises demand from one day to three. Before changing inputs, save the current plan JSON or Plan-Report under a distinct name outside the active catalog and retain the exact Planning, People, Iterations, PBI and language inputs in project version history. Record the as_of and input revision with the saved result. After updating the estimate, save the new result separately and report the one-day shortfall.
+
+Native Chat can run `pm plan`. The operator handles scheduling comparisons:
+
+- **One proposed move.** In F5 Planning, select the PBI, press M, choose its new Sprint or Unscheduled, and inspect the preview. Return the before/after demand, capacity, balance and warnings to Chat. Exit without saving when the request is only to compare.
+- **Two to eight changed alternatives.** Prepare a JSON specification with distinct scenario IDs and at least one actual move per alternative. For example, if PBI-A is in Sprint 1 and Sprint 2 exists, use `{"scenarios":[{"id":"Later","moves":[{"pbi":"PBI-A","sprint":2}]},{"id":"Defer","moves":[{"pbi":"PBI-A","sprint":null}]}]}`. Replace the example IDs with actual records. The returned `current_schedule` supplies the “keep” case. A move to the already recorded assignment blocks that alternative.
+- **Return the comparison to Chat.** Note the session ID and close any PM Agent writer holding the Vault lock. From a terminal run `pm-agent --vault VAULT scenario compare alternatives.json --id COMPARISON-ID` with a fresh ID. Resume the saved session and paste the comparison ID, `input_sha256`, and relevant results from `current_schedule` and `scenarios`: affected roles and Sprints, capacity, demand, and any blocked reason. Chat treats the results as simulations.
+
+Use the charter to identify the scheduling or allocation decision-maker. Once a decision occurs, record the comparison, choice and rationale. After an authorized move, run plan again and retain the resulting forecast with its input revision.
+
 ## Native PM commands
 
-Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `args: ["--help"]` or the CLI subcommand's `--help` to read one command's arguments without executing it. In native Chat, request one procedure with `read_document` using `path: "tools/README.md"` and the exact heading as `section`.
+Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `args: ["--help"]` or the CLI subcommand's `--help` to read one command's arguments without executing it. In native Chat, read a procedure on demand with `read_document`, its guide path and the exact heading as `section`. Section reads support this manual, [material reviews](../agent/Material-Reviews.md), [delivery workflows](../agent/Delivery-Workflows.md), [baselines](../00_Governance/Baselines-and-Changes.md) and [discovery](../00_Governance/Discovery-and-Prioritization.md). The returned SHA-256 covers the whole file.
 
 ```sh
 pm-agent --vault . pm settings

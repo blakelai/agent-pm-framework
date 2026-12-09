@@ -27,7 +27,7 @@ measurement_evidence: []
 
 ## Business outcome and measurement definition
 
-Record the supplied baseline, target, metric, unit, data sources and observation window. Unknown values remain null; zero is an actual supplied value.
+Link the specific BRD goal heading. Use its measurement definition and link this record back from that goal. Record the supplied baseline, target, metric, unit, data sources and observation window. Unknown values remain null; zero is an actual supplied value.
 
 ## Actual observation and external influences
 
