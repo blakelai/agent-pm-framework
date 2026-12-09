@@ -56,6 +56,8 @@ pm-agent --vault "$project" tui
 
 Open the new directory in Obsidian and follow [Project setup](../00_Governance/Project-Setup.md). `PROJECT_SETUP` is expected until real project inputs are supplied. Set the document language and configure the provider separately using [application setup](README.md). Model IDs in the example configuration are blank.
 
+Initialization creates the standard project directories, including those whose only initial file is an empty `.gitkeep` placeholder. The placeholders are initialization seeds and fall outside the Vault upgrade inventory.
+
 The starter contains tracked framework documents, native Skills, locale catalogs, guides and four initial Obsidian settings files. The root Vault instructions are included. The package retains the same starter as a separate directory for inspection. Its scope excludes runtime state, secrets, workspace-specific Obsidian files, Git history, source repositories, application source/build output and development test implementations. The test guide is retained for documentation links. Source-build instructions apply to a full repository checkout.
 
 ## Upgrade a Vault

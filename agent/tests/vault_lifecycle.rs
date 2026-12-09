@@ -92,11 +92,31 @@ fn standalone_init_creates_a_clean_valid_vault_and_refuses_existing_contents() {
     assert!(!vault.join(TEST_GUIDE).exists());
     assert!(vault.join(CONTEXT_MAP).is_file());
     assert!(!vault.join("log.md").exists());
-    assert!(
-        walkdir::WalkDir::new(&vault)
-            .into_iter()
-            .all(|entry| entry.unwrap().file_name() != ".gitkeep")
-    );
+    let marker: Value = serde_json::from_slice(&fs::read(vault.join(MARKER)).unwrap()).unwrap();
+    for directory in [
+        "00_Governance/Baselines",
+        "01_Sources/Assets",
+        "01_Sources/Evidence",
+        "01_Sources/Extracted",
+        "01_Sources/Inbox",
+        "01_Sources/Notes",
+        "03_Systems/Analysis",
+        "03_Systems/Repositories",
+        "03_Systems/Snapshots",
+        "04_Requirements/BRD",
+        "04_Requirements/Items",
+        "04_Requirements/PRD",
+        "05_Backlog",
+        "07_Decisions",
+        "08_Verification/Cases",
+        "90_Agent/Reports",
+        "90_Agent/Runs",
+    ] {
+        let path = format!("{directory}/.gitkeep");
+        let bytes = fs::read(vault.join(&path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+        assert!(bytes.is_empty(), "{path}");
+        assert!(marker["managed"][&path].is_null(), "{path}");
+    }
     assert!(
         vault
             .join(".agents/skills/pm-agent-tools/SKILL.md")
