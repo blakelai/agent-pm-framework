@@ -2,7 +2,7 @@
 //! locator identifies the commit even if the process stops before saving Chat history.
 use super::*;
 use crate::{
-    clarification::withdrawal::{Batch, Kind, Progress},
+    clarification::withdrawal::{Batch, Kind, Progress, ReviewedQuestion},
     records::{self, Records},
     workspace::Document,
 };
@@ -76,7 +76,112 @@ fn finish_round(w: &Workspace, s: &mut Session, deferred: &[String]) -> Result<(
     Ok(())
 }
 
+fn current_deferrals(w: &Workspace, deferred: &[(String, String)]) -> Vec<String> {
+    deferred
+        .iter()
+        .filter_map(|(path, expected)| {
+            records::read(w, path)
+                .ok()
+                .filter(|doc| &doc.hash == expected)
+                .map(|_| path.clone())
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoundRecoveryAction {
+    Finish,
+    Discard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoundRecoveryReview {
+    pub(crate) session_id: String,
+    session_version: String,
+    pub(crate) questions: Vec<ReviewedQuestion>,
+}
+
+impl RoundRecoveryReview {
+    fn load(store: &Store, id: &str) -> Result<(Session, String)> {
+        let export = store.export_active_session(id)?;
+        let session: Session = serde_json::from_str(&export.payload)?;
+        ensure!(session.id == id, "Saved session identity mismatch");
+        Ok((session, export.archive_sha256()?))
+    }
+
+    pub(crate) fn open(w: &Workspace, store: &Store, id: &str) -> Result<Self> {
+        let (session, session_version) = Self::load(store, id)?;
+        let batch = session.round_withdrawal()?;
+        Ok(Self {
+            session_id: id.into(),
+            session_version,
+            questions: batch.review_current(w, id),
+        })
+    }
+
+    pub(crate) fn can_finish(&self) -> bool {
+        self.questions
+            .iter()
+            .all(ReviewedQuestion::verified_withdrawal)
+    }
+
+    pub(crate) fn apply(
+        &self,
+        w: &Workspace,
+        store: &Store,
+        action: RoundRecoveryAction,
+    ) -> Result<Session> {
+        let (session, version) = Self::load(store, &self.session_id)?;
+        ensure!(
+            version == self.session_version,
+            "The saved session changed. Reopen F12 to review recovery again."
+        );
+        let batch = session.round_withdrawal()?;
+        ensure!(
+            batch.review_current(w, &session.id) == self.questions,
+            "Questions changed since the recovery review. Reopen F12 to review them again."
+        );
+        let deferred = match (&batch.kind, action) {
+            (Kind::Round { deferred }, RoundRecoveryAction::Finish) => {
+                ensure!(
+                    self.can_finish(),
+                    "Verify all withdrawals before finishing recovery"
+                );
+                current_deferrals(w, deferred)
+            }
+            _ => Vec::new(),
+        };
+        let mut next = session.clone();
+        next.pending_withdrawal = None;
+        if let Err(error) = finish_round(w, &mut next, &deferred) {
+            if action == RoundRecoveryAction::Finish {
+                return Err(error).context("Could not finish withdrawal recovery");
+            }
+            // The operator can discard the intent while missing records still require repair.
+            next = session.clone();
+            next.pending_withdrawal = None;
+            next.status = Status::WaitingClarification;
+            next.error = Some(format!(
+                "Review the question records before continuing: {error:#}"
+            ));
+        }
+        ensure!(
+            batch.review_current(w, &session.id) == self.questions,
+            "Questions changed since the recovery review. Reopen F12 to review them again."
+        );
+        store.save(&next.id, &next)?;
+        Ok(next)
+    }
+}
+
 impl Session {
+    fn round_withdrawal(&self) -> Result<&Batch> {
+        self.pending_withdrawal
+            .as_ref()
+            .filter(|batch| matches!(batch.kind, Kind::Round { .. }))
+            .context("No clarification withdrawal is pending in this session")
+    }
+
     pub(crate) fn has_pending_round_answer(&self) -> bool {
         self.pending_round_answer.is_some()
     }
@@ -204,15 +309,7 @@ impl Session {
             return Ok(None);
         };
         let progress = batch.apply(w, &self.id)?;
-        let deferred = deferred
-            .iter()
-            .filter_map(|(path, expected)| {
-                records::read(w, path)
-                    .ok()
-                    .filter(|doc| &doc.hash == expected)
-                    .map(|_| path.clone())
-            })
-            .collect::<Vec<_>>();
+        let deferred = current_deferrals(w, deferred);
         let mut next = self.clone();
         next.pending_withdrawal = None;
         (|| {

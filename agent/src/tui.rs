@@ -23,7 +23,10 @@ use crate::{
     chat_images::{self, ClipboardContent, ClipboardWriter},
     config::Config,
     provider::{Call, Event},
-    runtime::{ProviderTransfer, Runtime, STAGES, Session, Status},
+    runtime::{
+        ProviderTransfer, RoundRecoveryAction, RoundRecoveryReview, Runtime, STAGES, Session,
+        Status,
+    },
     skills::Catalog,
     store::Store,
     tools,
@@ -502,6 +505,14 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::OpenRound=>{
                         if let Err(e)=open_round(&workspace,&store,&mut app){app.notice(&format!("{e:#}"));}
                     },
+                    Command::OpenRoundAnswers=>{
+                        if let Err(e)=open_round_answers(&workspace,&mut app){app.notice(&format!("{e:#}"));}
+                    },
+                    Command::ConfirmRoundRecovery(review,action)=>{
+                        if let Err(e)=confirm_round_recovery(&workspace,&store,&mut app,&review,action) {
+                            app.notice(&format!("Error: Clarification withdrawal recovery\n{e:#}"));
+                        }
+                    },
                     Command::SendRound(replies)=>{
                         if let Some(form) = &mut app.answer_form { form.visible = false; }
                         match accept_round(&workspace, &store, &mut app, &replies) {
@@ -607,18 +618,29 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
         session.require_withdrawal_recovery()?;
     }
     session.reconcile_round_answer(workspace, store)?;
-    let recovery = match session.recover_round_withdrawal(workspace, store) {
-        Ok(Some(progress)) => Some(format!("Clarification withdrawal recovered.\n{progress}")),
-        Ok(None) => None,
-        Err(error) => Some(format!(
-            "Error: Clarification withdrawal needs review\n{error:#}"
-        )),
-    };
+    match session.recover_round_withdrawal(workspace, store) {
+        Ok(Some(progress)) => {
+            app.notice(&format!("Clarification withdrawal recovered.\n{progress}"))
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let review = RoundRecoveryReview::open(workspace, store, &session.id)?;
+            let can_answer = session.refresh_questions(workspace).is_ok()
+                && session.round_questions().next().is_some();
+            app.notice(&format!(
+                "Error: Clarification withdrawal needs review\n{error:#}"
+            ));
+            app.review_round_recovery(review, can_answer);
+            return Ok(());
+        }
+    }
+    open_round_answers(workspace, app)
+}
+
+fn open_round_answers(workspace: &Workspace, app: &mut App) -> Result<()> {
+    let session = app.session.as_mut().context("No active session")?;
     session.refresh_questions(workspace)?;
     if session.status == Status::Ready {
-        if let Some(message) = recovery {
-            app.notice(&message);
-        }
         anyhow::bail!("No round awaiting answers. Use /continue to resume.");
     }
     anyhow::ensure!(
@@ -634,11 +656,43 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
             &mut app.answer_form,
         )?);
     }
-    if let Some(message) = recovery {
-        app.notice(&message);
-    } else if app.answer_form.is_none() {
+    if app.answer_form.is_none() {
         app.notice("No current questions to answer.");
     }
+    Ok(())
+}
+
+fn confirm_round_recovery(
+    workspace: &Workspace,
+    store: &Store,
+    app: &mut App,
+    review: &RoundRecoveryReview,
+    action: RoundRecoveryAction,
+) -> Result<()> {
+    anyhow::ensure!(
+        !app.busy
+            && app
+                .session
+                .as_ref()
+                .is_some_and(|s| s.id == review.session_id),
+        "The reviewed conversation is no longer idle and active. Reopen F12 to review recovery again."
+    );
+    let saved = review.apply(workspace, store, action)?;
+    let next = if saved.status == Status::Ready {
+        "Use /continue to resume."
+    } else {
+        "Press F12 to review remaining questions."
+    };
+    let outcome = match action {
+        RoundRecoveryAction::Finish => "Clarification withdrawal recovery finished.",
+        RoundRecoveryAction::Discard => "Remaining withdrawal operations discarded.",
+    };
+    let question_error = saved.error.clone();
+    app.finish_session(saved);
+    app.notice(&match question_error {
+        Some(error) => format!("{outcome} {next}\n{error}"),
+        None => format!("{outcome} {next}"),
+    });
     Ok(())
 }
 
@@ -1389,6 +1443,192 @@ fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::workspace::Document;
+
+    fn interrupted_final_withdrawal() -> (tempfile::TempDir, Workspace, String, String) {
+        use crate::{
+            clarification::{
+                self,
+                withdrawal::{Batch, Kind},
+            },
+            records,
+            session_contract::{config, fixture},
+            workspace::{atomic_write, note},
+        };
+        let (dir, w) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:9".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let mut session = Session::new(&cfg, "workflow").unwrap();
+        let path = "07_Decisions/Q-UNFINISHED.md".to_owned();
+        let question = "Who approves this release?";
+        let metadata = clarification::ask_metadata(
+            &w,
+            &serde_json::json!({"question":question}),
+            "Q-UNFINISHED",
+            &session.id,
+        )
+        .unwrap();
+        let text = note(metadata, "# Question").unwrap();
+        atomic_write(&w.path(&path).unwrap(), text.as_bytes()).unwrap();
+        session.questions.push(crate::runtime::Question {
+            path: path.clone(),
+            question: question.into(),
+            answer: None,
+            resolved: false,
+            withdrawn: false,
+        });
+        session.clarification_round.push(path.clone());
+        session.status = Status::WaitingClarification;
+        let batch = Batch::reviewed(
+            &w,
+            &session.id,
+            Kind::Round { deferred: vec![] },
+            [records::read(&w, &path).unwrap()],
+            None,
+        )
+        .unwrap();
+        session.pending_withdrawal = Some(batch.clone());
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        store.save(&session.id, &session).unwrap();
+        // Simulate the process stopping after the last note write and before finalizing the session.
+        batch.apply(&w, &session.id).unwrap();
+        (dir, w, session.id, path)
+    }
+
+    #[test]
+    fn f12_finishes_an_edited_withdrawal_after_restart_without_rewriting_it() {
+        use crate::workspace::{atomic_write, note, parse_note};
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+
+        let (_dir, w, id, path) = interrupted_final_withdrawal();
+        let file = w.path(&path).unwrap();
+        let published = w.read(&path).unwrap();
+        let (mut unrelated, body) = parse_note(&published).unwrap();
+        unrelated["withdrawal_operation_id"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
+        atomic_write(&file, note(unrelated, &body).unwrap().as_bytes()).unwrap();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        assert!(
+            !RoundRecoveryReview::open(&w, &store, &id)
+                .unwrap()
+                .can_finish()
+        );
+
+        let edited = format!("{published}\nHuman annotation added in Obsidian.\n");
+        atomic_write(&file, edited.as_bytes()).unwrap();
+        let mut app = App::new(vec![]);
+        let press = |app: &mut App, code| app.event(TerminalEvent::Key(KeyEvent::from(code)));
+        press(&mut app, KeyCode::F(2));
+        resume_session(&mut app, &store, &id).unwrap();
+        assert_eq!(press(&mut app, KeyCode::F(12)), Command::OpenRound);
+        open_round(&w, &store, &mut app).unwrap();
+        assert!(app.answer_form.is_none());
+        app.replace_documents(Vec::<Document>::new());
+        press(&mut app, KeyCode::Down);
+        let Command::ConfirmRoundRecovery(review, RoundRecoveryAction::Finish) =
+            press(&mut app, KeyCode::Enter)
+        else {
+            panic!("F12 should offer to finish recovery with an empty answer form");
+        };
+
+        let changed_again = format!("{edited}\nOne more edit after the confirmation opened.\n");
+        atomic_write(&file, changed_again.as_bytes()).unwrap();
+        assert!(
+            confirm_round_recovery(&w, &store, &mut app, &review, RoundRecoveryAction::Finish)
+                .is_err()
+        );
+        assert!(
+            store
+                .load::<Session>(&id)
+                .unwrap()
+                .pending_withdrawal
+                .is_some()
+        );
+        assert_eq!(w.read(&path).unwrap(), changed_again);
+
+        open_round(&w, &store, &mut app).unwrap();
+        press(&mut app, KeyCode::Down);
+        let Command::ConfirmRoundRecovery(review, RoundRecoveryAction::Finish) =
+            press(&mut app, KeyCode::Enter)
+        else {
+            panic!("Expected a new recovery review after the edit");
+        };
+        confirm_round_recovery(&w, &store, &mut app, &review, RoundRecoveryAction::Finish).unwrap();
+        let saved: Session = store.load(&id).unwrap();
+        assert!(saved.pending_withdrawal.is_none() && saved.questions[0].withdrawn);
+        assert_eq!(saved.status, Status::Ready);
+        assert!(saved.require_withdrawal_recovery().is_ok());
+        assert_eq!(w.read(&path).unwrap(), changed_again);
+        assert!(app.output.contains("Use /continue to resume."));
+    }
+
+    #[test]
+    fn f12_can_discard_an_interrupted_withdrawal_without_clearing_open_question_blocks() {
+        use crate::{
+            clarification,
+            workspace::{atomic_write, note, parse_note},
+        };
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+
+        for missing in [false, true] {
+            let (_dir, w, id, path) = interrupted_final_withdrawal();
+            let file = w.path(&path).unwrap();
+            let (mut metadata, body) = parse_note(&w.read(&path).unwrap()).unwrap();
+            metadata["workflow_status"] = serde_json::json!("open");
+            let reopened = note(metadata, &body).unwrap();
+            if missing {
+                std::fs::remove_file(&file).unwrap();
+            } else {
+                atomic_write(&file, reopened.as_bytes()).unwrap();
+            }
+            let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let mut app = App::new(vec![]);
+            let press = |app: &mut App, code| app.event(TerminalEvent::Key(KeyEvent::from(code)));
+            press(&mut app, KeyCode::F(2));
+            resume_session(&mut app, &store, &id).unwrap();
+            open_round(&w, &store, &mut app).unwrap();
+            if !missing {
+                press(&mut app, KeyCode::Down);
+                press(&mut app, KeyCode::Down);
+                assert_eq!(press(&mut app, KeyCode::Enter), Command::OpenRoundAnswers);
+                open_round_answers(&w, &mut app).unwrap();
+                assert!(app.answer_form.as_ref().unwrap().visible);
+                assert!(
+                    store
+                        .load::<Session>(&id)
+                        .unwrap()
+                        .pending_withdrawal
+                        .is_some()
+                );
+                press(&mut app, KeyCode::Esc);
+                open_round(&w, &store, &mut app).unwrap();
+            }
+            press(&mut app, KeyCode::Down);
+            let Command::ConfirmRoundRecovery(review, RoundRecoveryAction::Discard) =
+                press(&mut app, KeyCode::Enter)
+            else {
+                panic!("An unverified withdrawal should offer discard instead of completion");
+            };
+            confirm_round_recovery(&w, &store, &mut app, &review, RoundRecoveryAction::Discard)
+                .unwrap();
+            let saved: Session = store.load(&id).unwrap();
+            assert!(saved.pending_withdrawal.is_none());
+            assert_eq!(saved.status, Status::WaitingClarification);
+            if missing {
+                assert!(!file.exists());
+                assert!(saved.error.unwrap().contains("Review the question records"));
+            } else {
+                assert_eq!(w.read(&path).unwrap(), reopened);
+                assert_eq!(
+                    clarification::blockers(&w, "04_Requirements/PRD.md", None, &[]).unwrap()[0]
+                        .path,
+                    path
+                );
+                open_round(&w, &store, &mut app).unwrap();
+                assert!(app.answer_form.as_ref().unwrap().visible);
+            }
+        }
+    }
 
     #[test]
     fn listing_and_both_resume_paths_use_local_sessions_and_restore_pending_approval() {

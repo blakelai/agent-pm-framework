@@ -1,5 +1,5 @@
 //! A persisted withdrawal plan with deterministic before and after versions for every note.
-use super::{can_withdraw, withdrawal_note, write_version};
+use super::{can_withdraw, withdrawal_note, withdrawn, write_version};
 use crate::{
     records,
     workspace::{Document, Workspace, hash},
@@ -36,6 +36,34 @@ struct Entry {
     path: String,
     before: String,
     after: String,
+    // Carried entries may have been published by an earlier batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewStatus {
+    Withdrawn,
+    EditedAfterWithdrawal,
+    Open,
+    Changed,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewedQuestion {
+    pub(crate) path: String,
+    pub(crate) status: ReviewStatus,
+    version: Option<String>,
+}
+
+impl ReviewedQuestion {
+    pub(crate) fn verified_withdrawal(&self) -> bool {
+        matches!(
+            self.status,
+            ReviewStatus::Withdrawn | ReviewStatus::EditedAfterWithdrawal
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -82,15 +110,17 @@ impl Batch {
         };
         if let Some(previous) = previous {
             // Only carry forward bytes this operation demonstrably published.
-            batch.entries.extend(
-                previous
-                    .entries
-                    .iter()
-                    .filter(|entry| {
-                        records::read(w, &entry.path).is_ok_and(|doc| doc.hash == entry.after)
+            batch
+                .entries
+                .extend(previous.entries.iter().filter_map(|entry| {
+                    let doc = records::read(w, &entry.path).ok()?;
+                    (doc.hash == entry.after).then(|| Entry {
+                        operation_id: doc.metadata["withdrawal_operation_id"]
+                            .as_str()
+                            .map(String::from),
+                        ..entry.clone()
                     })
-                    .cloned(),
-            );
+                }));
         }
         for doc in docs {
             let note = batch.note(&doc, session)?;
@@ -98,9 +128,46 @@ impl Batch {
                 path: doc.path,
                 before: doc.hash,
                 after: hash(note.as_bytes()),
+                operation_id: None,
             });
         }
         Ok(batch)
+    }
+
+    /// Read current versions for explicit recovery without relaxing the checks used for writes.
+    pub(crate) fn review_current(&self, w: &Workspace, session: &str) -> Vec<ReviewedQuestion> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let (status, version) = match records::read(w, &entry.path) {
+                    Ok(doc) => {
+                        let status = if doc.hash == entry.after {
+                            ReviewStatus::Withdrawn
+                        } else if withdrawn(&doc)
+                            && doc.metadata["session_id"] == session
+                            && doc.metadata["withdrawal_reason"] == self.kind.reason()
+                            && doc.metadata["withdrawal_operation_id"]
+                                == entry.operation_id.as_deref().unwrap_or(&self.id)
+                        {
+                            ReviewStatus::EditedAfterWithdrawal
+                        } else if doc.metadata["workflow_status"] == "open"
+                            || can_withdraw(&doc, session, true)
+                        {
+                            ReviewStatus::Open
+                        } else {
+                            ReviewStatus::Changed
+                        };
+                        (status, Some(doc.hash))
+                    }
+                    Err(_) => (ReviewStatus::Unavailable, None),
+                };
+                ReviewedQuestion {
+                    path: entry.path.clone(),
+                    status,
+                    version,
+                }
+            })
+            .collect()
     }
 
     fn note(&self, doc: &Document, session: &str) -> Result<String> {

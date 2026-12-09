@@ -15,6 +15,7 @@ use crate::{
     workspace::{Workspace, atomic_write, hash, note, parse_note},
 };
 use anyhow::{Context, Result, bail, ensure};
+pub use round::{RoundRecoveryAction, RoundRecoveryReview};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;

@@ -9,8 +9,9 @@ use super::{
 };
 use crate::retrieval::{Query, Snapshot};
 use crate::{
+    clarification::withdrawal::ReviewStatus,
     provider::Usage,
-    runtime::{RewindOrigin, Session, rewind_prompt},
+    runtime::{RewindOrigin, RoundRecoveryAction, RoundRecoveryReview, Session, rewind_prompt},
     skills::Catalog,
     workspace::Document,
 };
@@ -48,7 +49,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads, Delete or right-click opens deletion review, and Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads, Delete or right-click opens deletion review, and Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -132,6 +133,8 @@ pub enum Command {
     Questions,
     CloseQuestions,
     OpenRound,
+    OpenRoundAnswers,
+    ConfirmRoundRecovery(RoundRecoveryReview, RoundRecoveryAction),
     SendRound(Vec<crate::runtime::RoundReply>),
     Materials,
     CloseMaterials,
@@ -179,6 +182,8 @@ enum Choice {
     RestoreRewindSkills(Vec<String>),
     ResumeSession(String),
     DeleteSession(super::session_delete::Review),
+    OpenRoundAnswers,
+    ConfirmRoundRecovery(RoundRecoveryReview, RoundRecoveryAction),
     None,
 }
 struct Menu {
@@ -196,9 +201,14 @@ impl Menu {
         }
     }
 
-    fn uses_saved_sessions(&self) -> bool {
+    fn uses_saved_state(&self) -> bool {
         self.rows.iter().any(|(_, choice)| {
-            matches!(choice, Choice::ResumeSession(_) | Choice::DeleteSession(_))
+            matches!(
+                choice,
+                Choice::ResumeSession(_)
+                    | Choice::DeleteSession(_)
+                    | Choice::ConfirmRoundRecovery(..)
+            )
         })
     }
 }
@@ -496,7 +506,7 @@ impl App {
         if self
             .menu
             .as_ref()
-            .is_some_and(|menu| !menu.uses_saved_sessions())
+            .is_some_and(|menu| !menu.uses_saved_state())
         {
             self.menu = None;
         }
@@ -1224,6 +1234,37 @@ impl App {
         self.popup(&format!("Delete {}", review.id), rows);
     }
 
+    pub(super) fn review_round_recovery(&mut self, review: RoundRecoveryReview, can_answer: bool) {
+        if let Some(form) = &mut self.answer_form {
+            form.visible = false;
+        }
+        let mut rows = vec![("Back to Chat".into(), Choice::None)];
+        if review.can_finish() {
+            rows.push((
+                "Confirm current withdrawals and finish recovery".into(),
+                Choice::ConfirmRoundRecovery(review.clone(), RoundRecoveryAction::Finish),
+            ));
+        }
+        rows.push((
+            "Discard remaining withdrawal operations".into(),
+            Choice::ConfirmRoundRecovery(review.clone(), RoundRecoveryAction::Discard),
+        ));
+        if can_answer {
+            rows.push(("Review current questions".into(), Choice::OpenRoundAnswers));
+        }
+        rows.extend(review.questions.iter().map(|q| {
+            let label = match q.status {
+                ReviewStatus::Withdrawn => "Withdrawn",
+                ReviewStatus::EditedAfterWithdrawal => "Withdrawn · edited",
+                ReviewStatus::Open => "Still open",
+                ReviewStatus::Changed => "Withdrawal unverified",
+                ReviewStatus::Unavailable => "Unavailable",
+            };
+            (format!("{label} · {}", q.path), Choice::None)
+        }));
+        self.popup("Review interrupted clarification withdrawal", rows);
+    }
+
     pub(super) fn session_deleted(&mut self, id: &str, questions: usize) {
         self.history = History::default();
         if self
@@ -1375,6 +1416,10 @@ impl App {
             Choice::Skills => return Command::Skills,
             Choice::ResumeSession(id) => return Command::ResumeSession(id),
             Choice::DeleteSession(review) => return Command::DeleteSession(review),
+            Choice::OpenRoundAnswers => return Command::OpenRoundAnswers,
+            Choice::ConfirmRoundRecovery(review, action) => {
+                return Command::ConfirmRoundRecovery(review, action);
+            }
             Choice::ConfirmProvider(choice) => {
                 self.confirmed_transfer = Some(choice);
                 self.notice("Destination confirmed. Repeat the intended action to continue.");
