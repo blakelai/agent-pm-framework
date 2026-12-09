@@ -65,6 +65,60 @@ pub struct Popup {
     pub area: Rect,
     pub range: Range<usize>,
     pub skill: bool,
+    pub file_query: Option<String>,
+    pub file_searching: bool,
+}
+
+pub(super) fn file_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '(' | ')'
+                | '['
+                | ']'
+                | '<'
+                | '>'
+                | '（'
+                | '）'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '：'
+                | '，'
+                | '、'
+                | '。'
+                | '；'
+                | '！'
+                | '？'
+        )
+}
+
+pub(super) fn suggest_file(editor: &Editor) -> Option<Popup> {
+    let before = editor.text.get(..editor.cursor)?;
+    let start = before
+        .rfind(file_delimiter)
+        .map_or(0, |i| i + before[i..].chars().next().unwrap().len_utf8());
+    let query = before[start..].strip_prefix('@')?;
+    if query.contains(['@', '"']) {
+        return None;
+    }
+    let end = editor.text[editor.cursor..]
+        .find(file_delimiter)
+        .map_or(editor.text.len(), |i| editor.cursor + i);
+    if editor.text[editor.cursor..end].contains(['"', '@']) {
+        return None;
+    }
+    Some(Popup {
+        items: Vec::new(),
+        selected: 0,
+        offset: 0,
+        area: Rect::default(),
+        range: start..end,
+        skill: false,
+        file_query: Some(query.into()),
+        file_searching: !query.is_empty(),
+    })
 }
 pub fn skills(catalog: &Catalog) -> Vec<Item> {
     catalog
@@ -153,6 +207,8 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
         area: Rect::default(),
         range,
         skill,
+        file_query: None,
+        file_searching: false,
     })
 }
 
@@ -168,7 +224,12 @@ impl Popup {
         let Some(item) = self.items.get(self.selected) else {
             return;
         };
-        let trailing_space = !editor.text[self.range.end..].starts_with(char::is_whitespace);
+        let suffix = &editor.text[self.range.end..];
+        let trailing_space = if self.file_query.is_some() {
+            !suffix.starts_with(file_delimiter)
+        } else {
+            !suffix.starts_with(char::is_whitespace)
+        };
         let text = format!("{}{}", item.value, if trailing_space { " " } else { "" });
         editor.text.replace_range(self.range.clone(), &text);
         editor.cursor = self.range.start + text.len();

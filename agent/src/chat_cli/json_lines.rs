@@ -157,7 +157,7 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
             questions: session
                 .questions
                 .iter()
-                .filter(|q| !q.resolved)
+                .filter(|q| q.is_pending())
                 .map(|q| q.path.as_str())
                 .chain(session.blocked_questions.iter().map(String::as_str))
                 .collect::<BTreeSet<_>>()

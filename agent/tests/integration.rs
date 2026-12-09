@@ -1519,6 +1519,7 @@ async fn context_compaction_replays_long_sessions_in_both_protocols_and_preserve
             question: question_text.into(),
             answer: None,
             resolved: false,
+            withdrawn: false,
         });
         let snapshot_path = "03_Systems/Snapshots/fixture-snapshot/files/requirements v2.md";
         let source_sha256 = "a".repeat(64);

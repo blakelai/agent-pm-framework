@@ -110,7 +110,7 @@ fn unit_hold(unit: &SessionExport) -> Option<String> {
         || !s.pending.is_empty()
         || s.deferred_steering.is_some()
         || !s.blocked_questions.is_empty()
-        || s.questions.iter().any(|q| !q.resolved)
+        || s.questions.iter().any(|q| q.is_pending())
         || s.goal.is_some_and(|g| g.is_active())
     {
         return Some("outstanding work, review or clarification".into());

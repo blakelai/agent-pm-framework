@@ -1,7 +1,7 @@
 //! Complete, ordered session exports and atomic changes to the live history.
 use super::{CallRecord, Store, ordered_calls};
 use crate::{runtime::Session, workspace::hash};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -166,6 +166,36 @@ impl HistoryReader {
 }
 
 impl Store {
+    pub(crate) fn export_active_session(&self, id: &str) -> Result<SessionExport> {
+        SessionExport::load(&self.conn.lock().unwrap(), id)?.context("Session is no longer saved")
+    }
+
+    /// Keep the live session available until its project records have been updated.
+    pub(crate) fn delete_reviewed_session(
+        &self,
+        id: &str,
+        digest: &str,
+        before_delete: impl FnOnce(&SessionExport) -> Result<()>,
+    ) -> Result<()> {
+        let mut db = self.conn.lock().unwrap();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let live = SessionExport::load(&tx, id)?.context("Session is no longer saved")?;
+        ensure!(
+            live.archive_sha256()? == digest,
+            "Session changed. Reopen the deletion review."
+        );
+        before_delete(&live)?;
+        Self::remove_session_rows(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn remove_session_rows(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+        tx.execute("DELETE FROM ledger WHERE session=?1", [id])?;
+        tx.execute("DELETE FROM sessions WHERE id=?1", [id])?;
+        Ok(())
+    }
+
     /// Compare the complete live export with the verified archive under the write lock.
     /// Any mismatch rolls back the whole batch. Recovery can skip already removed rows.
     pub(crate) fn remove_verified_sessions<T>(
@@ -183,8 +213,7 @@ impl Store {
                     live.archive_sha256()? == verified_archive_sha256(record)?,
                     "Session changed or held: {id}"
                 );
-                tx.execute("DELETE FROM ledger WHERE session=?1", [id])?;
-                tx.execute("DELETE FROM sessions WHERE id=?1", [id])?;
+                Self::remove_session_rows(&tx, id)?;
             }
         }
         tx.commit()?;

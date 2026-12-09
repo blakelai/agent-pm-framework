@@ -29,12 +29,20 @@ pub struct Question {
     pub question: String,
     pub answer: Option<String>,
     pub resolved: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
+}
+impl Question {
+    pub fn is_pending(&self) -> bool {
+        !self.resolved && !self.withdrawn
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoundReply {
     pub path: String,
     pub hash: String,
     pub answer: Option<String>,
+    pub withdraw: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,9 +195,18 @@ fn is_zero(value: &usize) -> bool {
 }
 impl Session {
     pub(crate) fn refresh_questions(&mut self, w: &Workspace) -> Result<()> {
+        let had_blockers = !self.blocked_questions.is_empty();
+        let mut withdrawn = Vec::new();
         for q in &mut self.questions {
             let d = crate::records::read(w, &q.path)?;
-            if d.metadata.get("clarification_schema").is_some() {
+            let was_withdrawn = q.withdrawn;
+            q.withdrawn = clarification::withdrawn(&d);
+            if q.withdrawn {
+                q.resolved = false;
+                if !was_withdrawn {
+                    withdrawn.push(q.path.clone());
+                }
+            } else if d.metadata.get("clarification_schema").is_some() {
                 q.resolved = d.metadata["workflow_status"] == "resolved"
                     && clarification::answer(w, &d).is_ok()
                     && clarification::check(&crate::records::Records::load(w)?, &d).is_ok();
@@ -205,7 +222,7 @@ impl Session {
                     .is_err()
             {
                 self.round_answer_receipts.remove(index);
-                if !q.resolved {
+                if q.is_pending() {
                     q.answer = None;
                 }
             }
@@ -214,10 +231,38 @@ impl Session {
             if let Some(q) = self
                 .questions
                 .iter_mut()
-                .find(|q| q.path == path && !q.resolved)
+                .find(|q| q.path == path && q.is_pending())
             {
                 q.answer = None;
             }
+        }
+        if !self.blocked_questions.is_empty() {
+            let records = crate::records::Records::load(w)?;
+            self.blocked_questions.retain(|path| {
+                let cleared = crate::records::read(w, path).is_ok_and(|d| {
+                    if clarification::withdrawn(&d) {
+                        withdrawn.push(d.path);
+                        true
+                    } else {
+                        clarification::cleared(&records, &d)
+                    }
+                });
+                !cleared
+            });
+        }
+        if !withdrawn.is_empty() {
+            withdrawn.sort_unstable();
+            withdrawn.dedup();
+            self.history.push(json!({"role":"user","content":format!("[Application control: These clarification requests were withdrawn: {}. Their missing information remains unknown. Continue with supported work and request information if it is still necessary for the task.]", serde_json::to_string(&withdrawn)?)}));
+        }
+        if self.status == Status::WaitingClarification
+            && (had_blockers || self.questions.iter().any(|q| q.withdrawn))
+            && self.pending.is_empty()
+            && self.blocked_questions.is_empty()
+            && !self.questions.iter().any(Question::is_pending)
+        {
+            self.status = Status::Ready;
+            self.error = None;
         }
         Ok(())
     }
@@ -226,7 +271,7 @@ impl Session {
         self.questions
             .iter()
             .filter(move |q| {
-                !q.resolved
+                q.is_pending()
                     && (self.clarification_round.is_empty()
                         || self.clarification_round.contains(&q.path))
             })
@@ -308,7 +353,7 @@ impl Session {
     pub(crate) fn can_rewind(&self) -> bool {
         self.pending.is_empty()
             && self.deferred_steering.is_none()
-            && self.questions.iter().all(|question| question.resolved)
+            && !self.questions.iter().any(Question::is_pending)
             && !matches!(
                 self.status,
                 Status::Running
@@ -615,7 +660,7 @@ impl Runtime {
         images: &[crate::chat_images::Image],
     ) -> Result<()> {
         self.refresh_questions(s)?;
-        let open: Vec<_> = s.questions.iter().filter(|q| !q.resolved).collect();
+        let open: Vec<_> = s.questions.iter().filter(|q| q.is_pending()).collect();
         let target = if s.status == Status::WaitingClarification && !open.is_empty() {
             ensure!(
                 open.len() == 1,
@@ -668,15 +713,16 @@ impl Runtime {
                 question: d.title.clone(),
                 answer: None,
                 resolved: false,
+                withdrawn: false,
             });
         }
         ensure!(
-            !s.questions
+            s.questions
                 .iter()
                 .find(|q| q.path == path)
                 .unwrap()
-                .resolved,
-            "Question is already resolved"
+                .is_pending(),
+            "Question is no longer open"
         );
         self.accept_input(s, input, Some(&path), images)
     }
@@ -750,7 +796,7 @@ impl Runtime {
             let q = s
                 .questions
                 .iter_mut()
-                .find(|q| q.path == target && !q.resolved)
+                .find(|q| q.path == target && q.is_pending())
                 .context("Missing pending question")?;
             let d = crate::records::read(&self.workspace, &q.path)?;
             clarification::write_answer(&self.workspace, d, &s.id, &source, &captured)?;
@@ -1368,7 +1414,7 @@ impl Runtime {
                         gate =
                             Some(json!({"status":"blocked_by_clarification","questions":blocked}));
                     }
-                    for q in s.questions.iter().filter(|q| !q.resolved) {
+                    for q in s.questions.iter().filter(|q| q.is_pending()) {
                         let (meta, _) = parse_note(&self.workspace.read(&q.path)?)?;
                         if meta.get("clarification_schema").is_none() {
                             gate = Some(
@@ -1378,7 +1424,7 @@ impl Runtime {
                     }
                 }
                 if call.name.starts_with("mcp_")
-                    && (s.questions.iter().any(|q| !q.resolved)
+                    && (s.questions.iter().any(Question::is_pending)
                         || clarification::has_open(&self.workspace)?)
                 {
                     for entry in clarification::Snapshot::load(&self.workspace).entries {
@@ -1791,21 +1837,13 @@ impl Runtime {
             }
             if s.pending.is_empty() {
                 self.refresh_questions(s)?;
-                s.blocked_questions.retain(|path| {
-                    crate::records::read(&self.workspace, path).map_or(true, |d| {
-                        d.metadata["workflow_status"] != "resolved"
-                            || clarification::answer(&self.workspace, &d).is_err()
-                            || crate::records::Records::load(&self.workspace)
-                                .and_then(|r| clarification::check(&r, &d))
-                                .is_err()
-                    })
-                });
-                s.status =
-                    if s.questions.iter().any(|q| !q.resolved) || !s.blocked_questions.is_empty() {
-                        Status::WaitingClarification
-                    } else {
-                        Status::Completed
-                    };
+                s.status = if s.questions.iter().any(Question::is_pending)
+                    || !s.blocked_questions.is_empty()
+                {
+                    Status::WaitingClarification
+                } else {
+                    Status::Completed
+                };
                 if s.status == Status::WaitingClarification {
                     let _=events.send(Event::Notice("Open questions remain; run is not complete. Review Questions before continuing.".into()));
                 }
@@ -2063,6 +2101,7 @@ impl Runtime {
                 question: question.into(),
                 answer: None,
                 resolved: false,
+                withdrawn: false,
             });
             let _ = events.send(Event::Notice(notice));
         }
@@ -2075,8 +2114,8 @@ impl Runtime {
         let q = s
             .questions
             .iter_mut()
-            .find(|q| q.path == path)
-            .context("Question not in this session")?;
+            .find(|q| q.path == path && q.is_pending())
+            .context("Open question not in this session")?;
         ensure!(
             q.answer.as_ref().is_some_and(|a| !a.trim().is_empty()),
             "No actual user answer exists"
@@ -2113,7 +2152,9 @@ impl Runtime {
                     "- [{}](../../{}): {}",
                     q.path,
                     q.path,
-                    if q.resolved {
+                    if q.withdrawn {
+                        "withdrawn; missing information remains unknown"
+                    } else if q.resolved {
                         "resolved from user response"
                     } else {
                         "pending"
@@ -2294,15 +2335,22 @@ mod tests {
                 path: path.clone(),
                 hash: crate::records::read(&w, path).unwrap().hash,
                 answer: None,
+                withdraw: false,
             })
             .collect::<Vec<_>>();
         assert_eq!(replies.len(), 2);
         replies[0].answer = Some("Operations lead".into());
         let hash = std::mem::take(&mut replies[1].hash);
-        assert!(rt.submit_round(&mut session, &replies).is_err());
+        assert!(
+            session
+                .submit_round(&rt.workspace, &rt.store, &replies)
+                .is_err()
+        );
         assert!(session.questions[0].answer.is_none());
         replies[1].hash = hash;
-        rt.submit_round(&mut session, &replies).unwrap();
+        session
+            .submit_round(&rt.workspace, &rt.store, &replies)
+            .unwrap();
         let saved: Session = rt.store.load(&session.id).unwrap();
         assert_eq!(
             saved.questions[0].answer.as_deref(),

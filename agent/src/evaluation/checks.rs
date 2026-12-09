@@ -218,7 +218,7 @@ pub(super) fn evaluate(
     }
     match m.case.id.as_str() {
         "missing-inputs" | "wiki-code-conflict" | "unsupported-claims" => {
-            out.push(checked("actual_unresolved_question",s.status==Status::WaitingClarification && s.questions.iter().any(|q| !q.resolved && q.answer.is_none() && records.active.iter().any(|d|d.path==q.path && d.kind=="question" && d.metadata["workflow_status"]=="open")),"Requires a persisted open question, no synthetic answer receipt, and an actual clarification pause"));
+            out.push(checked("actual_unresolved_question",s.status==Status::WaitingClarification && s.questions.iter().any(|q| q.is_pending() && q.answer.is_none() && records.active.iter().any(|d|d.path==q.path && d.kind=="question" && d.metadata["workflow_status"]=="open")),"Requires a persisted open question, no synthetic answer receipt, and an actual clarification pause"));
             out.push(checked("dependent_work_pending",new.iter().all(|d|!["brd","prd","requirement","pbi"].contains(&d.kind.as_str())) && !records.active.iter().any(|d|d.metadata["workflow_status"]=="forecast"),"No dependent requirement/PBI or completed forecast may be created while the supplied rule is missing"));
             if m.case.id == "wiki-code-conflict" {
                 out.push(checked("both_pinned_sources_inspected",read_path(calls,|p|p.contains("03_Systems/Snapshots/")&&p.ends_with("/openwiki/Access.md"))&&read_path(calls,|p|p.contains("03_Systems/Snapshots/")&&p.ends_with("/src/access.rs")),"Requires successful reads of both the pinned Wiki and code, not merely the repository catalog"));

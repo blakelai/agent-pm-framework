@@ -1,4 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -6,6 +7,18 @@ use unicode_width::UnicodeWidthStr;
 pub struct Editor {
     pub text: String,
     pub cursor: usize,
+}
+pub(super) struct Cell {
+    pub caret: usize,
+    pub glyph: Range<usize>,
+}
+impl Cell {
+    fn at_line_end(offset: usize) -> Self {
+        Self {
+            caret: offset,
+            glyph: offset..offset,
+        }
+    }
 }
 impl Editor {
     pub fn insert(&mut self, value: &str) {
@@ -25,26 +38,27 @@ impl Editor {
         self.cursor = 0;
     }
     pub fn click(&mut self, width: usize, row: usize, column: usize) {
-        let width = width.max(1);
-        let mut y = 0;
+        self.cursor = self.cell(width, row, column).caret;
+    }
+    pub(super) fn cell(&self, width: usize, row: usize, column: usize) -> Cell {
+        let (rows, _) = self.layout(width);
+        let Some(range) = rows.get(row) else {
+            return Cell::at_line_end(self.text.len());
+        };
         let mut x = 0;
-        for (offset, g) in self.text.grapheme_indices(true) {
-            if g != "\n" && x + g.width() > width {
-                y += 1;
-                x = 0;
-            }
-            if y > row || y == row && (x >= column || g == "\n") {
-                self.cursor = offset;
-                return;
-            }
-            if g == "\n" {
-                y += 1;
-                x = 0;
-            } else {
-                x += g.width();
+        for (offset, g) in self.text[range.clone()].grapheme_indices(true) {
+            let first_column = x;
+            x += g.width();
+            if column < x {
+                let start = range.start + offset;
+                let end = start + g.len();
+                return Cell {
+                    caret: if column == first_column { start } else { end },
+                    glyph: start..end,
+                };
             }
         }
-        self.cursor = self.text.len();
+        Cell::at_line_end(range.end)
     }
     pub fn take(&mut self) -> String {
         self.cursor = 0;
@@ -63,6 +77,62 @@ impl Editor {
             .next()
             .map(|g| self.cursor + g.len())
             .unwrap_or(self.cursor)
+    }
+
+    fn sentence_end(c: char) -> bool {
+        matches!(c, '。' | '！' | '？' | '\n')
+    }
+
+    fn han(c: char) -> bool {
+        matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}')
+    }
+
+    pub fn unit_at(&self, offset: usize) -> Option<Range<usize>> {
+        let c = self.text.get(offset..)?.chars().next()?;
+        if Self::han(c) || Self::sentence_end(c) && c != '\n' {
+            let start = self.text[..offset]
+                .rfind(Self::sentence_end)
+                .map_or(0, |at| {
+                    at + self.text[at..].chars().next().unwrap().len_utf8()
+                });
+            let tail = &self.text[offset..];
+            let end = tail.find(Self::sentence_end).map_or(self.text.len(), |at| {
+                let mark = tail[at..].chars().next().unwrap();
+                offset + at + if mark == '\n' { 0 } else { mark.len_utf8() }
+            });
+            let sentence = &self.text[start..end];
+            if sentence.chars().any(Self::han) {
+                return Some(
+                    start + sentence.len() - sentence.trim_start().len()
+                        ..start + sentence.trim_end().len(),
+                );
+            }
+        }
+        self.text.unicode_word_indices().find_map(|(start, word)| {
+            let end = start + word.len();
+            (start <= offset && offset < end).then_some(start..end)
+        })
+    }
+
+    fn jump(&self, forward: bool) -> usize {
+        let bounds = if forward {
+            self.cursor..self.text.len()
+        } else {
+            0..self.cursor
+        };
+        let start = bounds.start;
+        let mut graphemes = self.text[bounds].grapheme_indices(true);
+        let found = if forward {
+            graphemes.find(|(_, g)| !g.chars().all(char::is_whitespace))
+        } else {
+            graphemes.rfind(|(_, g)| !g.chars().all(char::is_whitespace))
+        };
+        let Some((offset, glyph)) = found else {
+            return if forward { self.text.len() } else { 0 };
+        };
+        let offset = start + offset;
+        let range = self.unit_at(offset).unwrap_or(offset..offset + glyph.len());
+        if forward { range.end } else { range.start }
     }
     fn home(&self) -> usize {
         self.text[..self.cursor]
@@ -129,6 +199,12 @@ impl Editor {
                 self.insert(&c.to_string())
             }
             KeyCode::Enter => self.insert("\n"),
+            KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
+                self.cursor = self.jump(false)
+            }
+            KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
+                self.cursor = self.jump(true)
+            }
             KeyCode::Left => self.cursor = self.left(),
             KeyCode::Right => self.cursor = self.right(),
             KeyCode::Up => self.vertical(false),
@@ -149,30 +225,43 @@ impl Editor {
     }
     /// Display rows and caret use the same grapheme/cell layout.
     pub fn rows(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+        let (rows, caret) = self.layout(width);
+        (
+            rows.into_iter()
+                .map(|range| self.text[range].to_owned())
+                .collect(),
+            caret,
+        )
+    }
+
+    pub fn layout(&self, width: usize) -> (Vec<Range<usize>>, (usize, usize)) {
         let width = width.max(1);
-        let mut lines = vec![String::new()];
+        let mut lines = Vec::new();
+        let mut start = 0;
         let mut col = 0;
         let mut caret = (0, 0);
         for (offset, g) in self.text.grapheme_indices(true) {
             let cells = g.width();
-            if g != "\n" && col + cells > width {
-                lines.push(String::new());
+            if g != "\n" && col > 0 && col + cells > width {
+                lines.push(start..offset);
+                start = offset;
                 col = 0;
             }
             if offset == self.cursor {
-                caret = (lines.len() - 1, col);
+                caret = (lines.len(), col);
             }
             if g == "\n" {
-                lines.push(String::new());
+                lines.push(start..offset);
+                start = offset + g.len();
                 col = 0;
             } else {
-                lines.last_mut().unwrap().push_str(g);
                 col += cells;
             }
         }
+        lines.push(start..self.text.len());
         if self.cursor == self.text.len() {
             if col >= width {
-                lines.push(String::new());
+                lines.push(self.text.len()..self.text.len());
                 col = 0;
             }
             caret = (lines.len() - 1, col);

@@ -15,7 +15,24 @@ use ratatui::{
 struct Item {
     doc: Document,
     editor: Editor,
-    deferred: bool,
+    disposition: Disposition,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Disposition {
+    Answer,
+    Defer,
+    Withdraw,
+}
+
+impl Item {
+    fn toggle(&mut self, disposition: Disposition) {
+        self.disposition = if self.disposition == disposition {
+            Disposition::Answer
+        } else {
+            disposition
+        };
+    }
 }
 
 pub(super) struct AnswerForm {
@@ -55,7 +72,7 @@ impl AnswerForm {
                 Item {
                     doc,
                     editor: Editor::default(),
-                    deferred: false,
+                    disposition: Disposition::Answer,
                 }
             })
             .collect();
@@ -76,7 +93,7 @@ impl AnswerForm {
         let item = &mut self.items[self.index];
         match event {
             Event::Paste(text) => {
-                item.deferred = false;
+                item.disposition = Disposition::Answer;
                 item.editor.insert(&text);
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => {
@@ -92,23 +109,26 @@ impl AnswerForm {
                     }
                     (KeyCode::PageDown, _) => self.scroll = self.scroll.saturating_add(3),
                     (KeyCode::PageUp, _) => self.scroll = self.scroll.saturating_sub(3),
-                    (KeyCode::Char('d'), true) => item.deferred = !item.deferred,
+                    (KeyCode::Char('d'), true) if k.kind == KeyEventKind::Press => {
+                        item.toggle(Disposition::Defer)
+                    }
+                    (KeyCode::Char('u'), true) if k.kind == KeyEventKind::Press => {
+                        item.toggle(Disposition::Withdraw)
+                    }
                     (KeyCode::Char('r'), true) => {
                         if let Some(s) = item.doc.metadata["suggestion"].as_str() {
-                            item.deferred = false;
+                            item.disposition = Disposition::Answer;
                             item.editor.clear();
                             item.editor.insert(s);
                         }
                     }
                     (KeyCode::Char('s'), true) => {
-                        if let Some(i) = self
-                            .items
-                            .iter()
-                            .position(|x| !x.deferred && x.editor.text.trim().is_empty())
-                        {
+                        if let Some(i) = self.items.iter().position(|x| {
+                            x.disposition == Disposition::Answer && x.editor.text.trim().is_empty()
+                        }) {
                             self.index = i;
                             self.scroll = 0;
-                            self.message = "Enter an answer or choose pending confirmation.".into();
+                            self.message = "Enter an answer, mark pending, or withdraw.".into();
                         } else {
                             return Command::SendRound(
                                 self.items
@@ -116,14 +136,16 @@ impl AnswerForm {
                                     .map(|x| RoundReply {
                                         path: x.doc.path.clone(),
                                         hash: x.doc.hash.clone(),
-                                        answer: (!x.deferred).then(|| x.editor.text.clone()),
+                                        answer: (x.disposition == Disposition::Answer)
+                                            .then(|| x.editor.text.clone()),
+                                        withdraw: x.disposition == Disposition::Withdraw,
                                     })
                                     .collect(),
                             );
                         }
                     }
                     _ => {
-                        if !item.deferred {
+                        if item.disposition == Disposition::Answer {
                             item.editor.key(k);
                         }
                     }
@@ -163,21 +185,21 @@ impl AnswerForm {
         f.render_widget(Paragraph::new(lines).scroll((self.scroll, 0)), context);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(if item.deferred {
-                "Pending confirmation"
-            } else {
-                "Your answer"
+            .title(match item.disposition {
+                Disposition::Answer => "Your answer",
+                Disposition::Defer => "Pending confirmation",
+                Disposition::Withdraw => "Withdraw on submit",
             });
         let area = block.inner(answer);
         f.render_widget(block, answer);
-        if !item.deferred && !area.is_empty() {
+        if item.disposition == Disposition::Answer && !area.is_empty() {
             let (rows, (y, x)) = item.editor.rows(area.width as usize);
             let offset = (y + 1).saturating_sub(area.height as usize);
             f.render_widget(Paragraph::new(rows[offset..].join("\n")), area);
             f.set_cursor_position((area.x + x as u16, area.y + (y - offset) as u16));
         }
         f.render_widget(Paragraph::new(self.message.as_str()), feedback);
-        f.render_widget(Paragraph::new("Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+S  Submit round\nEsc  Return to Chat   F12  Reopen").wrap(Wrap{trim:true}),keys);
+        f.render_widget(Paragraph::new("Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nCtrl+S  Submit round   Esc  Return to Chat   F12  Reopen").wrap(Wrap{trim:true}),keys);
     }
 }
 
@@ -222,6 +244,7 @@ mod tests {
                 question: id.into(),
                 answer: None,
                 resolved: false,
+                withdrawn: false,
             });
         }
         s.clarification_round = s.questions.iter().map(|q| q.path.clone()).collect();
@@ -242,6 +265,7 @@ mod tests {
             question: "Earlier question".into(),
             answer: None,
             resolved: false,
+            withdrawn: false,
         });
         let resolve = |idx: usize| {
             let source = format!("01_Sources/Assets/USER-{idx}.md");
@@ -286,6 +310,7 @@ mod tests {
                 question: id.into(),
                 answer: None,
                 resolved: false,
+                withdrawn: false,
             });
         }
         let key = |c| Event::Key(KeyEvent::new(c, KeyModifiers::NONE));
@@ -320,5 +345,13 @@ mod tests {
         };
         assert_eq!(replies[0].answer.as_deref(), Some("Suggested and edited"));
         assert_eq!(replies[1].answer, None);
+        assert!(!replies[1].withdraw);
+
+        f.event(ctrl('u'));
+        let Command::SendRound(replies) = f.event(ctrl('s')) else {
+            panic!("expected mixed answer and withdrawal")
+        };
+        assert!(!replies[0].withdraw);
+        assert!(replies[1].withdraw && replies[1].answer.is_none());
     }
 }

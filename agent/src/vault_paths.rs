@@ -43,6 +43,22 @@ pub(crate) const FOLDERS: &[&str] = &[
     ".agents",
 ];
 
+pub(crate) fn readable_knowledge(relative: &str) -> bool {
+    FOLDERS.contains(&relative.split('/').next().unwrap_or(""))
+        || GUIDES.contains(&relative)
+        || matches!(
+            relative,
+            "AGENTS.md"
+                | "README.md"
+                | "HOME.md"
+                | "References.md"
+                | "tools/README.md"
+                | "CONTEXT-MAP.md"
+                | "index.md"
+                | "log.md"
+        )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Category {
     Project,

@@ -52,9 +52,11 @@ Material reviews use `workflow_schema: material-review-v1` under `01_Sources/Rev
 
 ## Scoped clarification profile
 
-New application questions use `clarification_schema: clarification-v1` and `workflow_status: open|resolved`. Use empty target lists for project scope and at least one existing ID or exact managed Markdown path for record scope. The [question contract](../agent/Clarification.md#ask-and-pause) governs scope and pending values.
+New application questions use `clarification_schema: clarification-v1` and `workflow_status: open|resolved|withdrawn`. Use empty target lists for project scope and at least one existing ID or exact managed Markdown path for record scope. The [question contract](../agent/Clarification.md#ask-and-pause) governs scope and pending values.
 
 Bind an actual response via `session_id`, `answer_path`, `answer_sha256`, `answer_source`, `answer_received_at` and `answer_for_sha256`. Record `resolution` and `resolution_at` after assessing sufficiency. Changes to question scope, original metadata, body or answer bytes require a fresh response. See [answer handling](../agent/Clarification.md#continue-or-answer).
+
+Explicit user withdrawal records `withdrawn_by`, `withdrawn_at` and `withdrawal_reason` (`user_withdrew` or `session_deleted`). The question retains its original scope and response provenance. A valid withdrawal clears the question’s recorded blocks.
 
 ## Reusable system research
 

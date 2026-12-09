@@ -19,6 +19,9 @@ const RESPONSE_FIELDS: &[&str] = &[
     "answer_for_sha256",
     "resolution",
     "resolution_at",
+    "withdrawn_by",
+    "withdrawn_at",
+    "withdrawal_reason",
 ];
 #[derive(Clone, Serialize)]
 pub struct Blocker {
@@ -240,8 +243,11 @@ pub(crate) fn validate_recipient(records: &Records, d: &Document, session: &str)
         scope(records, &d.metadata)?;
     } else {
         ensure!(
-            d.metadata["workflow_status"] != "resolved",
-            "Question is already resolved"
+            !matches!(
+                d.metadata["workflow_status"].as_str(),
+                Some("resolved" | "withdrawn")
+            ),
+            "Question is no longer open"
         );
     }
     Ok(())
@@ -333,7 +339,61 @@ pub fn resolve(w: &Workspace, path: &str, session: &str, resolution: &str) -> Re
     meta["resolution_at"] = json!(records::timestamp());
     workspace::atomic_write(&w.path(path)?, workspace::note(meta, &d.body)?.as_bytes())
 }
+
+pub(crate) fn withdrawn(d: &Document) -> bool {
+    d.kind == "question"
+        && d.metadata["workflow_status"] == "withdrawn"
+        && d.metadata["session_id"].as_str().is_some_and(|id| {
+            !id.is_empty() && d.metadata["withdrawn_by"] == format!("local-user/session/{id}")
+        })
+        && d.metadata["withdrawn_at"]
+            .as_str()
+            .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok())
+        && matches!(
+            d.metadata["withdrawal_reason"].as_str(),
+            Some("user_withdrew" | "session_deleted")
+        )
+}
+
+pub(crate) fn can_withdraw(d: &Document, session: &str, allow_unowned_legacy: bool) -> bool {
+    let owner = &d.metadata["session_id"];
+    let legacy = d.metadata.get("clarification_schema").is_none();
+    d.kind == "question"
+        && (owner == session || allow_unowned_legacy && owner.is_null() && legacy)
+        && (d.metadata["workflow_status"] == "open"
+            || d.metadata["workflow_status"].is_null() && legacy)
+}
+
+pub(crate) fn withdraw(w: &Workspace, d: &Document, session: &str, reason: &str) -> Result<()> {
+    ensure!(
+        can_withdraw(d, session, true),
+        "Expected an open question owned by this session: {}",
+        d.path
+    );
+    let mut meta = d.metadata.clone();
+    meta["workflow_status"] = json!("withdrawn");
+    meta["session_id"] = json!(session);
+    meta["withdrawn_by"] = json!(format!("local-user/session/{session}"));
+    meta["withdrawn_at"] = json!(records::timestamp());
+    meta["withdrawal_reason"] = json!(reason);
+    write_version(w, d, &workspace::note(meta, &d.body)?)
+}
+
+pub(crate) fn cleared(records: &Records, d: &Document) -> bool {
+    withdrawn(d)
+        || d.metadata.get("clarification_schema").is_some()
+            && d.metadata["workflow_status"] == "resolved"
+            && check(records, d).is_ok()
+}
+
 fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
+    if d.metadata["workflow_status"] == "withdrawn" {
+        ensure!(
+            withdrawn(d),
+            "Withdrawn question lacks valid withdrawal provenance"
+        );
+        return Ok(BTreeMap::new());
+    }
     scope(records, &d.metadata)?;
     match d.metadata["workflow_status"].as_str() {
         Some("resolved") => {
@@ -343,7 +403,9 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
             return Ok(BTreeMap::new());
         }
         Some("open") => {}
-        _ => anyhow::bail!("Scoped questions must be open or resolved with an actual response"),
+        _ => anyhow::bail!(
+            "Scoped questions must be open, resolved with an actual response, or withdrawn by the user"
+        ),
     }
     let mut paths = BTreeMap::new();
     if d.metadata["blocking_scope"] == "project" {

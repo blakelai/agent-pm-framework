@@ -3,6 +3,7 @@ mod approval_prompt;
 mod completion;
 mod delivery;
 mod editor;
+mod file_search;
 mod form;
 mod inspection;
 mod markdown;
@@ -14,6 +15,7 @@ mod recovery;
 mod refresh;
 mod scenarios;
 mod selection;
+mod session_delete;
 mod tool_display;
 mod transcript;
 mod view;
@@ -54,7 +56,7 @@ enum Action {
     Message(String),
     Continue,
     Independent,
-    Round(Vec<crate::runtime::RoundReply>),
+    ResumeRound,
     Answer(String, String),
     Reconcile(String),
 }
@@ -186,9 +188,27 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
     // An immediate paste is processed after the preceding transcript copy.
     let composer_workspace = workspace.clone();
     tokio::task::spawn_blocking(move || composer_worker(composer_workspace, requests, composer_tx));
+    let (file_requests, requests) = mpsc::unbounded_channel();
+    let (file_results, mut file_matches) = mpsc::unbounded_channel();
+    let file_workspace = workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        file_search::worker(file_workspace, requests, file_results)
+    });
+    let mut previous_query: Option<String> = None;
+    let mut file_ticket = 0u64;
     let mut draft_read_running = false;
     loop {
+        if app.file_query() != previous_query.as_deref() {
+            previous_query = app.file_query().map(String::from);
+            file_ticket = file_ticket.wrapping_add(1);
+            if let Some(query) = &previous_query {
+                let _ = file_requests.send((file_ticket, query.clone()));
+            }
+        }
         tokio::select! {
+            Some((ticket, query, items)) = file_matches.recv() => {
+                if ticket == file_ticket { dirty |= app.finish_file_search(&query, items); }
+            },
             Some(result) = composer_rx.recv() => {
                 match result {
                     ComposerResult::Read(generation, result) => {
@@ -321,7 +341,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             }
                         }
                     },
-                    Command::CopyTranscript(text)=>{
+                    Command::CopyText(text)=>{
                         if composer_requests.send(ComposerRequest::Copy(text)).is_err() {
                             app.finish_copy(Err(anyhow::anyhow!("Clipboard worker unavailable")));
                         }
@@ -483,12 +503,23 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         if let Err(e)=open_round(&workspace,&store,&mut app){app.notice(&format!("{e:#}"));}
                     },
                     Command::SendRound(replies)=>{
-                        let result=Config::load(&config_path).and_then(|config|dispatch_inference(&workspace,config,&mut app,Action::Round(replies),"Submit clarification responses".into(),&tx,&done_tx));
-                        match result {
-                            Ok(Some(token))=>{cancellation=token; app.answer_form.as_mut().unwrap().visible=false;app.start_operation();},
-                            Err(error)=>{app.answer_form.as_mut().unwrap().visible=false;if let Some(choice)=error.downcast_ref::<TransferChoice>(){app.review_provider_transfer(choice.clone());}else{app.notice(&format!("{error:#}"));}},
-                            _=>{}
+                        if let Some(form) = &mut app.answer_form { form.visible = false; }
+                        match accept_round(&workspace, &store, &mut app, &replies) {
+                            Ok(()) => {
+                                let result = Config::load(&config_path).and_then(|config| dispatch_inference(&workspace,config,&mut app,Action::ResumeRound,String::new(),&tx,&done_tx));
+                                match result {
+                                    Ok(Some(token))=>{cancellation=token; app.start_operation();},
+                                    Err(error) => {
+                                        app.notice("Clarification choices saved. Use /continue to resume.");
+                                        if let Some(choice)=error.downcast_ref::<TransferChoice>() {app.review_provider_transfer(choice.clone());}
+                                        else {app.notice(&format!("{error:#}"));}
+                                    },
+                                    Ok(None)=>{},
+                                }
+                            },
+                            Err(error)=>app.notice(&format!("{error:#}")),
                         }
+                        refresh::manual(&workspace,&mut app,false);
                     },
                     Command::Submit(input)=>{
                         if let Some(token)=submit(&workspace,&config_path,&mut app,&store,input,&tx,&done_tx) {
@@ -503,6 +534,21 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::ResumeSession(id)=>{
                         if let Err(e)=resume_session(&mut app,&store,&id) {
                             app.notice(&format!("Error: {}",crate::diagnostics::format_error(&e)));
+                        }
+                    },
+                    Command::ReviewSessionDeletion(id)=>{
+                        match session_delete::Review::open(&workspace,&store,&id) {
+                            Ok(review)=>app.confirm_session_deletion(review),
+                            Err(error)=>app.notice(&format!("Cannot delete session: {error:#}")),
+                        }
+                    },
+                    Command::DeleteSession(review)=>{
+                        match review.apply(&workspace,&store) {
+                            Ok(())=>{
+                                app.session_deleted(&review.id, review.questions.len());
+                                refresh::manual(&workspace,&mut app,false);
+                            },
+                            Err(error)=>app.notice(&format!("Cannot delete session: {error:#}")),
                         }
                     },
                     Command::Steer { turn_id, input } => {
@@ -566,6 +612,36 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
         session,
         &mut app.answer_form,
     )?);
+    Ok(())
+}
+
+fn accept_round(
+    workspace: &Workspace,
+    store: &Store,
+    app: &mut App,
+    replies: &[crate::runtime::RoundReply],
+) -> Result<()> {
+    let session = app.session.as_mut().context("No active session")?;
+    session.submit_round(workspace, store, replies)?;
+    let summary = replies
+        .iter()
+        .filter_map(|reply| {
+            let question = session.questions.iter().find(|q| q.path == reply.path)?;
+            let response = if reply.withdraw {
+                "Withdrawn"
+            } else {
+                reply.answer.as_deref().unwrap_or("Pending confirmation")
+            };
+            Some(format!("{}\n{response}", question.question))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let session = session.clone();
+    app.finish_session(session);
+    app.provider_event(Event::InputAccepted {
+        text: Some(summary),
+        images: vec![],
+    });
     Ok(())
 }
 fn finish_chat_outcome(
@@ -1144,7 +1220,7 @@ fn dispatch_inference(
         }
     }
     confirm_destination(app, &config, &mut session, branching)?;
-    if !has_input && !matches!(action, Action::Round(_)) {
+    if !has_input && !matches!(action, Action::ResumeRound) {
         app.user_message(&submitted_text);
     }
     if !branching {
@@ -1165,30 +1241,11 @@ fn dispatch_inference(
                 Action::Message(input) => {
                     runtime.chat_instruction(&mut session, &input, &images)?
                 }
-                Action::Round(replies) => {
-                    runtime.submit_round(&mut session, &replies)?;
-                    let summary = replies
-                        .iter()
-                        .filter_map(|reply| {
-                            let q = session.questions.iter().find(|q| q.path == reply.path)?;
-                            Some(format!(
-                                "{}\n{}",
-                                q.question,
-                                reply.answer.as_deref().unwrap_or("Pending confirmation")
-                            ))
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    let _ = tx.send(Event::InputAccepted {
-                        text: Some(summary),
-                        images: vec![],
-                    });
-                }
                 Action::Independent => runtime.continue_independent(&mut session)?,
                 Action::Answer(id, text) => {
                     runtime.answer_with_images(&mut session, &id, &text, &images)?
                 }
-                Action::Continue => session.request_continue(),
+                Action::Continue | Action::ResumeRound => session.request_continue(),
                 Action::Reconcile(result) => runtime.reconcile(&mut session, &result)?,
             }
             input_accepted = true;
@@ -1290,7 +1347,7 @@ fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
     app.stage = session.stage.clone();
     app.usage = session.usage.clone();
     app.resume_chat(&session);
-    let count = session.questions.iter().filter(|q| !q.resolved).count();
+    let count = session.questions.iter().filter(|q| q.is_pending()).count();
     if count > 0 {
         app.notice(&format!(
             "{count} open question(s). F12 opens the current round in Chat."
