@@ -1,4 +1,5 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
+pub(crate) mod withdrawal;
 use crate::{
     inspection,
     records::{self, Records},
@@ -22,6 +23,7 @@ const RESPONSE_FIELDS: &[&str] = &[
     "withdrawn_by",
     "withdrawn_at",
     "withdrawal_reason",
+    "withdrawal_operation_id",
 ];
 #[derive(Clone, Serialize)]
 pub struct Blocker {
@@ -341,6 +343,7 @@ pub fn resolve(w: &Workspace, path: &str, session: &str, resolution: &str) -> Re
 }
 
 pub(crate) fn withdrawn(d: &Document) -> bool {
+    let operation = d.metadata.get("withdrawal_operation_id");
     d.kind == "question"
         && d.metadata["workflow_status"] == "withdrawn"
         && d.metadata["session_id"].as_str().is_some_and(|id| {
@@ -351,8 +354,12 @@ pub(crate) fn withdrawn(d: &Document) -> bool {
             .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok())
         && matches!(
             d.metadata["withdrawal_reason"].as_str(),
-            Some("user_withdrew" | "session_deleted")
+            Some("user_withdrew" | "session_deleted" | "session_deletion_requested")
         )
+        && (d.metadata["withdrawal_reason"] != "session_deletion_requested" && operation.is_none()
+            || operation
+                .and_then(Value::as_str)
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()))
 }
 
 pub(crate) fn can_withdraw(d: &Document, session: &str, allow_unowned_legacy: bool) -> bool {
@@ -364,7 +371,13 @@ pub(crate) fn can_withdraw(d: &Document, session: &str, allow_unowned_legacy: bo
             || d.metadata["workflow_status"].is_null() && legacy)
 }
 
-pub(crate) fn withdraw(w: &Workspace, d: &Document, session: &str, reason: &str) -> Result<()> {
+fn withdrawal_note(
+    d: &Document,
+    session: &str,
+    reason: &str,
+    at: &str,
+    operation_id: &str,
+) -> Result<String> {
     ensure!(
         can_withdraw(d, session, true),
         "Expected an open question owned by this session: {}",
@@ -374,9 +387,10 @@ pub(crate) fn withdraw(w: &Workspace, d: &Document, session: &str, reason: &str)
     meta["workflow_status"] = json!("withdrawn");
     meta["session_id"] = json!(session);
     meta["withdrawn_by"] = json!(format!("local-user/session/{session}"));
-    meta["withdrawn_at"] = json!(records::timestamp());
+    meta["withdrawn_at"] = json!(at);
     meta["withdrawal_reason"] = json!(reason);
-    write_version(w, d, &workspace::note(meta, &d.body)?)
+    meta["withdrawal_operation_id"] = json!(operation_id);
+    workspace::note(meta, &d.body)
 }
 
 pub(crate) fn cleared(records: &Records, d: &Document) -> bool {

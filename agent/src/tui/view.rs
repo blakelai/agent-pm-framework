@@ -1195,11 +1195,31 @@ impl App {
                 Choice::DeleteSession(review.clone()),
             ),
         ];
+        if review.pending_answer {
+            rows.push((
+                "Recover pending answer before deleting this session".into(),
+                Choice::None,
+            ));
+        }
+        if let Some(progress) = &review.progress {
+            rows.extend(
+                progress
+                    .withdrawn
+                    .iter()
+                    .map(|path| (format!("Withdrawn · {path}"), Choice::None)),
+            );
+            rows.extend(
+                progress
+                    .changed
+                    .iter()
+                    .map(|path| (format!("Changed since confirmation · {path}"), Choice::None)),
+            );
+        }
         rows.extend(
             review
                 .questions
                 .iter()
-                .map(|(path, _)| (path.clone(), Choice::None)),
+                .map(|(path, _)| (format!("Still open · {path}"), Choice::None)),
         );
         self.popup(&format!("Delete {}", review.id), rows);
     }

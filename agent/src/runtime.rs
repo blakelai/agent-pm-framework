@@ -130,6 +130,8 @@ pub struct Session {
     unverified_answer_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_round_answer: Option<round::PendingAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending_withdrawal: Option<clarification::withdrawal::Batch>,
     #[serde(default)]
     pub blocked_questions: Vec<String>,
     pub last_output: String,
@@ -257,6 +259,7 @@ impl Session {
         }
         if self.status == Status::WaitingClarification
             && (had_blockers || self.questions.iter().any(|q| q.withdrawn))
+            && self.pending_withdrawal.is_none()
             && self.pending.is_empty()
             && self.blocked_questions.is_empty()
             && !self.questions.iter().any(Question::is_pending)
@@ -328,6 +331,7 @@ impl Session {
             round_answer_receipts: vec![],
             unverified_answer_paths: vec![],
             pending_round_answer: None,
+            pending_withdrawal: None,
             blocked_questions: vec![],
             last_output: String::new(),
             error: None,
@@ -351,7 +355,8 @@ impl Session {
     }
 
     pub(crate) fn can_rewind(&self) -> bool {
-        self.pending.is_empty()
+        self.pending_withdrawal.is_none()
+            && self.pending.is_empty()
             && self.deferred_steering.is_none()
             && !self.questions.iter().any(Question::is_pending)
             && !matches!(
@@ -735,6 +740,7 @@ impl Runtime {
         self.accept_input(s, input, None, images)
     }
     pub fn continue_independent(&self, s: &mut Session) -> Result<()> {
+        s.require_withdrawal_recovery()?;
         s.reconcile_round_answer(&self.workspace, &self.store)?;
         ensure!(
             s.status == Status::WaitingClarification && s.pending.is_empty(),
@@ -746,6 +752,7 @@ impl Runtime {
         self.save(s)
     }
     fn refresh_questions(&self, s: &mut Session) -> Result<()> {
+        s.require_withdrawal_recovery()?;
         s.reconcile_round_answer(&self.workspace, &self.store)?;
         s.refresh_questions(&self.workspace)
     }
@@ -756,6 +763,7 @@ impl Runtime {
         target: Option<&str>,
         images: &[crate::chat_images::Image],
     ) -> Result<()> {
+        s.require_withdrawal_recovery()?;
         s.reconcile_round_answer(&self.workspace, &self.store)?;
         self.check_provider(s)?;
         ensure!(

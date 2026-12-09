@@ -517,7 +517,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                                     Ok(None)=>{},
                                 }
                             },
-                            Err(error)=>app.notice(&format!("{error:#}")),
+                            Err(error)=>app.notice(&format!("Error: Clarification submission stopped\n{error:#}")),
                         }
                         refresh::manual(&workspace,&mut app,false);
                     },
@@ -544,12 +544,17 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Command::DeleteSession(review)=>{
                         match review.apply(&workspace,&store) {
-                            Ok(())=>{
-                                app.session_deleted(&review.id, review.questions.len());
-                                refresh::manual(&workspace,&mut app,false);
+                            Ok(count)=>app.session_deleted(&review.id, count),
+                            Err(error)=>{
+                                if app.session.as_ref().is_some_and(|session| session.id == review.id)
+                                    && let Ok(saved) = store.load(&review.id)
+                                {
+                                    app.finish_session(saved);
+                                }
+                                app.notice(&format!("Error: Cannot delete session\n{error:#}"));
                             },
-                            Err(error)=>app.notice(&format!("Cannot delete session: {error:#}")),
                         }
+                        refresh::manual(&workspace,&mut app,false);
                     },
                     Command::Steer { turn_id, input } => {
                         let result=app.active_turn.as_ref().context("No active Chat turn").and_then(|turn|
@@ -593,9 +598,27 @@ fn open_document(path: PathBuf) -> Result<()> {
 }
 fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()> {
     let session = app.session.as_mut().context("No active session")?;
+    if session.pending_withdrawal.as_ref().is_some_and(|batch| {
+        matches!(
+            batch.kind,
+            crate::clarification::withdrawal::Kind::DeleteSession
+        )
+    }) {
+        session.require_withdrawal_recovery()?;
+    }
     session.reconcile_round_answer(workspace, store)?;
+    let recovery = match session.recover_round_withdrawal(workspace, store) {
+        Ok(Some(progress)) => Some(format!("Clarification withdrawal recovered.\n{progress}")),
+        Ok(None) => None,
+        Err(error) => Some(format!(
+            "Error: Clarification withdrawal needs review\n{error:#}"
+        )),
+    };
     session.refresh_questions(workspace)?;
     if session.status == Status::Ready {
+        if let Some(message) = recovery {
+            app.notice(&message);
+        }
         anyhow::bail!("No round awaiting answers. Use /continue to resume.");
     }
     anyhow::ensure!(
@@ -604,14 +627,18 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
     );
     if session.round_questions().next().is_none() {
         app.answer_form = None;
-        app.notice("No current questions to answer.");
-        return Ok(());
+    } else {
+        app.answer_form = Some(answer_form::AnswerForm::load(
+            workspace,
+            session,
+            &mut app.answer_form,
+        )?);
     }
-    app.answer_form = Some(answer_form::AnswerForm::load(
-        workspace,
-        session,
-        &mut app.answer_form,
-    )?);
+    if let Some(message) = recovery {
+        app.notice(&message);
+    } else if app.answer_form.is_none() {
+        app.notice("No current questions to answer.");
+    }
     Ok(())
 }
 
@@ -1205,6 +1232,7 @@ fn dispatch_inference(
             .map(Ok)
             .unwrap_or_else(|| Session::new(&config, &app.stage))?
     };
+    session.require_withdrawal_recovery()?;
     if let Action::Message(input) = &action {
         let mut requested = crate::skills::requested(input)?;
         if branching {

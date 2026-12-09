@@ -56,7 +56,7 @@ New application questions use `clarification_schema: clarification-v1` and `work
 
 Bind an actual response via `session_id`, `answer_path`, `answer_sha256`, `answer_source`, `answer_received_at` and `answer_for_sha256`. Record `resolution` and `resolution_at` after assessing sufficiency. Changes to question scope, original metadata, body or answer bytes require a fresh response. See [answer handling](../agent/Clarification.md#continue-or-answer).
 
-Explicit user withdrawal records `withdrawn_by`, `withdrawn_at` and `withdrawal_reason` (`user_withdrew` or `session_deleted`). The question retains its original scope and response provenance. A valid withdrawal clears the question’s recorded blocks.
+Explicit user withdrawal records `withdrawn_by`, `withdrawn_at`, `withdrawal_reason` and `withdrawal_operation_id`. Use `user_withdrew` for withdrawal in the answer form and `session_deletion_requested` for a confirmed session deletion request. Records written before withdrawal batches may carry `user_withdrew` or `session_deleted` without an operation ID. The question retains its original scope and response provenance. A valid withdrawal clears the question’s recorded blocks.
 
 ## Reusable system research
 

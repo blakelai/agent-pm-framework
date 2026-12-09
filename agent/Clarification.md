@@ -36,7 +36,9 @@ In terminal Chat, the answer form opens for a new round. Tab and Shift+Tab move 
 
 Actual replies are captured as UTF-8 Markdown source assets with their path, SHA256, session locator and time. Existing plain-text assets remain readable at their recorded paths. The response fingerprint covers the question body and original metadata, including scope. It excludes response/status fields. Changing the question, scope or captured response invalidates the old response. Receipt alone leaves the question open. `resolve_clarification` additionally needs a nonempty explanation of how the actual response supplies the missing premise. It never establishes project approval or human verification.
 
-Withdrawal records `withdrawn_by`, `withdrawn_at` and `withdrawal_reason` and releases the question’s recorded blocks. The original question, scope and any captured response remain available. Its missing information stays unknown and can be requested again if needed. Confirmed session deletion withdraws the session’s open questions before removing its conversation and tool ledger.
+Withdrawal records `withdrawn_by`, `withdrawn_at`, `withdrawal_reason` and `withdrawal_operation_id` and releases the question’s recorded blocks. The original question, scope and any captured response remain available. Its missing information stays unknown and can be requested again if needed. The session stores the confirmed withdrawal plan before publishing its questions. After an interruption, F12 reports the withdrawn, open and changed items and retries confirmed versions. Review an externally edited question before submitting its choice again.
+
+Confirmed session deletion first recovers any unfinished answer receipt. It retains verified linked answers and cleans up verified unsubmitted assets. A conflicting answer receipt keeps the session available for recovery. Deletion withdraws open questions with the reason `session_deletion_requested`. The session and tool ledger stay available until all reviewed withdrawals are verified. Reopen the deletion review to see partial progress and finish the operation.
 
 ## Gates and compatibility
 
