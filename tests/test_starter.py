@@ -22,6 +22,16 @@ class StarterTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_template_placeholders_do_not_supply_missing_facts(self):
+        for path in (self.root / '80_Templates').glob('*.md'):
+            with self.subTest(template=path.name):
+                fields, _ = read_note(path)
+                self.assertNotIn('TBD', fields.values())
+                for key in ('owner', 'baseline_id', 'baseline_sha256', 'result',
+                            'decided_at', 'executed_at', 'measured_at', 'released_at'):
+                    if key in fields:
+                        self.assertIsNone(fields[key], key)
+
     def test_starter_has_no_demo_records(self):
         for folder in ['01_Sources/Assets','01_Sources/Extracted','01_Sources/Notes',
                        '01_Sources/Evidence','03_Systems/Repositories','03_Systems/Analysis',

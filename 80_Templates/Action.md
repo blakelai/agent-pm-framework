@@ -1,7 +1,7 @@
 ---
 type: "action"
 id: "ACTION-NEW"
-owner: "TBD"
+owner: null
 due_date: null
 language: "en"
 workflow_status: "open"

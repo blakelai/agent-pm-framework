@@ -2,7 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Local tools"
-generated: {"by": "agent:codex", "at": "2026-12-05T13:40:33+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-09T07:20:26+08:00"}
 ---
 
 # Local tools
@@ -108,9 +108,15 @@ A synthetic `finding.json` for project language `en` is shown below. Copy the `p
 
 Each assignment addresses one repository snapshot and up to eight files with 192 KiB of worker input text. For large files add `"line_ranges": {"src/duration.rs": {"start": 100, "end": 180}}` to the plan. Cite absolute file line numbers; each pin covers the whole file. Research records live under `01_Sources/Evidence/<id>.md`. The first citation supplies the standard Evidence locator, and all consulted files retain version pins. An identical record can be submitted again; a changed conclusion needs a new ID. A later `context` lookup reports whether the files still match the latest capture and names changed or missing dependencies. New files outside the original scope and unsynchronized deployments require a separate assessment. Exact quotations establish provenance; the parent assesses whether they support the conclusion.
 
+## Retain a forecast and record the choice
+
+Synthetic example. A role has two days available. A revised estimate raises demand from one day to three. Before changing inputs, save the current plan JSON or Plan-Report under a distinct name outside the active catalog and retain the exact Planning, People, Iterations, PBI and language inputs in project version history. Record the as_of and input revision with the saved result. After updating the estimate, save the new result separately and report the one-day shortfall.
+
+For alternative Sprint assignments, compare keeping the item this Sprint with deferring it with `scenario compare` using a named set of Sprint moves. Use the charter to identify who can decide scheduling or allocation. Link the compared forecasts, scenario ID, chosen alternative, rationale and actual decision in the Decision record. After an authorized move, run plan again and retain the resulting forecast with its input revision.
+
 ## Native PM commands
 
-Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `args: ["--help"]` or the CLI subcommand's `--help` to read one command's arguments without executing it. In native Chat, request one procedure with `read_document` using `path: "tools/README.md"` and the exact heading as `section`.
+Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `args: ["--help"]` or the CLI subcommand's `--help` to read one command's arguments without executing it. In native Chat, read a procedure on demand with `read_document`, its guide path and the exact heading as `section`. Section reads support this manual, [material reviews](../agent/Material-Reviews.md), [delivery workflows](../agent/Delivery-Workflows.md), [baselines](../00_Governance/Baselines-and-Changes.md) and [discovery](../00_Governance/Discovery-and-Prioritization.md). The returned SHA-256 covers the whole file.
 
 ```sh
 pm-agent --vault . pm settings

@@ -33,6 +33,10 @@ A ready release keeps its reviewed scope, content and go decision fixed. The edi
 
 UAT also reuses the existing PBI readiness/completion checks, including ownership, traceability, baseline contents, AC mappings and acceptance/DoD evidence. A done label alone does not satisfy the gate.
 
+## Planning a release scope
+
+When grouping work for release, check whether the proposed items can share one approved baseline and whether their linked requirements can be accepted together in UAT. Early planning may identify a candidate scope before approval. If the proposed release spans baselines or consists solely of research or enablers without requirement-based acceptance, record the affected items and ask the release owner to decide the grouping or acceptance approach. Keep that release decision pending. The [workflow checks](#workflow-checks) specify the evidence required when recording UAT or release outcomes.
+
 ## Workflow checks
 
 | Outcome | Required supplied information |

@@ -966,7 +966,7 @@ impl Runtime {
             }
             prompt.push_str(&text);
         }
-        prompt.push_str("\nUse pm with args [\"--help\"] for one command's arguments. For detailed procedures use read_document on tools/README.md with the exact section heading, such as Agent source discovery, Read-only context query, or Document-first system research. Scoped clarification gates remain open until an actual response is sufficient. Use pm questions to inspect scopes. Continue independent local work only when supported by recorded evidence. Do not remove dependencies or choose narrower scopes to evade a question. MCP scope cannot be established locally and is blocked while questions remain.\n");
+        prompt.push_str("\nUse pm with args [\"--help\"] for one command's arguments. For a linked procedure in a supported guide, use read_document with its exact section heading. Scoped clarification gates remain open until an actual response is sufficient. Use pm questions to inspect scopes. Continue independent local work only when supported by recorded evidence. Do not remove dependencies or choose narrower scopes to evade a question. MCP scope cannot be established locally and is blocked while questions remain.\n");
         ensure!(
             prompt.len() < 180_000,
             "Governance context too large; review selected instructions"

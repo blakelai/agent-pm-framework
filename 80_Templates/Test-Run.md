@@ -1,7 +1,7 @@
 ---
 type: "test_run"
 id: "RUN-TEST-NEW"
-result: "blocked"
+result: null
 cases: []
 requirement_versions: []
 executed_at: null
@@ -24,4 +24,4 @@ title: "Test execution record"
 
 ## Defects, limitations and follow-up
 
-Record only an execution that occurred. A simulation does not count as an actual pass.
+Create a project record only for an actual execution or a labeled simulation. Set result to passed, failed or blocked from the observed outcome. Record the blocker for a blocked attempt. For a planned test, use a [test case](TestCase.md). Set simulation to true for a rehearsal.

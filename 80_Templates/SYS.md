@@ -1,7 +1,7 @@
 ---
 id: "SYS-NEW"
 type: "system_analysis"
-owner: "TBD"
+owner: null
 contexts: []
 evidence: []
 language: "en"

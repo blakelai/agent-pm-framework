@@ -5,8 +5,10 @@ description: "Coordinate project work across stages and select the relevant proj
 
 # Project workflow entry point
 
-Use the complete Vault three levels above this file. Follow [AGENTS](../../../AGENTS.md) for project authoring, evidence, checks and Run records.
+Start from the requested decision or deliverable. Use the [charter](../../../00_Governance/Project.md) for scope decisions and the latest relevant Run when resuming tracked work.
 
-1. Identify the requested outcome and affected records. Read the [project charter](../../../00_Governance/Project.md) for scope decisions and the latest relevant Run when resuming tracked work.
-2. Select the next capability from the [Skills index](../../../90_Agent/Skills-Index.md). Load its Skill and Playbook, then retrieve only the upstream evidence and downstream records needed for that outcome. Switch capabilities when the work crosses a stage boundary.
-3. Check each requested artifact and record the outcome using the Vault's authoring contract. Use the [lifecycle](../../../00_Governance/Workflow.md) when the work depends on stage criteria or decision ownership.
+- **Current-state lookup.** Use [pm-agent-tools](../pm-agent-tools/SKILL.md). Finish a standalone lookup with the cited answer and remaining gaps.
+- **New business scenario.** Review new materials with intake when needed, then use BRD for the outcome, scope and measurement plan. If discovery is the requested deliverable, stop after checking the BRD and surfacing open decisions. Continue to PRD or backlog when the request includes that work.
+- **Change to an approved requirement.** Start with review of the affected baseline and evidence. For an impact assessment, finish with affected IDs, execution pins, options and the decision owner. For a requested revision, follow the [baseline and change procedure](../../../00_Governance/Baselines-and-Changes.md).
+
+For other outcomes, select the relevant row in the [Skills index](../../../90_Agent/Skills-Index.md). Load the selected Skill and Playbook plus the evidence needed for the current decision. At handoff, identify the checked result, relevant versions and unresolved dependencies. Apply [authoring checks and Run rules](../../../AGENTS.md#project-authoring) to project work. Use the [lifecycle](../../../00_Governance/Workflow.md) when decision ownership or exit evidence is unclear.

@@ -2,7 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Project management lifecycle"
-generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-09T07:20:26+08:00"}
 ---
 
 # Project management lifecycle
@@ -35,7 +35,7 @@ flowchart TD
 | Discovery | Interviews, current/target workflow, value options | Sponsor/business owner sets outcomes; PO orders work | Goals, owner, scope and measurement plan |
 | Requirements | BRD, PRD, REQ, evidence and terminology | Business, product and technical owners decide trade-offs | Verifiable near-term needs and explicit unknowns |
 | Design | Repository impact, contracts, data and state rules | System/data owners confirm interfaces | Normal/error/recovery behavior and responsibilities |
-| Planning | Work slices, assumptions, dependencies and forecast | Team estimates; TPM integrates capacity | Capacity, external windows and deadlines reviewed |
+| Planning | Work slices, assumptions, dependencies and forecast | Team estimates; TPM integrates capacity | Capacity, external windows, deadlines and [UAT scope](../agent/Delivery-Workflows.md#planning-a-release-scope) reviewed for planned releases |
 | Iteration | Work updates, test evidence, risks and variance | Team checks AC/DoD; PO inspects outcome | Usable increment and explicit unfinished work |
 | Release | UAT, cutover, rollback, reconciliation and handover | Business accepts; release owner decides deployment | Acceptance and executable operations plan |
 | Benefits | Adoption, outcome measures and cost variance | Business owner chooses further improvements | Actual benefits inform the backlog |
