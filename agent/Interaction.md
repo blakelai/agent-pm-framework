@@ -43,21 +43,21 @@ Browse offers F11 Recovery, a top-bar action and a document context-menu entry. 
 
 ## Chat input and cancellation
 
-The transcript and composer are borderless. Only the composer has a gray background. Input is immediately editable; Enter submits. Alt+Enter, supported Shift+Enter and Ctrl+J insert a newline. Bracketed multiline paste inserts text without submitting. Arrow/Home/End and grapheme-aware deletion edit the draft; clicking the composer places the cursor. Ctrl+W deletes preceding whitespace followed by one whitespace-delimited word before the cursor, preserving text after it. Combining characters and Emoji remain intact; punctuation and unspaced Chinese belong to the same word. The input grows to a bounded height and then scrolls internally.
+The transcript and composer are borderless. Only the composer has a gray background. Input is immediately editable; Enter submits. Alt+Enter, supported Shift+Enter and Ctrl+J insert a newline. Bracketed multiline paste inserts text without submitting. Arrow/Home/End and grapheme-aware deletion edit the draft. Hold Left or Right to move over successive graphemes. Alt+Left and Alt+Right move to word boundaries in English and sentence boundaries in Chinese. Chinese sentences end at `。`, `！`, `？` or a line break. Ctrl+W deletes preceding whitespace followed by one whitespace-delimited word before the cursor, preserving text after it. Combining characters and Emoji remain intact; punctuation and unspaced Chinese belong to the same word. The input grows to a bounded height and then scrolls internally.
 
 Up at the first logical input line recalls a previous submitted input; Down at the last line advances through history and restores the unfinished draft. Within a multiline draft, Up/Down still move between lines. Recall is local to the running interface (up to 200 inputs); loading a session also makes its saved user messages available.
 
-While an operation runs, the next draft remains editable but cannot be submitted automatically. Drafts survive mode changes. Ctrl+C clears the draft and pending image attachments without cancelling an operation or exiting.
+Click in the composer to place the cursor. Drag across text to select it, or double-click an English word or Chinese sentence. Both selections copy the original text to the clipboard, preserving explicit line breaks across visual wrapping. Ctrl+C copies an active selection. With no selection, Ctrl+C clears the draft and pending attachments. While an operation runs, the next draft remains editable. Drafts survive mode changes.
 
 When a tool approval picker is visible, Esc immediately selects Deny and stop, even while reading older output. Otherwise Esc is handled by exactly one layer:
 
 1. An open action menu handles Esc by closing itself.
-2. Scroll mode handles Esc by jumping to the latest output, resuming following and returning focus to the composer. Any open command/Skill suggestions are dismissed by the same action; the Agent request continues.
-3. While following, an open command/Skill suggestion handles Esc by closing itself. Explicit transcript focus handles Esc by returning to the latest output and composer.
+2. Scroll mode handles Esc by jumping to the latest output, resuming following and returning focus to the composer. Any open completion suggestions are dismissed by the same action; the Agent request continues.
+3. While following, an open completion suggestion handles Esc by closing itself. Explicit transcript focus handles Esc by returning to the latest output and composer.
 4. Composer focus while following handles a separate Esc by requesting cancellation of an active operation.
 5. An idle composer leaves its draft and mode unchanged.
 
-Reported repeat key events do not trigger another action. Keyboard enhancement reporting is enabled where supported. Legacy terminals that do not distinguish key repeats cannot establish physical key release; verify that behavior in the terminal used for deployment.
+Reported Left and Right repeat events move the cursor while the composer is focused. Other reported repeat events are ignored. Keyboard enhancement reporting is enabled where supported.
 
 Exit during active Chat work requests cancellation and waits for the recorded outcome before restoring the terminal. A native `/pm` worker cannot be forcibly rolled back: the interface waits for it to finish. If the background operation fails to return a recorded outcome, the error remains visible and a separate idle exit is available.
 
@@ -117,13 +117,15 @@ Type `/` at the start of the composer to open command suggestions; continued typ
 
 Use Up/Down or the wheel to select, then Tab, Enter or a left-click to insert the candidate. Press Enter again to submit the inserted command. Exact `/exit`, `/quit`, `/session`, `/sessions`, `/resume` and `/rewind` commands submit with one Enter. Esc dismisses suggestions without cancelling the Agent. Empty results do not execute partial text. The popup adapts to the available height; on terminals with fewer than three available transcript rows, enlarge the window to see it or dismiss it with Esc.
 
-Skill discovery refreshes when entering a new `$` completion context. Invalid entries remain diagnosable through `/skills`; runtime validation checks the selected files again before any model request. Suggestions do not grant new tools or bypass approvals. Command arguments such as session IDs and paths are entered manually.
+Skill discovery refreshes when entering a new `$` completion context. Invalid entries remain diagnosable through `/skills`; runtime validation checks the selected files again before any model request. Suggestions do not grant new tools or bypass approvals. Type `@` at a token boundary followed by part of a filename or path to search readable project text files. Select a result to insert its Vault-relative reference at the cursor. File search runs locally and quotes paths that contain spaces.
 
 ## Saved Chat sessions
 
 If changed guidance blocks a saved tool queue, enter `/discard-pending` while Chat is idle. Saved outcomes remain in Chat history. When an interrupted tool needs reconciliation, `/reconcile ACTUAL_OUTCOME` records the outcome and closes the remaining calls locally, even after a restart. Chat waits for `/continue` before planning again.
 
 Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript. Long lists open at the heading with the newest sessions visible first. `/resume` opens the same sessions in a picker that shows the ID first in each row. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
+
+Press Delete on a selected session or right-click its row to review deletion. Confirm to remove the conversation and tool ledger and withdraw its open questions. The Vault retains the question records, saved answers and project files. Deletion recovers a pending answer before removing the session. If an interruption leaves the deletion incomplete, open the deletion review again to see completed and outstanding withdrawals. Reconcile uncertain tool outcomes before deleting their session. Deleting the current session returns to empty Chat.
 
 With an empty composer and no pending work, press Esc twice or enter `/rewind`. The most recent submitted message is highlighted. Use Left for earlier checkpoints and Right for later ones. Enter restores the text and saved image attachments to the composer. Enter again to send the edited input and create a new conversation from the preceding history. Esc leaves the picker and restores the reading position. In the composer, Esc or Ctrl+C discards the staged Rewind edit. The original conversation remains available through `/resume`. Vault files and completed tool operations retain their actual state. If you edit a clarification answer or live correction, the new branch receives your edited text as a message and the original record stays linked to its workflow.
 

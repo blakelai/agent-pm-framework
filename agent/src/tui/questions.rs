@@ -108,7 +108,11 @@ impl Questions {
                     .unwrap_or("not supplied".into())
             ));
         }
-        if e.legacy {
+        if crate::clarification::withdrawn(d) {
+            for key in ["withdrawn_by", "withdrawn_at", "withdrawal_reason"] {
+                text.push_str(&format!("- {key}: {}\n", d.metadata[key]));
+            }
+        } else if e.legacy {
             text.push_str("\nLegacy question: scope was not recorded. Its originating session retains the original draft block. No project-wide scope is inferred.\n");
         }
         if let Some(p) = &e.problem {
@@ -131,8 +135,14 @@ impl Questions {
         if let Some(r) = d.metadata["resolution"].as_str() {
             text.push_str(&format!("\n## Recorded resolution\n\n{r}\n"));
         }
-        let id = d.id.as_deref().unwrap_or("QUESTION-ID");
-        text.push_str(&format!("\n## Next action\n\nReturn to Chat, resume the originating session if needed, then use `/answer {id} TEXT`. Receipt alone does not resolve a question. `/continue-independent` resumes supported independent work without supplying an answer. Semantic sufficiency still needs review.\n"));
+        if crate::clarification::withdrawn(d) {
+            text.push_str(
+                "\nThe clarification request is closed. Its missing information remains unknown.\n",
+            );
+        } else {
+            let id = d.id.as_deref().unwrap_or("QUESTION-ID");
+            text.push_str(&format!("\n## Next action\n\nReturn to Chat, resume the originating session if needed, then use `/answer {id} TEXT` or open F12 to answer, defer or withdraw it. Receipt alone does not resolve a question. `/continue-independent` resumes supported independent work without supplying an answer. Semantic sufficiency still needs review.\n"));
+        }
         text
     }
     pub fn event(&mut self, event: Event) -> Command {

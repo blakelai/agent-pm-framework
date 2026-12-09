@@ -2,6 +2,7 @@
 //! locator identifies the commit even if the process stops before saving Chat history.
 use super::*;
 use crate::{
+    clarification::withdrawal::{Batch, Kind, Progress, ReviewedQuestion},
     records::{self, Records},
     workspace::Document,
 };
@@ -75,8 +76,129 @@ fn finish_round(w: &Workspace, s: &mut Session, deferred: &[String]) -> Result<(
     Ok(())
 }
 
+fn current_deferrals(w: &Workspace, deferred: &[(String, String)]) -> Vec<String> {
+    deferred
+        .iter()
+        .filter_map(|(path, expected)| {
+            records::read(w, path)
+                .ok()
+                .filter(|doc| &doc.hash == expected)
+                .map(|_| path.clone())
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoundRecoveryAction {
+    Finish,
+    Discard,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoundRecoveryReview {
+    pub(crate) session_id: String,
+    session_version: String,
+    pub(crate) questions: Vec<ReviewedQuestion>,
+}
+
+impl RoundRecoveryReview {
+    fn load(store: &Store, id: &str) -> Result<(Session, String)> {
+        let export = store.export_active_session(id)?;
+        let session: Session = serde_json::from_str(&export.payload)?;
+        ensure!(session.id == id, "Saved session identity mismatch");
+        Ok((session, export.archive_sha256()?))
+    }
+
+    pub(crate) fn open(w: &Workspace, store: &Store, id: &str) -> Result<Self> {
+        let (session, session_version) = Self::load(store, id)?;
+        let batch = session.round_withdrawal()?;
+        Ok(Self {
+            session_id: id.into(),
+            session_version,
+            questions: batch.review_current(w, id),
+        })
+    }
+
+    pub(crate) fn can_finish(&self) -> bool {
+        self.questions
+            .iter()
+            .all(ReviewedQuestion::verified_withdrawal)
+    }
+
+    pub(crate) fn apply(
+        &self,
+        w: &Workspace,
+        store: &Store,
+        action: RoundRecoveryAction,
+    ) -> Result<Session> {
+        let (session, version) = Self::load(store, &self.session_id)?;
+        ensure!(
+            version == self.session_version,
+            "The saved session changed. Reopen F12 to review recovery again."
+        );
+        let batch = session.round_withdrawal()?;
+        ensure!(
+            batch.review_current(w, &session.id) == self.questions,
+            "Questions changed since the recovery review. Reopen F12 to review them again."
+        );
+        let deferred = match (&batch.kind, action) {
+            (Kind::Round { deferred }, RoundRecoveryAction::Finish) => {
+                ensure!(
+                    self.can_finish(),
+                    "Verify all withdrawals before finishing recovery"
+                );
+                current_deferrals(w, deferred)
+            }
+            _ => Vec::new(),
+        };
+        let mut next = session.clone();
+        next.pending_withdrawal = None;
+        if let Err(error) = finish_round(w, &mut next, &deferred) {
+            if action == RoundRecoveryAction::Finish {
+                return Err(error).context("Could not finish withdrawal recovery");
+            }
+            // The operator can discard the intent while missing records still require repair.
+            next = session.clone();
+            next.pending_withdrawal = None;
+            next.status = Status::WaitingClarification;
+            next.error = Some(format!(
+                "Review the question records before continuing: {error:#}"
+            ));
+        }
+        ensure!(
+            batch.review_current(w, &session.id) == self.questions,
+            "Questions changed since the recovery review. Reopen F12 to review them again."
+        );
+        store.save(&next.id, &next)?;
+        Ok(next)
+    }
+}
+
 impl Session {
+    fn round_withdrawal(&self) -> Result<&Batch> {
+        self.pending_withdrawal
+            .as_ref()
+            .filter(|batch| matches!(batch.kind, Kind::Round { .. }))
+            .context("No clarification withdrawal is pending in this session")
+    }
+
+    pub(crate) fn has_pending_round_answer(&self) -> bool {
+        self.pending_round_answer.is_some()
+    }
+
+    pub(crate) fn reconcile_answer_before_deletion(
+        &mut self,
+        w: &Workspace,
+        store: &Store,
+    ) -> Result<()> {
+        self.reconcile_answer(w, store, true).map(|_| ())
+    }
+
     pub(crate) fn reconcile_round_answer(&mut self, w: &Workspace, store: &Store) -> Result<bool> {
+        self.reconcile_answer(w, store, false)
+    }
+
+    fn reconcile_answer(&mut self, w: &Workspace, store: &Store, strict: bool) -> Result<bool> {
         let Some(pending) = &self.pending_round_answer else {
             return Ok(false);
         };
@@ -99,9 +221,16 @@ impl Session {
         let linked = doc
             .as_ref()
             .is_some_and(|d| d.metadata["answer_path"] == receipt.source);
-        let answer = doc
-            .as_ref()
-            .and_then(|d| receipt.verified_answer(w, d, &self.id).ok());
+        let answer = if let Some(doc) = doc.as_ref().filter(|_| linked) {
+            let checked = receipt.verified_answer(w, doc, &self.id);
+            if strict {
+                Some(checked.context("The linked answer could not be verified. The session and answer are still saved.")?)
+            } else {
+                checked.ok()
+            }
+        } else {
+            None
+        };
         let recorded = answer.is_some();
         let mut next = self.clone();
         if let Some(answer) = answer {
@@ -128,6 +257,16 @@ impl Session {
             // A captured source without a question receipt has not been submitted.
             let file = w.path(&pending.receipt.source)?;
             if file.try_exists()? {
+                if strict
+                    && let Some(link) = Records::load(w)?.active.into_iter().find(|doc| {
+                        doc.kind == "question" && doc.metadata["answer_path"] == receipt.source
+                    })
+                {
+                    bail!(
+                        "The pending answer is linked from {}. Verify the moved or changed question before deleting its session.",
+                        link.path
+                    );
+                }
                 ensure!(
                     hash(w.read(&pending.receipt.source)?.as_bytes())
                         == pending.receipt.answer_hash,
@@ -144,46 +283,108 @@ impl Session {
     }
 }
 
-impl Runtime {
-    pub(crate) fn submit_round(&self, s: &mut Session, replies: &[RoundReply]) -> Result<()> {
-        self.refresh_questions(s)?;
-        self.check_provider(s)?;
-        let plan = self.prepare_round(s, replies)?;
-        self.apply_round(s, plan)
+impl Session {
+    pub(crate) fn require_withdrawal_recovery(&self) -> Result<()> {
+        match self.pending_withdrawal.as_ref().map(|batch| &batch.kind) {
+            Some(Kind::Round { .. }) => {
+                bail!("A clarification withdrawal is pending. Open F12 to recover it.")
+            }
+            Some(Kind::DeleteSession) => {
+                bail!("Session deletion is pending. Open /resume and review deletion again.")
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn recover_round_withdrawal(
+        &mut self,
+        w: &Workspace,
+        store: &Store,
+    ) -> Result<Option<Progress>> {
+        let Some(batch) = &self.pending_withdrawal else {
+            return Ok(None);
+        };
+        let Kind::Round { deferred } = &batch.kind else {
+            self.require_withdrawal_recovery()?;
+            return Ok(None);
+        };
+        let progress = batch.apply(w, &self.id)?;
+        let deferred = current_deferrals(w, deferred);
+        let mut next = self.clone();
+        next.pending_withdrawal = None;
+        (|| {
+            finish_round(w, &mut next, &deferred)?;
+            store.save(&next.id, &next)
+        })()
+        .with_context(|| {
+            format!(
+                "Could not finalize the clarification withdrawal. Press F12 to retry.\n{progress}"
+            )
+        })?;
+        *self = next;
+        Ok(Some(progress))
+    }
+
+    pub(crate) fn submit_round(
+        &mut self,
+        w: &Workspace,
+        store: &Store,
+        replies: &[RoundReply],
+    ) -> Result<()> {
+        if self
+            .pending_withdrawal
+            .as_ref()
+            .is_some_and(|b| matches!(b.kind, Kind::DeleteSession))
+        {
+            self.require_withdrawal_recovery()?;
+        }
+        self.reconcile_round_answer(w, store)?;
+        self.refresh_questions(w)?;
+        let plan = self.prepare_round(w, replies)?;
+        self.apply_round(w, store, plan)
     }
 
     fn prepare_round<'a>(
         &self,
-        s: &Session,
+        w: &Workspace,
         replies: &'a [RoundReply],
     ) -> Result<Vec<(&'a RoundReply, Document)>> {
         ensure!(
-            s.status == Status::WaitingClarification && s.pending.is_empty(),
+            self.status == Status::WaitingClarification && self.pending.is_empty(),
             "This clarification round has changed"
         );
         ensure!(
             !replies.is_empty()
-                && s.round_questions()
+                && self
+                    .round_questions()
                     .map(|q| &q.path)
                     .eq(replies.iter().map(|r| &r.path)),
             "Question list changed. Press F12 to review the current questions: {}.",
-            s.round_questions()
+            self.round_questions()
                 .map(|q| q.path.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
-        let records = Records::load(&self.workspace)?;
+        let records = Records::load(w)?;
         replies
             .iter()
             .map(|reply| {
-                let d = records::read(&self.workspace, &reply.path)?;
+                let d = records::read(w, &reply.path)?;
                 ensure!(
                     d.hash == reply.hash,
                     "Question changed: {}. Press F12 to review it.",
                     d.path
                 );
-                clarification::validate_recipient(&records, &d, &s.id)
-                    .with_context(|| format!("Cannot submit {}", d.path))?;
+                if reply.withdraw {
+                    ensure!(
+                        reply.answer.is_none() && clarification::can_withdraw(&d, &self.id, true),
+                        "Cannot withdraw the question at {}. Press F12 to review it.",
+                        d.path
+                    );
+                } else {
+                    clarification::validate_recipient(&records, &d, &self.id)
+                        .with_context(|| format!("Cannot submit {}", d.path))?;
+                }
                 ensure!(
                     reply
                         .answer
@@ -201,57 +402,109 @@ impl Runtime {
             .collect()
     }
 
-    fn apply_round(&self, s: &mut Session, plan: Vec<(&RoundReply, Document)>) -> Result<()> {
-        let deferred = plan
+    fn apply_round(
+        &mut self,
+        w: &Workspace,
+        store: &Store,
+        plan: Vec<(&RoundReply, Document)>,
+    ) -> Result<()> {
+        let deferred_versions = plan
             .iter()
             .map(|(r, _)| r)
-            .filter(|r| r.answer.is_none())
-            .map(|r| r.path.clone())
+            .filter(|r| !r.withdraw && r.answer.is_none())
+            .map(|r| (r.path.clone(), r.hash.clone()))
             .collect::<Vec<_>>();
+        let deferred = deferred_versions
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        let progress =
+            if self.pending_withdrawal.is_some() || plan.iter().any(|(reply, _)| reply.withdraw) {
+                let docs = plan
+                    .iter()
+                    .filter(|(reply, _)| reply.withdraw)
+                    .map(|(_, doc)| doc.clone());
+                let batch = Batch::reviewed(
+                    w,
+                    &self.id,
+                    Kind::Round {
+                        deferred: deferred_versions,
+                    },
+                    docs,
+                    self.pending_withdrawal.as_ref(),
+                )?;
+                let mut next = self.clone();
+                next.pending_withdrawal = Some(batch);
+                store
+                    .save(&next.id, &next)
+                    .context("Could not record the clarification withdrawal plan")?;
+                *self = next;
+                self.recover_round_withdrawal(w, store)?
+            } else {
+                None
+            };
+        let result = self.apply_round_answers(w, store, plan, &deferred);
+        if let Some(progress) = progress {
+            result.with_context(|| {
+                format!(
+                    "Clarification submission stopped after the following withdrawals.\n{progress}"
+                )
+            })
+        } else {
+            result
+        }
+    }
+
+    fn apply_round_answers(
+        &mut self,
+        w: &Workspace,
+        store: &Store,
+        plan: Vec<(&RoundReply, Document)>,
+        deferred: &[String],
+    ) -> Result<()> {
         let mut answers = plan
             .into_iter()
             .filter_map(|(r, d)| r.answer.as_ref().map(|a| (a, d)))
             .peekable();
-        if answers.peek().is_none() {
-            let mut next = s.clone();
-            finish_round(&self.workspace, &mut next, &deferred)?;
-            self.save(&next)?;
-            *s = next;
+        if answers.peek().is_none() && self.status != Status::Ready {
+            let mut next = self.clone();
+            finish_round(w, &mut next, deferred)?;
+            store.save(&next.id, &next)?;
+            *self = next;
         }
         while let Some((answer, d)) = answers.next() {
             let path = d.path.clone();
             let source = format!("01_Sources/Assets/USER-{}.md", uuid::Uuid::new_v4());
-            let prior = if s.round_answer_receipts.is_empty() {
+            let prior = if self.round_answer_receipts.is_empty() {
                 "none".to_owned()
             } else {
-                s.round_answer_receipts
+                self.round_answer_receipts
                     .iter()
                     .map(|r| r.path.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            let note =
-                clarification::prepare_answer_note(&self.workspace, &d, &s.id, &source, answer)
-                    .with_context(|| {
-                        format!("Could not prepare {path}. Answers already saved: {prior}.")
-                    })?;
-            s.pending_round_answer = Some(PendingAnswer {
+            let note = clarification::prepare_answer_note(w, &d, &self.id, &source, answer)
+                .with_context(|| {
+                    format!("Could not prepare {path}. Answers already saved: {prior}.")
+                })?;
+            self.pending_round_answer = Some(PendingAnswer {
                 receipt: AnswerReceipt {
                     published_hash: Some(hash(note.as_bytes())),
                     path: path.clone(),
                     source: source.clone(),
                     answer_hash: hash(answer.as_bytes()),
                 },
-                finish: answers.peek().is_none().then(|| deferred.clone()),
+                finish: answers.peek().is_none().then(|| deferred.to_vec()),
             });
-            self.save(s).with_context(|| {
+            store.save(&self.id, self).with_context(|| {
                 format!("Could not start recording {path}. Answers already saved: {prior}.")
             })?;
             let write = (|| {
-                crate::workspace::atomic_create(&self.workspace.path(&source)?, answer.as_bytes())?;
-                clarification::write_version(&self.workspace, &d, &note)
+                crate::workspace::atomic_create(&w.path(&source)?, answer.as_bytes())?;
+                clarification::write_version(w, &d, &note)
             })();
-            let recorded = s.reconcile_round_answer(&self.workspace, &self.store)
+            let recorded = self.reconcile_round_answer(w, store)
                 .with_context(|| {
                     let state = if write.is_ok() { "Question receipt written" } else { "Write interrupted" };
                     format!("{state} for {path}. Earlier answers saved: {prior}. Press F12 to reconcile the receipt.")
@@ -263,9 +516,9 @@ impl Runtime {
             );
         }
         ensure!(
-            s.status == Status::Ready,
+            self.status == Status::Ready,
             "Saved answers need confirmation for {}. Press F12 to review them.",
-            s.round_questions()
+            self.round_questions()
                 .map(|q| q.path.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -305,9 +558,100 @@ mod tests {
                 path: q.path.clone(),
                 hash: records::read(&w, &q.path).unwrap().hash,
                 answer: Some(format!("Answer for {}", q.question)),
+                withdraw: false,
             })
             .collect();
         (dir, rt, s, replies)
+    }
+
+    #[tokio::test]
+    async fn mixed_round_withdraws_a_question_and_records_the_other_answer() {
+        let (_dir, rt, mut s, mut replies) = round_fixture().await;
+        replies[0].withdraw = true;
+        replies[0].answer = None;
+        s.submit_round(&rt.workspace, &rt.store, &replies).unwrap();
+
+        let withdrawn = records::read(&rt.workspace, &replies[0].path).unwrap();
+        assert!(clarification::withdrawn(&withdrawn));
+        assert_eq!(withdrawn.metadata["withdrawal_reason"], "user_withdrew");
+        assert_eq!(withdrawn.metadata["answer_path"], Value::Null);
+        assert!(s.questions[0].withdrawn && !s.questions[0].resolved);
+        assert!(s.history.iter().any(|item| {
+            item["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("missing information remains unknown"))
+        }));
+        assert!(s.questions[1].answer.is_some() && s.questions[1].is_pending());
+        assert_eq!(s.status, Status::Ready);
+
+        let blocked =
+            clarification::blockers(&rt.workspace, "04_Requirements/SCOPE.md", None, &[]).unwrap();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].path, replies[1].path);
+        assert!(
+            clarification::blockers(&rt.workspace, "04_Requirements/INDEPENDENT.md", None, &[])
+                .unwrap()
+                .is_empty()
+        );
+        let id = withdrawn.id.unwrap();
+        assert!(rt.answer(&mut s, &id, "text after withdrawal").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn round_withdrawal_reports_partial_failure_and_recovers_after_reopening() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let (_dir, rt, mut s, mut replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let store = &rt.store;
+        let locked = w.path("07_Decisions/locked").unwrap();
+        fs::create_dir(&locked).unwrap();
+        let second = "07_Decisions/locked/Q-SECOND.md";
+        fs::rename(w.path(&replies[1].path).unwrap(), w.path(second).unwrap()).unwrap();
+        s.questions[1].path = second.into();
+        s.clarification_round[1] = second.into();
+        replies[1].path = second.into();
+        for reply in &mut replies {
+            reply.answer = None;
+            reply.withdraw = true;
+        }
+        let writable = fs::metadata(&locked).unwrap().permissions();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = s.submit_round(w, store, &replies);
+        fs::set_permissions(&locked, writable).unwrap();
+        let first = &replies[0].path;
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains(&format!("Withdrawn — {first}")));
+        assert!(error.contains(&format!("Still open in this batch — {second}")));
+        let first_bytes = w.read(first).unwrap();
+        assert!(clarification::withdrawn(&records::read(w, first).unwrap()));
+        assert_eq!(
+            records::read(w, second).unwrap().metadata["workflow_status"],
+            "open"
+        );
+
+        let reopened = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut resumed: Session = reopened.load(&s.id).unwrap();
+        assert_eq!(resumed.status, Status::WaitingClarification);
+        assert!(resumed.require_withdrawal_recovery().is_err());
+        let recovered = resumed
+            .recover_round_withdrawal(w, &reopened)
+            .unwrap()
+            .unwrap();
+        assert_eq!(recovered.withdrawn, [first.as_str(), second]);
+        assert!(recovered.open.is_empty());
+        assert_eq!(w.read(first).unwrap(), first_bytes);
+        assert!(
+            resumed
+                .recover_round_withdrawal(w, &reopened)
+                .unwrap()
+                .is_none()
+        );
+        let saved: Session = reopened.load(&s.id).unwrap();
+        assert_eq!(saved.status, Status::Ready);
+        assert!(saved.questions.iter().all(|q| q.withdrawn));
+        assert!(saved.pending_withdrawal.is_none());
+        assert!(!clarification::has_open(w).unwrap());
     }
 
     #[tokio::test]
@@ -320,7 +664,9 @@ mod tests {
         };
         let before = files();
         std::fs::remove_file(rt.workspace.path("04_Requirements/SCOPE.md").unwrap()).unwrap();
-        let err = rt.submit_round(&mut s, &replies).unwrap_err();
+        let err = s
+            .submit_round(&rt.workspace, &rt.store, &replies)
+            .unwrap_err();
         assert!(format!("{err:#}").contains("Missing scoped record REQ-SCOPE"));
         assert_eq!(before, files());
         assert!(s.history.is_empty());
@@ -350,13 +696,13 @@ mod tests {
                 .unwrap();
                 second.hash = records::read(w, &second.path).unwrap().hash;
             }
-            let docs = rt.prepare_round(&s, &replies).unwrap();
+            let docs = s.prepare_round(&rt.workspace, &replies).unwrap();
             let changed = format!(
                 "{}\nUpdated by the user.\n",
                 w.read(&replies[1].path).unwrap()
             );
             atomic_write(&w.path(&replies[1].path).unwrap(), changed.as_bytes()).unwrap();
-            let err = rt.apply_round(&mut s, docs).unwrap_err();
+            let err = s.apply_round(&rt.workspace, &rt.store, docs).unwrap_err();
             let error = format!("{err:#}");
             assert!(error.contains(&replies[0].path) && error.contains(&replies[1].path));
             assert_eq!(w.read(&replies[1].path).unwrap(), changed);
@@ -373,7 +719,9 @@ mod tests {
             let first_history = resumed.history.clone();
             assert_eq!(first_history.len(), 1);
             replies[1].hash = hash(changed.as_bytes());
-            rt.submit_round(&mut resumed, &replies[1..]).unwrap();
+            resumed
+                .submit_round(&rt.workspace, &rt.store, &replies[1..])
+                .unwrap();
             assert_eq!(resumed.status, Status::Ready);
             assert_eq!(resumed.history.len(), 2);
             assert_eq!(resumed.history[0], first_history[0]);
@@ -397,11 +745,11 @@ mod tests {
             atomic_write(&w.path(&q.path).unwrap(), legacy.as_bytes()).unwrap();
             q.hash = hash(legacy.as_bytes());
         }
-        let plan = rt.prepare_round(&s, &replies).unwrap();
+        let plan = s.prepare_round(&rt.workspace, &replies).unwrap();
         let second = &replies[1].path;
         let changed = format!("{}\nUpdated deadline", w.read(second).unwrap());
         atomic_write(&w.path(second).unwrap(), changed.as_bytes()).unwrap();
-        rt.apply_round(&mut s, plan).unwrap_err();
+        s.apply_round(&rt.workspace, &rt.store, plan).unwrap_err();
         replies[1].hash = hash(changed.as_bytes());
         let saved = rt.store.load(&s.id).unwrap();
         (dir, rt, saved, replies)
@@ -429,7 +777,9 @@ mod tests {
                 let mut reopened = s.clone();
                 reopened.refresh_questions(w).unwrap();
                 assert_eq!(reopened.round_questions().count(), 2);
-                let err = rt.submit_round(&mut s, &replies[1..]).unwrap_err();
+                let err = s
+                    .submit_round(&rt.workspace, &rt.store, &replies[1..])
+                    .unwrap_err();
                 assert!(format!("{err:#}").contains("Question list changed"));
                 assert_eq!(s.status, Status::WaitingClarification);
                 assert!(s.questions[0].answer.is_none());
@@ -450,9 +800,9 @@ mod tests {
             if defer {
                 replies[1].answer = None;
             }
-            let plan = rt.prepare_round(&s, &replies[1..]).unwrap();
+            let plan = s.prepare_round(&rt.workspace, &replies[1..]).unwrap();
             edit_question(&rt.workspace, &replies[0].path);
-            let err = rt.apply_round(&mut s, plan).unwrap_err();
+            let err = s.apply_round(&rt.workspace, &rt.store, plan).unwrap_err();
             assert!(format!("{err:#}").contains(&replies[0].path));
             let mut saved: Session = rt.store.load(&s.id).unwrap();
             assert_eq!(saved.status, Status::WaitingClarification);
@@ -461,7 +811,7 @@ mod tests {
             replies[0].hash = records::read(&rt.workspace, &replies[0].path).unwrap().hash;
             replies[0].answer = Some("Confirmed for the new approval scope".into());
             let retry = if defer { &replies[..] } else { &replies[..1] };
-            rt.submit_round(&mut saved, retry).unwrap();
+            saved.submit_round(&rt.workspace, &rt.store, retry).unwrap();
             assert_eq!(saved.status, Status::Ready);
             assert_eq!(
                 records::read(&rt.workspace, &replies[1].path).unwrap().hash,
@@ -516,7 +866,11 @@ mod tests {
         old.as_object_mut().unwrap().remove("round_answer_receipts");
         old["saved_round_answers"] = json!([replies[0].path]);
         let mut restored: Session = serde_json::from_value(old).unwrap();
-        assert!(rt.submit_round(&mut restored, &replies[1..]).is_err());
+        assert!(
+            restored
+                .submit_round(&rt.workspace, &rt.store, &replies[1..])
+                .is_err()
+        );
         assert_eq!(restored.round_questions().count(), 2);
         assert!(restored.questions[0].answer.is_none());
     }
@@ -546,7 +900,9 @@ mod tests {
         assert!(!rt.workspace.path(source).unwrap().exists());
         assert!(resumed.history.is_empty() && resumed.pending_round_answer.is_none());
         assert_eq!(resumed.round_questions().count(), 2);
-        rt.submit_round(&mut resumed, &replies).unwrap();
+        resumed
+            .submit_round(&rt.workspace, &rt.store, &replies)
+            .unwrap();
         assert_eq!(resumed.history.len(), 2);
     }
 

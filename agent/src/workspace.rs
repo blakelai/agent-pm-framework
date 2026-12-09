@@ -1,4 +1,4 @@
-use crate::vault_paths::{self, FOLDERS, GUIDES};
+use crate::vault_paths;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -190,21 +190,8 @@ impl Workspace {
                 reads.push(relative.to_owned());
             }
         });
-        let first = relative.split('/').next().unwrap_or("");
         ensure!(
-            FOLDERS.contains(&first)
-                || GUIDES.contains(&relative)
-                || matches!(
-                    relative,
-                    "AGENTS.md"
-                        | "README.md"
-                        | "HOME.md"
-                        | "References.md"
-                        | "tools/README.md"
-                        | "CONTEXT-MAP.md"
-                        | "index.md"
-                        | "log.md"
-                ),
+            vault_paths::readable_knowledge(relative),
             "Path is outside project knowledge scope"
         );
         let path = self.path(relative).with_context(|| {

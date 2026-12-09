@@ -234,7 +234,7 @@ fn safe_cut(history: &[Value]) -> Result<usize> {
 
 fn continuation(workspace: &Workspace, session: &Session) -> Value {
     let mut questions = BTreeMap::new();
-    for question in session.questions.iter().filter(|q| !q.resolved) {
+    for question in session.questions.iter().filter(|q| q.is_pending()) {
         questions.insert(question.path.as_str(), Some(question.question.as_str()));
     }
     for path in &session.blocked_questions {

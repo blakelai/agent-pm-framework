@@ -1,6 +1,6 @@
 use super::{
     completion::{self, History, Popup},
-    editor::Editor,
+    editor::{Cell, Editor},
     markdown::{self, Rendered},
     progress::Progress,
     selection::{BlockSelection, Selection},
@@ -9,8 +9,9 @@ use super::{
 };
 use crate::retrieval::{Query, Snapshot};
 use crate::{
+    clarification::withdrawal::ReviewStatus,
     provider::Usage,
-    runtime::{RewindOrigin, Session, rewind_prompt},
+    runtime::{RewindOrigin, RoundRecoveryAction, RoundRecoveryReview, Session, rewind_prompt},
     skills::Catalog,
     workspace::Document,
 };
@@ -20,7 +21,7 @@ use crossterm::event::{
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Margin, Position, Rect},
     style::{Color, Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{
         Block, Borders, Clear, List, ListItem, ListState, Paragraph, Scrollbar,
         ScrollbarOrientation, ScrollbarState,
@@ -28,6 +29,7 @@ use ratatui::{
 };
 use std::{
     collections::BTreeMap,
+    ops::Range,
     time::{Duration, Instant},
 };
 use unicode_width::UnicodeWidthStr;
@@ -47,7 +49,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat reopens the clarification answer form. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C clears text and attachments. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands or a leading $ for Skills; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel, Enter or click to load, Esc to close.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads, Delete or right-click opens deletion review, and Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -69,6 +71,12 @@ struct TranscriptClick {
     text: String,
 }
 
+struct ComposerDrag {
+    cell: Cell,
+    point: Position,
+    moved: bool,
+}
+
 struct Rewind {
     indices: Vec<usize>,
     selected: usize,
@@ -84,6 +92,8 @@ pub enum Command {
     None,
     Submit(String),
     ResumeSession(String),
+    ReviewSessionDeletion(String),
+    DeleteSession(super::session_delete::Review),
     EditCheckpoint(usize),
     Steer {
         turn_id: String,
@@ -98,7 +108,7 @@ pub enum Command {
     RefreshSkills,
     PasteClipboard,
     AttachImage(String),
-    CopyTranscript(String),
+    CopyText(String),
     Edit(String),
     New(String),
     ReviewEdit,
@@ -123,6 +133,8 @@ pub enum Command {
     Questions,
     CloseQuestions,
     OpenRound,
+    OpenRoundAnswers,
+    ConfirmRoundRecovery(RoundRecoveryReview, RoundRecoveryAction),
     SendRound(Vec<crate::runtime::RoundReply>),
     Materials,
     CloseMaterials,
@@ -169,6 +181,9 @@ enum Choice {
     ConfirmProvider(super::TransferChoice),
     RestoreRewindSkills(Vec<String>),
     ResumeSession(String),
+    DeleteSession(super::session_delete::Review),
+    OpenRoundAnswers,
+    ConfirmRoundRecovery(RoundRecoveryReview, RoundRecoveryAction),
     None,
 }
 struct Menu {
@@ -177,6 +192,25 @@ struct Menu {
     selected: usize,
     offset: usize,
     area: Rect,
+}
+impl Menu {
+    fn session_to_delete(&self, index: usize) -> Option<String> {
+        match self.rows.get(index).map(|(_, choice)| choice) {
+            Some(Choice::ResumeSession(id)) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    fn uses_saved_state(&self) -> bool {
+        self.rows.iter().any(|(_, choice)| {
+            matches!(
+                choice,
+                Choice::ResumeSession(_)
+                    | Choice::DeleteSession(_)
+                    | Choice::ConfirmRoundRecovery(..)
+            )
+        })
+    }
 }
 
 fn session_label(id: &str, updated: &str) -> String {
@@ -292,6 +326,9 @@ pub struct App {
     doc_cache: (String, usize),
     chat_cache: (usize, usize),
     editor_offset: usize,
+    composer_drag: Option<ComposerDrag>,
+    composer_selection: Option<Range<usize>>,
+    composer_click: Option<(Instant, Range<usize>)>,
 }
 impl App {
     pub fn new(docs: impl Into<Snapshot>) -> Self {
@@ -360,6 +397,9 @@ impl App {
             doc_cache: (String::new(), 0),
             chat_cache: (0, 0),
             editor_offset: 0,
+            composer_drag: None,
+            composer_selection: None,
+            composer_click: None,
         }
     }
     pub fn visible(&self) -> Vec<&Document> {
@@ -463,7 +503,13 @@ impl App {
         }
         // Properties, links and context actions are snapshots of the old record.
         // Close them rather than keep stale choices attached to a new selection.
-        self.menu = None;
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| !menu.uses_saved_state())
+        {
+            self.menu = None;
+        }
         self.doc_cache = (String::new(), 0);
     }
     pub(super) fn read_document(&mut self, path: &str) {
@@ -752,6 +798,7 @@ impl App {
     }
     pub(super) fn reset_chat(&mut self) {
         self.discard_draft_read();
+        self.clear_composer_selection();
         self.selection = None;
         self.transcript_click = None;
         self.selected_block = None;
@@ -888,16 +935,60 @@ impl App {
     }
     fn refresh_completion(&mut self) {
         let signature = (self.input.text.clone(), self.input.cursor);
+        let previous = self.completion.take();
         self.completion = if self.mode == Mode::Chat
             && self.focus == Focus::Composer
             && self.menu.is_none()
-            && self.rewind_draft.is_none()
+            && self.approval.is_none()
+            && self.composer_drag.is_none()
+            && self.composer_selection.is_none()
             && self.dismissed_completion.as_ref() != Some(&signature)
         {
-            completion::suggest(&self.input, &self.completions, self.active_turn.is_some())
+            if let Some(mut popup) = completion::suggest_file(&self.input) {
+                if let Some(previous) = previous.filter(|p| p.file_query == popup.file_query) {
+                    popup.items = previous.items;
+                    popup.selected = previous.selected;
+                    popup.offset = previous.offset;
+                    popup.file_searching = previous.file_searching;
+                }
+                Some(popup)
+            } else if self.rewind_draft.is_none() {
+                completion::suggest(&self.input, &self.completions, self.active_turn.is_some())
+            } else {
+                None
+            }
         } else {
             None
         };
+    }
+    pub(super) fn file_query(&self) -> Option<&str> {
+        if self.mode != Mode::Chat
+            || self.focus != Focus::Composer
+            || self.menu.is_some()
+            || self.approval.is_some()
+            || self.rewind.is_some()
+            || self.form.is_some()
+            || self.answer_form.as_ref().is_some_and(|form| form.visible)
+            || !matches!(self.panel, Panel::Workspace)
+        {
+            return None;
+        }
+        self.completion
+            .as_ref()?
+            .file_query
+            .as_deref()
+            .filter(|query| !query.is_empty())
+    }
+    pub(super) fn finish_file_search(&mut self, query: &str, items: Vec<completion::Item>) -> bool {
+        if self.file_query() != Some(query) {
+            return false;
+        }
+        let popup = self.completion.as_mut().unwrap();
+        popup.items = items;
+        popup.selected = 0;
+        popup.offset = 0;
+        popup.file_searching = false;
+        true
     }
     fn dismiss_completion(&mut self) {
         self.completion = None;
@@ -1091,7 +1182,7 @@ impl App {
             return;
         }
         self.popup(
-            "Resume session · ↑↓ select · Enter load · Esc close",
+            "Saved sessions · Enter load · Del / right-click delete · Esc close",
             sessions
                 .into_iter()
                 .map(|(id, updated)| {
@@ -1102,6 +1193,97 @@ impl App {
                 })
                 .collect(),
         );
+    }
+    pub(super) fn confirm_session_deletion(&mut self, review: super::session_delete::Review) {
+        let mut rows = vec![
+            ("Cancel".into(), Choice::None),
+            (
+                format!(
+                    "Delete session and ledger · withdraw {} open question(s)",
+                    review.questions.len()
+                ),
+                Choice::DeleteSession(review.clone()),
+            ),
+        ];
+        if review.pending_answer {
+            rows.push((
+                "Recover pending answer before deleting this session".into(),
+                Choice::None,
+            ));
+        }
+        if let Some(progress) = &review.progress {
+            rows.extend(
+                progress
+                    .withdrawn
+                    .iter()
+                    .map(|path| (format!("Withdrawn · {path}"), Choice::None)),
+            );
+            rows.extend(
+                progress
+                    .changed
+                    .iter()
+                    .map(|path| (format!("Changed since confirmation · {path}"), Choice::None)),
+            );
+        }
+        rows.extend(
+            review
+                .questions
+                .iter()
+                .map(|(path, _)| (format!("Still open · {path}"), Choice::None)),
+        );
+        self.popup(&format!("Delete {}", review.id), rows);
+    }
+
+    pub(super) fn review_round_recovery(&mut self, review: RoundRecoveryReview, can_answer: bool) {
+        if let Some(form) = &mut self.answer_form {
+            form.visible = false;
+        }
+        let mut rows = vec![("Back to Chat".into(), Choice::None)];
+        if review.can_finish() {
+            rows.push((
+                "Confirm current withdrawals and finish recovery".into(),
+                Choice::ConfirmRoundRecovery(review.clone(), RoundRecoveryAction::Finish),
+            ));
+        }
+        rows.push((
+            "Discard remaining withdrawal operations".into(),
+            Choice::ConfirmRoundRecovery(review.clone(), RoundRecoveryAction::Discard),
+        ));
+        if can_answer {
+            rows.push(("Review current questions".into(), Choice::OpenRoundAnswers));
+        }
+        rows.extend(review.questions.iter().map(|q| {
+            let label = match q.status {
+                ReviewStatus::Withdrawn => "Withdrawn",
+                ReviewStatus::EditedAfterWithdrawal => "Withdrawn · edited",
+                ReviewStatus::Open => "Still open",
+                ReviewStatus::Changed => "Withdrawal unverified",
+                ReviewStatus::Unavailable => "Unavailable",
+            };
+            (format!("{label} · {}", q.path), Choice::None)
+        }));
+        self.popup("Review interrupted clarification withdrawal", rows);
+    }
+
+    pub(super) fn session_deleted(&mut self, id: &str, questions: usize) {
+        self.history = History::default();
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.id == id)
+        {
+            self.session = None;
+            self.usage = None;
+            self.input.clear();
+            self.attachments.clear();
+            self.answer_form = None;
+            self.reset_chat();
+        } else if let Some(session) = &self.session {
+            for item in session.history.iter().filter(|item| item["role"] == "user") {
+                self.history.remember(&transcript::message_text(item));
+            }
+        }
+        self.status = format!("Session deleted · {questions} question(s) withdrawn");
     }
     pub fn skills_menu(&mut self, catalog: Catalog) {
         let mut rows = catalog
@@ -1233,6 +1415,11 @@ impl App {
             Choice::Latest => self.latest(),
             Choice::Skills => return Command::Skills,
             Choice::ResumeSession(id) => return Command::ResumeSession(id),
+            Choice::DeleteSession(review) => return Command::DeleteSession(review),
+            Choice::OpenRoundAnswers => return Command::OpenRoundAnswers,
+            Choice::ConfirmRoundRecovery(review, action) => {
+                return Command::ConfirmRoundRecovery(review, action);
+            }
             Choice::ConfirmProvider(choice) => {
                 self.confirmed_transfer = Some(choice);
                 self.notice("Destination confirmed. Repeat the intended action to continue.");
@@ -1440,6 +1627,60 @@ impl App {
         }
     }
     fn workspace_event(&mut self, event: Event) -> Command {
+        match &event {
+            Event::Mouse(mouse)
+                if self.composer_drag.is_some()
+                    && matches!(
+                        mouse.kind,
+                        MouseEventKind::Drag(MouseButton::Left)
+                            | MouseEventKind::Up(MouseButton::Left)
+                    ) =>
+            {
+                return self.select_composer(*mouse);
+            }
+            Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                self.composer_drag = None;
+                self.composer_selection = None;
+                if !self
+                    .composer_inner()
+                    .contains((mouse.column, mouse.row).into())
+                {
+                    self.composer_click = None;
+                }
+            }
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                let copy = self.mode == Mode::Chat
+                    && self.focus == Focus::Composer
+                    && self.menu.is_none()
+                    && self.approval.is_none()
+                    && key.code == KeyCode::Char('c')
+                    && key.modifiers.contains(KeyModifiers::CONTROL);
+                if copy
+                    && let Some(range) = &self.composer_selection
+                    && let Some(text) = self.input.text.get(range.clone())
+                {
+                    return Command::CopyText(text.into());
+                }
+                self.clear_composer_selection();
+            }
+            Event::Key(key)
+                if key.kind == KeyEventKind::Repeat
+                    && matches!(key.code, KeyCode::Left | KeyCode::Right)
+                    && self.mode == Mode::Chat
+                    && self.focus == Focus::Composer
+                    && self.menu.is_none()
+                    && self.approval.is_none()
+                    && self.rewind.is_none() =>
+            {
+                self.clear_composer_selection();
+                self.input.key(*key);
+                return Command::None;
+            }
+            Event::Resize(..) | Event::FocusLost | Event::Paste(_) => {
+                self.clear_composer_selection()
+            }
+            _ => {}
+        }
         if self.mode == Mode::Chat
             && !self.busy
             && self.rewind_draft.is_none()
@@ -1580,6 +1821,15 @@ impl App {
                                 self.menu = None;
                             }
                         }
+                        MouseEventKind::Down(MouseButton::Right)
+                            if menu.area.inner(Margin::new(1, 1)).contains(p) =>
+                        {
+                            let index = menu.offset + (mouse.row - menu.area.y - 1) as usize;
+                            if let Some(id) = menu.session_to_delete(index) {
+                                self.menu = None;
+                                return Command::ReviewSessionDeletion(id);
+                            }
+                        }
                         _ => {}
                     }
                     return Command::None;
@@ -1710,15 +1960,15 @@ impl App {
                             if button == MouseButton::Left {
                                 self.selection = Some(Selection::new(self.regions.transcript, p));
                             }
-                        } else if self.regions.composer.contains(p) {
+                        } else if button == MouseButton::Left && self.composer_inner().contains(p) {
                             self.focus = Focus::Composer;
-                            self.input.click(
-                                self.regions.composer.width.saturating_sub(2) as usize,
-                                self.editor_offset
-                                    + mouse.row.saturating_sub(self.regions.composer.y + 1)
-                                        as usize,
-                                mouse.column.saturating_sub(self.regions.composer.x + 1) as usize,
-                            );
+                            let cell = self.composer_cell(p);
+                            self.input.cursor = cell.caret;
+                            self.composer_drag = Some(ComposerDrag {
+                                cell,
+                                point: p,
+                                moved: false,
+                            });
                         }
                         if button == MouseButton::Right
                             && !(self.mode == Mode::Chat
@@ -1753,6 +2003,70 @@ impl App {
         }
         Command::None
     }
+    fn clear_composer_selection(&mut self) {
+        self.composer_drag = None;
+        self.composer_selection = None;
+        self.composer_click = None;
+    }
+
+    fn composer_inner(&self) -> Rect {
+        self.regions.composer.inner(Margin::new(1, 1))
+    }
+
+    fn composer_cell(&self, point: Position) -> Cell {
+        let area = self.composer_inner();
+        let (row, column) = if point.y < area.y {
+            (self.editor_offset.saturating_sub(1), 0)
+        } else if point.y >= area.bottom() {
+            (
+                self.editor_offset + area.height as usize,
+                area.width as usize,
+            )
+        } else {
+            (
+                self.editor_offset + (point.y - area.y) as usize,
+                point.x.saturating_sub(area.x) as usize,
+            )
+        };
+        self.input.cell(area.width as usize, row, column)
+    }
+
+    fn select_composer(&mut self, mouse: MouseEvent) -> Command {
+        let Some(mut drag) = self.composer_drag.take() else {
+            return Command::None;
+        };
+        let point = Position::new(mouse.column, mouse.row);
+        let dragging = mouse.kind == MouseEventKind::Drag(MouseButton::Left);
+        if dragging || drag.point != point {
+            self.composer_click = None;
+            let end = self.composer_cell(point).caret;
+            let start = drag.cell.caret;
+            self.input.cursor = end;
+            self.composer_selection = (start != end).then(|| start.min(end)..start.max(end));
+            drag.moved = true;
+            drag.point = point;
+        }
+        if dragging {
+            self.composer_drag = Some(drag);
+            return Command::None;
+        }
+        let glyph = drag.cell.glyph;
+        if !drag.moved && !glyph.is_empty() {
+            let now = Instant::now();
+            if self.composer_click.take().is_some_and(|(first, cell)| {
+                now.duration_since(first) <= Duration::from_millis(400) && glyph == cell
+            }) {
+                self.composer_selection = self.input.unit_at(glyph.start).or(Some(glyph));
+            } else {
+                self.composer_click = Some((now, glyph));
+            }
+        }
+        self.composer_selection
+            .as_ref()
+            .and_then(|range| self.input.text.get(range.clone()))
+            .map_or(Command::None, |text| Command::CopyText(text.into()))
+    }
+
     fn select_transcript(&mut self, mouse: MouseEvent) -> Command {
         let Some(mut selection) = self.selection.take() else {
             return Command::None;
@@ -1774,7 +2088,7 @@ impl App {
         } else {
             selection
                 .text(&self.transcript, self.transcript_scroll)
-                .map_or(Command::None, Command::CopyTranscript)
+                .map_or(Command::None, Command::CopyText)
         }
     }
     fn click_transcript_block(&mut self, row: usize, point: Position) -> Command {
@@ -1799,7 +2113,7 @@ impl App {
         }) {
             let text = block.text(&self.transcript);
             self.selected_block = Some(block);
-            Command::CopyTranscript(text)
+            Command::CopyText(text)
         } else {
             self.transcript_click = Some(click);
             Command::None
@@ -1846,6 +2160,12 @@ impl App {
                 KeyCode::Up => menu.selected = menu.selected.saturating_sub(1),
                 KeyCode::Down => {
                     menu.selected = (menu.selected + 1).min(menu.rows.len().saturating_sub(1))
+                }
+                KeyCode::Delete => {
+                    if let Some(id) = menu.session_to_delete(menu.selected) {
+                        self.menu = None;
+                        return Command::ReviewSessionDeletion(id);
+                    }
                 }
                 KeyCode::Enter => {
                     let choice = menu
@@ -2569,7 +2889,13 @@ impl App {
         }
         let width = popup.area.width.saturating_sub(2) as usize;
         let rows = if popup.items.is_empty() {
-            vec![ListItem::new(if popup.skill {
+            vec![ListItem::new(if popup.file_searching {
+                "Searching project files…"
+            } else if popup.file_query.as_deref() == Some("") {
+                "Type a filename or path"
+            } else if popup.file_query.is_some() {
+                "No matching project files · Esc dismisses"
+            } else if popup.skill {
                 "No valid matching Skills · /skills lists errors"
             } else {
                 "No matching commands · Esc dismisses"
@@ -2583,7 +2909,7 @@ impl App {
                 .enumerate()
                 .map(|(i, item)| {
                     ListItem::new(transcript::one_line(
-                        &format!("{}  {}", item.value, item.description),
+                        format!("{}  {}", item.value, item.description).trim_end(),
                         width,
                     ))
                     .style(if popup.offset + i == popup.selected {
@@ -2596,7 +2922,13 @@ impl App {
         };
         let title = format!(
             "{} · ↑↓ select · Tab/Enter insert · Esc close",
-            if popup.skill { "Skills" } else { "Commands" }
+            if popup.file_query.is_some() {
+                "Project files"
+            } else if popup.skill {
+                "Skills"
+            } else {
+                "Commands"
+            }
         );
         f.render_widget(Clear, popup.area);
         f.render_widget(
@@ -2685,7 +3017,7 @@ impl App {
     }
     fn draw_chat(&mut self, f: &mut ratatui::Frame, area: Rect) {
         let width = area.width.saturating_sub(2).max(1) as usize;
-        let (input, caret) = self.input.rows(width);
+        let (input, caret) = self.input.layout(width);
         if self.chat_rows[0].x != area.x
             || self.chat_rows[0].y != area.y
             || self.chat_rows[0].width != area.width
@@ -2842,13 +3174,31 @@ impl App {
             .iter()
             .skip(self.editor_offset)
             .take(inner.height as usize)
-            .map(|s| Line::raw(s.clone()))
+            .map(|row| {
+                if let Some(selection) = &self.composer_selection {
+                    let start = selection.start.max(row.start);
+                    let end = selection.end.min(row.end);
+                    if start < end {
+                        return Line::from(vec![
+                            Span::raw(&self.input.text[row.start..start]),
+                            Span::styled(
+                                &self.input.text[start..end],
+                                Style::default().fg(Color::Black).bg(Color::Cyan),
+                            ),
+                            Span::raw(&self.input.text[end..row.end]),
+                        ]);
+                    }
+                }
+                Line::raw(&self.input.text[row.clone()])
+            })
             .collect::<Vec<_>>();
         f.render_widget(Paragraph::new(lines).style(bg), inner);
         if self.input.text.is_empty() {
             f.render_widget(
-                Paragraph::new("Message…  / commands · $ Skills · ↑ history · Ctrl+T details")
-                    .style(bg.fg(Color::Gray)),
+                Paragraph::new(
+                    "Message…  / commands · $ Skills · @ files · ↑ history · Ctrl+T details",
+                )
+                .style(bg.fg(Color::Gray)),
                 inner,
             );
         }
@@ -2941,7 +3291,7 @@ mod tests {
             app.event(mouse(MouseEventKind::Up(MouseButton::Left), point))
         };
         assert_eq!(click(&mut app), Command::None);
-        assert_eq!(click(&mut app), Command::CopyTranscript(prose.into()));
+        assert_eq!(click(&mut app), Command::CopyText(prose.into()));
         assert!(app.selected_block.is_some());
         assert_eq!(app.input.text, "Existing draft");
         assert_eq!(app.focus, Focus::Composer);
@@ -3191,7 +3541,7 @@ mod tests {
         assert_ne!(selected[(area.x + 6, y)].bg, Color::Cyan);
         assert_eq!(
             app.event(mouse(MouseEventKind::Up(MouseButton::Left), end)),
-            Command::CopyTranscript("中👩‍💻e\u{301}".into())
+            Command::CopyText("中👩‍💻e\u{301}".into())
         );
         assert!(app.follow && app.busy);
         assert_eq!(app.input.text, "unfinished draft");
@@ -3229,6 +3579,111 @@ mod tests {
             );
             assert!(app.busy);
         }
+    }
+
+    #[test]
+    fn composer_repeats_horizontal_arrows_and_jumps_through_words_and_chinese_sentences() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.input.insert("alpha beta\n這是第一句。 下一句！");
+        app.input.cursor = 0;
+        let repeat = |code, modifiers| {
+            Event::Key(KeyEvent::new_with_kind(
+                code,
+                modifiers,
+                KeyEventKind::Repeat,
+            ))
+        };
+        for code in [KeyCode::Right, KeyCode::Right, KeyCode::Left] {
+            assert_eq!(app.event(repeat(code, KeyModifiers::NONE)), Command::None);
+        }
+        assert_eq!(app.input.cursor, 1);
+        let alt = |code| Event::Key(KeyEvent::new(code, KeyModifiers::ALT));
+        for prefix in [
+            "alpha",
+            "alpha beta",
+            "alpha beta\n這是第一句。",
+            "alpha beta\n這是第一句。 下一句！",
+        ] {
+            assert_eq!(app.event(alt(KeyCode::Right)), Command::None);
+            assert_eq!(&app.input.text[..app.input.cursor], prefix);
+        }
+        app.event(repeat(KeyCode::Left, KeyModifiers::ALT));
+        assert_eq!(&app.input.text[app.input.cursor..], "下一句！");
+        app.event(repeat(KeyCode::Left, KeyModifiers::ALT));
+        assert_eq!(&app.input.text[app.input.cursor..], "這是第一句。 下一句！");
+    }
+
+    #[test]
+    fn composer_drag_and_double_click_copy_exact_draft_text() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        let text = "Head 中👩‍💻\n第二句。下一句\nfoot";
+        app.input.insert(text);
+        draw(&mut app, 80, 24);
+        let inner = app.composer_inner();
+        let start = Rect::new(inner.x + 5, inner.y, 1, 1);
+        let end = Rect::new(inner.x + 7, inner.y + 1, 1, 1);
+        let event = |kind, point| mouse(kind, point);
+        assert_eq!(
+            app.event(event(MouseEventKind::Down(MouseButton::Left), start)),
+            Command::None
+        );
+        assert_eq!(
+            app.event(event(MouseEventKind::Drag(MouseButton::Left), end)),
+            Command::None
+        );
+        assert!(draw(&mut app, 80, 24)[(inner.x + 5, inner.y)].bg == Color::Cyan);
+        assert_eq!(
+            app.event(event(MouseEventKind::Up(MouseButton::Left), end)),
+            Command::CopyText("中👩‍💻\n第二句。".into())
+        );
+        assert_eq!(
+            ctrl(&mut app, 'c'),
+            Command::CopyText("中👩‍💻\n第二句。".into())
+        );
+
+        let at = Rect::new(inner.x + 10, inner.y + 1, 1, 1);
+        let click = |app: &mut App| {
+            app.event(event(MouseEventKind::Down(MouseButton::Left), at));
+            app.event(event(MouseEventKind::Up(MouseButton::Left), at))
+        };
+        assert_eq!(click(&mut app), Command::None);
+        assert_eq!(click(&mut app), Command::CopyText("下一句".into()));
+        let first = Rect::new(inner.x + 1, inner.y, 1, 1);
+        let second = Rect::new(inner.x + 2, inner.y, 1, 1);
+        app.event(event(MouseEventKind::Down(MouseButton::Left), first));
+        app.event(event(MouseEventKind::Drag(MouseButton::Left), second));
+        assert_eq!(
+            app.event(event(MouseEventKind::Up(MouseButton::Left), second)),
+            Command::CopyText("e".into())
+        );
+        assert_eq!(app.input.text, text);
+    }
+
+    #[test]
+    fn file_picker_replaces_only_the_cursor_mention_and_preserves_the_surrounding_draft() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.input
+            .insert("Earlier @old\nRead (@paymore) and keep person@example.com");
+        app.input.cursor = "Earlier @old\nRead (@pay".len();
+        app.refresh_completion();
+        assert_eq!(app.file_query(), Some("pay"));
+        assert!(!app.finish_file_search("pa", vec![]));
+        assert!(app.finish_file_search(
+            "pay",
+            vec![completion::Item {
+                value: "@\"04_Requirements/Payment rules.md\"".into(),
+                description: String::new(),
+            }]
+        ));
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::None);
+        let draft = "Earlier @old\nRead (@\"04_Requirements/Payment rules.md\") and keep person@example.com";
+        assert_eq!(app.input.text, draft);
+        assert_eq!(key(&mut app, KeyCode::Enter), Command::Submit(draft.into()));
+        app.event(Event::Paste("person@example.com".into()));
+        assert!(app.completion.is_none());
     }
 
     #[test]
@@ -3272,6 +3727,15 @@ mod tests {
         }
         app.sessions_menu(sessions.clone());
         assert_eq!(key(&mut app, KeyCode::Esc), Command::None);
+        assert!(app.menu.is_none());
+
+        app.sessions_menu(sessions.clone());
+        key(&mut app, KeyCode::Down);
+        app.replace_documents(vec![]);
+        assert_eq!(
+            key(&mut app, KeyCode::Delete),
+            Command::ReviewSessionDeletion(oldest.into())
+        );
         assert!(app.menu.is_none());
 
         app.sessions_menu(sessions.clone());
