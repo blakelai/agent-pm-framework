@@ -19,7 +19,7 @@ title: "Product requirements"
 
 ## Product behavior and atomic requirements
 
-See the [procurement example](../00_Governance/Discovery-and-Prioritization.md#procurement-example) for rule ownership across records. Link each verifiable claim to a REQ. Record normal, rejected, timeout, duplicate and recovery behavior.
+Link each verifiable claim to a REQ. Record normal, rejected, timeout, duplicate and recovery behavior.
 
 ## Nonfunctional and integration requirements
 

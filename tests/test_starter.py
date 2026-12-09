@@ -88,6 +88,11 @@ class StarterTests(unittest.TestCase):
         self.assertNotIn('[[06_Delivery/Plan-Report]]',body)
 
     def test_document_and_canvas_links_resolve(self):
+        # Check PRD links from the location where an author instantiates the template.
+        prd = self.root / '04_Requirements/PRD/PRD-TEST.md'
+        prd.parent.mkdir(parents=True, exist_ok=True)
+        meta, body = read_note(self.root / '80_Templates/PRD.md')
+        save_note(prd, dict(meta, id='PRD-TEST'), body)
         for p in self.root.rglob('*'):
             if p.suffix not in {'.md','.canvas'}: continue
             body=re.sub(r'```.*?```|~~~.*?~~~','',p.read_text(),flags=re.S)

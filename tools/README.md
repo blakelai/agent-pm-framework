@@ -2,7 +2,7 @@
 type: "Reference"
 language: "en"
 title: "Local tools"
-generated: {"by": "agent:codex", "at": "2026-12-09T07:20:26+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-09T20:32:32+08:00"}
 ---
 
 # Local tools
@@ -112,7 +112,13 @@ Each assignment addresses one repository snapshot and up to eight files with 192
 
 Synthetic example. A role has two days available. A revised estimate raises demand from one day to three. Before changing inputs, save the current plan JSON or Plan-Report under a distinct name outside the active catalog and retain the exact Planning, People, Iterations, PBI and language inputs in project version history. Record the as_of and input revision with the saved result. After updating the estimate, save the new result separately and report the one-day shortfall.
 
-For alternative Sprint assignments, compare keeping the item this Sprint with deferring it with `scenario compare` using a named set of Sprint moves. Use the charter to identify who can decide scheduling or allocation. Link the compared forecasts, scenario ID, chosen alternative, rationale and actual decision in the Decision record. After an authorized move, run plan again and retain the resulting forecast with its input revision.
+Native Chat can run `pm plan`. The operator handles scheduling comparisons:
+
+- **One proposed move.** In F5 Planning, select the PBI, press M, choose its new Sprint or Unscheduled, and inspect the preview. Return the before/after demand, capacity, balance and warnings to Chat. Exit without saving when the request is only to compare.
+- **Two to eight changed alternatives.** Prepare a JSON specification with distinct scenario IDs and at least one actual move per alternative. For example, if PBI-A is in Sprint 1 and Sprint 2 exists, use `{"scenarios":[{"id":"Later","moves":[{"pbi":"PBI-A","sprint":2}]},{"id":"Defer","moves":[{"pbi":"PBI-A","sprint":null}]}]}`. Replace the example IDs with actual records. The returned `current_schedule` supplies the “keep” case. A move to the already recorded assignment blocks that alternative.
+- **Return the comparison to Chat.** Note the session ID and close any PM Agent writer holding the Vault lock. From a terminal run `pm-agent --vault VAULT scenario compare alternatives.json --id COMPARISON-ID` with a fresh ID. Resume the saved session and paste the comparison ID, `input_sha256`, and relevant results from `current_schedule` and `scenarios`: affected roles and Sprints, capacity, demand, and any blocked reason. Chat treats the results as simulations.
+
+Use the charter to identify the scheduling or allocation decision-maker. Once a decision occurs, record the comparison, choice and rationale. After an authorized move, run plan again and retain the resulting forecast with its input revision.
 
 ## Native PM commands
 

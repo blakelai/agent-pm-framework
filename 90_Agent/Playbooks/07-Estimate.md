@@ -2,7 +2,7 @@
 type: "Playbook"
 language: "en"
 title: "Effort and delivery forecasting"
-generated: {"by": "agent:codex", "at": "2026-12-09T10:06:16+08:00"}
+generated: {"by": "agent:codex", "at": "2026-12-09T20:32:32+08:00"}
 ---
 
 # Effort and delivery forecasting
@@ -10,7 +10,7 @@ generated: {"by": "agent:codex", "at": "2026-12-09T10:06:16+08:00"}
 Follow the [Vault authoring contract](../../AGENTS.md#project-authoring).
 
 1. Use the [forecast rules](../../06_Delivery/Planning.md) to check estimate basis, capacity and the common `as_of` date. Ask for missing inputs or external commitments and keep the affected forecast pending.
-2. Run `plan` and review overload, dependencies, external waiting and deadlines. Explain options for split, scope, date or allocation, including costs and conditions. Before recalculating, retain the prior forecast and its input versions. For competing Sprint assignments, use the [forecast comparison example](../../tools/README.md#retain-a-forecast-and-record-the-choice).
+2. Run `plan` and review overload, dependencies, external waiting and deadlines. Explain options for split, scope, date or allocation, including costs and conditions. Before recalculating, retain the prior forecast and its input versions. For a single move, ask the operator to preview it in Planning. For two or more changed alternatives, follow the [Native Chat handoff](../../tools/README.md#retain-a-forecast-and-record-the-choice).
 
 When grouping PBIs for release, check [Planning a release scope](../../agent/Delivery-Workflows.md#planning-a-release-scope) before committing to the grouping.
 
