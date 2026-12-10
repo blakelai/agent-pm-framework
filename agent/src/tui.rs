@@ -10,6 +10,7 @@ mod markdown;
 mod materials;
 mod planner;
 mod progress;
+mod project_link;
 mod questionnaire;
 mod questions;
 mod recovery;
@@ -236,7 +237,10 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                 }
             },
             Some((request, result)) = refresh_rx.recv() => {
-                dirty |= monitor.finish(&request, result, &mut app);
+                if monitor.finish(&request, result, &mut app) {
+                    refresh_chat_questions(&workspace, &mut app);
+                    dirty = true;
+                }
             },
             Some((ticket, result)) = inspect_rx.recv() => {
                 inspection_running = false;
@@ -329,6 +333,12 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::Open(target)=>{
                         let result=if target.starts_with("https://") || target.starts_with("http://") {open_document(PathBuf::from(target))} else {workspace.path(&target).and_then(open_document)};
                         if let Err(e)=result {app.notice(&format!("Error: Open document\n{}", crate::diagnostics::format_error(&e)));}
+                    },
+                    Command::OpenProjectLink(target)=>{
+                        let result = project_link::open(&workspace, &mut app, &target);
+                        if let Err(e) = result {
+                            app.status = format!("Could not open project link: {e}");
+                        }
                     },
                     command @ (Command::PasteClipboard | Command::AttachImage(_))=>{
                         if draft_read_running { app.status="Previous read is finishing; try again shortly".into(); }
@@ -544,7 +554,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                     },
                     Command::ResumeSession(id)=>{
-                        if let Err(e)=resume_session(&mut app,&store,&id) {
+                        if let Err(e)=resume_session(&workspace,&mut app,&store,&id) {
                             app.notice(&format!("Error: {}",crate::diagnostics::format_error(&e)));
                         }
                     },
@@ -599,13 +609,14 @@ fn open_document(path: PathBuf) -> Result<()> {
     } else {
         "xdg-open"
     };
-    std::process::Command::new(executable)
+    let status = std::process::Command::new(executable)
         .arg(path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()?
         .wait()?;
+    anyhow::ensure!(status.success(), "Desktop viewer exited with {status}");
     Ok(())
 }
 fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()> {
@@ -641,15 +652,14 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
 fn open_round_answers(workspace: &Workspace, app: &mut App) -> Result<()> {
     let session = app.session.as_mut().context("No active session")?;
     session.refresh_questions(workspace)?;
-    if session.status == Status::Ready {
-        anyhow::bail!("No round awaiting answers. Use /continue to resume.");
-    }
-    anyhow::ensure!(
-        session.status == Status::WaitingClarification,
-        "No clarification round is waiting"
-    );
-    if session.round_questions().next().is_none() {
+    app.progress.session(&session.status);
+    if session.status != Status::WaitingClarification || session.round_questions().next().is_none()
+    {
         app.answer_form = None;
+        app.status = question_hint(session).unwrap_or_else(|| match session.status {
+            Status::Ready => "No round awaiting answers. Use /continue to resume.".into(),
+            _ => "No current questions to answer.".into(),
+        });
     } else {
         app.answer_form = Some(answer_form::AnswerForm::load(
             workspace,
@@ -657,10 +667,81 @@ fn open_round_answers(workspace: &Workspace, app: &mut App) -> Result<()> {
             &mut app.answer_form,
         )?);
     }
-    if app.answer_form.is_none() {
-        app.notice("No current questions to answer.");
-    }
     Ok(())
+}
+
+fn question_hint(session: &Session) -> Option<String> {
+    if session.pending_withdrawal.as_ref().is_some_and(|batch| {
+        matches!(
+            batch.kind,
+            crate::clarification::withdrawal::Kind::Round { .. }
+        )
+    }) || session.has_pending_round_answer()
+    {
+        return Some("F12 reviews interrupted clarification work.".into());
+    }
+    if session.status != Status::WaitingClarification {
+        return None;
+    }
+    let count = session.round_questions().count();
+    if count > 0 {
+        Some(format!(
+            "{count} question(s) awaiting an answer in this round. F12 opens the form."
+        ))
+    } else if !session.blocked_questions.is_empty()
+        || session
+            .questions
+            .iter()
+            .any(crate::runtime::Question::is_pending)
+    {
+        Some(
+            "Questions still affect this work. Switch to Browse (F2), then open Questions (F9)."
+                .into(),
+        )
+    } else {
+        None
+    }
+}
+
+fn refresh_chat_questions(workspace: &Workspace, app: &mut App) {
+    let Some(session) = app
+        .session
+        .as_mut()
+        .filter(|s| !app.busy && s.status == Status::WaitingClarification)
+    else {
+        return;
+    };
+    let previous = question_hint(session);
+    match session.refresh_questions(workspace) {
+        Ok(()) => {
+            let hint = question_hint(session);
+            if session.round_questions().next().is_none() {
+                app.answer_form = None;
+            } else if let Some(form) = &app.answer_form
+                && !form.documents().map(|doc| doc.path.as_str()).eq(session
+                    .round_questions()
+                    .map(|question| question.path.as_str()))
+            {
+                let visible = form.visible;
+                match answer_form::AnswerForm::load(workspace, session, &mut app.answer_form) {
+                    Ok(mut form) => {
+                        form.visible = visible;
+                        app.answer_form = Some(form);
+                    }
+                    Err(error) => {
+                        app.status = format!("Could not refresh the answer form: {error}");
+                        return;
+                    }
+                }
+            }
+            if hint != previous || session.status == Status::Ready {
+                app.progress.session(&session.status);
+                app.status = hint
+                    .unwrap_or_else(|| "Clarification cleared. Use /continue to resume.".into());
+            }
+        }
+        Err(error) => app.status = format!("Could not verify current questions: {error}"),
+    }
 }
 
 fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> Result<()> {
@@ -1184,7 +1265,7 @@ fn dispatch(
         return Ok(None);
     }
     if let Some(id) = input.strip_prefix("/resume ") {
-        resume_session(app, store, id.trim())?;
+        resume_session(workspace, app, store, id.trim())?;
         return Ok(None);
     }
     if input == "/probe" || input.starts_with("/probe ") {
@@ -1431,8 +1512,9 @@ fn edit_checkpoint(
         .get(index)
         .filter(|item| parent.history.get(index) == Some(item))
         .context("The saved checkpoint has changed")?;
-    let prompt =
-        crate::runtime::rewind_prompt(item).context("No submitted message at this checkpoint")?;
+    let prompt = saved
+        .rewind_prompt(index)
+        .context("No submitted message at this checkpoint")?;
     let images = chat_images::restore(workspace, item)?;
     let legacy_skills = saved.legacy_rewind_skills(index);
     let legacy_checkpoint = legacy_skills.is_some();
@@ -1447,7 +1529,7 @@ fn edit_checkpoint(
     };
     app.edit_checkpoint(
         crate::runtime::RewindOrigin {
-            session_id: saved.id,
+            session_id: saved.id.clone(),
             history_index: index,
         },
         prompt,
@@ -1470,25 +1552,27 @@ fn edit_checkpoint(
     Ok(())
 }
 
-fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
+fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str) -> Result<()> {
     anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
-    let session: Session = store
+    let mut session: Session = store
         .load(id)
         .with_context(|| format!("Could not load session {id}"))?;
-    app.status = if session.status == Status::WaitingDraftReview {
+    let question_error = session.refresh_questions(workspace).err();
+    app.status = if let Some(error) = question_error {
+        format!(
+            "Loaded {:?}; could not verify current questions: {error}",
+            session.status
+        )
+    } else if let Some(hint) = question_hint(&session) {
+        hint
+    } else if session.status == Status::WaitingDraftReview {
         "Loaded the pending PRD draft preview".into()
     } else {
-        format!("Loaded {:?}; F12 answers pending questions", session.status)
+        format!("Loaded {:?}", session.status)
     };
     app.stage = session.stage.clone();
     app.usage = session.usage.clone();
     app.resume_chat(&session);
-    let count = session.questions.iter().filter(|q| q.is_pending()).count();
-    if count > 0 {
-        app.notice(&format!(
-            "{count} open question(s). F12 opens the current round in Chat."
-        ));
-    }
     app.session = Some(session);
     Ok(())
 }
@@ -1831,7 +1915,7 @@ mod tests {
         let mut app = App::new(vec![]);
         let press = |app: &mut App, code| app.event(TerminalEvent::Key(KeyEvent::from(code)));
         press(&mut app, KeyCode::F(2));
-        resume_session(&mut app, &store, &id).unwrap();
+        resume_session(&w, &mut app, &store, &id).unwrap();
         assert_eq!(press(&mut app, KeyCode::F(12)), Command::OpenRound);
         open_round(&w, &store, &mut app).unwrap();
         assert!(app.answer_form.is_none());
@@ -1875,6 +1959,56 @@ mod tests {
     }
 
     #[test]
+    fn resumed_and_active_chat_clear_question_hint_after_the_vault_records_resolution() {
+        let (_dir, workspace, store, mut app) = questionnaire_fixture();
+        let session = app.session.as_mut().unwrap();
+        session.questions.truncate(2);
+        session.clarification_round.truncate(2);
+        let id = session.id.clone();
+        let paths = session.clarification_round.clone();
+        store.save(&id, session).unwrap();
+
+        resume_session(&workspace, &mut app, &store, &id).unwrap();
+        assert!(app.status.contains("F12 opens the form"));
+        open_round(&workspace, &store, &mut app).unwrap();
+        assert!(app.answer_form.is_some());
+
+        for (i, path) in paths.iter().enumerate() {
+            let question = crate::records::read(&workspace, path).unwrap();
+            crate::clarification::capture_answer(&workspace, &question, &id, "Verified answer")
+                .unwrap();
+            crate::clarification::resolve(
+                &workspace,
+                path,
+                &id,
+                "The missing information was supplied.",
+            )
+            .unwrap();
+            refresh_chat_questions(&workspace, &mut app);
+            if i == 0 {
+                let form = app.answer_form.as_ref().unwrap();
+                assert!(form.visible);
+                assert_eq!(
+                    form.documents().map(|doc| &doc.path).collect::<Vec<_>>(),
+                    [&paths[1]]
+                );
+                assert!(app.status.contains("1 question(s)"));
+            }
+        }
+        assert_eq!(app.session.as_ref().unwrap().status, Status::Ready);
+        assert!(app.answer_form.is_none());
+        assert!(app.status.contains("Clarification cleared"));
+        assert!(app.progress.line(90, true).contains("Ready"));
+
+        resume_session(&workspace, &mut app, &store, &id).unwrap();
+        assert!(!app.status.contains("F12"));
+        assert!(!app.output.contains("open question(s)"));
+        open_round(&workspace, &store, &mut app).unwrap();
+        assert!(app.answer_form.is_none());
+        assert!(app.status.contains("/continue"));
+    }
+
+    #[test]
     fn f12_can_discard_an_interrupted_withdrawal_without_clearing_open_question_blocks() {
         use crate::{
             clarification,
@@ -1897,7 +2031,7 @@ mod tests {
             let mut app = App::new(vec![]);
             let press = |app: &mut App, code| app.event(TerminalEvent::Key(KeyEvent::from(code)));
             press(&mut app, KeyCode::F(2));
-            resume_session(&mut app, &store, &id).unwrap();
+            resume_session(&w, &mut app, &store, &id).unwrap();
             open_round(&w, &store, &mut app).unwrap();
             if !missing {
                 press(&mut app, KeyCode::Down);
@@ -1994,7 +2128,7 @@ mod tests {
             panic!("Expected the resume picker to return its selected id");
         };
         assert_eq!(id, saved.id);
-        resume_session(&mut app, &store, &id).unwrap();
+        resume_session(&workspace, &mut app, &store, &id).unwrap();
         let picked = app.approval.as_ref().unwrap();
         assert_eq!(picked.session_id, saved.id);
         assert_eq!(picked.call.id, "saved-call");
@@ -2037,10 +2171,10 @@ mod tests {
             )
         };
         let mut app = App::new(vec![]);
-        resume_session(&mut app, &store, &saved.id).unwrap();
+        resume_session(&w, &mut app, &store, &saved.id).unwrap();
         assert!(submit(&mut app, "/discard-pending").unwrap().is_none());
         let mut reopened = App::new(vec![]);
-        resume_session(&mut reopened, &store, &saved.id).unwrap();
+        resume_session(&w, &mut reopened, &store, &saved.id).unwrap();
         assert_eq!(
             reopened
                 .session
@@ -2180,7 +2314,7 @@ mod tests {
         runtime.save(&parent).unwrap();
         let store = &runtime.store;
         let mut app = App::new(vec![]);
-        resume_session(&mut app, store, &parent.id).unwrap();
+        resume_session(&w, &mut app, store, &parent.id).unwrap();
         let (tx, mut events) = mpsc::unbounded_channel();
         let (done, mut outcomes) = mpsc::unbounded_channel();
         assert!(
@@ -2273,7 +2407,7 @@ mod tests {
         let mut app = App::new(vec![]);
         let key = |app: &mut App, code| app.event(InputEvent::Key(KeyEvent::from(code)));
         key(&mut app, KeyCode::F(2));
-        resume_session(&mut app, store, &session.id).unwrap();
+        resume_session(&w, &mut app, store, &session.id).unwrap();
         let text = "Draft awaiting destination confirmation";
         let image = chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
         app.input.insert(text);
@@ -2384,7 +2518,7 @@ mod tests {
         store.save("legacy-skills", &payload).unwrap();
         let mut app = App::new(vec![]);
         app.event(InputEvent::Key(KeyEvent::from(KeyCode::F(2))));
-        resume_session(&mut app, &store, "legacy-skills").unwrap();
+        resume_session(&w, &mut app, &store, "legacy-skills").unwrap();
         edit_checkpoint(&w, &mut app, &store, 2).unwrap();
         assert_eq!(app.input.text, "$pm-prd Original draft");
         assert!(app.rewind_skills.is_empty());

@@ -657,15 +657,17 @@ async fn steering_replaces_a_confirmed_preview_before_dispatch_and_requires_new_
     let receipt = &saved.steering[0];
     assert_eq!(receipt.superseded_preview.as_deref(), Some(old.as_str()));
     assert_eq!(receipt.superseded_calls, ["old-preview"]);
+    assert!(receipt.source.is_none());
     assert_eq!(
-        w.read(&receipt.source).unwrap(),
-        "Reconsider the proposal before writing."
+        receipt.sha256,
+        hash(b"Reconsider the proposal before writing.")
     );
-    assert!(
-        w.read(&s.run_path())
-            .unwrap()
-            .contains(&receipt.correction_id)
-    );
+    assert!(saved.history.iter().any(|item| {
+        item["content"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("Reconsider the proposal before writing."))
+    }));
+    assert!(!w.path(&s.run_path()).unwrap().exists());
     let request = requests.lock().unwrap()[2].to_string();
     assert!(request.contains("superseded_by_correction"));
     assert!(request.contains("Reconsider the proposal"));
@@ -1289,10 +1291,21 @@ async fn explicit_custom_skill_is_injected_audited_and_usage_is_service_reported
         .unwrap();
     assert_eq!(stamp.version.as_deref(), Some("1.0"));
     assert_eq!(stamp.files[1].sha256, hash(b"REFERENCE_SENTINEL"));
+    assert!(!w.path(&s.run_path()).unwrap().exists());
     assert!(
-        w.read(&format!("90_Agent/Runs/RUN-{}.md", s.id))
+        !std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
             .unwrap()
-            .contains(&stamp.files[1].sha256)
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("USER-")
+            })
+    );
+    assert_eq!(
+        loaded.history[0]["content"],
+        "$risk-review Review the supplied risks."
     );
     runtime
         .input(&mut s, "Continue with evidence only.")
@@ -2360,7 +2373,7 @@ async fn chat_json_correlates_tool_progress_provider_usage_and_written_reports()
         .collect::<Vec<_>>();
     assert_eq!(states, ["requested", "running", "result_recorded"]);
     let finish = lines.last().unwrap();
-    assert!(w.path(finish["run"].as_str().unwrap()).unwrap().is_file());
+    assert_eq!(finish["run"], Value::Null);
     assert_eq!(finish["pending"], Value::Null);
     let report = &finish["artifacts"][0];
     assert_eq!(report["kind"], "report");
@@ -2495,11 +2508,7 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
         2,
         "failed",
     );
-    assert!(
-        w.path(failure.last().unwrap()["run"].as_str().unwrap())
-            .unwrap()
-            .is_file()
-    );
+    assert_eq!(failure.last().unwrap()["run"], Value::Null);
 
     cfg.session_limits.max_total_tokens = Some(0);
     save_config(&cfg);
@@ -2624,11 +2633,7 @@ async fn chat_json_flushes_text_before_provider_finishes_and_records_interrupt()
     assert_eq!(code, Some(2));
     let lines = parse_chat_json(&output, "cancelled");
     assert!(lines.iter().any(|e| e["text"] == "Before interrupt"));
-    assert!(
-        w.path(lines.last().unwrap()["run"].as_str().unwrap())
-            .unwrap()
-            .is_file()
-    );
+    assert_eq!(lines.last().unwrap()["run"], Value::Null);
     task.abort();
 }
 

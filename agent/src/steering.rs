@@ -28,7 +28,8 @@ pub struct Receipt {
     pub correction_id: String,
     pub turn_id: String,
     pub received_at: String,
-    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub sha256: String,
     pub requests_before_correction: usize,
     pub superseded_calls: Vec<String>,

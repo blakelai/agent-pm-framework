@@ -11,7 +11,7 @@ use crate::retrieval::{Query, Snapshot};
 use crate::{
     clarification::withdrawal::ReviewStatus,
     provider::Usage,
-    runtime::{RewindOrigin, RoundRecoveryAction, RoundRecoveryReview, Session, rewind_prompt},
+    runtime::{RewindOrigin, RoundRecoveryAction, RoundRecoveryReview, Session},
     skills::Catalog,
     workspace::Document,
 };
@@ -49,7 +49,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads, Delete or right-click opens deletion review, and Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply to open a tab in the right pane. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads, Delete or right-click opens deletion review, and Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -62,6 +62,7 @@ pub enum Focus {
     Content,
     Composer,
     Transcript,
+    ProjectFile,
 }
 
 struct TranscriptClick {
@@ -104,6 +105,7 @@ pub enum Command {
     Quit,
     Refresh,
     Open(String),
+    OpenProjectLink(String),
     Skills,
     RefreshSkills,
     PasteClipboard,
@@ -226,6 +228,7 @@ fn session_label(id: &str, updated: &str) -> String {
 
 #[derive(Default)]
 struct Regions {
+    files_toggle: Rect,
     recovery: Rect,
     delivery: Rect,
     planning: Rect,
@@ -262,6 +265,7 @@ enum Foreground<'a> {
 
 pub struct App {
     pub(super) panel: Panel,
+    project_files: super::project_link::Files,
     pub(super) form: Option<super::form::Form>,
     pub(super) answer_form: Option<super::answer_form::AnswerForm>,
     pub docs: Snapshot,
@@ -334,6 +338,7 @@ impl App {
     pub fn new(docs: impl Into<Snapshot>) -> Self {
         Self {
             panel: Panel::Workspace,
+            project_files: super::project_link::Files::default(),
             form: None,
             answer_form: None,
             docs: docs.into(),
@@ -714,7 +719,8 @@ impl App {
         self.progress.session(&session.status);
         self.messages.sync_tools(&session);
         self.messages.boundary();
-        self.status = format!("{:?} — session {}", session.status, session.id);
+        self.status = super::question_hint(&session)
+            .unwrap_or_else(|| format!("{:?} — session {}", session.status, session.id));
         if let Some(goal) = &session.goal {
             self.status.push_str(if goal.is_active() {
                 " · Goal active"
@@ -797,6 +803,10 @@ impl App {
         dirty
     }
     pub(super) fn reset_chat(&mut self) {
+        self.project_files = super::project_link::Files::default();
+        if self.focus == Focus::ProjectFile {
+            self.focus = Focus::Composer;
+        }
         self.discard_draft_read();
         self.clear_composer_selection();
         self.selection = None;
@@ -853,7 +863,7 @@ impl App {
             .history
             .iter()
             .enumerate()
-            .filter_map(|(index, item)| rewind_prompt(item).map(|_| index))
+            .filter_map(|(index, _)| session.rewind_prompt(index).map(|_| index))
             .collect::<Vec<_>>();
         let selected = indices
             .len()
@@ -1442,6 +1452,9 @@ impl App {
         if target.starts_with("https://") || target.starts_with("http://") {
             return Command::Open(target.into());
         }
+        if self.mode == Mode::Chat {
+            return Command::OpenProjectLink(target.into());
+        }
         let wiki = target.starts_with("wiki:");
         let target = target
             .strip_prefix("wiki:")
@@ -1451,7 +1464,7 @@ impl App {
             .unwrap_or("")
             .replace("%20", " ");
         let current = self.selected_path().unwrap_or_default();
-        let base = if wiki || self.mode == Mode::Chat {
+        let base = if wiki {
             ""
         } else {
             current.rsplit_once('/').map(|p| p.0).unwrap_or("")
@@ -1609,6 +1622,57 @@ impl App {
             None => Foreground::Panel(&mut self.panel),
         }
     }
+    pub(super) fn show_project_file(&mut self, preview: super::project_link::Preview) {
+        self.project_files.open(preview);
+        self.dismiss_completion();
+        self.focus = Focus::ProjectFile;
+    }
+
+    fn toggle_project_files(&mut self) {
+        self.focus = if self.project_files.toggle() {
+            self.dismiss_completion();
+            Focus::ProjectFile
+        } else {
+            Focus::Composer
+        };
+    }
+
+    fn file_key(&mut self, key: KeyEvent) -> bool {
+        if !self.project_files.has_tabs() || key.kind == KeyEventKind::Release {
+            return false;
+        }
+        let press = key.kind == KeyEventKind::Press;
+        match (key.code, key.modifiers) {
+            (KeyCode::F(3), KeyModifiers::NONE) if press => {
+                self.toggle_project_files();
+                return true;
+            }
+            _ if self.project_files.area.is_empty() => return false,
+            (KeyCode::PageUp | KeyCode::PageDown, KeyModifiers::CONTROL) => {
+                self.project_files.cycle(key.code == KeyCode::PageDown);
+                return true;
+            }
+            _ if self.focus != Focus::ProjectFile => return false,
+            (KeyCode::Esc, KeyModifiers::NONE) if press => {
+                self.project_files.hide();
+                self.focus = Focus::Composer;
+            }
+            (KeyCode::Tab, KeyModifiers::NONE) if press => self.focus = Focus::Composer,
+            (KeyCode::Delete, KeyModifiers::NONE) if press => {
+                self.project_files.close_active();
+                if !self.project_files.has_tabs() {
+                    self.focus = Focus::Composer;
+                }
+            }
+            (KeyCode::Left | KeyCode::Right, KeyModifiers::NONE) => {
+                self.project_files.cycle(key.code == KeyCode::Right);
+            }
+            (code, KeyModifiers::NONE) => return self.project_files.scroll_key(code),
+            _ => return false,
+        }
+        true
+    }
+
     fn handle_event(&mut self, event: Event) -> Command {
         match self.foreground() {
             Foreground::Panel(Panel::Workspace) => self.workspace_event(event),
@@ -1743,6 +1807,39 @@ impl App {
                     }
                 }
                 Event::Resize(..) | Event::FocusLost | Event::Paste(_) => self.selection = None,
+                _ => {}
+            }
+        }
+        if self.mode == Mode::Chat && self.menu.is_none() {
+            match &event {
+                Event::Key(key) if self.file_key(*key) => return Command::None,
+                Event::Mouse(mouse)
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && self
+                            .regions
+                            .files_toggle
+                            .contains((mouse.column, mouse.row).into()) =>
+                {
+                    self.toggle_project_files();
+                    return Command::None;
+                }
+                Event::Mouse(mouse)
+                    if !self.dragging
+                        && self
+                            .project_files
+                            .area
+                            .contains((mouse.column, mouse.row).into()) =>
+                {
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        self.dismiss_completion();
+                        self.focus = Focus::ProjectFile;
+                    }
+                    self.project_files.mouse(*mouse);
+                    if !self.project_files.has_tabs() {
+                        self.focus = Focus::Composer;
+                    }
+                    return Command::None;
+                }
                 _ => {}
             }
         }
@@ -2082,6 +2179,11 @@ impl App {
                 self.transcript_click = None;
                 self.messages.toggle(*id);
             } else {
+                let column = (mouse.column - self.regions.transcript.x) as usize;
+                if let Some(target) = self.transcript.link_at(row, column).map(str::to_owned) {
+                    self.transcript_click = None;
+                    return self.open_link(&target);
+                }
                 return self.click_transcript_block(row, Position::new(mouse.column, mouse.row));
             }
             Command::None
@@ -2142,6 +2244,7 @@ impl App {
             && key.modifiers.contains(KeyModifiers::CONTROL)
             && self.mode == Mode::Chat
             && self.menu.is_none()
+            && self.focus != Focus::ProjectFile
         {
             self.input.clear();
             self.attachments.clear();
@@ -2571,7 +2674,30 @@ impl App {
                 self.regions.recovery,
             );
         } else {
-            self.draw_chat(f, outer[1]);
+            let (chat, files) = self.project_files.layout(outer[1]);
+            if files.is_empty() && self.focus == Focus::ProjectFile {
+                self.focus = Focus::Composer;
+            }
+            self.draw_chat(f, chat);
+            if !files.is_empty() {
+                self.project_files.draw(f, self.focus == Focus::ProjectFile);
+            }
+            if self.project_files.has_tabs() {
+                self.regions.files_toggle = Rect::new(
+                    self.regions.chat.right(),
+                    outer[0].y,
+                    outer[0]
+                        .right()
+                        .saturating_sub(self.regions.chat.right())
+                        .min(21),
+                    outer[0].height,
+                );
+                f.render_widget(
+                    Paragraph::new(self.project_files.toggle_label())
+                        .style(Style::default().fg(Color::Cyan)),
+                    self.regions.files_toggle,
+                );
+            }
         }
         self.regions.status = outer[2];
         let id = self
@@ -3437,7 +3563,7 @@ mod tests {
         a.provider_event(ProviderEvent::Execution(
             crate::runtime::Status::WaitingClarification,
         ));
-        assert!(buffer_text(&draw(&mut a, 90, 24)).contains("Waiting for your answer"));
+        assert!(buffer_text(&draw(&mut a, 90, 24)).contains("Waiting for clarification"));
         a.progress.cancel();
         a.provider_event(ProviderEvent::Text("Late response text".into()));
         a.provider_event(ProviderEvent::Execution(crate::runtime::Status::Cancelled));
@@ -3499,6 +3625,134 @@ mod tests {
         }
         ctrl(&mut a, 'w');
         assert_eq!(a.input.text, " suffix");
+    }
+
+    #[test]
+    fn clicking_an_assistant_link_opens_the_file_and_keeps_the_draft() {
+        let (_dir, workspace) = crate::session_contract::fixture();
+        crate::workspace::atomic_write(
+            &workspace.path("03_Systems/中文 service.txt").unwrap(),
+            b"Service contents",
+        )
+        .unwrap();
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.input.insert("preserve this draft");
+        app.append(&format!(
+            "{}Read [中文 service](03_Systems/%E4%B8%AD%E6%96%87%20service.txt#L1).",
+            "Earlier reply\n\n".repeat(30)
+        ));
+        let buffer = draw(&mut app, 80, 20);
+        let area = app.regions.transcript;
+        assert!(app.transcript_scroll > 0);
+        let y = (area.y..area.bottom())
+            .find(|&y| buffer_row(&buffer, y).contains("Read 中文 service"))
+            .unwrap();
+        // The second cell of the first wide character also belongs to the link.
+        let point = Rect::new(area.x + 6, y, 1, 1);
+        assert_eq!(
+            app.event(mouse(MouseEventKind::Down(MouseButton::Left), point)),
+            Command::None
+        );
+        let Command::OpenProjectLink(target) =
+            app.event(mouse(MouseEventKind::Up(MouseButton::Left), point))
+        else {
+            panic!("Expected the click to select the linked path");
+        };
+        super::super::project_link::open(&workspace, &mut app, &target).unwrap();
+        let opened = draw(&mut app, 80, 20);
+        let right = app.project_files.area;
+        assert!(right.x > 0 && right.right() == 80);
+        assert!(app.regions.composer.right() <= right.x);
+        assert!(buffer_text(&opened).contains("Service contents"));
+        assert!(buffer_text(&opened).contains("preserve this draft"));
+        assert_eq!(key(&mut app, KeyCode::Esc), Command::None);
+        draw(&mut app, 80, 20);
+        assert!(app.project_files.area.is_empty());
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.input.text, "preserve this draft");
+        assert!(
+            super::super::project_link::open(&workspace, &mut app, "%2e%2e/AGENTS.md").is_err()
+        );
+    }
+
+    #[test]
+    fn project_file_tabs_switch_close_and_remember_scrolling_with_chat_visible() {
+        use super::super::project_link::open;
+
+        let (_dir, workspace) = crate::session_contract::fixture();
+        let alpha = "03_Systems/alpha.txt";
+        let beta = "03_Systems/beta.txt";
+        let gamma = "03_Systems/gamma.txt";
+        let long = "Start of alpha\n".to_owned() + &"alpha line\n".repeat(36) + "End of alpha";
+        for (path, contents) in [
+            (alpha, long.as_str()),
+            (beta, "Beta information"),
+            (gamma, "Gamma information"),
+        ] {
+            crate::workspace::atomic_write(&workspace.path(path).unwrap(), contents.as_bytes())
+                .unwrap();
+        }
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.input.insert("The draft");
+        app.append("Agent answer stays on the left.");
+        open(&workspace, &mut app, alpha).unwrap();
+        draw(&mut app, 100, 22);
+        key(&mut app, KeyCode::End);
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("End of alpha"));
+
+        open(&workspace, &mut app, beta).unwrap();
+        let opened = draw(&mut app, 100, 22);
+        assert!(buffer_text(&opened).contains("Beta information"));
+        let row = app.project_files.area.y + 1;
+        let line = buffer_row(&opened, row);
+        let col = line[..line.find("alpha").unwrap()].width() as u16;
+        app.event(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            Rect::new(col, row, 1, 1),
+        ));
+        let switched = buffer_text(&draw(&mut app, 100, 22));
+        assert!(
+            switched.contains("End of alpha")
+                && switched.contains("Agent answer stays on the left.")
+        );
+
+        // Reopening an already open path selects its tab, preserving scroll and tab order.
+        open(&workspace, &mut app, gamma).unwrap();
+        open(&workspace, &mut app, &format!("/{alpha}#section")).unwrap();
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("End of alpha"));
+        key(&mut app, KeyCode::Right);
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("Beta information"));
+        key(&mut app, KeyCode::Delete);
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("Gamma information"));
+
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Char('!'));
+        assert_eq!(app.input.text, "The draft!");
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("Gamma information"));
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::PageUp,
+            KeyModifiers::CONTROL,
+        )));
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("End of alpha"));
+        draw(&mut app, 34, 10);
+        assert!(app.project_files.area.is_empty());
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("End of alpha"));
+        key(&mut app, KeyCode::F(3));
+        draw(&mut app, 100, 22);
+        assert!(app.project_files.area.is_empty());
+        key(&mut app, KeyCode::F(3));
+        assert!(buffer_text(&draw(&mut app, 100, 22)).contains("End of alpha"));
+
+        let toggle = app.regions.files_toggle;
+        key(&mut app, KeyCode::Delete);
+        key(&mut app, KeyCode::Delete);
+        app.event(mouse(MouseEventKind::Down(MouseButton::Left), toggle));
+        draw(&mut app, 100, 22);
+        assert!(!app.project_files.has_tabs());
+        assert!(app.project_files.area.is_empty());
+        assert_eq!(app.input.text, "The draft!");
     }
 
     #[test]

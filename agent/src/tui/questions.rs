@@ -139,7 +139,7 @@ impl Questions {
             text.push_str(
                 "\nThe clarification request is closed. Its missing information remains unknown.\n",
             );
-        } else {
+        } else if d.metadata["workflow_status"] == "open" {
             let id = d.id.as_deref().unwrap_or("QUESTION-ID");
             text.push_str(&format!("\n## Next action\n\nReturn to Chat, resume the originating session if needed, then use `/answer {id} TEXT` or open F12 to answer, defer or withdraw it. Receipt alone does not resolve a question. `/continue-independent` resumes supported independent work without supplying an answer. Semantic sufficiency still needs review.\n"));
         }

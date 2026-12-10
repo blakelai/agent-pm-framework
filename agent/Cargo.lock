@@ -1983,6 +1983,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "lopdf",
+ "percent-encoding",
  "pulldown-cmark",
  "ratatui",
  "regex",

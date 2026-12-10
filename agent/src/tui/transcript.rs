@@ -214,7 +214,7 @@ impl Transcript {
                 } else {
                     ""
                 };
-                let body = if !content_marker.is_empty()
+                let mut body = if !content_marker.is_empty()
                     && let Some((metadata, content)) = entry.body.split_once(content_marker)
                 {
                     let mut body = diagnostic_text(metadata, width);
@@ -229,6 +229,9 @@ impl Transcript {
                 } else {
                     markdown::render(&entry.body, width)
                 };
+                if entry.kind != Kind::Assistant {
+                    body.clear_link_hits();
+                }
                 rendered.extend(body);
             } else {
                 let source = entry.preview.as_deref().unwrap_or(&entry.body);
@@ -349,7 +352,8 @@ impl Transcript {
             }
             let role = item["role"].as_str().unwrap_or("");
             if matches!(role, "user" | "assistant") {
-                let mut body = crate::runtime::rewind_prompt(item)
+                let mut body = session
+                    .rewind_prompt(index)
                     .map_or_else(|| message_text(item), str::to_owned);
                 for label in crate::chat_images::labels(item) {
                     body.push_str(&format!("\n\n{label}"));

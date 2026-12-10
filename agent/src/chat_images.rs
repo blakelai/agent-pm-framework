@@ -287,7 +287,8 @@ pub fn hydrate(
         if !parts.iter().any(|p| p["type"] == "pm_image") {
             continue;
         }
-        for part in parts {
+        let mut attachments = Vec::new();
+        for part in parts.iter_mut() {
             if part["type"] == "text" && *protocol == Protocol::Responses {
                 part["type"] = json!("input_text");
             }
@@ -313,6 +314,16 @@ pub fn hydrate(
                     json!({"type":"image_url","image_url":{"url":url,"detail":"auto"}})
                 }
             };
+            attachments.push(saved);
+        }
+        // Answer records and old sessions already carry their source descriptors.
+        if let Some(text_part) = parts
+            .iter_mut()
+            .find(|p| matches!(p["type"].as_str(), Some("text" | "input_text")))
+            && let Some(text) = text_part["text"].as_str()
+            && !text.contains("\n[Application image attachment ")
+        {
+            text_part["text"] = json!(format!("{text}{}", source_descriptors(&attachments)));
         }
     }
     Ok(wire)

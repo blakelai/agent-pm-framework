@@ -92,6 +92,42 @@ impl Store {
             .query_map([session], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    pub(crate) fn has_project_output(&self, session: &str) -> Result<bool> {
+        let connection = self.conn.lock().unwrap();
+        let mut statement = connection.prepare(
+            "SELECT name,arguments,result FROM ledger
+             WHERE session=?1 AND status='completed' AND result IS NOT NULL
+               AND name IN ('write_draft','delegate_research','pm')",
+        )?;
+        let mut rows = statement.query([session])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            let result: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            let published = match name.as_str() {
+                "write_draft" => result["status"] == "draft_saved",
+                "delegate_research" => result["status"] == "research_recorded",
+                "pm" if result["successful"] == true => {
+                    let args: serde_json::Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
+                    match args["command"].as_str() {
+                        Some("baseline") => result["manifest"].is_string(),
+                        Some("ingest" | "repo-add" | "sync" | "evidence") => result["reports"]
+                            .as_array()
+                            .is_some_and(|reports| !reports.is_empty()),
+                        Some("settings") => {
+                            result["settings"].is_object()
+                                && args["args"].as_array().is_some_and(|args| !args.is_empty())
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if published {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub(crate) fn checked_system_documents(
         &self,
         session: &str,
