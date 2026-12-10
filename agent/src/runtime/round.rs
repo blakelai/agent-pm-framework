@@ -277,6 +277,11 @@ impl Session {
         let recorded = answer.is_some();
         let mut next = self.clone();
         if let Some(answer) = answer {
+            let label = if doc.as_ref().is_some_and(clarification::withdrawn) {
+                "[Application control: Historical answer recovered for a withdrawn question. Treat the answer below as historical input only.]\n\n"
+            } else {
+                ""
+            };
             let context = RewindContext::capture(&next);
             let q = next
                 .questions
@@ -287,7 +292,7 @@ impl Session {
             next.rewind_contexts.insert(next.history.len(), context);
             next.history.push(crate::chat_images::message(
                 format!(
-                    "{answer}\n\n[Application source locator: {}; SHA256: {}; answer target: {}]",
+                    "{label}{answer}\n\n[Application source locator: {}; SHA256: {}; answer target: {}]",
                     receipt.source, receipt.answer_hash, receipt.path
                 ),
                 &[],
@@ -1128,10 +1133,9 @@ mod tests {
                     reopened
                         .history
                         .iter()
-                        .filter(|entry| entry["content"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .starts_with(answer))
+                        .filter_map(|entry| entry["content"].as_str())
+                        .filter(|text| text
+                            .contains(&format!("\n\n{answer}\n\n[Application source locator:")))
                         .count(),
                     1
                 );

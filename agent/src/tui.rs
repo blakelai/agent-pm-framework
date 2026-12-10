@@ -2264,6 +2264,91 @@ mod tests {
     }
 
     #[test]
+    fn resume_and_f12_label_a_withdrawn_answer_in_reopened_chat() {
+        use crate::{clarification, records, workspace};
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+        use serde_json::json;
+
+        let label = "Historical answer recovered for a withdrawn question.";
+        for withdrawn in [true, false] {
+            let (_dir, w, store, mut app) = questionnaire_fixture();
+            let mut session = app.session.take().unwrap();
+            session.questions.truncate(1);
+            session.clarification_round.truncate(1);
+            let path = &session.questions[0].path;
+            let id = &session.id;
+            let source = "01_Sources/Assets/USER-f12-historical.md";
+            let answer = "Operations supplied the original answer.";
+            let original = records::read(&w, path).unwrap();
+            let published =
+                clarification::prepare_answer_note(&w, &original, id, source, answer).unwrap();
+            let mut payload = serde_json::to_value(&session).unwrap();
+            let answer_hash = workspace::hash(answer.as_bytes());
+            payload["pending_round_answer"] = json!({
+                "path": path, "source": source, "answer_hash": answer_hash,
+                "published_hash": workspace::hash(published.as_bytes()), "finish": []
+            });
+            store.save(id, &payload).unwrap();
+            workspace::atomic_write(&w.path(source).unwrap(), answer.as_bytes()).unwrap();
+            clarification::write_version(&w, &original, &published).unwrap();
+            if withdrawn {
+                let lock = WorkspaceLock::acquire(&w).unwrap();
+                clarification::force_withdrawal::Review::open(&w, path)
+                    .unwrap()
+                    .apply(&w, &lock)
+                    .unwrap();
+            }
+
+            let press = |app: &mut App, code| app.event(TerminalEvent::Key(KeyEvent::from(code)));
+            press(&mut app, KeyCode::F(2));
+            resume_session(&w, &mut app, &store, id).unwrap();
+            let resumed = app.session.as_ref().unwrap();
+            assert!(resumed.has_pending_round_answer());
+            assert_eq!(resumed.questions[0].withdrawn, withdrawn);
+            assert_eq!(resumed.history.len(), usize::from(withdrawn));
+            if withdrawn {
+                assert!(
+                    resumed.history[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("were withdrawn")
+                );
+            }
+
+            assert_eq!(press(&mut app, KeyCode::F(12)), Command::OpenRound);
+            open_round(&w, &store, &mut app).unwrap();
+            resume_session(&w, &mut app, &store, id).unwrap();
+            assert_eq!(press(&mut app, KeyCode::F(12)), Command::OpenRound);
+            open_round(&w, &store, &mut app).unwrap();
+            let saved: Session = store.load(id).unwrap();
+            assert!(!saved.has_pending_round_answer());
+            assert_eq!(saved.status, Status::Ready);
+            assert_eq!(saved.questions[0].withdrawn, withdrawn);
+            assert_eq!(saved.questions[0].answer.as_deref(), Some(answer));
+            assert_eq!(saved.history.len(), 1 + usize::from(withdrawn));
+            let saved_answer = saved.history.last().unwrap()["content"].as_str().unwrap();
+            assert_eq!(saved_answer.contains(label), withdrawn);
+            assert!(saved_answer.ends_with(&format!(
+                "{answer}\n\n[Application source locator: {source}; SHA256: {answer_hash}; answer target: {path}]"
+            )));
+            assert_eq!(w.read(source).unwrap(), answer);
+
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(105, 26)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let screen = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert_eq!(screen.contains(label), withdrawn);
+            assert_eq!(screen.matches(answer).count(), 1);
+        }
+    }
+
+    #[test]
     fn session_commands_work_locally_and_resume_restores_pending_approval() {
         use crate::session_contract::{config, fixture};
         use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};

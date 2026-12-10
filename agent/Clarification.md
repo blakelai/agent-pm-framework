@@ -67,7 +67,7 @@ pm-agent --vault /path/to/vault questions force-withdraw "07_Decisions/QUESTION-
 
 Confirmation preserves an exact copy of the old file in `07_Decisions/Snapshots/Question-Withdrawals/` and records `operator_forced_withdrawal` on the question. A malformed file needs an identifiable question type. The preview shows when properties need repair or when a missing, invalid or duplicate ID needs replacement. The withdrawal releases that question's blocks and preserves captured answer files. The missing information stays unknown. Other questions and normal draft checks still apply. If the question changes before confirmation, preview it again. For an interrupted answer-form withdrawal, use F12 to review the current round after recovery.
 
-If a linked answer was interrupted before it reached Chat history, F12 and session deletion can recover it from the version-pinned withdrawal snapshot and the captured answer file. A verification error keeps the pending receipt available for recovery.
+If a linked answer was interrupted before it reached Chat history, F12 and session deletion can recover it from the version-pinned withdrawal snapshot and the captured answer file. The saved Chat labels the recovered answer as historical input for a withdrawn question. A verification error keeps the pending receipt available for recovery.
 
 ## Gates and compatibility
 
