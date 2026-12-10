@@ -3,14 +3,14 @@ use crate::{records, vault_paths, workspace::Workspace};
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
-    layout::{Constraint, Layout, Rect},
+    layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::Line,
     widgets::{Block, Paragraph},
 };
 use std::path::Path;
 
-fn resolve(workspace: &Workspace, app: &App, target: &str) -> Result<String> {
+fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>) -> Result<String> {
     let wiki = target.starts_with("wiki:");
     let path = target.strip_prefix("wiki:").unwrap_or(target);
     let path = path.split(['#', '?']).next().unwrap_or_default();
@@ -18,14 +18,27 @@ fn resolve(workspace: &Workspace, app: &App, target: &str) -> Result<String> {
         .decode_utf8()
         .context("Invalid link encoding")?;
     ensure!(
-        !decoded.chars().any(char::is_control) && !decoded.contains([':', '\\']),
+        !decoded.is_empty()
+            && !decoded.chars().any(char::is_control)
+            && !decoded.contains([':', '\\']),
         "Expected a local Vault path"
     );
     let candidate = Path::new(decoded.as_ref());
-    let relative = candidate
-        .strip_prefix(&workspace.root)
-        .unwrap_or_else(|_| Path::new(decoded.trim_start_matches('/')));
-    let relative = relative.strip_prefix(".").unwrap_or(relative);
+    let relative = if candidate.is_absolute() {
+        candidate
+            .strip_prefix(&workspace.root)
+            .unwrap_or_else(|_| Path::new(decoded.trim_start_matches('/')))
+            .to_owned()
+    } else if let Some(source) =
+        source.filter(|_| !wiki || decoded.starts_with("./") || decoded.starts_with("../"))
+    {
+        let directory = Path::new(source)
+            .parent()
+            .context("Invalid source file path")?;
+        crate::okf::normalized(&directory.join(candidate))?
+    } else {
+        candidate.strip_prefix(".").unwrap_or(candidate).to_owned()
+    };
     let relative = relative.to_str().context("Invalid link path")?;
     let path = records::resolve_file(
         workspace,
@@ -43,8 +56,13 @@ fn resolve(workspace: &Workspace, app: &App, target: &str) -> Result<String> {
     Ok(path)
 }
 
-pub(super) fn open(workspace: &Workspace, app: &mut App, target: &str) -> Result<()> {
-    let path = resolve(workspace, app, target)?;
+pub(super) fn open(
+    workspace: &Workspace,
+    app: &mut App,
+    target: &str,
+    source: Option<&str>,
+) -> Result<()> {
+    let path = resolve(workspace, app, target, source)?;
     let extension = Path::new(&path)
         .extension()
         .and_then(|ext| ext.to_str())
@@ -82,7 +100,7 @@ pub(super) struct Preview {
     scroll: usize,
     page: usize,
     max_scroll: usize,
-    rendered: Option<(u16, Vec<Line<'static>>)>,
+    rendered: Option<(u16, markdown::Rendered)>,
 }
 
 impl Preview {
@@ -100,10 +118,10 @@ impl Preview {
             .is_none_or(|(width, _)| *width != body.width)
         {
             let width = body.width as usize;
-            let lines = if self.markdown {
-                markdown::render(&self.text, width).lines
+            let rendered = if self.markdown {
+                markdown::render(&self.text, width)
             } else {
-                markdown::wrap(
+                markdown::layout(
                     self.text
                         .lines()
                         .map(|line| Line::raw(line.to_owned()))
@@ -111,9 +129,9 @@ impl Preview {
                     width,
                 )
             };
-            self.rendered = Some((body.width, lines));
+            self.rendered = Some((body.width, rendered));
         }
-        let lines = &self.rendered.as_ref().unwrap().1;
+        let lines = &self.rendered.as_ref().unwrap().1.lines;
         self.page = body.height as usize;
         self.max_scroll = lines.len().saturating_sub(self.page);
         self.scroll = self.scroll.min(self.max_scroll);
@@ -124,6 +142,12 @@ impl Preview {
     }
 }
 
+pub(super) enum MouseAction {
+    Resize,
+    Pane,
+    OpenLink { source: String, target: String },
+}
+
 #[derive(Default)]
 pub(super) struct Files {
     tabs: Vec<Preview>,
@@ -131,6 +155,11 @@ pub(super) struct Files {
     first: usize,
     visible: bool,
     pub area: Rect,
+    body: Rect,
+    preferred_width: Option<u16>,
+    max_width: u16,
+    resize_start: Option<(u16, Option<u16>)>,
+    link_press: Option<Position>,
     tab_hits: Vec<(Rect, usize)>,
     previous: Rect,
     next: Rect,
@@ -138,9 +167,12 @@ pub(super) struct Files {
 }
 
 impl Files {
-    const MIN_WIDTH: u16 = 44;
+    const MIN_CHAT_WIDTH: u16 = 24;
+    const MIN_FILES_WIDTH: u16 = 20;
 
     pub fn open(&mut self, preview: Preview) {
+        self.cancel_pointer();
+        self.body = Rect::default();
         if let Some(index) = self.tabs.iter().position(|tab| tab.path == preview.path) {
             let tab = &mut self.tabs[index];
             if tab.text != preview.text {
@@ -181,21 +213,37 @@ impl Files {
     pub fn hide(&mut self) {
         self.visible = false;
         self.area = Rect::default();
+        self.body = Rect::default();
+        self.cancel_pointer();
     }
 
     pub fn layout(&mut self, area: Rect) -> (Rect, Rect) {
-        self.area = Rect::default();
-        if !self.visible || area.width < Self::MIN_WIDTH || area.height < 5 {
+        if !self.visible
+            || area.width < Self::MIN_CHAT_WIDTH + Self::MIN_FILES_WIDTH
+            || area.height < 5
+        {
+            self.area = Rect::default();
+            self.body = Rect::default();
+            self.cancel_pointer();
             return (area, Rect::default());
         }
-        let width = (area.width / 3).clamp(20, area.width - 24);
+        self.max_width = area.width - Self::MIN_CHAT_WIDTH;
+        let width = self
+            .preferred_width
+            .unwrap_or(area.width / 3)
+            .clamp(Self::MIN_FILES_WIDTH, self.max_width);
         let [chat, files] =
             Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area);
+        if self.area != files {
+            self.link_press = None;
+        }
         self.area = files;
         (chat, files)
     }
 
     pub fn cycle(&mut self, forward: bool) {
+        self.body = Rect::default();
+        self.link_press = None;
         let count = self.tabs.len();
         self.active = if forward {
             (self.active + 1) % count
@@ -205,6 +253,8 @@ impl Files {
     }
 
     pub fn close_active(&mut self) {
+        self.body = Rect::default();
+        self.link_press = None;
         self.tabs.remove(self.active);
         self.tab_hits.clear();
         if self.tabs.is_empty() {
@@ -225,12 +275,71 @@ impl Files {
             KeyCode::End => tab.scroll = tab.max_scroll,
             _ => return false,
         }
+        self.body = Rect::default();
+        self.link_press = None;
         true
     }
 
-    pub fn mouse(&mut self, mouse: MouseEvent) {
-        let point = (mouse.column, mouse.row).into();
+    pub fn cancel_pointer(&mut self) {
+        self.resize_start = None;
+        self.link_press = None;
+    }
+
+    fn divider(&self) -> Rect {
+        Rect::new(
+            self.area.x,
+            self.area.y,
+            self.area.width.min(1),
+            self.area.height,
+        )
+    }
+
+    fn link_at(&self, point: Position) -> Option<&str> {
+        if !self.body.contains(point) {
+            return None;
+        }
+        let preview = &self.tabs[self.active];
+        preview.rendered.as_ref()?.1.link_at(
+            preview.scroll + usize::from(point.y - self.body.y),
+            usize::from(point.x - self.body.x),
+        )
+    }
+
+    pub fn mouse(&mut self, mouse: MouseEvent) -> Option<MouseAction> {
+        let point = Position::new(mouse.column, mouse.row);
+        if let Some((start_column, start_width)) = self.resize_start
+            && matches!(
+                mouse.kind,
+                MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+            )
+        {
+            self.preferred_width = if point.x == start_column {
+                start_width
+            } else {
+                Some(
+                    self.area
+                        .right()
+                        .saturating_sub(point.x)
+                        .clamp(Self::MIN_FILES_WIDTH, self.max_width),
+                )
+            };
+            if mouse.kind == MouseEventKind::Up(MouseButton::Left) {
+                self.resize_start = None;
+            }
+            return Some(MouseAction::Resize);
+        }
+
+        if !self.area.contains(point) || matches!(mouse.kind, MouseEventKind::Down(_)) {
+            self.cancel_pointer();
+        }
+        if !self.area.contains(point) {
+            return None;
+        }
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if self.divider().contains(point) => {
+                self.resize_start = Some((point.x, self.preferred_width));
+                return Some(MouseAction::Resize);
+            }
             MouseEventKind::Down(MouseButton::Left) if self.close.contains(point) => {
                 self.close_active();
             }
@@ -245,12 +354,35 @@ impl Files {
                     self.tab_hits.iter().find(|(rect, _)| rect.contains(point))
                 {
                     self.active = *index;
+                    self.body = Rect::default();
+                } else if self.link_at(point).is_some() {
+                    self.link_press = Some(point);
                 }
             }
-            MouseEventKind::ScrollUp => self.tabs[self.active].scroll_by(-3),
-            MouseEventKind::ScrollDown => self.tabs[self.active].scroll_by(3),
+            MouseEventKind::Up(MouseButton::Left) => {
+                if self.link_press.take() == Some(point)
+                    && let Some(target) = self.link_at(point)
+                {
+                    return Some(MouseAction::OpenLink {
+                        source: self.tabs[self.active].path.clone(),
+                        target: target.to_owned(),
+                    });
+                }
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let delta = if mouse.kind == MouseEventKind::ScrollUp {
+                    -3
+                } else {
+                    3
+                };
+                self.tabs[self.active].scroll_by(delta);
+                self.body = Rect::default();
+                self.link_press = None;
+            }
+            MouseEventKind::Drag(MouseButton::Left) => self.link_press = None,
             _ => {}
         }
+        Some(MouseAction::Pane)
     }
 
     pub fn draw(&mut self, frame: &mut ratatui::Frame, focused: bool) {
@@ -269,6 +401,11 @@ impl Files {
         ])
         .areas(block.inner(self.area));
         frame.render_widget(block, self.area);
+        let divider = self.divider();
+        frame.render_widget(
+            Paragraph::new("↔").style(Style::default().fg(Color::Cyan)),
+            Rect::new(divider.x, divider.y + divider.height / 2, 1, 1),
+        );
         self.draw_tabs(frame, tab_row);
         let tab = &mut self.tabs[self.active];
         frame.render_widget(
@@ -277,6 +414,7 @@ impl Files {
             path,
         );
         tab.draw(frame, body);
+        self.body = body;
     }
 
     fn draw_tabs(&mut self, frame: &mut ratatui::Frame, row: Rect) {

@@ -49,7 +49,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply to open a tab in the right pane. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads, Delete or right-click opens deletion review, and Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply or file preview to open a tab in the right pane. Drag the divider between Chat and Files to resize the panes. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /delete-session ID, /force-withdraw-question PATH, /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads. Delete, Backspace (Mac Delete), right-click or Control-click on a row, or clicking Delete selected opens deletion review. Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -94,7 +94,8 @@ pub enum Command {
     Submit(String),
     ResumeSession(String),
     ReviewSessionDeletion(String),
-    DeleteSession(super::session_delete::Review),
+    DeleteSession(crate::session_delete::Review),
+    ForceWithdrawQuestion(crate::clarification::force_withdrawal::Review),
     EditCheckpoint(usize),
     Steer {
         turn_id: String,
@@ -105,7 +106,10 @@ pub enum Command {
     Quit,
     Refresh,
     Open(String),
-    OpenProjectLink(String),
+    OpenProjectLink {
+        target: String,
+        source: Option<String>,
+    },
     Skills,
     RefreshSkills,
     PasteClipboard,
@@ -183,7 +187,8 @@ enum Choice {
     ConfirmProvider(super::TransferChoice),
     RestoreRewindSkills(Vec<String>),
     ResumeSession(String),
-    DeleteSession(super::session_delete::Review),
+    DeleteSession(crate::session_delete::Review),
+    ForceWithdrawQuestion(crate::clarification::force_withdrawal::Review),
     OpenRoundAnswers,
     ConfirmRoundRecovery(RoundRecoveryReview, RoundRecoveryAction),
     None,
@@ -194,8 +199,20 @@ struct Menu {
     selected: usize,
     offset: usize,
     area: Rect,
+    delete_button: Rect,
 }
 impl Menu {
+    fn is_session_picker(&self) -> bool {
+        matches!(self.rows.first(), Some((_, Choice::ResumeSession(_))))
+    }
+
+    fn row_at(&self, point: Position) -> Option<usize> {
+        let inner = self.area.inner(Margin::new(1, 1));
+        inner
+            .contains(point)
+            .then(|| self.offset + usize::from(point.y - inner.y))
+    }
+
     fn session_to_delete(&self, index: usize) -> Option<String> {
         match self.rows.get(index).map(|(_, choice)| choice) {
             Some(Choice::ResumeSession(id)) => Some(id.clone()),
@@ -209,6 +226,7 @@ impl Menu {
                 choice,
                 Choice::ResumeSession(_)
                     | Choice::DeleteSession(_)
+                    | Choice::ForceWithdrawQuestion(_)
                     | Choice::ConfirmRoundRecovery(..)
             )
         })
@@ -1127,6 +1145,7 @@ impl App {
             selected: 0,
             offset: 0,
             area: Rect::default(),
+            delete_button: Rect::default(),
         });
     }
     pub(super) fn review_provider_transfer(&mut self, choice: super::TransferChoice) {
@@ -1181,7 +1200,7 @@ impl App {
         };
         self.pending_session_list = Some(self.messages.push(
             Kind::SessionList,
-            "Saved sessions",
+            "Saved sessions · /resume to load or delete",
             &body,
         ));
         self.project_output(&body);
@@ -1192,7 +1211,7 @@ impl App {
             return;
         }
         self.popup(
-            "Saved sessions · Enter load · Del / right-click delete · Esc close",
+            "Saved sessions · Enter load · Delete/Backspace review · Esc close",
             sessions
                 .into_iter()
                 .map(|(id, updated)| {
@@ -1204,7 +1223,7 @@ impl App {
                 .collect(),
         );
     }
-    pub(super) fn confirm_session_deletion(&mut self, review: super::session_delete::Review) {
+    pub(super) fn confirm_session_deletion(&mut self, review: crate::session_delete::Review) {
         let mut rows = vec![
             ("Cancel".into(), Choice::None),
             (
@@ -1242,6 +1261,38 @@ impl App {
                 .map(|(path, _)| (format!("Still open · {path}"), Choice::None)),
         );
         self.popup(&format!("Delete {}", review.id), rows);
+    }
+
+    pub(super) fn confirm_force_withdrawal(
+        &mut self,
+        review: crate::clarification::force_withdrawal::Review,
+    ) {
+        let mut rows = vec![
+            ("Cancel".into(), Choice::None),
+            (
+                "Withdraw question and release its blocks".into(),
+                Choice::ForceWithdrawQuestion(review.clone()),
+            ),
+            (
+                transcript::one_line(&review.title, usize::MAX),
+                Choice::None,
+            ),
+            (transcript::one_line(&review.path, usize::MAX), Choice::None),
+            (
+                format!("Original will be saved to {}", review.backup_path),
+                Choice::None,
+            ),
+        ];
+        if let Some(id) = &review.replacement_id {
+            rows.push((format!("Replacement question ID · {id}"), Choice::None));
+        }
+        if review.repair_frontmatter {
+            rows.push((
+                "Repair the unreadable question properties".into(),
+                Choice::None,
+            ));
+        }
+        self.popup("Force-withdraw question", rows);
     }
 
     pub(super) fn review_round_recovery(&mut self, review: RoundRecoveryReview, can_answer: bool) {
@@ -1414,7 +1465,7 @@ impl App {
                 }
                 self.popup("Links — Enter opens the selected target", rows);
             }
-            Choice::Link(target) => return self.open_link(&target),
+            Choice::Link(target) => return self.open_link(&target, None),
             Choice::Reference => {
                 if let Some(path) = self.selected_path() {
                     self.switch(Mode::Chat);
@@ -1426,6 +1477,7 @@ impl App {
             Choice::Skills => return Command::Skills,
             Choice::ResumeSession(id) => return Command::ResumeSession(id),
             Choice::DeleteSession(review) => return Command::DeleteSession(review),
+            Choice::ForceWithdrawQuestion(review) => return Command::ForceWithdrawQuestion(review),
             Choice::OpenRoundAnswers => return Command::OpenRoundAnswers,
             Choice::ConfirmRoundRecovery(review, action) => {
                 return Command::ConfirmRoundRecovery(review, action);
@@ -1448,12 +1500,15 @@ impl App {
         }
         Command::None
     }
-    fn open_link(&mut self, target: &str) -> Command {
+    fn open_link(&mut self, target: &str, source: Option<String>) -> Command {
         if target.starts_with("https://") || target.starts_with("http://") {
             return Command::Open(target.into());
         }
         if self.mode == Mode::Chat {
-            return Command::OpenProjectLink(target.into());
+            return Command::OpenProjectLink {
+                target: target.into(),
+                source,
+            };
         }
         let wiki = target.starts_with("wiki:");
         let target = target
@@ -1599,6 +1654,11 @@ impl App {
         }
     }
     pub fn event(&mut self, event: Event) -> Command {
+        if matches!(&event, Event::FocusLost | Event::Resize(..))
+            || matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Press)
+        {
+            self.project_files.cancel_pointer();
+        }
         if let Some(form) = self.answer_form.as_mut().filter(|f| f.visible) {
             return form.event(event);
         }
@@ -1838,22 +1898,26 @@ impl App {
                     self.toggle_project_files();
                     return Command::None;
                 }
-                Event::Mouse(mouse)
-                    if !self.dragging
-                        && self
-                            .project_files
-                            .area
-                            .contains((mouse.column, mouse.row).into()) =>
-                {
-                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                        self.dismiss_completion();
-                        self.focus = Focus::ProjectFile;
+                Event::Mouse(mouse) if !self.dragging => {
+                    use super::project_link::MouseAction;
+                    match self.project_files.mouse(*mouse) {
+                        Some(MouseAction::Resize) => return Command::None,
+                        Some(MouseAction::OpenLink { source, target }) => {
+                            return self.open_link(&target, Some(source));
+                        }
+                        Some(MouseAction::Pane) => {
+                            if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                                self.dismiss_completion();
+                                self.focus = if self.project_files.has_tabs() {
+                                    Focus::ProjectFile
+                                } else {
+                                    Focus::Composer
+                                };
+                            }
+                            return Command::None;
+                        }
+                        None => {}
                     }
-                    self.project_files.mouse(*mouse);
-                    if !self.project_files.has_tabs() {
-                        self.focus = Focus::Composer;
-                    }
-                    return Command::None;
                 }
                 _ => {}
             }
@@ -1918,25 +1982,35 @@ impl App {
                             menu.selected =
                                 (menu.selected + 1).min(menu.rows.len().saturating_sub(1))
                         }
+                        MouseEventKind::Down(MouseButton::Left)
+                            if menu.delete_button.contains(p) =>
+                        {
+                            if let Some(id) = menu.session_to_delete(menu.selected) {
+                                self.menu = None;
+                                return Command::ReviewSessionDeletion(id);
+                            }
+                        }
+                        MouseEventKind::Down(button)
+                            if button == MouseButton::Right
+                                || (button == MouseButton::Left
+                                    && mouse.modifiers.contains(KeyModifiers::CONTROL)
+                                    && menu.is_session_picker()) =>
+                        {
+                            if let Some(id) =
+                                menu.row_at(p).and_then(|row| menu.session_to_delete(row))
+                            {
+                                self.menu = None;
+                                return Command::ReviewSessionDeletion(id);
+                            }
+                        }
                         MouseEventKind::Down(MouseButton::Left) => {
-                            if menu.area.inner(Margin::new(1, 1)).contains(p) {
-                                let n = menu.offset
-                                    + mouse.row.saturating_sub(menu.area.y + 1) as usize;
+                            if let Some(n) = menu.row_at(p) {
                                 if let Some((_, choice)) = menu.rows.get(n).cloned() {
                                     self.menu = None;
                                     return self.action(choice);
                                 }
                             } else {
                                 self.menu = None;
-                            }
-                        }
-                        MouseEventKind::Down(MouseButton::Right)
-                            if menu.area.inner(Margin::new(1, 1)).contains(p) =>
-                        {
-                            let index = menu.offset + (mouse.row - menu.area.y - 1) as usize;
-                            if let Some(id) = menu.session_to_delete(index) {
-                                self.menu = None;
-                                return Command::ReviewSessionDeletion(id);
                             }
                         }
                         _ => {}
@@ -2194,7 +2268,7 @@ impl App {
                 let column = (mouse.column - self.regions.transcript.x) as usize;
                 if let Some(target) = self.transcript.link_at(row, column).map(str::to_owned) {
                     self.transcript_click = None;
-                    return self.open_link(&target);
+                    return self.open_link(&target, None);
                 }
                 return self.click_transcript_block(row, Position::new(mouse.column, mouse.row));
             }
@@ -2276,7 +2350,7 @@ impl App {
                 KeyCode::Down => {
                     menu.selected = (menu.selected + 1).min(menu.rows.len().saturating_sub(1))
                 }
-                KeyCode::Delete => {
+                KeyCode::Delete | KeyCode::Backspace => {
                     if let Some(id) = menu.session_to_delete(menu.selected) {
                         self.menu = None;
                         return Command::ReviewSessionDeletion(id);
@@ -2768,6 +2842,17 @@ impl App {
             );
             menu.area = area;
             f.render_widget(Clear, area);
+            let mut block = Block::default()
+                .borders(Borders::ALL)
+                .title(menu.title.as_str());
+            let delete_label = "[ Delete selected ]";
+            let delete_width = delete_label.width() as u16;
+            menu.delete_button = Rect::default();
+            if menu.is_session_picker() && area.height >= 3 && area.width >= delete_width + 2 {
+                menu.delete_button = Rect::new(area.x + 1, area.bottom() - 1, delete_width, 1);
+                block = block
+                    .title_bottom(Line::styled(delete_label, Style::default().fg(Color::Cyan)));
+            }
             let mut state = ListState::default().with_selected(Some(menu.selected));
             *state.offset_mut() = menu.offset;
             f.render_stateful_widget(
@@ -2776,11 +2861,7 @@ impl App {
                         .iter()
                         .map(|(label, _)| ListItem::new(label.as_str())),
                 )
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(menu.title.as_str()),
-                )
+                .block(block)
                 .highlight_style(Style::default().bg(Color::DarkGray)),
                 area,
                 &mut state,
@@ -3666,12 +3747,12 @@ mod tests {
             app.event(mouse(MouseEventKind::Down(MouseButton::Left), point)),
             Command::None
         );
-        let Command::OpenProjectLink(target) =
+        let Command::OpenProjectLink { target, source } =
             app.event(mouse(MouseEventKind::Up(MouseButton::Left), point))
         else {
             panic!("Expected the click to select the linked path");
         };
-        super::super::project_link::open(&workspace, &mut app, &target).unwrap();
+        super::super::project_link::open(&workspace, &mut app, &target, source.as_deref()).unwrap();
         let opened = draw(&mut app, 80, 20);
         let right = app.project_files.area;
         assert!(right.x > 0 && right.right() == 80);
@@ -3684,7 +3765,8 @@ mod tests {
         assert_eq!(app.focus, Focus::Composer);
         assert_eq!(app.input.text, "preserve this draft");
         assert!(
-            super::super::project_link::open(&workspace, &mut app, "%2e%2e/AGENTS.md").is_err()
+            super::super::project_link::open(&workspace, &mut app, "%2e%2e/AGENTS.md", None)
+                .is_err()
         );
     }
 
@@ -3709,12 +3791,12 @@ mod tests {
         app.switch(Mode::Chat);
         app.input.insert("The draft");
         app.append("Agent answer stays on the left.");
-        open(&workspace, &mut app, alpha).unwrap();
+        open(&workspace, &mut app, alpha, None).unwrap();
         draw(&mut app, 100, 22);
         key(&mut app, KeyCode::End);
         assert!(buffer_text(&draw(&mut app, 100, 22)).contains("End of alpha"));
 
-        open(&workspace, &mut app, beta).unwrap();
+        open(&workspace, &mut app, beta, None).unwrap();
         let opened = draw(&mut app, 100, 22);
         assert!(buffer_text(&opened).contains("Beta information"));
         let row = app.project_files.area.y + 1;
@@ -3731,8 +3813,8 @@ mod tests {
         );
 
         // Reopening an already open path selects its tab, preserving scroll and tab order.
-        open(&workspace, &mut app, gamma).unwrap();
-        open(&workspace, &mut app, &format!("/{alpha}#section")).unwrap();
+        open(&workspace, &mut app, gamma, None).unwrap();
+        open(&workspace, &mut app, &format!("/{alpha}#section"), None).unwrap();
         assert!(buffer_text(&draw(&mut app, 100, 22)).contains("End of alpha"));
         key(&mut app, KeyCode::Right);
         assert!(buffer_text(&draw(&mut app, 100, 22)).contains("Beta information"));
@@ -3765,6 +3847,145 @@ mod tests {
         assert!(!app.project_files.has_tabs());
         assert!(app.project_files.area.is_empty());
         assert_eq!(app.input.text, "The draft!");
+    }
+
+    #[test]
+    fn file_divider_drag_resizes_both_panes_and_keeps_the_preferred_width() {
+        use super::super::project_link::open;
+
+        let (_dir, workspace) = crate::session_contract::fixture();
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        open(&workspace, &mut app, "00_Governance/Project.md", None).unwrap();
+        draw(&mut app, 100, 22);
+        key(&mut app, KeyCode::Tab);
+        app.input.insert("Retain this Chat draft");
+        app.input.cursor = 7;
+        let screen = draw(&mut app, 100, 22);
+        let pane = app.project_files.area;
+        let divider = Rect::new(pane.x, pane.y + pane.height / 2, 1, 1);
+        assert_eq!(screen[(divider.x, divider.y)].symbol(), "↔");
+
+        let drag_to = |app: &mut App, column: u16| {
+            let pane = app.project_files.area;
+            let start = Rect::new(pane.x, pane.y + 3, 1, 1);
+            let end = Rect::new(column, 0, 1, 1);
+            for (kind, point) in [
+                (MouseEventKind::Down(MouseButton::Left), start),
+                (MouseEventKind::Drag(MouseButton::Left), end),
+                (MouseEventKind::Up(MouseButton::Left), end),
+            ] {
+                assert_eq!(app.event(mouse(kind, point)), Command::None);
+            }
+        };
+
+        drag_to(&mut app, 46);
+        draw(&mut app, 100, 22);
+        assert_eq!(app.project_files.area.width, 54);
+        assert_eq!(app.regions.composer.right(), 46);
+        assert_eq!(app.focus, Focus::Composer);
+        assert_eq!(app.input.text, "Retain this Chat draft");
+        assert_eq!(app.input.cursor, 7);
+        assert!(app.selection.is_none());
+        assert!(app.composer_drag.is_none());
+
+        draw(&mut app, 48, 22);
+        assert_eq!(app.project_files.area.width, 24);
+        draw(&mut app, 35, 22);
+        assert!(app.project_files.area.is_empty());
+        draw(&mut app, 100, 22);
+        assert_eq!(app.project_files.area.width, 54);
+
+        drag_to(&mut app, 0);
+        draw(&mut app, 100, 22);
+        assert_eq!(app.regions.composer.right(), 24);
+        drag_to(&mut app, 99);
+        draw(&mut app, 100, 22);
+        assert_eq!(app.project_files.area.width, 20);
+        key(&mut app, KeyCode::F(3));
+        draw(&mut app, 100, 22);
+        assert!(app.project_files.area.is_empty());
+        key(&mut app, KeyCode::F(3));
+        draw(&mut app, 100, 22);
+        assert_eq!(app.project_files.area.width, 20);
+    }
+
+    #[test]
+    fn clicks_on_scrolled_file_preview_links_open_relative_and_wiki_targets() {
+        use super::super::project_link::open;
+
+        let (_dir, workspace) = crate::session_contract::fixture();
+        let parent = "04_Requirements/Drafts/Parent.md";
+        let destination = "04_Requirements/中文 目標.md";
+        let wiki_path = "07_Decisions/Wiki target.md";
+        let markdown_target = "../%E4%B8%AD%E6%96%87%20%E7%9B%AE%E6%A8%99.md#section";
+        let text = format!(
+            "{}[{}尾端]({markdown_target})\n\n[[07_Decisions/Wiki target|獨立連結]]\n",
+            "Earlier content\n\n".repeat(36),
+            "漢".repeat(22),
+        );
+        for (path, body) in [
+            (parent, text.as_str()),
+            (destination, "# Related file\n\nDestination body"),
+            (wiki_path, "# Wiki result\n\nWiki body"),
+        ] {
+            crate::workspace::atomic_write(&workspace.path(path).unwrap(), body.as_bytes())
+                .unwrap();
+        }
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.input.insert("Draft in Chat");
+        open(&workspace, &mut app, parent, None).unwrap();
+        let initial = draw(&mut app, 66, 18);
+        assert!(!buffer_text(&initial).contains("尾端"));
+        key(&mut app, KeyCode::End);
+        let frame = draw(&mut app, 66, 18);
+
+        let link_point = |frame: &ratatui::buffer::Buffer, label: &str| {
+            for row in 0..frame.area.height {
+                let line = buffer_row(frame, row);
+                if let Some(index) = line.find(label) {
+                    // Click the second cell of the wide character.
+                    let x = line[..index].width() as u16 + 1;
+                    return Rect::new(x, row, 1, 1);
+                }
+            }
+            panic!("Expected visible preview link {label}");
+        };
+        let click = |app: &mut App, point| {
+            assert_eq!(
+                app.event(mouse(MouseEventKind::Down(MouseButton::Left), point)),
+                Command::None
+            );
+            app.event(mouse(MouseEventKind::Up(MouseButton::Left), point))
+        };
+        let point = link_point(&frame, "尾端");
+        assert!(point.x > app.project_files.area.x);
+        app.event(mouse(MouseEventKind::Down(MouseButton::Left), point));
+        app.event(mouse(MouseEventKind::Drag(MouseButton::Left), point));
+        assert_eq!(
+            app.event(mouse(MouseEventKind::Up(MouseButton::Left), point)),
+            Command::None
+        );
+        let Command::OpenProjectLink { target, source } = click(&mut app, point) else {
+            panic!("Expected the wrapped preview link to be clickable");
+        };
+        assert_eq!(target, markdown_target);
+        assert_eq!(source.as_deref(), Some(parent));
+        open(&workspace, &mut app, &target, source.as_deref()).unwrap();
+        assert!(buffer_text(&draw(&mut app, 66, 18)).contains("Destination body"));
+
+        key(&mut app, KeyCode::Left);
+        let frame = draw(&mut app, 66, 18);
+        let point = link_point(&frame, "獨立連結");
+        let Command::OpenProjectLink { target, source } = click(&mut app, point) else {
+            panic!("Expected the wiki link to be clickable");
+        };
+        assert_eq!(target, "wiki:07_Decisions/Wiki target");
+        open(&workspace, &mut app, &target, source.as_deref()).unwrap();
+        assert!(buffer_text(&draw(&mut app, 66, 18)).contains("Wiki body"));
+        assert_eq!(app.input.text, "Draft in Chat");
+        assert!(open(&workspace, &mut app, "../../../AGENTS.md", Some(parent)).is_err());
     }
 
     #[test]
@@ -3995,14 +4216,16 @@ mod tests {
         assert_eq!(key(&mut app, KeyCode::Esc), Command::None);
         assert!(app.menu.is_none());
 
-        app.sessions_menu(sessions.clone());
-        key(&mut app, KeyCode::Down);
-        app.replace_documents(vec![]);
-        assert_eq!(
-            key(&mut app, KeyCode::Delete),
-            Command::ReviewSessionDeletion(oldest.into())
-        );
-        assert!(app.menu.is_none());
+        for delete in [KeyCode::Delete, KeyCode::Backspace] {
+            app.sessions_menu(sessions.clone());
+            key(&mut app, KeyCode::Down);
+            app.replace_documents(vec![]);
+            assert_eq!(
+                key(&mut app, delete),
+                Command::ReviewSessionDeletion(oldest.into())
+            );
+            assert!(app.menu.is_none());
+        }
 
         app.sessions_menu(sessions.clone());
         assert_eq!(key(&mut app, KeyCode::Down), Command::None);
@@ -4025,6 +4248,54 @@ mod tests {
         app.sessions_menu(Vec::new());
         assert!(app.menu.is_none());
         assert!(buffer_text(&draw(&mut app, 80, 18)).contains("No saved sessions."));
+    }
+
+    #[test]
+    fn session_picker_mouse_deletion_uses_the_clicked_row_or_selected_session() {
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        let sessions = (1..=8)
+            .map(|id| (format!("session-{id}"), "2026-12-04T17:00:00Z".into()))
+            .collect::<Vec<_>>();
+        for (button, modifiers) in [
+            (MouseButton::Right, KeyModifiers::NONE),
+            (MouseButton::Left, KeyModifiers::CONTROL),
+        ] {
+            app.sessions_menu(sessions.clone());
+            for _ in 0..7 {
+                key(&mut app, KeyCode::Down);
+            }
+            draw(&mut app, 40, 8);
+            let menu = app.menu.as_ref().unwrap();
+            assert!(menu.offset > 0);
+            let clicked_id = sessions[menu.offset].0.clone();
+            assert_ne!(clicked_id, "session-8");
+            assert_eq!(
+                app.event(Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::Down(button),
+                    column: menu.area.x + 1,
+                    row: menu.area.y + 1,
+                    modifiers,
+                })),
+                Command::ReviewSessionDeletion(clicked_id)
+            );
+        }
+        app.sessions_menu(sessions);
+        key(&mut app, KeyCode::Down);
+        let frame = draw(&mut app, 40, 8);
+        let button = app.menu.as_ref().unwrap().delete_button;
+        assert_eq!(
+            buffer_row(&frame, button.y)
+                .chars()
+                .skip(usize::from(button.x))
+                .take(usize::from(button.width))
+                .collect::<String>(),
+            "[ Delete selected ]"
+        );
+        assert_eq!(
+            app.event(mouse(MouseEventKind::Down(MouseButton::Left), button)),
+            Command::ReviewSessionDeletion("session-2".into())
+        );
     }
 
     #[test]
@@ -4890,7 +5161,7 @@ mod tests {
             app.approval = None;
             let image = paste_image(&mut app);
             for path in ["00_Governance/Settings.md", "00_Governance/Project.md"] {
-                super::super::project_link::open(&workspace, &mut app, path).unwrap();
+                super::super::project_link::open(&workspace, &mut app, path, None).unwrap();
             }
             draw(&mut app, 100, 30);
             assert_eq!(app.focus, Focus::ProjectFile);

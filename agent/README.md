@@ -158,6 +158,8 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
 | `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
 | `/resume [ID]` | Choose a saved conversation or load it directly by ID |
+| `/delete-session ID` | Review deletion of a saved conversation. [Keyboard, mouse and shell commands](Interaction.md#saved-chat-sessions) |
+| `/force-withdraw-question PATH` | Review forced withdrawal of one blocking question. [Question recovery](Clarification.md#force-withdraw-a-blocking-question) |
 | `/rewind` | Select an earlier user message, edit it and start a conversation branch |
 | `/continue` | Explicitly continue a failed, cancelled, completed or limit-paused turn; current limits are checked again |
 | `/steer TEXT` | Send a text correction to the active Chat turn |

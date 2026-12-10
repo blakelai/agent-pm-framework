@@ -1,4 +1,5 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
+pub mod force_withdrawal;
 pub(crate) mod withdrawal;
 use crate::{
     inspection,
@@ -24,6 +25,7 @@ const RESPONSE_FIELDS: &[&str] = &[
     "withdrawn_at",
     "withdrawal_reason",
     "withdrawal_operation_id",
+    "withdrawal_backup_path",
 ];
 #[derive(Clone, Serialize)]
 pub struct Blocker {
@@ -382,22 +384,28 @@ pub fn resolve(w: &Workspace, path: &str, session: &str, resolution: &str) -> Re
 
 pub(crate) fn withdrawn(d: &Document) -> bool {
     let operation = d.metadata.get("withdrawal_operation_id");
+    let valid_operation = operation
+        .and_then(Value::as_str)
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+    let reason = d.metadata["withdrawal_reason"].as_str();
+    let valid_provenance = match reason {
+        Some(force_withdrawal::REASON) => {
+            d.metadata["withdrawn_by"] == "local-user" && valid_operation
+        }
+        Some("user_withdrew" | "session_deleted" | "session_deletion_requested") => {
+            d.metadata["session_id"].as_str().is_some_and(|id| {
+                !id.is_empty() && d.metadata["withdrawn_by"] == format!("local-user/session/{id}")
+            }) && (valid_operation
+                || reason != Some("session_deletion_requested") && operation.is_none())
+        }
+        _ => false,
+    };
     d.kind == "question"
         && d.metadata["workflow_status"] == "withdrawn"
-        && d.metadata["session_id"].as_str().is_some_and(|id| {
-            !id.is_empty() && d.metadata["withdrawn_by"] == format!("local-user/session/{id}")
-        })
+        && valid_provenance
         && d.metadata["withdrawn_at"]
             .as_str()
             .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_ok())
-        && matches!(
-            d.metadata["withdrawal_reason"].as_str(),
-            Some("user_withdrew" | "session_deleted" | "session_deletion_requested")
-        )
-        && (d.metadata["withdrawal_reason"] != "session_deletion_requested" && operation.is_none()
-            || operation
-                .and_then(Value::as_str)
-                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()))
 }
 
 pub(crate) fn can_withdraw(d: &Document, session: &str, allow_unowned_legacy: bool) -> bool {
@@ -608,7 +616,7 @@ pub fn ensure_draft(w: &Workspace, path: &str, content: &str, citations: &[Value
         "Unresolved clarification blocks this draft: {}",
         blocked
             .iter()
-            .map(|b| format!("{}: {}", b.id, b.reason))
+            .map(|b| format!("{} ({}): {}", b.id, b.path, b.reason))
             .collect::<Vec<_>>()
             .join("; ")
     );

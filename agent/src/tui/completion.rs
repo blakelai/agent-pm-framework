@@ -24,6 +24,11 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/session", "List saved sessions"),
     ("/sessions", "Alias for /session"),
     ("/resume", "Choose a saved session or enter its ID"),
+    ("/delete-session", "Review deletion of a saved session: ID"),
+    (
+        "/force-withdraw-question",
+        "Review forced withdrawal of one question: PATH",
+    ),
     (
         "/rewind",
         "Choose an earlier user message to edit and branch",

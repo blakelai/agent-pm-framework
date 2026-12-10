@@ -4,10 +4,12 @@ use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use pm_agent::{
     change_review,
+    clarification::force_withdrawal,
     config::Config,
     goals::{self, Criteria},
     provider::Event,
     runtime::Session,
+    session_delete,
     store::Store,
     tools, tui,
     workspace::{Workspace, WorkspaceLock},
@@ -75,8 +77,16 @@ enum Command {
         #[command(subcommand)]
         action: ResearchAction,
     },
-    /// Show durable Agent sessions.
-    Sessions,
+    /// List or delete saved Agent sessions locally.
+    Sessions {
+        #[command(subcommand)]
+        action: Option<SessionAction>,
+    },
+    /// Recover a blocking clarification question locally.
+    Questions {
+        #[command(subcommand)]
+        action: QuestionAction,
+    },
     /// Inspect operator limits and saved session usage without a model or MCP connection.
     Budget {
         #[arg(long)]
@@ -123,6 +133,31 @@ enum Command {
         last: bool,
     },
 }
+
+#[derive(Subcommand)]
+enum SessionAction {
+    /// Review deletion of a saved session and confirm it with the review hash.
+    Delete {
+        /// Full session ID from the sessions list.
+        id: String,
+        /// Review hash printed by running this command without --expect.
+        #[arg(long, value_name = "REVIEW_SHA256")]
+        expect: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum QuestionAction {
+    /// Preview or confirm a forced withdrawal and preserve the original file.
+    ForceWithdraw {
+        /// Exact managed question Markdown path relative to the Vault.
+        path: String,
+        /// Review hash printed by running this command without --expect.
+        #[arg(long, value_name = "REVIEW_SHA256")]
+        expect: Option<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum ResearchAction {
     /// List captured file paths for an assignment without opening a live repository.
@@ -584,10 +619,50 @@ async fn main() -> Result<()> {
         Command::Scan => {
             println!("{}", serde_json::to_string_pretty(&workspace.documents()?)?);
         }
-        Command::Sessions => {
+        Command::Sessions { action: None } => {
             let s = Store::open(&state_dir.join("runtime.sqlite3"))?;
             for (id, date) in s.sessions()? {
                 println!("{id}\t{date}");
+            }
+        }
+        Command::Sessions {
+            action: Some(SessionAction::Delete { id, expect }),
+        } => {
+            let path = workspace.path(".pm-agent/runtime.sqlite3")?;
+            ensure!(path.try_exists()?, "No saved sessions in this workspace");
+            let store = Store::open(&path)?;
+            let review = session_delete::Review::open(&workspace, &store, &id)?;
+            let hash = review.review_sha256()?;
+            if let Some(expect) = expect {
+                ensure!(
+                    hash == expect,
+                    "Session deletion review changed. Rerun without --expect to review the current state."
+                );
+                let count = review.apply(&workspace, &store, &lock)?;
+                println!("Deleted session {id} and its tool ledger. Withdrawn questions: {count}");
+            } else {
+                print!("{review}");
+                println!("Confirm deletion with --expect {hash}");
+            }
+        }
+        Command::Questions {
+            action: QuestionAction::ForceWithdraw { path, expect },
+        } => {
+            let review = force_withdrawal::Review::open(&workspace, &path)?;
+            if let Some(expect) = expect {
+                ensure!(
+                    review.review_sha256 == expect,
+                    "Question withdrawal review changed. Rerun without --expect."
+                );
+                review.apply(&workspace, &lock)?;
+                println!("Force-withdrew {}", review.path);
+                println!("Original question preserved at {}", review.backup_path);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&review)?);
+                println!(
+                    "Confirm force withdrawal with --expect {}",
+                    review.review_sha256
+                );
             }
         }
         Command::Skills => {
