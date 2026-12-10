@@ -187,16 +187,14 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                     description: "Native PM command; arguments may be required".into(),
                 })
                 .collect()
-        } else if start > 0
-            && !before.starts_with("/skills ")
-            && !before.starts_with("/probe ")
-            && !(before.starts_with("/questionnaire ")
+        } else if start == 0
+            || before.starts_with("/skills ")
+            || before.starts_with("/probe ")
+            || (before.starts_with("/questionnaire ")
                 && COMMANDS
                     .iter()
                     .any(|(command, _)| command.starts_with(before)))
         {
-            return None;
-        } else {
             COMMANDS
                 .iter()
                 .filter(|(value, _)| active_turn || *value != "/steer")
@@ -205,6 +203,8 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                     description: (*description).into(),
                 })
                 .collect()
+        } else {
+            return None;
         };
         (0..end, before.to_string(), options, false)
     } else {

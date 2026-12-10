@@ -22,7 +22,7 @@ struct Item {
 struct ImportedReply {
     reason: &'static str,
     edited_prompt: Option<String>,
-    answer: String,
+    answer: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +47,15 @@ impl Item {
             text: answer,
         };
         self.disposition = Disposition::Answer;
+    }
+
+    fn defer_if_unanswered(&mut self) {
+        if self.imported.is_none()
+            && self.disposition == Disposition::Answer
+            && self.editor.text.trim().is_empty()
+        {
+            self.disposition = Disposition::Defer;
+        }
     }
 }
 
@@ -119,21 +128,20 @@ impl AnswerForm {
 
         let mut staged = 0;
         for (item, key) in self.items.iter_mut().zip(keys) {
-            let reply = file.replies.remove(&key);
-            let Some(reply) = reply.filter(|r| !r.answer.trim().is_empty()) else {
-                if item.imported.is_none()
-                    && item.disposition == Disposition::Answer
-                    && item.editor.text.trim().is_empty()
-                {
-                    item.disposition = Disposition::Defer;
-                }
+            let Some(reply) = file.replies.remove(&key) else {
+                item.defer_if_unanswered();
                 continue;
             };
 
             let prompt_changed = reply.prompt != questionnaire::prompt(&item.doc).trim();
+            let answer = (!reply.answer.trim().is_empty()).then_some(reply.answer);
             let reason = if prompt_changed || reply.version != item.doc.hash {
                 Some("The question or context differs from the current record.")
-            } else if !item.editor.text.trim().is_empty() && item.editor.text != reply.answer {
+            } else if answer.is_some() && item.disposition == Disposition::Withdraw {
+                Some("This question is already marked for withdrawal.")
+            } else if answer.as_ref().is_some_and(|imported| {
+                !item.editor.text.trim().is_empty() && &item.editor.text != imported
+            }) {
                 Some("This question already has a different unsent answer.")
             } else {
                 None
@@ -142,12 +150,14 @@ impl AnswerForm {
                 item.imported = Some(ImportedReply {
                     reason,
                     edited_prompt: prompt_changed.then_some(reply.prompt),
-                    answer: reply.answer,
+                    answer,
                 });
-            } else {
+            } else if let Some(answer) = answer {
                 item.imported = None;
-                item.set_answer(reply.answer);
+                item.set_answer(answer);
                 staged += 1;
+            } else {
+                item.defer_if_unanswered();
             }
         }
 
@@ -201,16 +211,16 @@ impl AnswerForm {
                         }
                     }
                     (KeyCode::Char('y'), true) if k.kind == KeyEventKind::Press => {
-                        if let Some(imported) = item.imported.take() {
-                            item.set_answer(imported.answer);
+                        if let Some(imported) = item.imported.as_mut()
+                            && let Some(answer) = imported.answer.take()
+                        {
+                            item.imported = None;
+                            item.set_answer(answer);
                         }
                     }
                     (KeyCode::Char('k'), true) if k.kind == KeyEventKind::Press => {
-                        if item.imported.take().is_some()
-                            && item.editor.text.trim().is_empty()
-                            && item.disposition == Disposition::Answer
-                        {
-                            item.disposition = Disposition::Defer;
+                        if item.imported.take().is_some() {
+                            item.defer_if_unanswered();
                         }
                     }
                     (KeyCode::Char('u'), true) if k.kind == KeyEventKind::Press => {
@@ -228,7 +238,8 @@ impl AnswerForm {
                         {
                             self.index = i;
                             self.scroll = 0;
-                            self.message = "Review the imported answer before submitting.".into();
+                            self.message =
+                                "Review the questionnaire entry before submitting.".into();
                         } else if let Some(i) = self.items.iter().position(|x| {
                             x.disposition == Disposition::Answer && x.editor.text.trim().is_empty()
                         }) {
@@ -270,10 +281,16 @@ impl AnswerForm {
         ));
         let inner = block.inner(f.area());
         f.render_widget(block, f.area());
-        let keys = if item.imported.is_some() {
-            "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+Y  Use imported answer   Ctrl+K  Keep current draft\nCtrl+D  Defer   Ctrl+S  Submit round   Esc  Return to Chat"
-        } else {
-            "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nCtrl+S  Submit round   Esc  Return to Chat for /questionnaire"
+        let keys = match &item.imported {
+            Some(review) if review.answer.is_some() => {
+                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+Y  Use imported answer   Ctrl+K  Keep current choice\nCtrl+D  Defer   Ctrl+S  Submit round   Esc  Return to Chat"
+            }
+            Some(_) => {
+                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Keep current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat"
+            }
+            None => {
+                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nCtrl+S  Submit round   Esc  Return to Chat for /questionnaire"
+            }
         };
         let key_rows = Paragraph::new(keys).wrap(Wrap { trim: true });
         let [context, answer, feedback, keys] = Layout::vertical([
@@ -286,8 +303,12 @@ impl AnswerForm {
         let mut body = String::new();
         if let Some(imported) = &item.imported {
             body.push_str(&format!(
-                "## Imported answer needs review\n\n{}\n\n{}\n\n",
-                imported.reason, imported.answer
+                "## Questionnaire entry needs review\n\n{}\n\n{}\n\n",
+                imported.reason,
+                imported
+                    .answer
+                    .as_deref()
+                    .unwrap_or("The questionnaire leaves this answer blank.")
             ));
             if let Some(prompt) = &imported.edited_prompt {
                 body.push_str(&format!("## Question in the questionnaire\n\n{prompt}\n\n"));
