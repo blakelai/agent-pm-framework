@@ -230,6 +230,44 @@ pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> 
     write_answer(w, d, session, source, &w.read(source)?)
 }
 
+pub(crate) fn capture_answer(
+    w: &Workspace,
+    d: &Document,
+    session: &str,
+    text: &str,
+) -> Result<String> {
+    validate_recipient(&Records::load(w)?, d, session)?;
+    if let Some(source) = existing_answer_source(w, d, session, text) {
+        return Ok(source);
+    }
+    let source = format!("01_Sources/Assets/USER-{}.md", uuid::Uuid::new_v4());
+    let note = prepare_answer_note(w, d, session, &source, text)?;
+    let file = w.path(&source)?;
+    workspace::atomic_create(&file, text.as_bytes())?;
+    if let Err(error) = write_version(w, d, &note) {
+        if let Err(cleanup) = std::fs::remove_file(file) {
+            return Err(error.context(format!(
+                "Could not remove unlinked answer {source}: {cleanup}"
+            )));
+        }
+        return Err(error);
+    }
+    Ok(source)
+}
+
+pub(crate) fn existing_answer_source(
+    w: &Workspace,
+    d: &Document,
+    session: &str,
+    text: &str,
+) -> Option<String> {
+    if d.metadata["session_id"] == session && answer(w, d).is_ok_and(|saved| saved == text) {
+        d.metadata["answer_path"].as_str().map(str::to_owned)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn validate_recipient(records: &Records, d: &Document, session: &str) -> Result<()> {
     ensure!(d.kind == "question", "Expected a question record");
     let owner = &d.metadata["session_id"];

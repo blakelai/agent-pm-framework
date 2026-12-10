@@ -300,6 +300,7 @@ pub fn reconcile_before_discard(
     *session = next;
     write_pending_stop(
         workspace,
+        store,
         session,
         "## Pending tools discarded\n\nThe interrupted tool's observed outcome was recorded. The remaining calls were discarded before dispatch. Continue the session explicitly to plan again.\n",
     )
@@ -322,15 +323,19 @@ fn save_pending_stop(
     record: &str,
 ) -> Result<()> {
     store.save(&session.id, session)?;
-    write_pending_stop(workspace, session, record)
+    write_pending_stop(workspace, store, session, record)
 }
 
 fn write_pending_stop(
     workspace: &crate::workspace::Workspace,
+    store: &crate::store::Store,
     session: &crate::runtime::Session,
     record: &str,
 ) -> Result<()> {
     use crate::workspace::{note, parse_note};
+    if !session.needs_project_run(workspace, store)? {
+        return Ok(());
+    }
     let path = workspace.path(&session.run_path())?;
     let (mut meta, mut body) = if path.exists() {
         parse_note(&fs::read_to_string(&path)?)?

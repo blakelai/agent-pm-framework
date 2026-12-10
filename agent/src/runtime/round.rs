@@ -57,6 +57,8 @@ impl AnswerReceipt {
 pub(super) struct PendingAnswer {
     #[serde(flatten)]
     receipt: AnswerReceipt,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reuses_source: bool,
     // Present on the last actual answer, including when no questions were deferred.
     finish: Option<Vec<String>>,
 }
@@ -253,7 +255,7 @@ impl Session {
             if let Some(deferred) = &pending.finish {
                 finish_round(w, &mut next, deferred)?;
             }
-        } else if !linked {
+        } else if !linked && !pending.reuses_source {
             // A captured source without a question receipt has not been submitted.
             let file = w.path(&pending.receipt.source)?;
             if file.try_exists()? {
@@ -474,7 +476,6 @@ impl Session {
         }
         while let Some((answer, d)) = answers.next() {
             let path = d.path.clone();
-            let source = format!("01_Sources/Assets/USER-{}.md", uuid::Uuid::new_v4());
             let prior = if self.round_answer_receipts.is_empty() {
                 "none".to_owned()
             } else {
@@ -484,25 +485,39 @@ impl Session {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            let note = clarification::prepare_answer_note(w, &d, &self.id, &source, answer)
-                .with_context(|| {
-                    format!("Could not prepare {path}. Answers already saved: {prior}.")
-                })?;
+            let existing = clarification::existing_answer_source(w, &d, &self.id, answer);
+            let (source, note) = if let Some(source) = existing {
+                (source, None)
+            } else {
+                let source = format!("01_Sources/Assets/USER-{}.md", uuid::Uuid::new_v4());
+                let note = clarification::prepare_answer_note(w, &d, &self.id, &source, answer)
+                    .with_context(|| {
+                        format!("Could not prepare {path}. Answers already saved: {prior}.")
+                    })?;
+                (source, Some(note))
+            };
             self.pending_round_answer = Some(PendingAnswer {
                 receipt: AnswerReceipt {
-                    published_hash: Some(hash(note.as_bytes())),
+                    published_hash: Some(
+                        note.as_ref()
+                            .map_or_else(|| d.hash.clone(), |note| hash(note.as_bytes())),
+                    ),
                     path: path.clone(),
                     source: source.clone(),
                     answer_hash: hash(answer.as_bytes()),
                 },
+                reuses_source: note.is_none(),
                 finish: answers.peek().is_none().then(|| deferred.to_vec()),
             });
             store.save(&self.id, self).with_context(|| {
                 format!("Could not start recording {path}. Answers already saved: {prior}.")
             })?;
-            let write = (|| {
-                crate::workspace::atomic_create(&w.path(&source)?, answer.as_bytes())?;
-                clarification::write_version(w, &d, &note)
+            let write: Result<()> = (|| {
+                if let Some(note) = note {
+                    crate::workspace::atomic_create(&w.path(&source)?, answer.as_bytes())?;
+                    clarification::write_version(w, &d, &note)?;
+                }
+                Ok(())
             })();
             let recorded = self.reconcile_round_answer(w, store)
                 .with_context(|| {
@@ -562,6 +577,42 @@ mod tests {
             })
             .collect();
         (dir, rt, s, replies)
+    }
+
+    #[tokio::test]
+    async fn resubmitting_the_same_question_answer_reuses_its_source() {
+        let (_dir, rt, mut session, mut replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let question = records::read(w, &replies[0].path).unwrap();
+        let source = clarification::capture_answer(
+            w,
+            &question,
+            &session.id,
+            replies[0].answer.as_deref().unwrap(),
+        )
+        .unwrap();
+        let saved = records::read(w, &question.path).unwrap();
+        replies[0].hash.clone_from(&saved.hash);
+        replies[1].answer = None;
+
+        session.submit_round(w, &rt.store, &replies).unwrap();
+
+        let after = records::read(w, &question.path).unwrap();
+        assert_eq!(after.hash, saved.hash);
+        assert_eq!(after.metadata["answer_path"], source);
+        assert_eq!(
+            std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+                .unwrap()
+                .filter(|entry| entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("USER-"))
+                .count(),
+            1
+        );
+        assert_eq!(session.status, Status::Ready);
     }
 
     #[tokio::test]
@@ -830,6 +881,7 @@ mod tests {
         let content =
             clarification::prepare_answer_note(&rt.workspace, &d, &s.id, source, answer).unwrap();
         s.pending_round_answer = Some(PendingAnswer {
+            reuses_source: false,
             receipt: AnswerReceipt {
                 path: r.path.clone(),
                 source: source.into(),
@@ -881,6 +933,7 @@ mod tests {
         let source = "01_Sources/Assets/USER-test-unlinked.md";
         let answer = "Uncommitted answer";
         s.pending_round_answer = Some(PendingAnswer {
+            reuses_source: false,
             receipt: AnswerReceipt {
                 published_hash: None,
                 path: replies[0].path.clone(),
@@ -913,6 +966,7 @@ mod tests {
         let source = "01_Sources/Assets/USER-test-recovery.md";
         let answer = r.answer.as_deref().unwrap();
         s.pending_round_answer = Some(PendingAnswer {
+            reuses_source: false,
             receipt: AnswerReceipt {
                 published_hash: None,
                 path: r.path.clone(),

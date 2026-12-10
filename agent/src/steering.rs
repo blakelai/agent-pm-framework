@@ -28,7 +28,12 @@ pub struct Receipt {
     pub correction_id: String,
     pub turn_id: String,
     pub received_at: String,
-    pub source: String,
+    /// Zero-based position of the applied correction in the saved session history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_index: Option<usize>,
+    /// Vault asset locator used by receipts saved before session-local corrections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub sha256: String,
     pub requests_before_correction: usize,
     pub superseded_calls: Vec<String>,
@@ -158,6 +163,23 @@ impl Turn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_receipt_retains_its_vault_source_without_a_history_index() {
+        let legacy = serde_json::json!({
+            "correction_id": "old-correction",
+            "turn_id": "old-turn",
+            "received_at": "2026-01-01T00:00:00Z",
+            "source": "01_Sources/Assets/USER-old-correction.md",
+            "sha256": "fixture",
+            "requests_before_correction": 1,
+            "superseded_calls": [],
+            "superseded_preview": null,
+        });
+        let receipt: Receipt = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(receipt.history_index, None);
+        assert_eq!(serde_json::to_value(receipt).unwrap(), legacy);
+    }
 
     #[test]
     fn corrections_bind_to_one_open_turn_and_reset_at_a_boundary() {

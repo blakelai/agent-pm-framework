@@ -37,6 +37,8 @@ Left-drag across the visible Chat transcript to highlight text, then release to 
 
 Double-click transcript text to highlight and copy its paragraph, list item, or code block, including wrapped lines. Click a detail heading once to expand or collapse it.
 
+Click a project file link in an Agent reply to open a read-only tab to the right of Chat. Click a tab or use Ctrl+Page Up/Down to switch files. Each tab remembers its scroll position. With the file pane focused, use the wheel or Page Up/Down to scroll, Tab to return to the composer, and Delete to close the selected tab. The × button also closes the selected tab. F3 toggles the pane, and Esc hides it while it has focus. While the approval picker is open, it handles its decision keys from either pane. Widen a narrow terminal to see the open tabs again. Supported binary documents and images open in the desktop viewer.
+
 ## Recovery
 
 Browse offers F11 Recovery, a top-bar action and a document context-menu entry. The [Recovery panel](Backup-and-Restore.md#tui-recovery-panel) uses Alt+1/2/3 or mouse tabs, directly editable absolute paths and a session checkbox. Ctrl+S reviews, then a separate Ctrl+S executes a write. Esc/right-click returns or requests cancellation; the panel waits for the actual background result. It keeps the current Vault and unsent Chat input intact.
@@ -149,7 +151,7 @@ Thinking is displayed only when the service supplies it: Responses public `respo
 
 Completed compatible-API reasoning is saved separately from the wire conversation; Responses summaries are replayed from their original output items. Old sessions without reasoning remain readable and do not acquire invented summaries. Loading a session reconstructs message roles, calls, results and pending status. Partial interrupted streams are display-only; the last incomplete provider response is not added to accepted history. The bounded transcript may omit older display text without truncating saved session history.
 
-When Chat compacts a long session for model replay, the transcript shows a notice. `/status` and the saved Run identify the checkpoint. The conversation display still reads the original local history, including recorded tool calls and results. [Long-session replay](Session-Limits.md#long-session-replay)
+When Chat compacts a long session for model replay, the transcript shows a notice. `/status` and any saved project Run identify the checkpoint. The conversation display still reads the original local history, including recorded tool calls and results. [Long-session replay](Session-Limits.md#long-session-replay)
 
 Failures use a red, collapsed diagnostic heading. Click it or use Ctrl+T for literal multiline details: operation, available paths/configuration/server identity, original causes and relevant next steps. File paths retain punctuation instead of being parsed as Markdown. Execution failures saved in the session reappear on resume; older generic errors do not acquire invented paths. Startup failures before input acceptance remain current-conversation diagnostics. See [Chat troubleshooting](Troubleshooting.md) for offline checks and recovery directions.
 

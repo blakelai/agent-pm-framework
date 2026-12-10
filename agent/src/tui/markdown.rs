@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 pub struct Rendered {
     pub lines: Vec<Line<'static>>,
     pub links: Vec<String>,
+    link_hits: Vec<(usize, Range<usize>, usize)>,
     // The separator to restore after a terminal wrap, indexed by the preceding row.
     soft_wraps: Vec<(usize, &'static str)>,
     blocks: Vec<Range<usize>>,
@@ -30,8 +31,28 @@ impl Rendered {
                 .into_iter()
                 .map(|r| r.start + offset..r.end + offset),
         );
+        let link_offset = self.links.len();
+        self.link_hits.extend(
+            other
+                .link_hits
+                .into_iter()
+                .map(|(row, cells, link)| (row + offset, cells, link + link_offset)),
+        );
         self.lines.extend(other.lines);
         self.links.extend(other.links);
+    }
+
+    pub fn link_at(&self, row: usize, column: usize) -> Option<&str> {
+        let start = self.link_hits.partition_point(|(r, _, _)| *r < row);
+        self.link_hits[start..]
+            .iter()
+            .take_while(|(r, _, _)| *r == row)
+            .find(|(_, cells, _)| cells.contains(&column))
+            .map(|(_, _, link)| self.links[*link].as_str())
+    }
+
+    pub fn clear_link_hits(&mut self) {
+        self.link_hits.clear();
     }
 
     pub fn block_at(&self, row: usize) -> Option<Range<usize>> {
@@ -58,7 +79,7 @@ impl Rendered {
         self.lines.push(row);
     }
 }
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .collect::<String>()
@@ -69,10 +90,33 @@ pub fn wrap(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
 }
 
 pub fn layout(lines: Vec<Line<'static>>, width: usize) -> Rendered {
-    layout_blocks(lines, width, vec![])
+    layout_blocks(
+        lines.into_iter().map(SourceLine::from).collect(),
+        width,
+        vec![],
+    )
 }
 
-fn layout_blocks(lines: Vec<Line<'static>>, width: usize, groups: Vec<Range<usize>>) -> Rendered {
+#[derive(Default)]
+struct SourceLine(Vec<(Span<'static>, Option<usize>)>);
+
+impl From<Line<'static>> for SourceLine {
+    fn from(line: Line<'static>) -> Self {
+        Self(line.spans.into_iter().map(|span| (span, None)).collect())
+    }
+}
+
+impl SourceLine {
+    fn push(&mut self, span: Span<'static>, link: Option<usize>) {
+        self.0.push((span, link));
+    }
+
+    fn width(&self) -> usize {
+        self.0.iter().map(|(span, _)| span.width()).sum()
+    }
+}
+
+fn layout_blocks(lines: Vec<SourceLine>, width: usize, groups: Vec<Range<usize>>) -> Rendered {
     let width = width.max(1);
     let mut out = Rendered::default();
     let mut starts = Vec::with_capacity(lines.len() + 1);
@@ -82,7 +126,7 @@ fn layout_blocks(lines: Vec<Line<'static>>, width: usize, groups: Vec<Range<usiz
         let has_content = line.width() > 0;
         let mut row = Line::default();
         let mut col = 0;
-        for span in line.spans {
+        for (span, link) in line.0 {
             for word in span.content.split_word_bounds() {
                 if !word.chars().any(char::is_whitespace)
                     && word.width() <= width
@@ -105,6 +149,18 @@ fn layout_blocks(lines: Vec<Line<'static>>, width: usize, groups: Vec<Range<usiz
                         col = 0;
                         if g == " " {
                             continue;
+                        }
+                    }
+                    if let Some(link) = link.filter(|_| cells > 0 && col + cells <= width) {
+                        let row = out.lines.len();
+                        if let Some((r, range, id)) = out.link_hits.last_mut()
+                            && *r == row
+                            && *id == link
+                            && range.end == col
+                        {
+                            range.end += cells;
+                        } else {
+                            out.link_hits.push((row, col..col + cells, link));
                         }
                     }
                     row.spans.push(Span::styled(g.to_owned(), span.style));
@@ -152,11 +208,12 @@ pub fn render(source: &str, width: usize) -> Rendered {
         {
             return cap[0].to_string();
         }
-        let (target, label) = cap[1].split_once('|').unwrap_or((&cap[1], &cap[1]));
+        let (target, label) = crate::records::split_wiki_alias(&cap[1]);
+        let label = label.unwrap_or(target);
         format!("[{label}](<wiki:{target}>)")
     });
     let mut lines = vec![];
-    let mut current = Line::default();
+    let mut current = SourceLine::default();
     let mut style = Style::default();
     let mut stack = vec![];
     let mut list: Vec<Option<u64>> = vec![];
@@ -168,11 +225,10 @@ pub fn render(source: &str, width: usize) -> Rendered {
     let mut link_stack = vec![];
     let mut quote = 0;
     let mut table = false;
-    let mut cell = String::new();
+    let mut rows: Vec<Vec<SourceLine>> = vec![];
     let mut row = vec![];
-    let mut rows: Vec<Vec<String>> = vec![];
-    let flush = |current: &mut Line<'static>, lines: &mut Vec<Line<'static>>| {
-        if !current.spans.is_empty() {
+    let flush = |current: &mut SourceLine, lines: &mut Vec<SourceLine>| {
+        if !current.0.is_empty() {
             lines.push(std::mem::take(current));
         }
     };
@@ -211,10 +267,13 @@ pub fn render(source: &str, width: usize) -> Rendered {
                             }
                             _ => "• ".into(),
                         };
-                        current.spans.push(Span::raw(format!(
-                            "{}{marker}",
-                            "  ".repeat(list.len().saturating_sub(1))
-                        )));
+                        current.push(
+                            Span::raw(format!(
+                                "{}{marker}",
+                                "  ".repeat(list.len().saturating_sub(1))
+                            )),
+                            None,
+                        );
                     }
                     Tag::CodeBlock(kind) => {
                         flush(&mut current, &mut lines);
@@ -223,17 +282,20 @@ pub fn render(source: &str, width: usize) -> Rendered {
                             _ => String::new(),
                         };
                         if !language.is_empty() {
-                            lines.push(Line::styled(
-                                format!("  {language}"),
-                                Style::default().fg(Color::DarkGray),
-                            ));
+                            lines.push(
+                                Line::styled(
+                                    format!("  {language}"),
+                                    Style::default().fg(Color::DarkGray),
+                                )
+                                .into(),
+                            );
                         }
                         code_start = Some(lines.len());
                         style = style.fg(Color::Yellow);
                     }
                     Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                        links.push(dest_url.to_string());
                         link_stack.push(links.len());
+                        links.push(dest_url.to_string());
                         style = style.fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
                     }
                     Tag::Table(_) => {
@@ -242,9 +304,8 @@ pub fn render(source: &str, width: usize) -> Rendered {
                         rows.clear();
                     }
                     Tag::TableHead | Tag::TableRow => row.clear(),
-                    Tag::TableCell => cell.clear(),
                     Tag::Paragraph if quote > 0 => {
-                        current.spans.push(Span::styled("│ ".repeat(quote), style))
+                        current.push(Span::styled("│ ".repeat(quote), style), None)
                     }
                     _ => {}
                 }
@@ -258,7 +319,7 @@ pub fn render(source: &str, width: usize) -> Rendered {
                         {
                             code_blocks.push(start..lines.len());
                         }
-                        lines.push(Line::default());
+                        lines.push(SourceLine::default());
                     }
                     TagEnd::Item => {
                         flush(&mut current, &mut lines);
@@ -273,15 +334,12 @@ pub fn render(source: &str, width: usize) -> Rendered {
                         quote = quote.saturating_sub(1);
                     }
                     TagEnd::Link | TagEnd::Image => {
-                        if let Some(n) = link_stack.pop() {
-                            if table {
-                                cell.push_str(&format!(" [{n}]"));
-                            } else {
-                                current.spans.push(Span::styled(format!(" [{n}]"), style));
-                            }
+                        if let Some(link) = link_stack.pop() {
+                            current
+                                .push(Span::styled(format!(" [{}]", link + 1), style), Some(link));
                         }
                     }
-                    TagEnd::TableCell => row.push(std::mem::take(&mut cell)),
+                    TagEnd::TableCell => row.push(std::mem::take(&mut current)),
                     TagEnd::TableHead | TagEnd::TableRow => rows.push(std::mem::take(&mut row)),
                     TagEnd::Table => {
                         table = false;
@@ -290,86 +348,76 @@ pub fn render(source: &str, width: usize) -> Rendered {
                             .map(|i| {
                                 rows.iter()
                                     .filter_map(|r| r.get(i))
-                                    .map(|s| s.width())
+                                    .map(SourceLine::width)
                                     .max()
                                     .unwrap_or(0)
                                     .min(40)
                             })
                             .collect::<Vec<_>>();
-                        for (n, row) in rows.iter().enumerate() {
-                            let cells = row
-                                .iter()
-                                .enumerate()
-                                .map(|(i, s)| {
-                                    format!(
-                                        "{}{}",
-                                        s,
-                                        " ".repeat(widths[i].saturating_sub(s.width()))
-                                    )
-                                })
-                                .collect::<Vec<_>>();
-                            lines.push(Line::styled(
-                                cells.join(" │ "),
+                        for (n, row) in rows.drain(..).enumerate() {
+                            let mut line = SourceLine::default();
+                            for (i, mut cell) in row.into_iter().enumerate() {
+                                let padding = widths[i].saturating_sub(cell.width());
+                                if i > 0 {
+                                    line.push(Span::raw(" │ "), None);
+                                }
                                 if n == 0 {
-                                    Style::default().add_modifier(Modifier::BOLD)
-                                } else {
-                                    Style::default()
-                                },
-                            ));
+                                    for (span, _) in &mut cell.0 {
+                                        span.style = span.style.add_modifier(Modifier::BOLD);
+                                    }
+                                }
+                                line.0.extend(cell.0);
+                                line.push(Span::raw(" ".repeat(padding)), None);
+                            }
+                            lines.push(line);
                             if n == 0 {
-                                lines.push(Line::raw(
-                                    widths
-                                        .iter()
-                                        .map(|w| "─".repeat(*w))
-                                        .collect::<Vec<_>>()
-                                        .join("─┼─"),
-                                ));
+                                lines.push(
+                                    Line::raw(
+                                        widths
+                                            .iter()
+                                            .map(|w| "─".repeat(*w))
+                                            .collect::<Vec<_>>()
+                                            .join("─┼─"),
+                                    )
+                                    .into(),
+                                );
                             }
                         }
-                        lines.push(Line::default());
+                        lines.push(SourceLine::default());
                     }
                     _ => {}
                 }
                 style = stack.pop().unwrap_or_default();
             }
             Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
-                let text = clean(&text);
-                if table {
-                    cell.push_str(&text);
-                } else {
-                    current.spans.push(Span::styled(text, style));
-                }
+                current.push(
+                    Span::styled(clean(&text), style),
+                    link_stack.last().copied(),
+                );
             }
             Event::Code(text) => {
-                if table {
-                    cell.push_str(&clean(&text));
-                } else {
-                    current
-                        .spans
-                        .push(Span::styled(clean(&text), style.fg(Color::Yellow)));
-                }
+                current.push(
+                    Span::styled(clean(&text), style.fg(Color::Yellow)),
+                    link_stack.last().copied(),
+                );
             }
-            Event::SoftBreak => {
-                if table {
-                    cell.push(' ');
-                } else {
-                    current.spans.push(Span::raw(" "));
-                }
-            }
-            Event::HardBreak => current.spans.push(Span::raw("\n")),
+            Event::SoftBreak => current.push(Span::raw(" "), link_stack.last().copied()),
+            Event::HardBreak if table => current.push(Span::raw(" "), link_stack.last().copied()),
+            Event::HardBreak => current.push(Span::raw("\n"), None),
             Event::TaskListMarker(checked) => {
-                current
-                    .spans
-                    .push(Span::raw(if checked { "☑ " } else { "☐ " }))
+                current.push(Span::raw(if checked { "☑ " } else { "☐ " }), None);
             }
             Event::Rule => {
                 flush(&mut current, &mut lines);
-                lines.push(Line::styled(
-                    "─".repeat(width.min(60)),
-                    Style::default().fg(Color::DarkGray),
-                ));
+                lines.push(
+                    Line::styled(
+                        "─".repeat(width.min(60)),
+                        Style::default().fg(Color::DarkGray),
+                    )
+                    .into(),
+                );
             }
-            Event::FootnoteReference(text) => current.spans.push(Span::raw(format!("[{text}]"))),
+            Event::FootnoteReference(text) => current.push(Span::raw(format!("[{text}]")), None),
             _ => {}
         }
     }
@@ -382,6 +430,26 @@ pub fn render(source: &str, width: usize) -> Rendered {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_and_tabular_links_keep_their_cell_targets_after_joining_blocks() {
+        let mut rendered = render("Prefix", 12);
+        let offset = rendered.lines.len();
+        rendered.extend(render(
+            "[some very long 中文 title](04_Requirements/Note.md)\n\n| Doc |\n| --- |\n| [Two](07_Decisions/Two.md) |",
+            12,
+        ));
+        assert!((offset..rendered.lines.len()).any(|row| {
+            rendered.lines[row].to_string().contains("中文")
+                && (0..12)
+                    .any(|column| rendered.link_at(row, column) == Some("04_Requirements/Note.md"))
+        }));
+        assert!((offset..rendered.lines.len()).any(|row| {
+            rendered.lines[row].to_string().contains("Two")
+                && rendered.link_at(row, 1) == Some("07_Decisions/Two.md")
+        }));
+        assert_eq!(rendered.link_at(0, 1), None);
+    }
     #[test]
     fn readable_words_wrap_without_splitting() {
         let r = render("Review technical questions.", 16);

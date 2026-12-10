@@ -657,15 +657,17 @@ async fn steering_replaces_a_confirmed_preview_before_dispatch_and_requires_new_
     let receipt = &saved.steering[0];
     assert_eq!(receipt.superseded_preview.as_deref(), Some(old.as_str()));
     assert_eq!(receipt.superseded_calls, ["old-preview"]);
+    assert!(receipt.source.is_none());
     assert_eq!(
-        w.read(&receipt.source).unwrap(),
-        "Reconsider the proposal before writing."
+        receipt.sha256,
+        hash(b"Reconsider the proposal before writing.")
     );
-    assert!(
-        w.read(&s.run_path())
-            .unwrap()
-            .contains(&receipt.correction_id)
-    );
+    assert!(saved.history.iter().any(|item| {
+        item["content"]
+            .as_str()
+            .is_some_and(|text| text.ends_with("Reconsider the proposal before writing."))
+    }));
+    assert!(!w.path(&s.run_path()).unwrap().exists());
     let request = requests.lock().unwrap()[2].to_string();
     assert!(request.contains("superseded_by_correction"));
     assert!(request.contains("Reconsider the proposal"));
@@ -1289,10 +1291,21 @@ async fn explicit_custom_skill_is_injected_audited_and_usage_is_service_reported
         .unwrap();
     assert_eq!(stamp.version.as_deref(), Some("1.0"));
     assert_eq!(stamp.files[1].sha256, hash(b"REFERENCE_SENTINEL"));
+    assert!(!w.path(&s.run_path()).unwrap().exists());
     assert!(
-        w.read(&format!("90_Agent/Runs/RUN-{}.md", s.id))
+        !std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
             .unwrap()
-            .contains(&stamp.files[1].sha256)
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("USER-")
+            })
+    );
+    assert_eq!(
+        loaded.history[0]["content"],
+        "$risk-review Review the supplied risks."
     );
     runtime
         .input(&mut s, "Continue with evidence only.")
@@ -1934,7 +1947,7 @@ fn parse_chat_json(stdout: &str, status: &str) -> Vec<Value> {
     assert_eq!(first["type"], "turn.started");
     assert!(uuid::Uuid::parse_str(first["turn_id"].as_str().unwrap()).is_ok());
     for (index, line) in lines.iter().enumerate() {
-        assert_eq!(line["schema_version"], 1);
+        assert_eq!(line["schema_version"], 2);
         assert_eq!(line["sequence"], index + 1);
         assert_eq!(line["session_id"], first["session_id"]);
         assert_eq!(line["turn_id"], first["turn_id"]);
@@ -2360,7 +2373,7 @@ async fn chat_json_correlates_tool_progress_provider_usage_and_written_reports()
         .collect::<Vec<_>>();
     assert_eq!(states, ["requested", "running", "result_recorded"]);
     let finish = lines.last().unwrap();
-    assert!(w.path(finish["run"].as_str().unwrap()).unwrap().is_file());
+    assert_eq!(finish["run"], Value::Null);
     assert_eq!(finish["pending"], Value::Null);
     let report = &finish["artifacts"][0];
     assert_eq!(report["kind"], "report");
@@ -2495,11 +2508,7 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
         2,
         "failed",
     );
-    assert!(
-        w.path(failure.last().unwrap()["run"].as_str().unwrap())
-            .unwrap()
-            .is_file()
-    );
+    assert_eq!(failure.last().unwrap()["run"], Value::Null);
 
     cfg.session_limits.max_total_tokens = Some(0);
     save_config(&cfg);
@@ -2624,11 +2633,7 @@ async fn chat_json_flushes_text_before_provider_finishes_and_records_interrupt()
     assert_eq!(code, Some(2));
     let lines = parse_chat_json(&output, "cancelled");
     assert!(lines.iter().any(|e| e["text"] == "Before interrupt"));
-    assert!(
-        w.path(lines.last().unwrap()["run"].as_str().unwrap())
-            .unwrap()
-            .is_file()
-    );
+    assert_eq!(lines.last().unwrap()["run"], Value::Null);
     task.abort();
 }
 
@@ -2638,6 +2643,7 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
     use std::{io, process::Stdio, time::Duration};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     type StateData = (Protocol, Requests);
+    const CORRECTION: &str = "Use the corrected scope.";
 
     async fn handler(
         State((protocol, requests)): State<StateData>,
@@ -2721,7 +2727,7 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
                 }
                 if value["type"] == "turn.steering" && value["state"] == "rejected" {
                     assert!(value["reason"].as_str().unwrap().contains("Stale turn ID"));
-                    let frame = json!({"turn_id":turn_id,"text":"Use the corrected scope."});
+                    let frame = json!({"turn_id":turn_id,"text":CORRECTION});
                     stdin.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
                 }
             }
@@ -2744,17 +2750,51 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
         let saved: Session = store
             .load(lines[0]["session_id"].as_str().unwrap())
             .unwrap();
+        assert_eq!(saved.steering.len(), 1);
+        let applied = &saved.steering[0];
+        let history_index = saved
+            .history
+            .iter()
+            .position(|item| {
+                item["role"] == "user"
+                    && item["content"]
+                        .as_str()
+                        .is_some_and(|text| text.ends_with(CORRECTION))
+            })
+            .unwrap();
+        assert_eq!(applied.history_index, Some(history_index));
+        assert_eq!(
+            receipt,
+            &json!({
+                "correction_id": applied.correction_id,
+                "turn_id": lines[0]["turn_id"],
+                "received_at": applied.received_at,
+                "history_index": history_index,
+                "sha256": hash(CORRECTION.as_bytes()),
+                "requests_before_correction": 1,
+                "superseded_calls": [],
+                "superseded_preview": null,
+            }),
+        );
+        assert!(
+            !std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+                .unwrap()
+                .any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("USER-"))
+        );
         let history = serde_json::to_string(&saved.history).unwrap();
-        assert!(history.contains("Use the corrected scope."));
+        assert!(history.contains(CORRECTION));
         assert!(
             !history.contains("Obsolete stream")
                 && !history.contains("Ignore this stale correction")
         );
-        assert_eq!(saved.steering.len(), 1);
         assert_eq!(saved.request_ledger.unwrap().requests.len(), 2);
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[1].to_string().contains("Use the corrected scope."));
+        assert!(requests[1].to_string().contains(CORRECTION));
         server.abort();
     }
 }

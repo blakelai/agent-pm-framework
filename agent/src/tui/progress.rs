@@ -50,7 +50,7 @@ impl Progress {
             Status::Ready => "Ready",
             Status::Running => "Interrupted · inspect the saved session before continuing",
             Status::Completed => "Completed",
-            Status::WaitingClarification => "Waiting for your answer · F12 to answer",
+            Status::WaitingClarification => "Waiting for clarification",
             Status::WaitingApproval => "Waiting for approval · choose an option below",
             Status::WaitingDraftReview => "Waiting for draft review · review the proposed changes",
             Status::NeedsReconciliation => "Outcome unconfirmed · inspect before /reconcile",

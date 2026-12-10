@@ -14,6 +14,8 @@ use std::{
     io::{self, Write},
 };
 
+const SCHEMA_VERSION: u32 = 2;
+
 #[derive(Serialize)]
 struct Envelope<'a> {
     schema_version: u32,
@@ -200,7 +202,7 @@ impl Stream {
         serde_json::to_writer(
             &mut output,
             &Envelope {
-                schema_version: 1,
+                schema_version: SCHEMA_VERSION,
                 session_id: self.session_id.as_deref(),
                 turn_id: &self.turn_id,
                 sequence: self.sequence,

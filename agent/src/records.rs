@@ -334,7 +334,7 @@ pub(crate) fn resolve_reference_path<'a>(
     resolve_file(workspace, path, reference, paths)
 }
 
-fn resolve_file<'a>(
+pub(crate) fn resolve_file<'a>(
     workspace: &Workspace,
     path: &str,
     reference: &str,
