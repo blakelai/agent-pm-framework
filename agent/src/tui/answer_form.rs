@@ -17,6 +17,7 @@ struct Item {
     editor: Editor,
     disposition: Disposition,
     imported: Option<ImportedReply>,
+    version_changed: bool,
 }
 
 struct ImportedReply {
@@ -66,49 +67,91 @@ pub(super) struct AnswerForm {
     pub visible: bool,
     scroll: u16,
     message: String,
+    refresh_error: Option<String>,
 }
 impl AnswerForm {
     pub fn load(w: &Workspace, session: &Session, old: &mut Option<Self>) -> Result<Self> {
+        let docs = Self::read_round(w, session)?;
+        let mut form = old
+            .take()
+            .filter(|f| f.session == session.id)
+            .unwrap_or_else(|| Self {
+                session: session.id.clone(),
+                items: vec![],
+                index: 0,
+                visible: true,
+                scroll: 0,
+                message: String::new(),
+                refresh_error: None,
+            });
+        form.update_documents(docs);
+        form.refresh_error = None;
+        form.visible = true;
+        Ok(form)
+    }
+
+    fn read_round(w: &Workspace, session: &Session) -> Result<Vec<Document>> {
         let docs = session
             .round_questions()
             .map(|q| records::read(w, &q.path))
             .collect::<Result<Vec<_>>>()?;
         ensure!(!docs.is_empty(), "No current questions to answer");
-        let mut previous = old.take().filter(|f| f.session == session.id);
-        let index = previous
-            .as_ref()
-            .and_then(|f| {
-                docs.iter()
-                    .position(|doc| doc.path == f.items[f.index].doc.path)
-            })
+        Ok(docs)
+    }
+
+    pub fn refresh(&mut self, w: &Workspace, session: &Session) -> Result<()> {
+        ensure!(
+            self.session == session.id,
+            "This form belongs to another session"
+        );
+        self.update_documents(Self::read_round(w, session)?);
+        self.refresh_error = None;
+        Ok(())
+    }
+
+    pub fn set_refresh_error(&mut self, message: &str) {
+        self.refresh_error = Some(message.into());
+    }
+
+    pub fn refresh_unavailable(&self) -> bool {
+        self.refresh_error.is_some()
+    }
+
+    fn update_documents(&mut self, docs: Vec<Document>) {
+        fn version(doc: &Document) -> (&str, &str) {
+            (&doc.path, &doc.hash)
+        }
+        if self.documents().map(version).eq(docs.iter().map(version)) {
+            return;
+        }
+        let selected = self.items.get(self.index).map(|item| &item.doc);
+        let index = selected
+            .and_then(|selected| docs.iter().position(|doc| doc.path == selected.path))
             .unwrap_or(0);
-        let items = docs
+        if selected.is_none_or(|doc| version(doc) != version(&docs[index])) {
+            self.scroll = 0;
+        }
+        let mut previous = std::mem::take(&mut self.items);
+        self.items = docs
             .into_iter()
             .map(|doc| {
-                if let Some(f) = previous.as_mut()
-                    && let Some(i) = f
-                        .items
-                        .iter()
-                        .position(|x| x.doc.path == doc.path && x.doc.hash == doc.hash)
-                {
-                    return f.items.remove(i);
+                if let Some(i) = previous.iter().position(|item| item.doc.path == doc.path) {
+                    let mut item = previous.remove(i);
+                    item.version_changed |= item.doc.hash != doc.hash;
+                    item.doc = doc;
+                    return item;
                 }
                 Item {
                     doc,
                     editor: Editor::default(),
                     disposition: Disposition::Answer,
                     imported: None,
+                    version_changed: false,
                 }
             })
             .collect();
-        Ok(Self {
-            session: session.id.clone(),
-            items,
-            index,
-            visible: true,
-            scroll: 0,
-            message: String::new(),
-        })
+        self.index = index;
+        self.message.clear();
     }
 
     pub fn documents(&self) -> impl Iterator<Item = &Document> {
@@ -204,7 +247,8 @@ impl AnswerForm {
                     (KeyCode::PageDown, _) => self.scroll = self.scroll.saturating_add(3),
                     (KeyCode::PageUp, _) => self.scroll = self.scroll.saturating_sub(3),
                     (KeyCode::Char('d'), true) if k.kind == KeyEventKind::Press => {
-                        if item.imported.take().is_some() {
+                        let had_import = item.imported.take().is_some();
+                        if std::mem::take(&mut item.version_changed) || had_import {
                             item.disposition = Disposition::Defer;
                         } else {
                             item.toggle(Disposition::Defer);
@@ -215,10 +259,12 @@ impl AnswerForm {
                             && let Some(answer) = imported.answer.take()
                         {
                             item.imported = None;
+                            item.version_changed = false;
                             item.set_answer(answer);
                         }
                     }
                     (KeyCode::Char('k'), true) if k.kind == KeyEventKind::Press => {
+                        item.version_changed = false;
                         if item.imported.take().is_some() {
                             item.defer_if_unanswered();
                         }
@@ -234,12 +280,22 @@ impl AnswerForm {
                         }
                     }
                     (KeyCode::Char('s'), true) => {
-                        if let Some(i) = self.items.iter().position(|item| item.imported.is_some())
+                        if self.refresh_error.is_some() {
+                            return Command::None;
+                        }
+                        if let Some(i) = self
+                            .items
+                            .iter()
+                            .position(|item| item.version_changed || item.imported.is_some())
                         {
                             self.index = i;
                             self.scroll = 0;
-                            self.message =
-                                "Review the questionnaire entry before submitting.".into();
+                            self.message = if self.items[i].version_changed {
+                                "Review the updated question before submitting."
+                            } else {
+                                "Review the questionnaire entry before submitting."
+                            }
+                            .into();
                         } else if let Some(i) = self.items.iter().position(|x| {
                             x.disposition == Disposition::Answer && x.editor.text.trim().is_empty()
                         }) {
@@ -274,29 +330,45 @@ impl AnswerForm {
     }
     pub fn draw(&mut self, f: &mut ratatui::Frame) {
         let item = &self.items[self.index];
+        let changed = self
+            .items
+            .iter()
+            .filter(|item| item.version_changed)
+            .count();
+        let review = if self.refresh_error.is_some() {
+            " · Refresh unavailable".into()
+        } else if changed > 0 {
+            format!(" · {changed} updated")
+        } else {
+            String::new()
+        };
         let block = Block::default().borders(Borders::ALL).title(format!(
-            " Clarification · {} / {} ",
+            " Clarification · {} / {}{review} ",
             self.index + 1,
             self.items.len()
         ));
         let inner = block.inner(f.area());
         f.render_widget(block, f.area());
-        let keys = match &item.imported {
-            Some(review) if review.answer.is_some() => {
+        let keys = match (&item.imported, item.version_changed) {
+            (Some(review), _) if review.answer.is_some() => {
                 "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+Y  Use imported answer   Ctrl+K  Keep current choice\nCtrl+D  Defer   Ctrl+S  Submit round   Esc  Return to Chat"
             }
-            Some(_) => {
+            (Some(_), _) => {
                 "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Keep current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat"
             }
-            None => {
+            (None, true) => {
+                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Confirm current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat"
+            }
+            (None, false) => {
                 "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nCtrl+S  Submit round   Esc  Return to Chat for /questionnaire"
             }
         };
         let key_rows = Paragraph::new(keys).wrap(Wrap { trim: true });
+        let feedback_text = self.refresh_error.as_deref().unwrap_or(&self.message);
         let [context, answer, feedback, keys] = Layout::vertical([
             Constraint::Fill(2),
             Constraint::Fill(1),
-            Constraint::Length(u16::from(!self.message.is_empty())),
+            Constraint::Length(u16::from(!feedback_text.is_empty())),
             Constraint::Length(key_rows.line_count(inner.width) as u16),
         ])
         .areas(inner);
@@ -314,6 +386,25 @@ impl AnswerForm {
                 body.push_str(&format!("## Question in the questionnaire\n\n{prompt}\n\n"));
             }
             body.push_str("## Current question\n\n");
+        } else if item.version_changed {
+            body.push_str("## Question updated\n\n");
+        }
+        if item.version_changed {
+            let scope = item.doc.metadata["blocking_scope"]
+                .as_str()
+                .unwrap_or("unrecorded");
+            body.push_str(&format!("Scope · {scope}\n\n"));
+            for (key, label) in [("affected_ids", "Records"), ("affected_paths", "Paths")] {
+                let values = item.doc.metadata[key]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>();
+                if !values.is_empty() {
+                    body.push_str(&format!("{label} · {}\n\n", values.join(", ")));
+                }
+            }
         }
         body.push_str(item.doc.body.trim());
         if let Some(s) = item.doc.metadata["suggestion"].as_str() {
@@ -342,7 +433,7 @@ impl AnswerForm {
             f.render_widget(Paragraph::new(rows[offset..].join("\n")), area);
             f.set_cursor_position((area.x + x as u16, area.y + (y - offset) as u16));
         }
-        f.render_widget(Paragraph::new(self.message.as_str()), feedback);
+        f.render_widget(Paragraph::new(feedback_text), feedback);
         f.render_widget(key_rows, keys);
     }
 }

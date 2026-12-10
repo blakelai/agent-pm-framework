@@ -58,15 +58,29 @@ impl Prompt {
             &OPTIONS
         }
     }
-    pub fn key(&mut self, key: KeyEvent) -> Option<Decision> {
+    pub fn owns_key(&self, key: KeyEvent) -> bool {
         if key.code == KeyCode::Esc {
-            return Some(Decision::Deny);
+            return true;
         }
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
         {
+            return false;
+        }
+        match key.code {
+            KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::BackTab | KeyCode::Enter => true,
+            KeyCode::Char(c @ '1'..='4') => (c as usize - '1' as usize) < self.options().len(),
+            _ => false,
+        }
+    }
+
+    pub fn key(&mut self, key: KeyEvent) -> Option<Decision> {
+        if !self.owns_key(key) {
             return None;
+        }
+        if key.code == KeyCode::Esc {
+            return Some(Decision::Deny);
         }
         let options = self.options();
         match key.code {
@@ -74,9 +88,7 @@ impl Prompt {
                 self.selected = (self.selected + options.len() - 1) % options.len()
             }
             KeyCode::Down | KeyCode::Tab => self.selected = (self.selected + 1) % options.len(),
-            KeyCode::Char(c @ '1'..='4') if (c as usize - '1' as usize) < options.len() => {
-                self.selected = c as usize - '1' as usize
-            }
+            KeyCode::Char(c @ '1'..='4') => self.selected = c as usize - '1' as usize,
             KeyCode::Enter => return Some(options[self.selected].0),
             _ => {}
         }

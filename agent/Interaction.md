@@ -37,7 +37,7 @@ Left-drag across the visible Chat transcript to highlight text, then release to 
 
 Double-click transcript text to highlight and copy its paragraph, list item, or code block, including wrapped lines. Click a detail heading once to expand or collapse it.
 
-Click a project file link in an Agent reply to open a read-only tab to the right of Chat. Click a tab or use Ctrl+Page Up/Down to switch files. Each tab remembers its scroll position. With the file pane focused, use the wheel or Page Up/Down to scroll, Tab to return to the composer, and Delete to close the selected tab. The × button also closes the selected tab. F3 toggles the pane, and Esc hides it while it has focus. Widen a narrow terminal to see the open tabs again. Supported binary documents and images open in the desktop viewer.
+Click a project file link in an Agent reply to open a read-only tab to the right of Chat. Click a tab or use Ctrl+Page Up/Down to switch files. Each tab remembers its scroll position. With the file pane focused, use the wheel or Page Up/Down to scroll, Tab to return to the composer, and Delete to close the selected tab. The × button also closes the selected tab. F3 toggles the pane, and Esc hides it while it has focus. While the approval picker is open, it handles its decision keys from either pane. Widen a narrow terminal to see the open tabs again. Supported binary documents and images open in the desktop viewer.
 
 ## Recovery
 

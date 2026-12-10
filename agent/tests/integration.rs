@@ -1947,7 +1947,7 @@ fn parse_chat_json(stdout: &str, status: &str) -> Vec<Value> {
     assert_eq!(first["type"], "turn.started");
     assert!(uuid::Uuid::parse_str(first["turn_id"].as_str().unwrap()).is_ok());
     for (index, line) in lines.iter().enumerate() {
-        assert_eq!(line["schema_version"], 1);
+        assert_eq!(line["schema_version"], 2);
         assert_eq!(line["sequence"], index + 1);
         assert_eq!(line["session_id"], first["session_id"]);
         assert_eq!(line["turn_id"], first["turn_id"]);
@@ -2643,6 +2643,7 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
     use std::{io, process::Stdio, time::Duration};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     type StateData = (Protocol, Requests);
+    const CORRECTION: &str = "Use the corrected scope.";
 
     async fn handler(
         State((protocol, requests)): State<StateData>,
@@ -2726,7 +2727,7 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
                 }
                 if value["type"] == "turn.steering" && value["state"] == "rejected" {
                     assert!(value["reason"].as_str().unwrap().contains("Stale turn ID"));
-                    let frame = json!({"turn_id":turn_id,"text":"Use the corrected scope."});
+                    let frame = json!({"turn_id":turn_id,"text":CORRECTION});
                     stdin.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
                 }
             }
@@ -2749,17 +2750,51 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
         let saved: Session = store
             .load(lines[0]["session_id"].as_str().unwrap())
             .unwrap();
+        assert_eq!(saved.steering.len(), 1);
+        let applied = &saved.steering[0];
+        let history_index = saved
+            .history
+            .iter()
+            .position(|item| {
+                item["role"] == "user"
+                    && item["content"]
+                        .as_str()
+                        .is_some_and(|text| text.ends_with(CORRECTION))
+            })
+            .unwrap();
+        assert_eq!(applied.history_index, Some(history_index));
+        assert_eq!(
+            receipt,
+            &json!({
+                "correction_id": applied.correction_id,
+                "turn_id": lines[0]["turn_id"],
+                "received_at": applied.received_at,
+                "history_index": history_index,
+                "sha256": hash(CORRECTION.as_bytes()),
+                "requests_before_correction": 1,
+                "superseded_calls": [],
+                "superseded_preview": null,
+            }),
+        );
+        assert!(
+            !std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+                .unwrap()
+                .any(|entry| entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("USER-"))
+        );
         let history = serde_json::to_string(&saved.history).unwrap();
-        assert!(history.contains("Use the corrected scope."));
+        assert!(history.contains(CORRECTION));
         assert!(
             !history.contains("Obsolete stream")
                 && !history.contains("Ignore this stale correction")
         );
-        assert_eq!(saved.steering.len(), 1);
         assert_eq!(saved.request_ledger.unwrap().requests.len(), 2);
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
-        assert!(requests[1].to_string().contains("Use the corrected scope."));
+        assert!(requests[1].to_string().contains(CORRECTION));
         server.abort();
     }
 }

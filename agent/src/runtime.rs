@@ -1272,8 +1272,9 @@ impl Runtime {
                 result: Some(output),
             });
         }
+        let history_index = s.history.len();
         s.rewind_contexts
-            .insert(s.history.len(), RewindContext::capture(s));
+            .insert(history_index, RewindContext::capture(s));
         s.history.push(crate::chat_images::message(
             format!("{STEERING_HISTORY_INTRO}{}", correction.text,),
             &[],
@@ -1282,6 +1283,7 @@ impl Runtime {
             correction_id: correction.id,
             turn_id: correction.turn_id,
             received_at: correction.received_at,
+            history_index: Some(history_index),
             source: None,
             sha256: digest,
             requests_before_correction: s

@@ -231,7 +231,7 @@ Chat pauses a supported PRD draft before writing. Review the proposed changes, c
 
 ## Stream Chat execution events
 
-Use `chat --json` to consume execution events as newline-delimited JSON on stdout. Each line includes `schema_version` (currently `1`), `type`, `session_id`, `turn_id`, and `sequence`. A turn identifies one CLI invocation. Resuming keeps the session ID and starts a new turn with sequence `1`. A startup failure before the application loads or creates a session uses a null session ID. Command-line parsing errors appear on stderr.
+Use `chat --json` to consume execution events as newline-delimited JSON on stdout. Each line includes `schema_version` (currently `2`), `type`, `session_id`, `turn_id`, and `sequence`. Read `schema_version` from the first line before decoding the event payloads. Every line in an invocation uses the same version. A turn identifies one CLI invocation. Resuming keeps the session ID and starts a new turn with sequence `1`. A startup failure before the application loads or creates a session uses a null session ID. Command-line parsing errors appear on stderr.
 
 ```sh
 pm-agent --vault /path/to/vault chat --json --stage prd "Review the supplied scope."
@@ -263,6 +263,8 @@ In the TUI, send `/steer TEXT` while Chat is working. In a CLI integration, star
 ```
 
 Corrections accept up to 16 KiB of text and one outstanding submission at a time. A stale turn ID or malformed frame produces `turn.steering` with state `rejected`. State `applied` identifies the correction by ID and SHA256 and lists any superseded calls or preview. The correction text stays in local session history. Deferred corrections keep their original turn ID in the receipt even when applied during a later invocation.
+
+In version 2, the applied receipt uses the event's `session_id` and `receipt.history_index` as its local locator. The index is the zero-based position of the correction in the saved session's `history` array. Version 1 supplied a Vault-relative path in `receipt.source`. Existing saved sessions can still contain that field.
 
 The runtime stops obsolete model work, withdraws undispatched calls and superseded previews, and retains recorded tool results. A tool whose outcome is unknown pauses for reconciliation. The `deferred` event and the saved pause's `pending.deferred_correction_id` identify the saved correction. Continue with `--reconcile` or `/reconcile` using the observed outcome. Existing clarification, approval, draft review and session limits still apply. [Terminal controls](Interaction.md#correct-a-running-turn)
 

@@ -225,7 +225,9 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                 dirty = true;
             },
             _ = polling.tick(), if !matches!(&app.panel, Panel::Recovery(p) if p.running()) => {
-                if let Some(request) = monitor.request(refresh::View::of(&app), app.refresh_error.is_some()) {
+                let retry = app.refresh_error.is_some()
+                    || app.answer_form.as_ref().is_some_and(answer_form::AnswerForm::refresh_unavailable);
+                if let Some(request) = monitor.request(refresh::View::of(&app), retry) {
                     let workspace = workspace.clone();
                     let sender = refresh_tx.clone();
                     tokio::spawn(async move {
@@ -712,35 +714,26 @@ fn refresh_chat_questions(workspace: &Workspace, app: &mut App) {
         return;
     };
     let previous = question_hint(session);
-    match session.refresh_questions(workspace) {
-        Ok(()) => {
-            let hint = question_hint(session);
-            if session.round_questions().next().is_none() {
-                app.answer_form = None;
-            } else if let Some(form) = &app.answer_form
-                && !form.documents().map(|doc| doc.path.as_str()).eq(session
-                    .round_questions()
-                    .map(|question| question.path.as_str()))
-            {
-                let visible = form.visible;
-                match answer_form::AnswerForm::load(workspace, session, &mut app.answer_form) {
-                    Ok(mut form) => {
-                        form.visible = visible;
-                        app.answer_form = Some(form);
-                    }
-                    Err(error) => {
-                        app.status = format!("Could not refresh the answer form: {error}");
-                        return;
-                    }
-                }
-            }
-            if hint != previous || session.status == Status::Ready {
-                app.progress.session(&session.status);
-                app.status = hint
-                    .unwrap_or_else(|| "Clarification cleared. Use /continue to resume.".into());
-            }
+    let refreshed = session.refresh_questions(workspace).and_then(|()| {
+        if session.round_questions().next().is_none() {
+            app.answer_form = None;
+        } else if let Some(form) = &mut app.answer_form {
+            form.refresh(workspace, session)?;
         }
-        Err(error) => app.status = format!("Could not verify current questions: {error}"),
+        Ok(())
+    });
+    if let Err(error) = refreshed {
+        app.status = format!("Could not verify current questions: {error}");
+        if let Some(form) = &mut app.answer_form {
+            form.set_refresh_error(&app.status);
+        }
+        return;
+    }
+    let hint = question_hint(session);
+    if hint != previous || session.status == Status::Ready {
+        app.progress.session(&session.status);
+        app.status =
+            hint.unwrap_or_else(|| "Clarification cleared. Use /continue to resume.".into());
     }
 }
 
@@ -1771,6 +1764,13 @@ mod tests {
         assert!(replies[0].withdraw);
         assert_eq!(replies[0].answer, None);
 
+        let question = workspace.path("07_Decisions/Q-OWNER.md").unwrap();
+        let body = std::fs::read_to_string(&question).unwrap();
+        std::fs::write(
+            &question,
+            format!("{body}\nConfirm ownership for the pilot.\n"),
+        )
+        .unwrap();
         questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         questionnaire_key(&mut app, 'y');
@@ -1956,6 +1956,103 @@ mod tests {
         assert!(saved.require_withdrawal_recovery().is_ok());
         assert_eq!(w.read(&path).unwrap(), changed_again);
         assert!(app.output.contains("Use /continue to resume."));
+    }
+
+    #[test]
+    fn monitored_same_path_question_edits_require_review_and_keep_other_drafts() {
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+
+        let (_dir, workspace, store, mut app) = questionnaire_fixture();
+        app.replace_documents(crate::retrieval::refresh(&workspace, false).unwrap().0);
+        let mut monitor = refresh::Monitor::new(&workspace, &app.docs);
+        open_round(&workspace, &store, &mut app).unwrap();
+        app.event(TerminalEvent::Paste("Operations team".into()));
+        app.event(TerminalEvent::Key(KeyEvent::from(KeyCode::Tab)));
+        assert_eq!(questionnaire_key(&mut app, 'u'), Command::None);
+        app.event(TerminalEvent::Key(KeyEvent::from(KeyCode::Tab)));
+        app.event(TerminalEvent::Paste("APAC first".into()));
+
+        let paths = app.session.as_ref().unwrap().clarification_round.clone();
+        let owner = crate::records::read(&workspace, &paths[0]).unwrap();
+        let mut date = crate::records::read(&workspace, &paths[1]).unwrap();
+        date.metadata["blocking_scope"] = serde_json::json!("records");
+        date.metadata["affected_paths"] = serde_json::json!(["04_Requirements/PRD/PRD-ROLLOUT.md"]);
+        for (doc, body) in [
+            (&owner, "# Who owns the pilot?"),
+            (&date, date.body.as_str()),
+        ] {
+            let updated = crate::workspace::note(doc.metadata.clone(), body).unwrap();
+            crate::workspace::atomic_write(&workspace.path(&doc.path).unwrap(), updated.as_bytes())
+                .unwrap();
+        }
+        let request = monitor.request(refresh::View::of(&app), false).unwrap();
+        assert!(monitor.finish(&request, refresh::scan(&workspace, &request), &mut app));
+        refresh_chat_questions(&workspace, &mut app);
+        let form = app.answer_form.as_ref().unwrap();
+        assert!(form.visible);
+        assert!(
+            form.documents()
+                .next()
+                .unwrap()
+                .body
+                .contains("Who owns the pilot?")
+        );
+
+        let screen = |app: &mut App| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        assert!(screen(&mut app).contains("2 updated"));
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        let owner_screen = screen(&mut app);
+        assert!(owner_screen.contains("Question updated"));
+        assert!(owner_screen.contains("Who owns the pilot?"));
+        assert!(owner_screen.contains("Operations team"));
+        assert_eq!(questionnaire_key(&mut app, 'k'), Command::None);
+
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        let date_screen = screen(&mut app);
+        assert!(date_screen.contains("Question updated"));
+        assert!(date_screen.contains("Scope · records"));
+        assert!(date_screen.contains("04_Requirements/PRD/PRD-ROLLOUT.md"));
+        assert!(date_screen.contains("Withdraw on submit"));
+        assert_eq!(questionnaire_key(&mut app, 'k'), Command::None);
+
+        let saved_question = workspace.read(&paths[0]).unwrap();
+        crate::workspace::atomic_write(&workspace.path(&paths[0]).unwrap(), b"Invalid note")
+            .unwrap();
+        refresh_chat_questions(&workspace, &mut app);
+        assert!(screen(&mut app).contains("Refresh unavailable"));
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        crate::workspace::atomic_write(
+            &workspace.path(&paths[0]).unwrap(),
+            saved_question.as_bytes(),
+        )
+        .unwrap();
+        refresh_chat_questions(&workspace, &mut app);
+        let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
+            panic!("A confirmed round should be ready to submit");
+        };
+        assert_eq!(replies[0].answer.as_deref(), Some("Operations team"));
+        assert!(replies[1].withdraw);
+        assert_eq!(replies[2].answer.as_deref(), Some("APAC first"));
+        assert_eq!(
+            replies[0].hash,
+            crate::records::read(&workspace, &paths[0]).unwrap().hash
+        );
+        assert_eq!(
+            replies[1].hash,
+            crate::records::read(&workspace, &paths[1]).unwrap().hash
+        );
+        accept_round(&workspace, &store, &mut app, &replies).unwrap();
     }
 
     #[test]

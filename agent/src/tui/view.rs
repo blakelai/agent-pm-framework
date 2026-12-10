@@ -1691,6 +1691,21 @@ impl App {
         }
     }
     fn workspace_event(&mut self, event: Event) -> Command {
+        if self.mode == Mode::Chat
+            && self.menu.is_none()
+            && let Event::Key(key) = &event
+            && let Some(prompt) = &mut self.approval
+            && prompt.owns_key(*key)
+        {
+            if key.kind != KeyEventKind::Press {
+                return Command::None;
+            }
+            self.selection = None;
+            self.selected_block = None;
+            self.transcript_click = None;
+            let decision = prompt.key(*key);
+            return decision.map_or(Command::None, |decision| self.approval_command(decision));
+        }
         match &event {
             Event::Mouse(mouse)
                 if self.composer_drag.is_some()
@@ -1856,10 +1871,7 @@ impl App {
                     ) || key.code == KeyCode::Char('t')
                         && key.modifiers.contains(KeyModifiers::CONTROL);
                     if !passthrough {
-                        let decision = prompt.key(*key);
-                        return decision
-                            .map(|d| self.approval_command(d))
-                            .unwrap_or(Command::None);
+                        return Command::None;
                     }
                 }
                 Event::Mouse(mouse) if prompt.area.contains((mouse.column, mouse.row).into()) => {
@@ -4864,6 +4876,50 @@ mod tests {
             assert_eq!(app.attachments[0].id, image);
         }
     }
+    #[test]
+    fn pending_approval_owns_decision_keys_while_the_file_pane_has_focus() {
+        use crate::approval::Decision;
+
+        for (decision_key, expected) in [
+            (KeyCode::Esc, Decision::Deny),
+            (KeyCode::Enter, Decision::Conversation),
+        ] {
+            let (_dir, workspace) = crate::session_contract::fixture();
+            let mut app = approval_chat();
+            let session = app.session.as_ref().unwrap().clone();
+            app.approval = None;
+            let image = paste_image(&mut app);
+            for path in ["00_Governance/Settings.md", "00_Governance/Project.md"] {
+                super::super::project_link::open(&workspace, &mut app, path).unwrap();
+            }
+            draw(&mut app, 100, 30);
+            assert_eq!(app.focus, Focus::ProjectFile);
+            app.update_approval(&session);
+            draw(&mut app, 100, 30);
+
+            app.event(Event::Key(KeyEvent::new(
+                KeyCode::PageUp,
+                KeyModifiers::CONTROL,
+            )));
+            let buffer = draw(&mut app, 100, 30);
+            assert!(buffer_text(&buffer).contains("Settings.md"));
+            assert!(app.approval.is_some());
+            key(&mut app, KeyCode::Down);
+            let Command::Approve(selection) = key(&mut app, decision_key) else {
+                panic!("The approval picker must receive the decision before the file pane");
+            };
+            assert_eq!(selection.decision, expected);
+            assert_eq!(app.input.text, "Unsent 中文 draft");
+            assert_eq!(app.attachments[0].id, image);
+            assert!(!app.project_files.area.is_empty());
+            app.event(Event::Key(KeyEvent::new(
+                KeyCode::PageDown,
+                KeyModifiers::CONTROL,
+            )));
+            assert!(buffer_text(&draw(&mut app, 100, 30)).contains("Project.md"));
+        }
+    }
+
     #[test]
     fn approval_escape_overrides_scroll_mode_and_mouse_choices_use_the_pending_snapshot() {
         use crate::approval::Decision;
