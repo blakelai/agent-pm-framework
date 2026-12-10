@@ -35,6 +35,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Continue only supported independent work",
     ),
     ("/answer", "Answer a recorded question: ID TEXT"),
+    (
+        "/questionnaire export",
+        "Save this clarification round as Markdown: PATH",
+    ),
+    (
+        "/questionnaire import",
+        "Review answers from an edited questionnaire: PATH",
+    ),
     ("/approve", "Approve the exact pending external call"),
     ("/deny", "Deny the pending call and stop the response"),
     (
@@ -179,9 +187,14 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                     description: "Native PM command; arguments may be required".into(),
                 })
                 .collect()
-        } else if start > 0 && !before.starts_with("/skills ") && !before.starts_with("/probe ") {
-            return None;
-        } else {
+        } else if start == 0
+            || before.starts_with("/skills ")
+            || before.starts_with("/probe ")
+            || (before.starts_with("/questionnaire ")
+                && COMMANDS
+                    .iter()
+                    .any(|(command, _)| command.starts_with(before)))
+        {
             COMMANDS
                 .iter()
                 .filter(|(value, _)| active_turn || *value != "/steer")
@@ -190,6 +203,8 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                     description: (*description).into(),
                 })
                 .collect()
+        } else {
+            return None;
         };
         (0..end, before.to_string(), options, false)
     } else {
@@ -291,6 +306,22 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn questionnaire_completion_releases_enter_when_a_path_has_been_entered() {
+        let mut editor = Editor::default();
+        editor.insert("/questionnaire ex");
+        let popup = suggest(&editor, &[], false).unwrap();
+        assert_eq!(popup.items[0].value, "/questionnaire export");
+
+        for action in ["export", "import"] {
+            editor.clear();
+            editor.insert(&format!(
+                "/questionnaire {action} exports/rollout questions.md"
+            ));
+            assert!(suggest(&editor, &[], false).is_none());
+        }
+    }
     #[test]
     fn completes_cursor_token_preserves_suffix_and_only_activating_skill_prefixes() {
         let skills = vec![Item {

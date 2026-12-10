@@ -10,6 +10,7 @@ mod markdown;
 mod materials;
 mod planner;
 mod progress;
+mod questionnaire;
 mod questions;
 mod recovery;
 mod refresh;
@@ -662,6 +663,52 @@ fn open_round_answers(workspace: &Workspace, app: &mut App) -> Result<()> {
     Ok(())
 }
 
+fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> Result<()> {
+    let (action, path) = input
+        .split_once(' ')
+        .map(|(action, path)| (action, path.trim()))
+        .filter(|(action, path)| matches!(*action, "export" | "import") && !path.is_empty())
+        .context("Use /questionnaire export PATH or /questionnaire import PATH")?;
+    anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+    let session = app.session.as_ref().context("No active session")?;
+    anyhow::ensure!(
+        session.status == Status::WaitingClarification && session.pending.is_empty(),
+        "No clarification round is waiting"
+    );
+    session.require_withdrawal_recovery()?;
+    anyhow::ensure!(
+        !session.has_pending_round_answer(),
+        "Press F12 to recover the interrupted answer before using a questionnaire"
+    );
+    let id = session.id.clone();
+    let imported = if action == "import" {
+        let file = questionnaire::read(workspace, path)?;
+        anyhow::ensure!(
+            file.session == id,
+            "Questionnaire belongs to another conversation. Resume the conversation that exported it first"
+        );
+        Some(file)
+    } else {
+        None
+    };
+
+    open_round_answers(workspace, app)?;
+    let form = app.answer_form.as_mut().context("No current questions")?;
+    // Failed imports and exports return to Chat so the outcome is visible there.
+    form.visible = false;
+    if let Some(file) = imported {
+        form.import_questionnaire(file)?;
+        form.visible = true;
+    } else {
+        let saved = questionnaire::export(workspace, path, &id, form.documents())?;
+        app.notice(&format!(
+            "Questionnaire exported to {}. After editing, use /questionnaire import PATH to review your answers.",
+            saved.display()
+        ));
+    }
+    Ok(())
+}
+
 fn confirm_round_recovery(
     workspace: &Workspace,
     store: &Store,
@@ -921,6 +968,13 @@ fn dispatch(
         && !input.starts_with("/reconcile ")
     {
         app.user_message(&input);
+    }
+    if let Some(arguments) = input.strip_prefix("/questionnaire")
+        && (arguments.is_empty() || arguments.starts_with(' '))
+    {
+        let arguments = arguments.trim_start();
+        questionnaire_command(workspace, app, arguments)?;
+        return Ok(None);
     }
     if input == "/discard-pending" {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
@@ -1443,6 +1497,264 @@ fn resume_session(app: &mut App, store: &Store, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::workspace::Document;
+
+    fn questionnaire_fixture() -> (tempfile::TempDir, Workspace, Store, App) {
+        use crate::{
+            clarification,
+            session_contract::{config, fixture},
+            workspace::{atomic_write, note},
+        };
+
+        let (dir, workspace) = fixture();
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let config = config(
+            "http://127.0.0.1:9".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let mut session = Session::new(&config, "workflow").unwrap();
+        session.status = Status::WaitingClarification;
+        for (id, prompt) in [
+            ("Q-OWNER", "Who owns the rollout?"),
+            ("Q-DATE", "When is the rollout?"),
+            ("Q-REGION", "Which region launches first?"),
+        ] {
+            let path = format!("07_Decisions/{id}.md");
+            let metadata = clarification::ask_metadata(
+                &workspace,
+                &serde_json::json!({ "question": prompt }),
+                id,
+                &session.id,
+            )
+            .unwrap();
+            let text = note(
+                metadata,
+                &format!("# {prompt}\n\nThe brief leaves this open."),
+            )
+            .unwrap();
+            atomic_write(&workspace.path(&path).unwrap(), text.as_bytes()).unwrap();
+            session.clarification_round.push(path.clone());
+            session.questions.push(crate::runtime::Question {
+                path,
+                question: prompt.into(),
+                answer: None,
+                resolved: false,
+                withdrawn: false,
+            });
+        }
+        store.save(&session.id, &session).unwrap();
+        let mut app = App::new(vec![]);
+        app.session = Some(session);
+        (dir, workspace, store, app)
+    }
+
+    fn questionnaire_key(app: &mut App, key: char) -> Command {
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers};
+
+        app.event(TerminalEvent::Key(KeyEvent::new(
+            KeyCode::Char(key),
+            KeyModifiers::CONTROL,
+        )))
+    }
+
+    #[test]
+    fn questionnaire_commands_stage_answers_and_submit_a_partial_round() {
+        use crate::{clarification, records};
+
+        let (_dir, workspace, store, mut app) = questionnaire_fixture();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let config = workspace.root.join("no-provider-config.toml");
+        let path = "exports/rollout questions.md";
+        let mut command = |input: &str| {
+            dispatch(
+                &workspace,
+                &config,
+                &mut app,
+                &store,
+                input.into(),
+                &tx,
+                &done,
+            )
+            .map(|token| assert!(token.is_none()))
+        };
+        command(&format!("/questionnaire export {path}")).unwrap();
+        let absolute = workspace.path(path).unwrap();
+        let form = std::fs::read_to_string(&absolute).unwrap();
+        assert!(command(&format!("/questionnaire export {path}")).is_err());
+        assert_eq!(std::fs::read_to_string(&absolute).unwrap(), form);
+        let answer = "平台團隊\n\n- [Rollout brief](https://example.invalid/brief)";
+        let filled = form.replacen("### Answer\n", &format!("### Answer\n\n{answer}\n"), 1);
+        std::fs::write(&absolute, filled.replace('\n', "\r\n")).unwrap();
+        command(&format!("/questionnaire import {path}")).unwrap();
+        assert!(events.try_recv().is_err() && outcomes.try_recv().is_err());
+
+        let question_path = "07_Decisions/Q-OWNER.md";
+        let record = records::read(&workspace, question_path).unwrap();
+        assert!(record.metadata["answer_path"].is_null());
+        let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
+            panic!("Imported answers should be ready for review and submission");
+        };
+        assert_eq!(replies[0].answer.as_deref(), Some(answer));
+        assert!(
+            replies[1..]
+                .iter()
+                .all(|r| r.answer.is_none() && !r.withdraw)
+        );
+        accept_round(&workspace, &store, &mut app, &replies).unwrap();
+        let session: Session = store.load(&app.session.as_ref().unwrap().id).unwrap();
+        assert_eq!(session.status, Status::Ready);
+        let record = records::read(&workspace, question_path).unwrap();
+        assert_eq!(clarification::answer(&workspace, &record).unwrap(), answer);
+        assert!(
+            session
+                .questions
+                .iter()
+                .all(crate::runtime::Question::is_pending)
+        );
+    }
+
+    #[test]
+    fn questionnaire_reviews_only_edited_and_stale_questions() {
+        let (_dir, workspace, _store, mut app) = questionnaire_fixture();
+        let path = "exports/rollout.md";
+        questionnaire_command(&workspace, &mut app, &format!("export {path}")).unwrap();
+        let absolute = workspace.path(path).unwrap();
+        let blank = std::fs::read_to_string(&absolute).unwrap();
+        let mut count = 0;
+        let filled = blank
+            .split_inclusive('\n')
+            .fold(String::new(), |mut text, line| {
+                text.push_str(line);
+                if line == "### Answer\n" {
+                    count += 1;
+                    text.push_str(&format!("Answer {count}\n"));
+                }
+                text
+            });
+        let filled = filled.replace("Who owns the rollout?", "Who owns first-week support?");
+        let changed_path = workspace.path("07_Decisions/Q-DATE.md").unwrap();
+        let mut changed = std::fs::read_to_string(&changed_path).unwrap();
+        changed.push_str("\nThe schedule now depends on the holiday calendar.\n");
+        std::fs::write(&changed_path, changed).unwrap();
+
+        let session = &app.session.as_ref().unwrap().id;
+        std::fs::write(
+            &absolute,
+            filled.replacen(session, "another-conversation", 1),
+        )
+        .unwrap();
+        assert!(
+            questionnaire_command(&workspace, &mut app, &format!("import {path}"))
+                .unwrap_err()
+                .to_string()
+                .contains("another conversation")
+        );
+        std::fs::write(&absolute, filled).unwrap();
+        questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        questionnaire_key(&mut app, 'y');
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        questionnaire_key(&mut app, 'd');
+        let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
+            panic!("Unchanged answers should remain staged after reviewing the other questions");
+        };
+        assert_eq!(replies[0].answer.as_deref(), Some("Answer 1"));
+        assert_eq!(replies[1].answer, None);
+        assert_eq!(replies[2].answer.as_deref(), Some("Answer 3"));
+    }
+
+    #[test]
+    fn questionnaire_requires_a_choice_before_replacing_a_staged_withdrawal() {
+        let (_dir, workspace, _store, mut app) = questionnaire_fixture();
+        let path = "exports/rollout.md";
+        questionnaire_command(&workspace, &mut app, &format!("export {path}")).unwrap();
+        let absolute = workspace.path(path).unwrap();
+        let filled = std::fs::read_to_string(&absolute).unwrap().replacen(
+            "### Answer\n",
+            "### Answer\nPlatform team\n",
+            1,
+        );
+        std::fs::write(absolute, filled).unwrap();
+
+        open_round_answers(&workspace, &mut app).unwrap();
+        questionnaire_key(&mut app, 'u');
+        questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        questionnaire_key(&mut app, 'k');
+        let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
+            panic!("Keeping the current choice should allow submission");
+        };
+        assert!(replies[0].withdraw);
+        assert_eq!(replies[0].answer, None);
+
+        questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        questionnaire_key(&mut app, 'y');
+        let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
+            panic!("Accepting the imported answer should allow submission");
+        };
+        assert!(!replies[0].withdraw);
+        assert_eq!(replies[0].answer.as_deref(), Some("Platform team"));
+    }
+
+    #[test]
+    fn questionnaire_reviews_blank_answers_for_revised_questions_before_deferring() {
+        use crate::{records, workspace::note};
+        use serde_json::json;
+
+        let (_dir, workspace, store, mut app) = questionnaire_fixture();
+        let path = "exports/rollout.md";
+        questionnaire_command(&workspace, &mut app, &format!("export {path}")).unwrap();
+        let absolute = workspace.path(path).unwrap();
+        let filled = std::fs::read_to_string(&absolute).unwrap().replacen(
+            "### Answer\n",
+            "### Answer\nPlatform team\n",
+            1,
+        );
+        std::fs::write(absolute, filled).unwrap();
+
+        let date = records::read(&workspace, "07_Decisions/Q-DATE.md").unwrap();
+        let mut metadata = date.metadata;
+        metadata["blocking_scope"] = json!("records");
+        metadata["affected_paths"] = json!(["04_Requirements/ROLLOUT.md"]);
+        std::fs::write(
+            workspace.path(&date.path).unwrap(),
+            note(metadata, &date.body).unwrap(),
+        )
+        .unwrap();
+
+        questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(screen.contains("The question or context differs from the current record."));
+        assert!(screen.contains("The questionnaire leaves this answer blank."));
+        assert!(!screen.contains("Ctrl+Y"));
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        questionnaire_key(&mut app, 'y');
+        assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
+        questionnaire_key(&mut app, 'd');
+        let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
+            panic!("Only the revised question should require an explicit deferral");
+        };
+        assert_eq!(replies[0].answer.as_deref(), Some("Platform team"));
+        assert!(
+            replies[1..]
+                .iter()
+                .all(|r| r.answer.is_none() && !r.withdraw)
+        );
+        accept_round(&workspace, &store, &mut app, &replies).unwrap();
+        let date = records::read(&workspace, &date.path).unwrap();
+        assert_eq!(date.metadata["workflow_status"], "open");
+        assert!(date.metadata["answer_path"].is_null());
+    }
 
     fn interrupted_final_withdrawal() -> (tempfile::TempDir, Workspace, String, String) {
         use crate::{
