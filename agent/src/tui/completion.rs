@@ -35,6 +35,14 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Continue only supported independent work",
     ),
     ("/answer", "Answer a recorded question: ID TEXT"),
+    (
+        "/questionnaire export",
+        "Save this clarification round as Markdown: PATH",
+    ),
+    (
+        "/questionnaire import",
+        "Review answers from an edited questionnaire: PATH",
+    ),
     ("/approve", "Approve the exact pending external call"),
     ("/deny", "Deny the pending call and stop the response"),
     (
@@ -179,7 +187,11 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                     description: "Native PM command; arguments may be required".into(),
                 })
                 .collect()
-        } else if start > 0 && !before.starts_with("/skills ") && !before.starts_with("/probe ") {
+        } else if start > 0
+            && !before.starts_with("/skills ")
+            && !before.starts_with("/probe ")
+            && !before.starts_with("/questionnaire ")
+        {
             return None;
         } else {
             COMMANDS
