@@ -190,7 +190,10 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
         } else if start > 0
             && !before.starts_with("/skills ")
             && !before.starts_with("/probe ")
-            && !before.starts_with("/questionnaire ")
+            && !(before.starts_with("/questionnaire ")
+                && COMMANDS
+                    .iter()
+                    .any(|(command, _)| command.starts_with(before)))
         {
             return None;
         } else {
@@ -303,6 +306,22 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn questionnaire_completion_releases_enter_when_a_path_has_been_entered() {
+        let mut editor = Editor::default();
+        editor.insert("/questionnaire ex");
+        let popup = suggest(&editor, &[], false).unwrap();
+        assert_eq!(popup.items[0].value, "/questionnaire export");
+
+        for action in ["export", "import"] {
+            editor.clear();
+            editor.insert(&format!(
+                "/questionnaire {action} exports/rollout questions.md"
+            ));
+            assert!(suggest(&editor, &[], false).is_none());
+        }
+    }
     #[test]
     fn completes_cursor_token_preserves_suffix_and_only_activating_skill_prefixes() {
         let skills = vec![Item {
