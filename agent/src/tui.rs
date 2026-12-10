@@ -17,7 +17,6 @@ mod recovery;
 mod refresh;
 mod scenarios;
 mod selection;
-mod session_delete;
 mod tool_display;
 mod transcript;
 mod view;
@@ -336,10 +335,10 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         let result=if target.starts_with("https://") || target.starts_with("http://") {open_document(PathBuf::from(target))} else {workspace.path(&target).and_then(open_document)};
                         if let Err(e)=result {app.notice(&format!("Error: Open document\n{}", crate::diagnostics::format_error(&e)));}
                     },
-                    Command::OpenProjectLink(target)=>{
-                        let result = project_link::open(&workspace, &mut app, &target);
+                    Command::OpenProjectLink{target,source}=>{
+                        let result = project_link::open(&workspace, &mut app, &target, source.as_deref());
                         if let Err(e) = result {
-                            app.status = format!("Could not open project link: {e}");
+                            app.notice(&format!("Error: Could not open project link\n{e:#}"));
                         }
                     },
                     command @ (Command::PasteClipboard | Command::AttachImage(_))=>{
@@ -561,13 +560,13 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                     },
                     Command::ReviewSessionDeletion(id)=>{
-                        match session_delete::Review::open(&workspace,&store,&id) {
+                        match crate::session_delete::Review::open(&workspace,&store,&id) {
                             Ok(review)=>app.confirm_session_deletion(review),
                             Err(error)=>app.notice(&format!("Cannot delete session: {error:#}")),
                         }
                     },
                     Command::DeleteSession(review)=>{
-                        match review.apply(&workspace,&store) {
+                        match review.apply(&workspace,&store,&lock) {
                             Ok(count)=>app.session_deleted(&review.id, count),
                             Err(error)=>{
                                 if app.session.as_ref().is_some_and(|session| session.id == review.id)
@@ -579,6 +578,20 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             },
                         }
                         refresh::manual(&workspace,&mut app,false);
+                    },
+                    Command::ForceWithdrawQuestion(review)=>{
+                        if app.busy {
+                            app.notice("Wait for the active Chat operation to finish.");
+                        } else {
+                            match review.apply(&workspace,&lock) {
+                                Ok(())=>{
+                                    refresh::manual(&workspace,&mut app,false);
+                                    refresh_chat_questions(&workspace,&mut app);
+                                    app.notice(&format!("Withdrew {}. Original preserved at {}.", review.path, review.backup_path));
+                                },
+                                Err(error)=>app.notice(&format!("Cannot force-withdraw the question: {error:#}")),
+                            }
+                        }
                     },
                     Command::Steer { turn_id, input } => {
                         let result=app.active_turn.as_ref().context("No active Chat turn").and_then(|turn|
@@ -1050,6 +1063,16 @@ fn dispatch(
         questionnaire_command(workspace, app, arguments)?;
         return Ok(None);
     }
+    if let Some(path) = input.strip_prefix("/force-withdraw-question")
+        && (path.is_empty() || path.starts_with(char::is_whitespace))
+    {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        let path = path.trim();
+        anyhow::ensure!(!path.is_empty(), "Use /force-withdraw-question PATH");
+        let review = crate::clarification::force_withdrawal::Review::open(workspace, path)?;
+        app.confirm_force_withdrawal(review);
+        return Ok(None);
+    }
     if input == "/discard-pending" {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let id = &app.session.as_ref().context("No saved session")?.id;
@@ -1243,6 +1266,15 @@ fn dispatch(
     }
     if input == "/resume" {
         app.sessions_menu(store.sessions()?);
+        return Ok(None);
+    }
+    if let Some(id) = input.strip_prefix("/delete-session")
+        && (id.is_empty() || id.starts_with(char::is_whitespace))
+    {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        let id = id.trim();
+        anyhow::ensure!(!id.is_empty(), "Use /delete-session ID");
+        app.confirm_session_deletion(crate::session_delete::Review::open(workspace, store, id)?);
         return Ok(None);
     }
     if input == "/rewind" {
@@ -2174,7 +2206,150 @@ mod tests {
     }
 
     #[test]
-    fn listing_and_both_resume_paths_use_local_sessions_and_restore_pending_approval() {
+    fn chat_force_withdrawal_requires_confirmation_and_f12_recovers_the_saved_round() {
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+
+        let (_dir, w, id, path) = interrupted_final_withdrawal();
+        let lock = WorkspaceLock::acquire(&w).unwrap();
+        let old = crate::records::read(&w, &path).unwrap();
+        let mut meta = old.metadata;
+        meta["workflow_status"] = serde_json::json!("damaged");
+        let original = crate::workspace::note(meta, &old.body).unwrap();
+        crate::workspace::atomic_write(&w.path(&path).unwrap(), original.as_bytes()).unwrap();
+        let config = w.path(".pm-agent/missing-config.toml").unwrap();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut app = App::new(vec![]);
+        let press = |app: &mut App, code| app.event(TerminalEvent::Key(KeyEvent::from(code)));
+        press(&mut app, KeyCode::F(2));
+        resume_session(&w, &mut app, &store, &id).unwrap();
+        let (tx, mut events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let preview = |app: &mut App| {
+            dispatch(
+                &w,
+                &config,
+                app,
+                &store,
+                format!("/force-withdraw-question {path}"),
+                &tx,
+                &done,
+            )
+            .unwrap()
+        };
+        assert!(preview(&mut app).is_none());
+        assert_eq!(press(&mut app, KeyCode::Enter), Command::None);
+        assert_eq!(w.read(&path).unwrap(), original);
+        assert!(preview(&mut app).is_none());
+        app.replace_documents(vec![]);
+        press(&mut app, KeyCode::Down);
+        let Command::ForceWithdrawQuestion(review) = press(&mut app, KeyCode::Enter) else {
+            panic!("Expected confirmation of the reviewed question");
+        };
+        review.apply(&w, &lock).unwrap();
+        assert_eq!(w.read(&review.backup_path).unwrap(), original);
+        open_round(&w, &store, &mut app).unwrap();
+        press(&mut app, KeyCode::Down);
+        let Command::ConfirmRoundRecovery(review, RoundRecoveryAction::Finish) =
+            press(&mut app, KeyCode::Enter)
+        else {
+            panic!("The forced withdrawal should be visible in F12 recovery");
+        };
+        confirm_round_recovery(&w, &store, &mut app, &review, RoundRecoveryAction::Finish).unwrap();
+        let saved = store.load::<Session>(&id).unwrap();
+        assert!(saved.pending_withdrawal.is_none());
+        assert!(saved.questions[0].withdrawn);
+        assert_eq!(saved.status, Status::Ready);
+        assert!(events.try_recv().is_err());
+        assert!(outcomes.try_recv().is_err());
+    }
+
+    #[test]
+    fn resume_and_f12_label_a_withdrawn_answer_in_reopened_chat() {
+        use crate::{clarification, records, workspace};
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+        use serde_json::json;
+
+        let label = "Historical answer recovered for a withdrawn question.";
+        for withdrawn in [true, false] {
+            let (_dir, w, store, mut app) = questionnaire_fixture();
+            let mut session = app.session.take().unwrap();
+            session.questions.truncate(1);
+            session.clarification_round.truncate(1);
+            let path = &session.questions[0].path;
+            let id = &session.id;
+            let source = "01_Sources/Assets/USER-f12-historical.md";
+            let answer = "Operations supplied the original answer.";
+            let original = records::read(&w, path).unwrap();
+            let published =
+                clarification::prepare_answer_note(&w, &original, id, source, answer).unwrap();
+            let mut payload = serde_json::to_value(&session).unwrap();
+            let answer_hash = workspace::hash(answer.as_bytes());
+            payload["pending_round_answer"] = json!({
+                "path": path, "source": source, "answer_hash": answer_hash,
+                "published_hash": workspace::hash(published.as_bytes()), "finish": []
+            });
+            store.save(id, &payload).unwrap();
+            workspace::atomic_write(&w.path(source).unwrap(), answer.as_bytes()).unwrap();
+            clarification::write_version(&w, &original, &published).unwrap();
+            if withdrawn {
+                let lock = WorkspaceLock::acquire(&w).unwrap();
+                clarification::force_withdrawal::Review::open(&w, path)
+                    .unwrap()
+                    .apply(&w, &lock)
+                    .unwrap();
+            }
+
+            let press = |app: &mut App, code| app.event(TerminalEvent::Key(KeyEvent::from(code)));
+            press(&mut app, KeyCode::F(2));
+            resume_session(&w, &mut app, &store, id).unwrap();
+            let resumed = app.session.as_ref().unwrap();
+            assert!(resumed.has_pending_round_answer());
+            assert_eq!(resumed.questions[0].withdrawn, withdrawn);
+            assert_eq!(resumed.history.len(), usize::from(withdrawn));
+            if withdrawn {
+                assert!(
+                    resumed.history[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("were withdrawn")
+                );
+            }
+
+            assert_eq!(press(&mut app, KeyCode::F(12)), Command::OpenRound);
+            open_round(&w, &store, &mut app).unwrap();
+            resume_session(&w, &mut app, &store, id).unwrap();
+            assert_eq!(press(&mut app, KeyCode::F(12)), Command::OpenRound);
+            open_round(&w, &store, &mut app).unwrap();
+            let saved: Session = store.load(id).unwrap();
+            assert!(!saved.has_pending_round_answer());
+            assert_eq!(saved.status, Status::Ready);
+            assert_eq!(saved.questions[0].withdrawn, withdrawn);
+            assert_eq!(saved.questions[0].answer.as_deref(), Some(answer));
+            assert_eq!(saved.history.len(), 1 + usize::from(withdrawn));
+            let saved_answer = saved.history.last().unwrap()["content"].as_str().unwrap();
+            assert_eq!(saved_answer.contains(label), withdrawn);
+            assert!(saved_answer.ends_with(&format!(
+                "{answer}\n\n[Application source locator: {source}; SHA256: {answer_hash}; answer target: {path}]"
+            )));
+            assert_eq!(w.read(source).unwrap(), answer);
+
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(105, 26)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let screen = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert_eq!(screen.contains(label), withdrawn);
+            assert_eq!(screen.matches(answer).count(), 1);
+        }
+    }
+
+    #[test]
+    fn session_commands_work_locally_and_resume_restores_pending_approval() {
         use crate::session_contract::{config, fixture};
         use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
 
@@ -2242,6 +2417,23 @@ mod tests {
         );
         assert_eq!(direct.approval.as_ref().unwrap().session_id, saved.id);
         assert_eq!(direct.approval.as_ref().unwrap().call.id, "saved-call");
+        let mut deletion = App::new(vec![]);
+        assert!(submit(&mut deletion, "/delete-session").is_err());
+        let delete = format!("/delete-session {}", saved.id);
+        assert!(submit(&mut deletion, &delete).unwrap().is_none());
+        assert_eq!(
+            deletion.event(TerminalEvent::Key(KeyEvent::from(KeyCode::Enter))),
+            Command::None
+        );
+        assert!(store.load::<Session>(&saved.id).is_ok());
+        assert!(submit(&mut deletion, &delete).unwrap().is_none());
+        deletion.event(TerminalEvent::Key(KeyEvent::from(KeyCode::Down)));
+        let Command::DeleteSession(review) =
+            deletion.event(TerminalEvent::Key(KeyEvent::from(KeyCode::Enter)))
+        else {
+            panic!("Expected the deletion review to require confirmation");
+        };
+        assert_eq!(review.id, saved.id);
         assert!(events.try_recv().is_err());
         assert!(outcomes.try_recv().is_err());
     }

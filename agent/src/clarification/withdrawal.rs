@@ -141,7 +141,9 @@ impl Batch {
             .map(|entry| {
                 let (status, version) = match records::read(w, &entry.path) {
                     Ok(doc) => {
-                        let status = if doc.hash == entry.after {
+                        let status = if doc.hash == entry.after
+                            || super::force_withdrawal::is_forced(&doc)
+                        {
                             ReviewStatus::Withdrawn
                         } else if withdrawn(&doc)
                             && doc.metadata["session_id"] == session

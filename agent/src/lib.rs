@@ -40,6 +40,7 @@ pub mod reviews;
 pub mod runtime;
 pub mod scenarios;
 pub mod schedule;
+pub mod session_delete;
 pub mod skills;
 mod source_navigation;
 pub mod sources;

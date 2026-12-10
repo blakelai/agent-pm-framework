@@ -54,11 +54,26 @@ Withdrawal records `withdrawn_by`, `withdrawn_at`, `withdrawal_reason` and `with
 
 Confirmed session deletion first recovers any unfinished answer receipt. It retains verified linked answers and cleans up verified unsubmitted assets. A conflicting answer receipt keeps the session available for recovery. Deletion withdraws open questions with the reason `session_deletion_requested`. The session and tool ledger stay available until all reviewed withdrawals are verified. Reopen the deletion review to see partial progress and finish the operation.
 
+### Force-withdraw a blocking question
+
+If an unusable question keeps drafts blocked, use its exact Vault-relative Markdown path. In Chat, enter `/force-withdraw-question PATH` and confirm the question shown. This operation can run without resuming the question's originating session.
+
+The shell command can also recover an identifiable question when malformed properties prevent Chat or the question list from loading. Close the TUI for that Vault first. Preview the withdrawal, then use the hash printed by the preview.
+
+```sh
+pm-agent --vault /path/to/vault questions force-withdraw "07_Decisions/QUESTION-123.md"
+pm-agent --vault /path/to/vault questions force-withdraw "07_Decisions/QUESTION-123.md" --expect REVIEW_SHA256
+```
+
+Confirmation preserves an exact copy of the old file in `07_Decisions/Snapshots/Question-Withdrawals/` and records `operator_forced_withdrawal` on the question. A malformed file needs an identifiable question type. The preview shows when properties need repair or when a missing, invalid or duplicate ID needs replacement. The withdrawal releases that question's blocks and preserves captured answer files. The missing information stays unknown. Other questions and normal draft checks still apply. If the question changes before confirmation, preview it again. For an interrupted answer-form withdrawal, use F12 to review the current round after recovery.
+
+If a linked answer was interrupted before it reached Chat history, F12 and session deletion can recover it from the version-pinned withdrawal snapshot and the captured answer file. The saved Chat labels the recovered answer as historical input for a withdrawn question. A verification error keeps the pending receipt available for recovery.
+
 ## Gates and compatibility
 
 All versioned questions in the workspace apply to Agent draft writes across sessions. The gate checks explicit targets and recorded downstream Wiki links, glossary contexts, repository/material evidence relationships and exact citation paths. Current and proposed draft references are checked, so removing a link or changing the filename does not erase an existing dependency. Unresolved references in the target draft prevent establishing independence. These are conservative structural checks, not semantic dependency discovery.
 
-An invalid scoped question contract blocks Agent writes until repaired. Baseline capture checks every included document before creating a candidate directory. Generic `write_draft` cannot create or overwrite question records; use the surfaced question workflow.
+An invalid scoped question contract blocks Agent writes until the question is repaired or withdrawn. Baseline capture checks every included document before creating a candidate directory. Use the question workflow to create, answer or withdraw questions.
 
 Local reads, source analysis and deterministic reports remain available. MCP tool invocations are blocked while open questions remain because their independence cannot be established from local record paths. The connection may still initialize and discover its configured tools. Once the open questions clear, the normal exact-call MCP decision applies.
 

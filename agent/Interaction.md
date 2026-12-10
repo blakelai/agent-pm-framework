@@ -37,7 +37,7 @@ Left-drag across the visible Chat transcript to highlight text, then release to 
 
 Double-click transcript text to highlight and copy its paragraph, list item, or code block, including wrapped lines. Click a detail heading once to expand or collapse it.
 
-Click a project file link in an Agent reply to open a read-only tab to the right of Chat. Click a tab or use Ctrl+Page Up/Down to switch files. Each tab remembers its scroll position. With the file pane focused, use the wheel or Page Up/Down to scroll, Tab to return to the composer, and Delete to close the selected tab. The × button also closes the selected tab. F3 toggles the pane, and Esc hides it while it has focus. While the approval picker is open, it handles its decision keys from either pane. Widen a narrow terminal to see the open tabs again. Supported binary documents and images open in the desktop viewer.
+Click a project file link in an Agent reply to open a read-only tab to the right of Chat. Drag the divider marked **↔** between Chat and Files to change their widths. Click Markdown or wiki file links inside a preview to open the destination in Files. Relative Markdown paths and wiki links beginning with `./` or `../` resolve from the displayed file's folder. A missing explicit wiki path produces a link error. Click a tab or use Ctrl+Page Up/Down to switch files. Each tab remembers its scroll position. With the file pane focused, use the wheel or Page Up/Down to scroll, Tab to return to the composer, and Delete to close the selected tab. The × button also closes the selected tab. F3 toggles the pane, and Esc hides it while it has focus. While the approval picker is open, it handles its decision keys from either pane. Widen a narrow terminal to see the open tabs again. Supported binary documents and images open in the desktop viewer.
 
 ## Recovery
 
@@ -127,7 +127,17 @@ If changed guidance blocks a saved tool queue, enter `/discard-pending` while Ch
 
 Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript. Long lists open at the heading with the newest sessions visible first. `/resume` opens the same sessions in a picker that shows the ID first in each row. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
 
-Press Delete on a selected session or right-click its row to review deletion. Confirm to remove the conversation and tool ledger and withdraw its open questions. The Vault retains the question records, saved answers and project files. Deletion recovers a pending answer before removing the session. If an interruption leaves the deletion incomplete, open the deletion review again to see completed and outstanding withdrawals. Reconcile uncertain tool outcomes before deleting their session. Deleting the current session returns to empty Chat.
+In the `/resume` picker, press Delete or Backspace on a selected session, right-click or Control-click its row, or click **Delete selected**. The Mac Delete key works as Backspace. In Chat, `/delete-session ID` opens the same review by full session ID. Confirm to remove the conversation and tool ledger and withdraw its open questions. The Vault retains the question records, saved answers and project files. Deletion recovers a pending answer before removing the session. If an interruption leaves the deletion incomplete, open the deletion review again to see completed and outstanding withdrawals. Reconcile uncertain tool outcomes before deleting their session. Deleting the current session returns to empty Chat.
+
+To delete a session from a shell, close the TUI for that Vault and use the full ID from `sessions`. Review the deletion first, then replace `REVIEW_SHA256` with the hash printed by the review.
+
+```sh
+pm-agent --vault /path/to/vault sessions
+pm-agent --vault /path/to/vault sessions delete SESSION_ID
+pm-agent --vault /path/to/vault sessions delete SESSION_ID --expect REVIEW_SHA256
+```
+
+If the session, ledger or reviewed questions change, run the review again to get the current hash.
 
 With an empty composer and no pending work, press Esc twice or enter `/rewind`. The most recent submitted message is highlighted. Use Left for earlier checkpoints and Right for later ones. Enter restores the text and saved image attachments to the composer. Enter again to send the edited input and create a new conversation from the preceding history. Esc leaves the picker and restores the reading position. In the composer, Esc or Ctrl+C discards the staged Rewind edit. The original conversation remains available through `/resume`. Vault files and completed tool operations retain their actual state. If you edit a clarification answer or live correction, the new branch receives your edited text as a message and the original record stays linked to its workflow.
 

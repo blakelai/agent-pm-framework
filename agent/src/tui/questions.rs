@@ -116,7 +116,10 @@ impl Questions {
             text.push_str("\nLegacy question: scope was not recorded. Its originating session retains the original draft block. No project-wide scope is inferred.\n");
         }
         if let Some(p) = &e.problem {
-            text.push_str(&format!("\n## Unavailable checks\n\n{p}\n\nDependent writes remain blocked. Repair the contract or provide a fresh response.\n"));
+            text.push_str(&format!("\n## Unavailable checks\n\n{p}\n"));
+            if !crate::clarification::withdrawn(d) {
+                text.push_str(&format!("\nDependent writes may be blocked. Repair the question or review its forced withdrawal in Chat with `/force-withdraw-question {}`.\n", d.path));
+            }
         }
         text.push_str("\n## Affected documents\n\n");
         for path in &e.blocked {

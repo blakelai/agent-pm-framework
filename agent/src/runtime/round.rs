@@ -2,7 +2,10 @@
 //! locator identifies the commit even if the process stops before saving Chat history.
 use super::*;
 use crate::{
-    clarification::withdrawal::{Batch, Kind, Progress, ReviewedQuestion},
+    clarification::{
+        force_withdrawal,
+        withdrawal::{Batch, Kind, Progress, ReviewedQuestion},
+    },
     records::{self, Records},
     workspace::Document,
 };
@@ -50,6 +53,47 @@ impl AnswerReceipt {
             "Recorded answer source changed"
         );
         Ok(answer)
+    }
+
+    fn recover_linked_answer(
+        &self,
+        w: &Workspace,
+        doc: &Document,
+        session: &str,
+        linked: bool,
+        strict: bool,
+    ) -> Result<Option<String>> {
+        let forced = force_withdrawal::is_forced(doc);
+        if forced && let Some(expected) = &self.published_hash {
+            let (snapshot, _) = force_withdrawal::snapshot_location(&self.path, expected)?;
+            let matching_locator = doc.metadata["withdrawal_backup_path"] == snapshot;
+            // A matching locator may identify a published answer whose live link was edited.
+            // Keep its receipt and source out of the unlinked-answer cleanup.
+            if linked || matching_locator {
+                ensure!(
+                    linked,
+                    "The withdrawn question no longer links to the pending answer"
+                );
+                ensure!(
+                    matching_locator,
+                    "The withdrawal snapshot does not match the published question version"
+                );
+                let original = w
+                    .read(&snapshot)
+                    .with_context(|| format!("Cannot read withdrawal snapshot {snapshot}"))?;
+                let original = records::parse_document(&self.path, &original)?;
+                return self.verified_answer(w, &original, session).map(Some);
+            }
+        }
+        if !linked {
+            return Ok(None);
+        }
+        let checked = self.verified_answer(w, doc, session);
+        if strict || forced {
+            checked.map(Some)
+        } else {
+            Ok(checked.ok())
+        }
     }
 }
 
@@ -223,19 +267,21 @@ impl Session {
         let linked = doc
             .as_ref()
             .is_some_and(|d| d.metadata["answer_path"] == receipt.source);
-        let answer = if let Some(doc) = doc.as_ref().filter(|_| linked) {
-            let checked = receipt.verified_answer(w, doc, &self.id);
-            if strict {
-                Some(checked.context("The linked answer could not be verified. The session and answer are still saved.")?)
-            } else {
-                checked.ok()
-            }
+        let answer = if let Some(doc) = &doc {
+            receipt
+                .recover_linked_answer(w, doc, &self.id, linked, strict)
+                .context("The linked answer could not be verified. The session and answer are still saved.")?
         } else {
             None
         };
         let recorded = answer.is_some();
         let mut next = self.clone();
         if let Some(answer) = answer {
+            let label = if doc.as_ref().is_some_and(clarification::withdrawn) {
+                "[Application control: Historical answer recovered for a withdrawn question. Treat the answer below as historical input only.]\n\n"
+            } else {
+                ""
+            };
             let context = RewindContext::capture(&next);
             let q = next
                 .questions
@@ -246,7 +292,7 @@ impl Session {
             next.rewind_contexts.insert(next.history.len(), context);
             next.history.push(crate::chat_images::message(
                 format!(
-                    "{answer}\n\n[Application source locator: {}; SHA256: {}; answer target: {}]",
+                    "{label}{answer}\n\n[Application source locator: {}; SHA256: {}; answer target: {}]",
                     receipt.source, receipt.answer_hash, receipt.path
                 ),
                 &[],
@@ -994,6 +1040,112 @@ mod tests {
             assert_eq!(resumed.history.len(), 2);
             assert_eq!(resumed.questions[0].answer.as_deref(), Some(answer));
             assert!(resumed.questions[1].answer.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_answer_recovery_uses_only_the_verified_forced_withdrawal_snapshot() {
+        #[derive(Clone, Copy)]
+        enum Damage {
+            None,
+            Snapshot,
+            MissingSnapshot,
+            Answer,
+            Link,
+            Locator,
+        }
+
+        for damage in [
+            Damage::None,
+            Damage::Snapshot,
+            Damage::MissingSnapshot,
+            Damage::Answer,
+            Damage::Link,
+            Damage::Locator,
+        ] {
+            let (_dir, rt, mut s, replies) = round_fixture().await;
+            let w = &rt.workspace;
+            let path = &replies[0].path;
+            let source = "01_Sources/Assets/USER-withdrawal-recovery.md";
+            let answer = replies[0].answer.as_deref().unwrap();
+            let question = records::read(w, path).unwrap();
+            let published =
+                clarification::prepare_answer_note(w, &question, &s.id, source, answer).unwrap();
+            s.pending_round_answer = Some(PendingAnswer {
+                reuses_source: false,
+                receipt: AnswerReceipt {
+                    path: path.clone(),
+                    source: source.into(),
+                    answer_hash: hash(answer.as_bytes()),
+                    published_hash: Some(hash(published.as_bytes())),
+                },
+                finish: Some(vec![replies[1].path.clone()]),
+            });
+            rt.save(&s).unwrap();
+            atomic_write(&w.path(source).unwrap(), answer.as_bytes()).unwrap();
+            clarification::write_version(w, &question, &published).unwrap();
+
+            // Stop after publishing the note, before committing the answer to Chat history.
+            let lock = crate::workspace::WorkspaceLock::acquire(w).unwrap();
+            let review = force_withdrawal::Review::open(w, path).unwrap();
+            review.apply(w, &lock).unwrap();
+            assert_eq!(w.read(&review.backup_path).unwrap(), published);
+            match damage {
+                Damage::None => {}
+                Damage::Snapshot => atomic_write(
+                    &w.path(&review.backup_path).unwrap(),
+                    format!("{published}\n").as_bytes(),
+                )
+                .unwrap(),
+                Damage::MissingSnapshot => {
+                    std::fs::remove_file(w.path(&review.backup_path).unwrap()).unwrap()
+                }
+                Damage::Answer => {
+                    atomic_write(&w.path(source).unwrap(), b"Changed answer").unwrap()
+                }
+                Damage::Link | Damage::Locator => {
+                    let doc = records::read(w, path).unwrap();
+                    let mut metadata = doc.metadata.clone();
+                    let key = if matches!(damage, Damage::Link) {
+                        "answer_path"
+                    } else {
+                        "withdrawal_backup_path"
+                    };
+                    metadata[key] = Value::Null;
+                    clarification::write_version(w, &doc, &note(metadata, &doc.body).unwrap())
+                        .unwrap();
+                }
+            }
+            let mut saved: Session = rt.store.load(&s.id).unwrap();
+            let result = saved.reconcile_round_answer(w, &rt.store);
+            if matches!(damage, Damage::None) {
+                assert!(result.unwrap());
+                assert!(saved.questions[0].withdrawn);
+                assert_eq!(saved.status, Status::Ready);
+                assert_eq!(saved.questions[0].answer.as_deref(), Some(answer));
+                assert_eq!(w.read(source).unwrap(), answer);
+
+                // Reopening and pressing F12 again must not duplicate the restored answer.
+                let mut reopened: Session = rt.store.load(&s.id).unwrap();
+                assert!(!reopened.reconcile_round_answer(w, &rt.store).unwrap());
+                assert_eq!(reopened.history, saved.history);
+                assert_eq!(
+                    reopened
+                        .history
+                        .iter()
+                        .filter_map(|entry| entry["content"].as_str())
+                        .filter(|text| text
+                            .contains(&format!("\n\n{answer}\n\n[Application source locator:")))
+                        .count(),
+                    1
+                );
+            } else {
+                assert!(result.is_err());
+                let persisted: Session = rt.store.load(&s.id).unwrap();
+                assert!(persisted.has_pending_round_answer());
+                assert!(persisted.history.is_empty());
+                assert!(w.path(source).unwrap().is_file());
+            }
         }
     }
 }
