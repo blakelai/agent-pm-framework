@@ -302,12 +302,15 @@ mod tests {
 
     #[test]
     fn deletion_recovers_interrupted_answers_before_discarding_their_receipts() {
-        for (linked, changed, moved) in [
-            (false, false, false),
-            (true, false, false),
-            (false, true, false),
-            (true, true, false),
-            (true, false, true),
+        for (linked, changed, moved, force_withdrawn) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (false, true, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (true, false, false, true),
+            (true, true, false, true),
+            (false, false, false, true),
         ] {
             let (_dir, w) = fixture();
             let lock = WorkspaceLock::acquire(&w).unwrap();
@@ -339,6 +342,12 @@ mod tests {
             atomic_write(&file, answer.as_bytes()).unwrap();
             if linked {
                 clarification::write_version(&w, &original, &published).unwrap();
+            }
+            if force_withdrawn {
+                clarification::force_withdrawal::Review::open(&w, &question)
+                    .unwrap()
+                    .apply(&w, &lock)
+                    .unwrap();
             }
             let question = if moved {
                 let moved_question = "07_Decisions/Q-MOVED.md";
@@ -372,9 +381,12 @@ mod tests {
                         answer
                     }
                 );
-                assert_eq!(doc.metadata["workflow_status"], "open");
+                assert_eq!(
+                    doc.metadata["workflow_status"],
+                    if force_withdrawn { "withdrawn" } else { "open" }
+                );
             } else {
-                assert_eq!(result.unwrap(), 1);
+                assert_eq!(result.unwrap(), usize::from(!force_withdrawn));
                 assert!(store.sessions().unwrap().is_empty());
                 assert!(clarification::withdrawn(&doc));
                 if linked {

@@ -24,14 +24,14 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
         "Expected a local Vault path"
     );
     let candidate = Path::new(decoded.as_ref());
+    let source_relative =
+        source.filter(|_| !wiki || decoded.starts_with("./") || decoded.starts_with("../"));
     let relative = if candidate.is_absolute() {
         candidate
             .strip_prefix(&workspace.root)
             .unwrap_or_else(|_| Path::new(decoded.trim_start_matches('/')))
             .to_owned()
-    } else if let Some(source) =
-        source.filter(|_| !wiki || decoded.starts_with("./") || decoded.starts_with("../"))
-    {
+    } else if let Some(source) = source_relative {
         let directory = Path::new(source)
             .parent()
             .context("Invalid source file path")?;
@@ -46,7 +46,7 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
         target,
         app.docs
             .iter()
-            .filter(|_| wiki)
+            .filter(|_| wiki && source_relative.is_none())
             .map(|doc| doc.path.as_str()),
     )?;
     ensure!(
@@ -488,5 +488,48 @@ impl Files {
             .collect::<Vec<_>>()
             .join("/");
         ellipsize(&label, width)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::{atomic_write, note};
+    use serde_json::json;
+
+    #[test]
+    fn explicit_relative_wiki_links_do_not_open_suffix_matches() {
+        let (_dir, w) = crate::session_contract::fixture();
+        let source = Some("04_Requirements/Nested/Start.md");
+        let parent = "04_Requirements/Target.md";
+        let sibling = "04_Requirements/Nested/Local.md";
+        let decoy = "03_Systems/Analysis/04_Requirements/Target.md";
+        let sibling_decoy = "03_Systems/Analysis/04_Requirements/Nested/Local.md";
+        let body = note(
+            json!({"type":"note","title":"Link fixture"}),
+            "# Linked file",
+        )
+        .unwrap();
+        for path in [decoy, sibling_decoy] {
+            atomic_write(&w.path(path).unwrap(), body.as_bytes()).unwrap();
+        }
+        let app = App::new(vec![
+            records::read(&w, decoy).unwrap(),
+            records::read(&w, sibling_decoy).unwrap(),
+        ]);
+
+        for link in ["wiki:../Target", "wiki:./Local", "wiki:%2e%2e/Target"] {
+            assert!(resolve(&w, &app, link, source).is_err(), "{link}");
+        }
+        assert_eq!(resolve(&w, &app, "wiki:Target", source).unwrap(), decoy);
+
+        for path in [parent, sibling] {
+            atomic_write(&w.path(path).unwrap(), body.as_bytes()).unwrap();
+        }
+        assert_eq!(resolve(&w, &app, "wiki:../Target", source).unwrap(), parent);
+        assert_eq!(
+            resolve(&w, &app, "wiki:./Local.md", source).unwrap(),
+            sibling
+        );
     }
 }

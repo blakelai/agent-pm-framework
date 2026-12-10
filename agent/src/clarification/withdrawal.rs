@@ -142,9 +142,7 @@ impl Batch {
                 let (status, version) = match records::read(w, &entry.path) {
                     Ok(doc) => {
                         let status = if doc.hash == entry.after
-                            || (doc.metadata["withdrawal_reason"]
-                                == super::force_withdrawal::REASON
-                                && withdrawn(&doc))
+                            || super::force_withdrawal::is_forced(&doc)
                         {
                             ReviewStatus::Withdrawn
                         } else if withdrawn(&doc)

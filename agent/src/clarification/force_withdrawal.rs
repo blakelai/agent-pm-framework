@@ -13,6 +13,15 @@ use uuid::Uuid;
 pub(super) const REASON: &str = "operator_forced_withdrawal";
 const SNAPSHOTS: &str = "07_Decisions/Snapshots/Question-Withdrawals";
 
+pub(crate) fn is_forced(question: &Document) -> bool {
+    question.metadata["withdrawal_reason"] == REASON && withdrawn(question)
+}
+
+pub(crate) fn snapshot_location(path: &str, version: &str) -> Result<(String, String)> {
+    let identity = hash(&serde_json::to_vec(&(path, version))?);
+    Ok((format!("{SNAPSHOTS}/{identity}.md"), identity))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Review {
     pub path: String,
@@ -90,13 +99,13 @@ fn load(w: &Workspace, path: &str) -> Result<(Review, Document, String)> {
         "Question is already withdrawn: {path}"
     );
 
-    let identity = hash(&serde_json::to_vec(&(&path, &question.hash))?);
+    let (backup_path, identity) = snapshot_location(&path, &question.hash)?;
     let replacement_id = match &question.id {
         Some(id) if records::identifier(id).is_ok() && !duplicate_id(w, &path, id)? => None,
         _ => Some(format!("Q-WITHDRAWN-{}", &identity[..32])),
     };
     let review = Review {
-        backup_path: format!("{SNAPSHOTS}/{identity}.md"),
+        backup_path,
         review_sha256: hash(&serde_json::to_vec(&(
             "pm-agent-force-question-withdrawal-v1",
             &identity,

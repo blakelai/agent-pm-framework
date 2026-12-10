@@ -338,7 +338,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::OpenProjectLink{target,source}=>{
                         let result = project_link::open(&workspace, &mut app, &target, source.as_deref());
                         if let Err(e) = result {
-                            app.status = format!("Could not open project link: {e}");
+                            app.notice(&format!("Error: Could not open project link\n{e:#}"));
                         }
                     },
                     command @ (Command::PasteClipboard | Command::AttachImage(_))=>{
