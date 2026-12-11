@@ -779,6 +779,7 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
         "Press F12 to recover the interrupted answer before using a questionnaire"
     );
     let id = session.id.clone();
+    let response_language = session.response_language.clone();
     let imported = if action == "import" {
         let file = questionnaire::read(workspace, path)?;
         anyhow::ensure!(
@@ -798,7 +799,13 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
         form.import_questionnaire(file)?;
         form.visible = true;
     } else {
-        let saved = questionnaire::export(workspace, path, &id, form.chinese, form.documents())?;
+        let saved = questionnaire::export(
+            workspace,
+            path,
+            &id,
+            response_language.as_deref(),
+            form.documents(),
+        )?;
         let hint = if form.chinese {
             format!(
                 "已匯出問卷至 {}。編輯後，在本對話的 F12 表單按 F6 匯入，或輸入 /questionnaire import PATH。",
@@ -1785,6 +1792,25 @@ mod tests {
     }
 
     #[test]
+    fn questionnaire_export_defaults_to_the_vault_language_and_respects_chat_overrides() {
+        let (_dir, workspace, _store, mut app) = questionnaire_fixture();
+        crate::governance::settings(&workspace, Some("zh-TW")).unwrap();
+        assert!(app.session.as_ref().unwrap().response_language.is_none());
+        for (name, language, title) in [
+            ("auto", None, "# 釐清問卷"),
+            ("english", Some("en"), "# Clarification questionnaire"),
+            ("unsupported", Some("fr"), "# Clarification questionnaire"),
+        ] {
+            app.session.as_mut().unwrap().response_language = language.map(str::to_owned);
+            let path = format!("exports/{name}.md");
+            questionnaire_command(&workspace, &mut app, &format!("export {path}")).unwrap();
+            let markdown = std::fs::read_to_string(workspace.path(&path).unwrap()).unwrap();
+            assert!(markdown.contains(title), "{name}");
+            questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        }
+    }
+
+    #[test]
     fn questionnaire_reviews_only_edited_and_stale_questions() {
         let (_dir, workspace, _store, mut app) = questionnaire_fixture();
         let path = "exports/rollout.md";
@@ -1822,10 +1848,29 @@ mod tests {
         );
         std::fs::write(&absolute, filled).unwrap();
         questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        let check_counts = |app: &mut App, expected: &str| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 26)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let screen = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(screen.contains(expected), "{expected}");
+        };
+        app.event(crossterm::event::Event::Key(
+            crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Tab),
+        ));
+        check_counts(&mut app, "2 to review · 1 staged · 0 blank/deferred");
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         questionnaire_key(&mut app, 'y');
+        check_counts(&mut app, "1 to review · 2 staged · 0 blank/deferred");
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         questionnaire_key(&mut app, 'd');
+        check_counts(&mut app, "0 to review · 2 staged · 1 blank/deferred");
         let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
             panic!("Unchanged answers should remain staged after reviewing the other questions");
         };
@@ -2107,6 +2152,7 @@ mod tests {
         assert!(screen(&mut app).contains("2 updated"));
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         let owner_screen = screen(&mut app);
+        assert!(owner_screen.contains("2 to review · 1 staged"));
         assert!(owner_screen.contains("Question updated"));
         assert!(owner_screen.contains("Who owns the pilot?"));
         assert!(owner_screen.contains("Operations team"));
@@ -2114,6 +2160,7 @@ mod tests {
 
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         let date_screen = screen(&mut app);
+        assert!(date_screen.contains("1 to review · 2 staged"));
         assert!(date_screen.contains("Question updated"));
         assert!(date_screen.contains("Scope · records"));
         assert!(date_screen.contains("04_Requirements/PRD/PRD-ROLLOUT.md"));

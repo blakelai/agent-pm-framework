@@ -38,6 +38,10 @@ enum Disposition {
 }
 
 impl Item {
+    fn needs_review(&self) -> bool {
+        self.version_changed || self.imported.is_some()
+    }
+
     fn toggle(&mut self, disposition: Disposition) {
         self.disposition = if self.disposition == disposition {
             Disposition::Answer
@@ -221,22 +225,14 @@ impl AnswerForm {
             } else if let Some(answer) = answer {
                 item.imported = None;
                 item.set_answer(answer);
-                staged += 1;
+                staged += usize::from(!item.needs_review());
             } else {
                 item.defer_if_unanswered();
             }
         }
 
-        let review = self
-            .items
-            .iter()
-            .filter(|item| item.imported.is_some())
-            .count();
-        self.index = self
-            .items
-            .iter()
-            .position(|item| item.imported.is_some())
-            .unwrap_or(0);
+        let review = self.items.iter().filter(|item| item.needs_review()).count();
+        self.index = self.items.iter().position(Item::needs_review).unwrap_or(0);
         self.scroll = 0;
         let outside = file.replies.len();
         self.message = if self.chinese {
@@ -331,11 +327,7 @@ impl AnswerForm {
                         if self.refresh_error.is_some() {
                             return Command::None;
                         }
-                        if let Some(i) = self
-                            .items
-                            .iter()
-                            .position(|item| item.version_changed || item.imported.is_some())
-                        {
+                        if let Some(i) = self.items.iter().position(Item::needs_review) {
                             self.index = i;
                             self.scroll = 0;
                             self.message = if self.items[i].version_changed {
@@ -446,19 +438,18 @@ impl AnswerForm {
                 "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nCtrl+S  Submit round   Esc  Return to Chat"
             }
         };
-        let staged = self
-            .items
-            .iter()
-            .filter(|i| i.disposition == Disposition::Answer && !i.editor.text.trim().is_empty())
-            .count();
-        let blank = self
-            .items
-            .iter()
-            .filter(|i| {
-                i.disposition == Disposition::Defer
-                    || (i.disposition == Disposition::Answer && i.editor.text.trim().is_empty())
-            })
-            .count();
+        let (mut review_count, mut staged, mut blank) = (0, 0, 0);
+        for item in &self.items {
+            if item.needs_review() {
+                review_count += 1;
+                continue;
+            }
+            match item.disposition {
+                Disposition::Answer if !item.editor.text.trim().is_empty() => staged += 1,
+                Disposition::Answer | Disposition::Defer => blank += 1,
+                Disposition::Withdraw => {}
+            }
+        }
         let keys = if self.chinese {
             let choices = match (&item.imported, item.version_changed) {
                 (Some(review), _) if review.answer.is_some() => {
@@ -468,11 +459,11 @@ impl AnswerForm {
                 _ => "Ctrl+D 暫緩 · Ctrl+U 撤回 · Ctrl+R 採用建議",
             };
             format!(
-                "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF5 匯出問卷 · F6 匯入問卷 · 暫存回答 {staged} · 留白／暫緩 {blank}"
+                "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF5 匯出問卷 · F6 匯入問卷 · 待核對 {review_count} · 暫存回答 {staged} · 留白／暫緩 {blank}"
             )
         } else {
             format!(
-                "{keys}\nF5 Export questionnaire · F6 Import questionnaire · {staged} staged · {blank} blank/deferred"
+                "{keys}\nF5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred"
             )
         };
         let key_rows = Paragraph::new(keys).wrap(Wrap { trim: true });
