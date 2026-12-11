@@ -133,7 +133,7 @@ pub(crate) fn visits_document_entry(path: &Path, regular_file: bool) -> bool {
     }
     match Category::of(path) {
         Category::Project => !excluded_document_component(path.file_name().unwrap()),
-        Category::RootDocument => regular_file,
+        Category::RootDocument => regular_file && path.to_str().is_some_and(readable_knowledge),
         Category::Parent | Category::Other | Category::AgentDocument => {
             matches!(path.to_str(), Some("agent" | "tests"))
                 || path.to_str().is_some_and(|p| GUIDES.contains(&p))

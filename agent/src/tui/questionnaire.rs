@@ -48,6 +48,7 @@ pub(super) fn export<'a>(
     workspace: &Workspace,
     raw_path: &str,
     session: &str,
+    chinese: bool,
     docs: impl Iterator<Item = &'a Document>,
 ) -> Result<PathBuf> {
     let path = sources::expanded(raw_path)?;
@@ -64,7 +65,7 @@ pub(super) fn export<'a>(
         Some(relative) => workspace.path(relative.to_str().context("Path must be UTF-8")?)?,
         None => path,
     };
-    let text = render(session, docs);
+    let text = render(session, chinese, docs);
     // Exercise the same format and identity checks used on import before publishing.
     parse(&text)?;
     atomic_create(&path, text.as_bytes()).with_context(|| {
@@ -76,12 +77,18 @@ pub(super) fn export<'a>(
     Ok(path)
 }
 
-fn render<'a>(session: &str, docs: impl Iterator<Item = &'a Document>) -> String {
-    let mut text = format!(
-        "{HEADER}{session} -->\n\n# Clarification questionnaire\n\n\
+fn render<'a>(session: &str, chinese: bool, docs: impl Iterator<Item = &'a Document>) -> String {
+    let mut text = if chinese {
+        format!(
+            "{HEADER}{session} -->\n\n# 釐清問卷\n\n請在每題的 **Answer** 標題下方、`pm-agent:end` 註解之前填寫。未回答的題目請留白。**Suggested answer** 是建議回答，可自行修改。請保留 HTML 註解，調整順序時請移動完整題組。匯入後請核對，再按 Ctrl+S 儲存。\n"
+        )
+    } else {
+        format!(
+            "{HEADER}{session} -->\n\n# Clarification questionnaire\n\n\
          Write below **Answer** and before the `pm-agent:end` comment. Leave unanswered fields blank. \
          Keep the HTML comments and move whole question sections if reordering.\n"
-    );
+        )
+    };
     for doc in docs {
         writeln!(
             text,

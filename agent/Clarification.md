@@ -36,9 +36,9 @@ In terminal Chat, the answer form opens for a new round. Tab and Shift+Tab move 
 
 ### Edit a Markdown questionnaire
 
-1. In a paused terminal Chat, press Esc to return to the composer and enter `/questionnaire export exports/rollout questions.md`. Use a new `.md` path relative to the Vault or an absolute path.
+1. In the F12 clarification form, press F5 and enter the export path, or use the Chat command `/questionnaire export exports/rollout questions.md`. Use a new `.md` path relative to the Vault or an absolute path.
 2. Open the file in a Markdown source editor. Fill in the answer fields and leave unanswered items blank. Keep the HTML comments and move whole question sections if reordering.
-3. In the originating conversation, enter `/questionnaire import exports/rollout questions.md`. Import loads draft answers into the form. Review them and press Ctrl+S to save the selected replies and resume work. A blank answer with a matching question version or an omitted answer is deferred when there is no existing choice.
+3. In the originating conversation, press F6 in the form and enter the edited file path, or use `/questionnaire import exports/rollout questions.md`. Import loads draft answers into the form. Review them and press Ctrl+S to save the selected replies and resume work. A blank answer with a matching question version or an omitted answer is deferred when there is no existing choice.
 
 The import matches question identities independently of their order. A changed Vault question or edited question wording opens review even when the imported answer is blank. An imported answer also opens review if it conflicts with an unsent answer or a staged withdrawal. Ctrl+Y uses a nonblank imported answer. Ctrl+K keeps the existing choice or defers when there is no existing choice. Ctrl+D explicitly defers the question. An imported change to question wording is review context. Add any clarification you want the Agent to consider to the answer field. The Agent assesses the submitted answers through the normal clarification workflow.
 
