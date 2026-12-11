@@ -172,6 +172,7 @@ pub fn evidence_for(records: &Records, req: &Document) -> Result<Coverage> {
 pub fn report(records: &Records) -> Result<Value> {
     let mut body = "# Atomic requirement coverage\n\nCoverage refers to current requirement versions; historical releases pin their baselines. A passing record must match version and hash and provide execution evidence. Evidence sufficiency still needs review. Simulations do not qualify.\n\n| Requirement | PBI | Test cases | Matching passed runs | Release | Gaps |\n|---|---|---|---|---|---|\n".to_owned();
     let mut rows = vec![];
+    let mut has_gaps = false;
     for req in records.active.iter().filter(|d| d.kind == "requirement") {
         let coverage = evidence_for(records, req)?;
         let mut gaps = vec![];
@@ -222,12 +223,20 @@ pub fn report(records: &Records) -> Result<Value> {
                 .map(|d| d.id.clone().unwrap())
                 .collect::<Vec<_>>()
         };
+        has_gaps |= !gaps.is_empty();
         rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"releases":ids(&coverage.releases),"missing_cases":coverage.missing,"gaps":gaps}));
     }
+    let summary = if rows.is_empty() {
+        "No atomic requirements. No traceability to assess."
+    } else if has_gaps {
+        "Requirements have traceability gaps."
+    } else {
+        "All assessed requirements have complete recorded traceability."
+    };
     if rows.is_empty() {
         body.push_str("\nNo atomic requirements.\n");
     }
     Ok(
-        json!({"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows}),
+        json!({"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"summary":summary}),
     )
 }

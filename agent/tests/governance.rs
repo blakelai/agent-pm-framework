@@ -55,13 +55,20 @@ async fn changing_only_a_pbi_mapping_updates_requirement_coverage() {
         "00_Governance/Settings.md",
         json!({"type":"project_settings","title":"Synthetic settings","language":"en","document_language":"en","agent_language":"en"}),
     );
+    let w = Workspace::open(dir.path()).unwrap();
+    let empty = run(&w, "coverage", &[]).await;
+    assert_eq!(empty["coverage"], json!([]));
+    assert_eq!(empty["exit_code"], 0);
+    assert_eq!(
+        empty["summary"],
+        "No atomic requirements. No traceability to assess."
+    );
     for id in ["REQ-A", "REQ-B"] {
         put(
             &format!("04_Requirements/Items/{id}.md"),
             json!({"type":"requirement","id":id,"title":id,"language":"en","version":1,"doc_status":"draft"}),
         );
     }
-    let w = Workspace::open(dir.path()).unwrap();
     for (target, other) in [("REQ-A", "REQ-B"), ("REQ-B", "REQ-A")] {
         put(
             "05_Backlog/PBI-001.md",
@@ -69,6 +76,7 @@ async fn changing_only_a_pbi_mapping_updates_requirement_coverage() {
         );
         let result = run(&w, "coverage", &[]).await;
         assert_eq!(result["successful"], true, "{result}");
+        assert_eq!(result["summary"], "Requirements have traceability gaps.");
         let rows = result["coverage"].as_array().unwrap();
         let pbis = |id| &rows.iter().find(|row| row["requirement"] == id).unwrap()["pbis"];
         assert_eq!(pbis(target), &json!(["PBI-001"]));
@@ -98,6 +106,19 @@ async fn governance_matches_legacy_reports_and_baseline_decisions_without_python
                 "{name}/{key}: {result}"
             );
             if result["successful"] == true {
+                if command == "coverage" {
+                    let rows = result["coverage"].as_array().unwrap();
+                    if !rows.is_empty()
+                        && rows
+                            .iter()
+                            .all(|row| row["gaps"].as_array().unwrap().is_empty())
+                    {
+                        assert_eq!(
+                            result["summary"],
+                            "All assessed requirements have complete recorded traceability."
+                        );
+                    }
+                }
                 let (_, body) =
                     parse_note(result["reports"][0]["content"].as_str().unwrap()).unwrap();
                 assert_eq!(body.trim(), case[key].as_str().unwrap(), "{name}/{key}");

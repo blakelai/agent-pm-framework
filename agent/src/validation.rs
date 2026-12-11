@@ -1045,6 +1045,16 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
     let mut body = format!(
         "# Document quality report\n\nErrors: {errors}; warnings: {warnings} .\n\nChecks cover structure, traceability, source hashes and terminology hints. Semantics, completeness, estimates and business decisions still need review.\n\n"
     );
+    let pending = findings
+        .iter()
+        .filter(|f| f.code == "SOURCE_REVIEW")
+        .count();
+    let review_summary = format!("{pending} source(s) pending review.");
+    let next_step = "In Browse, press F10 for Materials, select a source, inspect the original, then press V in Overview/Text to start its review.";
+    body.push_str(&format!("{review_summary}\n\n"));
+    if pending > 0 {
+        body.push_str(&format!("{next_step}\n\n"));
+    }
     for f in &findings {
         body.push_str(&format!(
             "- **{} {}** [[{}]]：{}\n",
@@ -1064,6 +1074,6 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
         &body,
     )?;
     Ok(
-        json!({"report":report,"findings":findings,"errors":errors,"warnings":warnings,"strict":strict,"exit_code":if errors > 0 || strict && warnings > 0 {1} else {0}}),
+        json!({"report":report,"findings":findings,"source_reviews":{"pending":pending,"next_step":(pending > 0).then_some(next_step)},"errors":errors,"warnings":warnings,"strict":strict,"exit_code":if errors > 0 || strict && warnings > 0 {1} else {0}}),
     )
 }

@@ -141,6 +141,7 @@ pub enum Command {
     OpenRound,
     OpenRoundAnswers,
     ConfirmRoundRecovery(RoundRecoveryReview, RoundRecoveryAction),
+    Questionnaire(&'static str, String),
     SendRound(Vec<crate::runtime::RoundReply>),
     Materials,
     CloseMaterials,
