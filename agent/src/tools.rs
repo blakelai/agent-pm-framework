@@ -29,12 +29,12 @@ pub(crate) fn spec(
     }
 }
 fn clarification_spec() -> ToolSpec {
-    let fields = json!({"question":{"type":"string","minLength":1},"suggestion":{"type":"string","description":"Optional proposed answer for explicit user selection. Explain the basis in body."},"body":{"type":"string","description":"Complete Markdown explanation in project language: name the inspected source, what is known, the specific gap and the affected decision."},"blocking_scope":{"type":"string","enum":["project","records"],"description":"Defaults to project. Choose records only with evidence for a bounded scope; dependencies are also blocked."},"affected_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true},"affected_paths":{"type":"array","items":{"type":"string"},"uniqueItems":true}});
+    let fields = json!({"question":{"type":"string","minLength":1},"suggestion":{"type":"string","description":"Optional proposed answer for explicit user selection. Explain the basis in body."},"body":{"type":"string","description":"Complete Markdown explanation in project language: name the inspected source, what is known, the specific gap and the affected decision."},"blocking_scope":{"type":"string","enum":["project","records"],"description":"For a bounded decision use records with existing IDs or exact planned managed Markdown paths, even before the first draft exists. For a project-wide decision use project and omit both target lists. Dependencies remain blocked."},"affected_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true},"affected_paths":{"type":"array","items":{"type":"string"},"uniqueItems":true}});
     let mut properties = fields.clone();
     properties["related"] = json!({"type":"array","maxItems":2,"description":"Additional closely related questions for this round, each with its own context and scope.","items":{"type":"object","properties":fields,"required":["question","body"],"additionalProperties":false}});
     spec(
         "ask_clarification",
-        "Ask one focused question in the project language. Include up to two related questions only when they unblock the same next decision. Reassess other gaps after the reply. Offer a reasoned proposal where useful. Users may answer freely or defer; never choose for them.",
+        "Ask the decision that most affects the requested scope before drafting a conclusion that depends on it. Explain conflicting source statements without choosing between them. Ask one focused question in the project language. Include up to two related questions only when they unblock the same next decision. Reassess other gaps after the reply. Offer a reasoned proposal where useful. Users may answer freely or defer; never choose for them.",
         properties,
         &["question", "body"],
     )
@@ -111,7 +111,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         spec(
             "write_draft",
-            "Create or edit a sourced project draft. The runtime independently checks source support before writing; unsupported assertions pause for clarification. Cite original evidence and actual user-answer records, including for inherited draft claims. Requires project language, type/title/id, doc_status=draft, exact current document hash for updates, and current source hashes. Cannot approve, release or edit pinned documents.",
+            "Create or edit a sourced project draft. The runtime independently checks source support before writing; unsupported assertions pause for clarification. Cite original evidence and actual user-answer records, including for inherited draft claims. When a statement relies on a parent draft, read it and pin that document in citations alongside its original evidence; a Markdown link alone does not provide its text to the reviewer. Requires project language, type/title/id, doc_status=draft, exact current document hash for updates, and current source hashes. Cannot approve, release or edit pinned documents.",
             json!({"path":{"type":"string","description":format!("Markdown draft path under one of: {}",crate::workspace::DRAFT_ROOTS.join(", "))},"content":{"type":"string","description":"Complete typed Markdown including doc_status: draft. PBIs additionally keep delivery_status: proposed; these are different fields."},"expected_hash":{"type":["string","null"]},"citations":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"sha256":{"type":"string"}},"required":["path","sha256"],"additionalProperties":false}}}),
             &["path", "content", "expected_hash", "citations"],
         ),

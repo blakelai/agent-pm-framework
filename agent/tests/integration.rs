@@ -3105,6 +3105,45 @@ async fn chat_cli_reopens_and_applies_only_the_named_draft_preview() {
 }
 
 #[tokio::test]
+async fn invalid_question_scope_replans_before_dispatching_parallel_writes() {
+    let (_dir, w) = fixture();
+    let planned = "04_Requirements/BRD-PILOT.md";
+    let question = json!({"question":"Which completion rule applies?","body":"Two sources disagree.","blocking_scope":"project","affected_ids":["BRD-PILOT"]});
+    let corrected = json!({"question":"Which completion rule applies?","body":"Two sources disagree.","blocking_scope":"records","affected_paths":[planned]});
+    let (url, _, requests, server) = server(vec![
+        chat(
+            "",
+            vec![
+                call(0, "invalid", "ask_clarification", question),
+                call(1, "later", "write_draft", json!({})),
+            ],
+        ),
+        chat(
+            "",
+            vec![call(0, "corrected", "ask_clarification", corrected)],
+        ),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "brd").unwrap();
+    rt.input(&mut session, "Identify conflicts in the brief.")
+        .unwrap();
+    rt.run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::WaitingClarification);
+    assert_eq!(session.questions.len(), 1);
+    let note = w.read(&session.questions[0].path).unwrap();
+    assert!(note.contains(planned));
+    assert!(!w.path(planned).unwrap().exists());
+    let replay = requests.lock().unwrap()[1].to_string();
+    assert!(replay.contains("invalid_question_scope"));
+    assert!(replay.contains("blocked_by_clarification"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn scoped_question_allows_explicit_independent_work_but_blocks_other_sessions() {
     let (_dir, w) = fixture();
     let root = "04_Requirements/REQ-SCOPED.md";

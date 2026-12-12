@@ -86,3 +86,5 @@ F9 or Questions in a document context menu opens a read-only view of scopes, aff
 `pm questions` and `/pm questions` expose the same current data without contacting a model or creating a report. Background refresh includes explicitly cited user-answer assets; invalid or changed responses become visible. No question is resolved by browsing.
 
 See [schema](../00_Governance/Schema.md), [question template](../80_Templates/Question.md) and [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md).
+
+For a bounded decision before its first draft exists, use record scope with the exact planned managed Markdown path. Project scope takes no target list. Chat returns an invalid question scope for correction before saving any question in the round and closes other tool calls from that response.

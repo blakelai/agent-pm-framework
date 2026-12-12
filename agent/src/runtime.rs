@@ -1046,7 +1046,7 @@ impl Runtime {
             }
             prompt.push_str(&text);
         }
-        prompt.push_str("\nUse pm with args [\"--help\"] for one command's arguments. For a linked procedure in a supported guide, use read_document with its exact section heading. Scoped clarification gates remain open until an actual response is sufficient. Use pm questions to inspect scopes. Continue independent local work only when supported by recorded evidence. Do not remove dependencies or choose narrower scopes to evade a question. MCP scope cannot be established locally and is blocked while questions remain.\n");
+        prompt.push_str("\nUse pm with args [\"--help\"] for one command's arguments. For a linked procedure in a supported guide, use read_document with its exact section heading. Scoped clarification gates remain open until an actual response is sufficient. Use pm questions to inspect scopes. When asking about a decision, distinguish the documents that supply its evidence from the records whose content depends on the answer. If only a specific planned deliverable depends on it, name its exact managed Markdown path. A broad parent is a target only if the decision actually blocks it. Before drafting, separate unresolved decisions from independently evidenced work. Continue independent local work only when supported by recorded evidence. Do not remove dependencies or choose narrower scopes to evade a question. MCP scope cannot be established locally and is blocked while questions remain.\n");
         ensure!(
             prompt.len() < 180_000,
             "Governance context too large; review selected instructions"
@@ -1624,12 +1624,21 @@ impl Runtime {
                 }
                 approved = None;
                 if call.name == "ask_clarification" {
-                    self.ask(s, &args, events)?;
-                    let receipt = json!({
+                    let outcome = self.ask(s, &args, events);
+                    let waiting = outcome.is_ok();
+                    let receipt = match outcome {
+                        Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
+                            let message = format!("{error:#}");
+                            let _ = events.send(Event::Notice(message.clone()));
+                            json!({"status":"invalid_question_scope","error":message})
+                        }
+                        Err(error) => return Err(error),
+                        Ok(()) => json!({
                         "status":"waiting_for_user",
                         "question_path":s.clarification_round[0],
                         "question_paths":s.clarification_round
-                    });
+                        }),
+                    };
                     record_tool(&mut s.history, &call, &receipt.to_string());
                     s.pending.remove(0);
                     // Even noncompliant parallel tool calls cannot bypass a missing-information pause.
@@ -1641,7 +1650,10 @@ impl Runtime {
                         );
                     }
                     self.save(s)?;
-                    return Ok(());
+                    if waiting {
+                        return Ok(());
+                    }
+                    continue;
                 }
                 if call.name == "delegate_research" {
                     if self.pause_for_limit(s, events)? {

@@ -311,6 +311,15 @@ fn scoped_drafts_follow_transitive_dependencies_and_cannot_remove_links_or_renam
             .is_err()
         );
     }
+    for (parent, blocked) in [
+        ("REQ-ROOT", true),
+        ("NOT-YET-SAVED", true),
+        ("REQ-FREE", false),
+    ] {
+        let candidate = workspace::note(json!({"id":"REQ-NEW","type":"requirement","title":"Child","doc_status":"draft","parents":[parent]}), "# Child").unwrap();
+        let blockers = c::blockers(&w, "04_Requirements/New.md", Some(&candidate), &[]).unwrap();
+        assert_eq!(!blockers.is_empty(), blocked, "parent: {parent}");
+    }
     let renamed = draft("REQ-ROOT", "# Renamed file");
     assert!(
         !c::blockers(&w, "04_Requirements/New.md", Some(&renamed), &[])

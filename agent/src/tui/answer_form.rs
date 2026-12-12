@@ -254,7 +254,7 @@ impl AnswerForm {
                 Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
                     KeyCode::Esc => self.file_prompt = None,
                     KeyCode::Enter if !path.text.trim().is_empty() => {
-                        let command = Command::Questionnaire(*action, path.take());
+                        let command = Command::Questionnaire(action, path.take());
                         self.file_prompt = None;
                         return command;
                     }
