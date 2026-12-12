@@ -20,7 +20,7 @@ Static code proves only what the inspected code states, not deployment or absenc
 Timeout, atomicity, retry, compensation, initial states and business benefits need supplied support
 or explicit premises and reasoning. Unknowns honestly left pending are acceptable in an independent draft.
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
-If any assertion is unsupported, contradictory or uncertain, return needs_clarification with its exact
+If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. For those return needs_clarification with the exact
 candidate quotation, explanation and specific questions/material requests. The question and body must use
 the packet's document_language. For the user-facing question, select the first decision that blocks progress.
 In the body, name what the inspected source establishes, the precise missing premise and the affected work.
@@ -242,6 +242,7 @@ impl Packet {
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Supported,
+    ReviseDraft,
     NeedsClarification,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -291,7 +292,7 @@ pub fn spec() -> ToolSpec {
         parameters: json!({"type":"object","additionalProperties":false,
         "required":["decision","checked_sources","assessments","findings","question","body"],
         "properties":{
-            "decision":{"type":"string","enum":["supported","needs_clarification"]},
+            "decision":{"type":"string","enum":["supported","revise_draft","needs_clarification"]},
             "checked_sources":{"type":"array","description":"Every packet.sources.path exactly once, including duplicate-content paths and task/context notes. Copy the complete list, not only evidence for findings.","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string"}},
             "assessments":{"type":"array","description":"One assessment for EVERY packet.units entry, in any order; cover all assertions in each line.","minItems":1,"maxItems":256,"items":{
                 "type":"object","additionalProperties":false,"required":["unit_id","classification","rationale","evidence"],"properties":{
@@ -371,7 +372,7 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         }
     }
     ensure!(
-        unresolved == matches!(review.decision, Decision::NeedsClarification),
+        unresolved != matches!(review.decision, Decision::Supported),
         "Grounding decision must agree with unresolved candidate units"
     );
     match review.decision {
@@ -379,11 +380,13 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             review.findings.is_empty() && review.question.is_empty() && review.body.is_empty(),
             "Supported review cannot contain unresolved findings or questions"
         ),
-        Decision::NeedsClarification => {
+        Decision::NeedsClarification | Decision::ReviseDraft => {
+            let fields_valid = match review.decision {
+                Decision::ReviseDraft => review.question.is_empty() && review.body.is_empty(),
+                _ => !review.question.trim().is_empty() && !review.body.trim().is_empty(),
+            };
             ensure!(
-                !review.findings.is_empty()
-                    && !review.question.trim().is_empty()
-                    && !review.body.trim().is_empty(),
+                !review.findings.is_empty() && fields_valid,
                 "Grounding findings require a concrete clarification question and explanation"
             );
             for finding in &review.findings {

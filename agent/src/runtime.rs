@@ -1542,6 +1542,20 @@ impl Runtime {
                         self.save(s)?;
                         continue;
                     }
+                    if matches!(review.decision, grounding::Decision::ReviseDraft) {
+                        let output = json!({"status":"revision_required","findings":review.findings,"instruction":"Revise the unsupported incidental statement using the supplied evidence. Resubmit the full draft for review. Preserve all outstanding decisions."});
+                        record_tool(&mut s.history, &call, &output.to_string());
+                        s.pending.remove(0);
+                        for later in s.pending.drain(..) {
+                            record_tool(
+                                &mut s.history,
+                                &later,
+                                r#"{"status":"deferred_until_revision"}"#,
+                            );
+                        }
+                        self.save(s)?;
+                        continue;
+                    }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
                         self.store.begin_call(
                             &s.id,
@@ -2262,6 +2276,7 @@ impl Runtime {
                         .as_ref()
                         .map(|r| match r.decision {
                             grounding::Decision::Supported => "supported",
+                            grounding::Decision::ReviseDraft => "revision required",
                             grounding::Decision::NeedsClarification => "needs clarification",
                         })
                         .unwrap_or("unavailable")

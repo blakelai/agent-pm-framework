@@ -4427,6 +4427,45 @@ fn rejected_review(claim: &str) -> String {
     )
 }
 #[tokio::test]
+async fn editorial_revision_replans_without_writing_or_asking_for_a_decision() {
+    let (_dir, w) = fixture();
+    let claim = "No execution results exist.";
+    let review = json!({
+        "decision":"revise_draft","checked_sources":["01_Sources/Assets/grounding.txt"],
+        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsubstantiated assertion of absence.","evidence":[]}],
+        "findings":[{"claim":claim,"reason":"Remove the incidental assertion or describe the evidence boundary."}],
+        "question":"","body":""
+    });
+    let (url, _, _, _task) = server(vec![
+        chat(
+            "",
+            vec![call(0, "draft", "write_draft", grounding_args(&w, claim))],
+        ),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Draft remains unwritten.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "prd").unwrap();
+    rt.input(&mut session, "Prepare draft.").unwrap();
+    let (tx, _rx) = events();
+    rt.run(&mut session, None, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    let saved: Session = rt.store.load(&session.id).unwrap();
+    assert!(saved.questions.is_empty());
+    assert!(
+        serde_json::to_string(&saved.history)
+            .unwrap()
+            .contains("revision_required")
+    );
+    assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+}
+#[tokio::test]
 async fn grounding_blocks_unsupported_baselines_dependencies_and_behaviors_with_scoped_questions() {
     for claim in [
         "Observable status baseline is 0%.",
