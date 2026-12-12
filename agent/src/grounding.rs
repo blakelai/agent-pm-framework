@@ -86,6 +86,54 @@ pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
     );
     Ok(units)
 }
+/// Links identify local records but do not pin their bytes for the evidence reviewer.
+fn check_question_links(
+    w: &Workspace,
+    candidate_path: &str,
+    body: &str,
+    sources: &BTreeMap<String, Source>,
+) -> Result<()> {
+    use pulldown_cmark::{Event, Tag};
+    use std::path::Path;
+    let parent = Path::new(candidate_path)
+        .parent()
+        .context("Draft has no parent directory")?;
+    let prose = crate::markdown::Prose::new(body);
+    for event in prose.parser() {
+        let Event::Start(Tag::Link { dest_url, .. }) = event else {
+            continue;
+        };
+        let raw = dest_url.split('#').next().unwrap_or_default();
+        let path = Path::new(raw);
+        if !path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("QUESTION-") && n.ends_with(".md"))
+        {
+            continue;
+        }
+        let local = if path.starts_with("07_Decisions") {
+            path.to_owned()
+        } else {
+            parent.join(path)
+        };
+        let Ok(local) = crate::okf::normalized(&local) else {
+            continue;
+        };
+        if local.parent() != Some(Path::new("07_Decisions")) {
+            continue;
+        }
+        let Some(target) = local.to_str() else {
+            continue;
+        };
+        if !sources.contains_key(target) && w.path(target)?.is_file() {
+            anyhow::bail!(
+                "Existing local Question linked without a pinned citation: {target}. Use read_document to inspect this record and retry with its current path and SHA256 alongside the original sources. The operator need not supply the file. Its scope, answer and resolution still require separate evidence."
+            );
+        }
+    }
+    Ok(())
+}
 impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let path = tools::string(args, "path")?;
@@ -165,6 +213,8 @@ impl Packet {
             );
         }
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
+        let (_, body) = parse_note(&candidate)?;
+        check_question_links(w, path, &body, &sources)?;
         Ok(Self {
             document_language: w.language()?,
             path: path.into(),

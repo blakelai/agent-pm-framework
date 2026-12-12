@@ -4366,6 +4366,43 @@ fn grounding_requires_all_source_paths_even_when_content_is_identical() {
     }
 }
 
+#[test]
+fn linked_local_question_requires_a_current_pin_without_creating_a_question() {
+    let (_dir, w) = fixture();
+    let path = "07_Decisions/QUESTION-local.md";
+    let original = note(
+        json!({"id":"QUESTION-local","type":"question","workflow_status":"open"}),
+        "# Which step?",
+    )
+    .unwrap();
+    atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+    let mut args = grounding_args(
+        &w,
+        "See [decision](../07_Decisions/QUESTION-local.md#scope).",
+    );
+    let err = pm_agent::grounding::Packet::prepare(&w, &args).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Existing local Question linked without a pinned citation")
+    );
+    args["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":path,"sha256":hash(original.as_bytes())}));
+    assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_ok());
+    atomic_write(
+        &w.path(path).unwrap(),
+        original.replace("Which step?", "Which state?").as_bytes(),
+    )
+    .unwrap();
+    assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_err());
+    let example = grounding_args(
+        &w,
+        "Example: `[decision](../07_Decisions/QUESTION-local.md)`.",
+    );
+    assert!(pm_agent::grounding::Packet::prepare(&w, &example).is_ok());
+}
+
 fn grounding_args(w: &Workspace, claim: &str) -> Value {
     let source = "01_Sources/Assets/grounding.txt";
     atomic_write(&w.path(source).unwrap(), b"Numeric baselines, integrations and timeout behavior are unknown. Integer durations from 1 through 7 are valid.").unwrap();
