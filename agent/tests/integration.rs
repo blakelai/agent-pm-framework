@@ -4433,7 +4433,7 @@ async fn editorial_revision_replans_without_writing_or_asking_for_a_decision() {
     let review = json!({
         "decision":"revise_draft","checked_sources":["01_Sources/Assets/grounding.txt"],
         "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsubstantiated assertion of absence.","evidence":[]}],
-        "findings":[{"claim":claim,"reason":"Remove the incidental assertion or describe the evidence boundary."}],
+        "findings":[{"claim":format!("「{claim}」"),"reason":"Remove the incidental assertion or describe the evidence boundary."}],
         "question":"","body":""
     });
     let (url, _, _, _task) = server(vec![

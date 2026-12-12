@@ -315,7 +315,25 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     );
     let value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
     tools::validate_arguments(&spec().parameters, &value)?;
-    let review: Review = serde_json::from_value(value)?;
+    let mut review: Review = serde_json::from_value(value)?;
+    // Reviewers sometimes delimit a verbatim finding with typographic quotation marks.
+    // Keep literal quotes that belong to the candidate, and still require an exact unit match below.
+    for finding in &mut review.findings {
+        if !packet.candidate.contains(&finding.claim) {
+            for (left, right) in [('「', '」'), ('“', '”'), ('"', '"')] {
+                if let Some(inner) = finding
+                    .claim
+                    .strip_prefix(left)
+                    .and_then(|s| s.strip_suffix(right))
+                    && !inner.trim().is_empty()
+                    && packet.units.iter().any(|unit| unit.text.contains(inner))
+                {
+                    finding.claim = inner.to_owned();
+                    break;
+                }
+            }
+        }
+    }
     ensure!(
         review.checked_sources.iter().collect::<BTreeSet<_>>()
             == packet.sources.iter().map(|s| &s.path).collect(),
