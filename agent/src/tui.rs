@@ -343,7 +343,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         let result = project_link::open(&workspace, &mut app, &target, source.as_deref());
                         if let Err(e) = result {
                             let message = format!("Could not open {target}: {e:#}");
-                            app.return_to_answer_form();
+                            app.focus_question();
                             if let Some(form) = app.answer_form.as_mut().filter(|form| form.visible) {
                                 form.message = message;
                             } else {
@@ -1102,9 +1102,15 @@ fn dispatch(
             done,
         );
     }
+    let reconcile = input
+        .strip_prefix("/reconcile")
+        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .map(str::trim);
+    anyhow::ensure!(reconcile != Some(""), "Use /reconcile ACTUAL_OUTCOME");
     if input == "/steer" || input.starts_with("/steer ") {
         bail!("Use /steer TEXT while a Chat turn is running");
     }
+    let reconcile = reconcile.map(str::to_owned);
     let input = if input.starts_with('/') {
         input.trim_end().to_owned()
     } else {
@@ -1117,7 +1123,7 @@ fn dispatch(
             "/rewind" | "/continue" | "/continue-independent" | "/approve"
         )
         && !input.starts_with("/answer ")
-        && !input.starts_with("/reconcile ")
+        && reconcile.is_none()
     {
         app.user_message(&input);
     }
@@ -1240,7 +1246,7 @@ fn dispatch(
         app.notice(message);
         return Ok(None);
     }
-    if let Some(observed) = input.strip_prefix("/reconcile ")
+    if let Some(observed) = reconcile.as_deref()
         && let Some(current) = &app.session
         && current.discard_after_reconcile.is_some()
     {
@@ -1551,8 +1557,8 @@ fn dispatch(
                     "Use /answer QUESTION-ID TEXT or attach an image"
                 );
                 Action::Answer(id.into(), text.trim().into())
-            } else if let Some(result) = input.strip_prefix("/reconcile ") {
-                Action::Reconcile(result.into())
+            } else if let Some(result) = reconcile {
+                Action::Reconcile(result)
             } else if input.starts_with('/') {
                 bail!("Unknown command; use /help")
             } else {
@@ -2964,10 +2970,36 @@ mod tests {
                 .as_deref(),
             Some("interrupted")
         );
+        let before = serde_json::to_value(reopened.session.as_ref().unwrap()).unwrap();
+        for input in ["/reconcile", "/reconcile   ", "/reconcile\t\u{3000}"] {
+            assert_eq!(
+                submit(&mut reopened, input).unwrap_err().to_string(),
+                "Use /reconcile ACTUAL_OUTCOME"
+            );
+            assert_eq!(
+                serde_json::to_value(store.load::<Session>(&saved.id).unwrap()).unwrap(),
+                before
+            );
+            assert_eq!(
+                serde_json::to_value(reopened.session.as_ref().unwrap()).unwrap(),
+                before
+            );
+            assert!(events.try_recv().is_err());
+            assert!(outcomes.try_recv().is_err());
+        }
+        assert_eq!(
+            submit(&mut reopened, "/reconciled")
+                .unwrap_err()
+                .to_string(),
+            "Unknown command; use /help"
+        );
         assert!(
-            submit(&mut reopened, "/reconcile Observed the original outcome.")
-                .unwrap()
-                .is_none()
+            submit(
+                &mut reopened,
+                "/reconcile\u{3000}Observed the original outcome."
+            )
+            .unwrap()
+            .is_none()
         );
 
         let closed = reopened.session.as_ref().unwrap();
@@ -3141,7 +3173,7 @@ mod tests {
         assert_eq!(store.sessions().unwrap().len(), 1);
         assert!(received.try_recv().is_err());
         app.input.clear();
-        app.input.insert("Edited draft");
+        app.input.insert("/reconcile");
         let input = app.input.take();
         dispatch(&w, &path, &mut app, store, input, &tx, &done)
             .unwrap()
@@ -3167,9 +3199,9 @@ mod tests {
             parent.history
         );
         assert!(app.attachments.is_empty() && app.rewind_draft.is_none());
-        assert_eq!(transcript_text(&app).matches("Edited draft").count(), 1);
+        assert_eq!(transcript_text(&app).matches("/reconcile").count(), 1);
         let request = received.try_recv().unwrap().to_string();
-        assert!(request.contains("Edited draft") && request.contains("data:image/png;base64,"));
+        assert!(request.contains("/reconcile") && request.contains("data:image/png;base64,"));
         assert!(!request.contains("Original draft") && !request.contains("Superseded answer"));
         server.abort();
     }

@@ -206,6 +206,19 @@ impl Files {
         self.visible = true;
     }
 
+    pub fn active_path(&self) -> Option<&str> {
+        self.tabs.get(self.active).map(|tab| tab.path.as_str())
+    }
+    pub fn active_links(&self) -> &[String] {
+        self.tabs
+            .get(self.active)
+            .and_then(|tab| tab.rendered.as_ref())
+            .map_or(&[], |(_, rendered)| rendered.links.as_slice())
+    }
+    pub fn full_width(&self) -> bool {
+        self.max_width == 0 && !self.area.is_empty()
+    }
+
     pub fn has_tabs(&self) -> bool {
         !self.tabs.is_empty()
     }
@@ -220,11 +233,15 @@ impl Files {
         }
     }
 
+    pub fn show(&mut self) {
+        self.visible = self.has_tabs();
+    }
+
     pub fn toggle(&mut self) -> bool {
         if self.visible {
             self.hide();
-        } else if self.has_tabs() {
-            self.visible = true;
+        } else {
+            self.show();
         }
         self.visible
     }
@@ -431,7 +448,7 @@ impl Files {
             Color::DarkGray
         };
         let block = Block::bordered()
-            .title(" Files · F3 ")
+            .title(" Files ")
             .border_style(Style::default().fg(border));
         let [tab_row, path, body] = Layout::vertical([
             Constraint::Length(1),
