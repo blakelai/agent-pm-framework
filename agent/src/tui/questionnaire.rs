@@ -44,11 +44,18 @@ pub(super) fn prompt(doc: &Document) -> String {
     text
 }
 
+pub(super) fn uses_chinese(workspace: &Workspace, response_language: Option<&str>) -> Result<bool> {
+    Ok(match response_language {
+        Some(tag) => tag.eq_ignore_ascii_case("zh-TW"),
+        None => workspace.language()?.eq_ignore_ascii_case("zh-TW"),
+    })
+}
+
 pub(super) fn export<'a>(
     workspace: &Workspace,
     raw_path: &str,
     session: &str,
-    response_language: Option<&str>,
+    chinese: bool,
     docs: impl Iterator<Item = &'a Document>,
 ) -> Result<PathBuf> {
     let path = sources::expanded(raw_path)?;
@@ -64,10 +71,6 @@ pub(super) fn export<'a>(
     let path = match relative {
         Some(relative) => workspace.path(relative.to_str().context("Path must be UTF-8")?)?,
         None => path,
-    };
-    let chinese = match response_language {
-        Some(tag) => tag.eq_ignore_ascii_case("zh-TW"),
-        None => workspace.language()?.eq_ignore_ascii_case("zh-TW"),
     };
     let text = render(session, chinese, docs);
     // Exercise the same format and identity checks used on import before publishing.

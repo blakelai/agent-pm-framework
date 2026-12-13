@@ -93,40 +93,75 @@ fn check_question_links(
     body: &str,
     sources: &BTreeMap<String, Source>,
 ) -> Result<()> {
-    use pulldown_cmark::{Event, Tag};
+    use crate::records;
+    use pulldown_cmark::{Event, LinkType, Tag};
     use std::path::Path;
     let parent = Path::new(candidate_path)
         .parent()
         .context("Draft has no parent directory")?;
     let prose = crate::markdown::Prose::new(body);
+    let mut wiki_paths = None;
     for event in prose.parser() {
-        let Event::Start(Tag::Link { dest_url, .. }) = event else {
-            continue;
+        let (dest, wiki) = match event {
+            Event::Start(Tag::Link {
+                dest_url,
+                link_type,
+                ..
+            }) => (dest_url, matches!(link_type, LinkType::WikiLink { .. })),
+            Event::Start(Tag::Image {
+                dest_url,
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) => (dest_url, true),
+            _ => continue,
         };
-        let raw = dest_url.split('#').next().unwrap_or_default();
-        let path = Path::new(raw);
-        if !path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("QUESTION-") && n.ends_with(".md"))
-        {
+        let raw = crate::okf::decode(dest.split('#').next().unwrap_or_default());
+        if raw.is_empty() || raw.starts_with("//") || reqwest::Url::parse(&raw).is_ok() {
             continue;
         }
-        let local = if path.starts_with("07_Decisions") {
+        let path = Path::new(raw.trim_start_matches('/'));
+        let rooted = raw.starts_with('/') || path.starts_with("07_Decisions");
+        let search_by_suffix = wiki && !rooted && !raw.starts_with("./") && !raw.starts_with("../");
+        let local = if rooted || search_by_suffix {
             path.to_owned()
         } else {
             parent.join(path)
         };
-        let Ok(local) = crate::okf::normalized(&local) else {
+        let Ok(lookup) = crate::okf::normalized(&local) else {
             continue;
         };
-        if local.parent() != Some(Path::new("07_Decisions")) {
+        let Some(lookup) = lookup.to_str() else {
+            continue;
+        };
+        if !wiki && (!lookup.ends_with(".md") || !w.path(lookup)?.is_file()) {
             continue;
         }
-        let Some(target) = local.to_str() else {
+        // Only unqualified Wiki links search the Vault by suffix. Explicit relative and
+        // root-relative links must identify the exact file, including an implicit .md.
+        let candidates = if search_by_suffix {
+            if wiki_paths.is_none() {
+                let mut paths = Vec::new();
+                w.visit_documents(&[], |path, _| {
+                    paths.push(path);
+                    Ok(())
+                })?;
+                wiki_paths = Some(paths);
+            }
+            wiki_paths.as_deref().unwrap_or_default()
+        } else {
+            &[]
+        };
+        let Ok(target) =
+            records::resolve_file(w, lookup, &raw, candidates.iter().map(String::as_str))
+        else {
             continue;
         };
-        if !sources.contains_key(target) && w.path(target)?.is_file() {
+        let path = Path::new(&target);
+        if path.parent() == Some(Path::new("07_Decisions"))
+            && target.ends_with(".md")
+            && !sources.contains_key(&target)
+            && records::read(w, &target)?.kind == "question"
+        {
             anyhow::bail!(
                 "Existing local Question linked without a pinned citation: {target}. Use read_document to inspect this record and retry with its current path and SHA256 alongside the original sources. The operator need not supply the file. Its scope, answer and resolution still require separate evidence."
             );
@@ -308,6 +343,25 @@ pub fn spec() -> ToolSpec {
         }}),
     }
 }
+fn normalize_verbatim(text: &mut String, contains: impl Fn(&str) -> bool) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    if contains(text) {
+        return true;
+    }
+    for (left, right) in [('「', '」'), ('“', '”'), ('"', '"')] {
+        if let Some(inner) = text.strip_prefix(left).and_then(|s| s.strip_suffix(right))
+            && !inner.trim().is_empty()
+            && contains(inner)
+        {
+            *text = inner.to_owned();
+            return true;
+        }
+    }
+    false
+}
+
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     ensure!(
         completion.calls.len() == 1 && completion.calls[0].name == spec().name,
@@ -316,24 +370,6 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     let value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
     tools::validate_arguments(&spec().parameters, &value)?;
     let mut review: Review = serde_json::from_value(value)?;
-    // Reviewers sometimes delimit a verbatim finding with typographic quotation marks.
-    // Keep literal quotes that belong to the candidate, and still require an exact unit match below.
-    for finding in &mut review.findings {
-        if !packet.candidate.contains(&finding.claim) {
-            for (left, right) in [('「', '」'), ('“', '”'), ('"', '"')] {
-                if let Some(inner) = finding
-                    .claim
-                    .strip_prefix(left)
-                    .and_then(|s| s.strip_suffix(right))
-                    && !inner.trim().is_empty()
-                    && packet.units.iter().any(|unit| unit.text.contains(inner))
-                {
-                    finding.claim = inner.to_owned();
-                    break;
-                }
-            }
-        }
-    }
     ensure!(
         review.checked_sources.iter().collect::<BTreeSet<_>>()
             == packet.sources.iter().map(|s| &s.path).collect(),
@@ -349,20 +385,27 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
+    for finding in &mut review.findings {
+        ensure!(
+            normalize_verbatim(&mut finding.claim, |text| packet
+                .units
+                .iter()
+                .any(|unit| unit.text.contains(text))),
+            "Grounding finding must quote the actual candidate"
+        );
+    }
     let mut unresolved = false;
-    for assessment in &review.assessments {
+    for assessment in &mut review.assessments {
         ensure!(
             !assessment.rationale.trim().is_empty(),
             "Grounding assessment requires rationale"
         );
-        for evidence in &assessment.evidence {
+        for evidence in &mut assessment.evidence {
+            let source = packet.sources.iter().find(|s| s.path == evidence.path);
             ensure!(
-                !evidence.quote.trim().is_empty()
-                    && packet
-                        .sources
-                        .iter()
-                        .any(|source| source.path == evidence.path
-                            && source.content.contains(&evidence.quote)),
+                source.is_some_and(|s| normalize_verbatim(&mut evidence.quote, |text| s
+                    .content
+                    .contains(text))),
                 "Grounding evidence must quote the actual supplied source"
             );
         }
@@ -407,12 +450,21 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 !review.findings.is_empty() && fields_valid,
                 "Grounding findings require a concrete clarification question and explanation"
             );
+            let unsupported_units: BTreeSet<_> = review
+                .assessments
+                .iter()
+                .filter(|a| a.classification == Classification::NeedsClarification)
+                .map(|a| a.unit_id)
+                .collect();
             for finding in &review.findings {
                 ensure!(
-                    packet.candidate.contains(&finding.claim)
-                        && !finding.claim.trim().is_empty()
-                        && !finding.reason.trim().is_empty(),
-                    "Grounding finding must quote the actual candidate and explain the missing support"
+                    !finding.reason.trim().is_empty()
+                        && packet
+                            .units
+                            .iter()
+                            .any(|unit| unsupported_units.contains(&unit.id)
+                                && unit.text.contains(&finding.claim)),
+                    "Grounding finding must quote an unsupported candidate unit and explain the missing support"
                 );
             }
         }

@@ -82,6 +82,7 @@ pub(super) struct AnswerForm {
 impl AnswerForm {
     pub fn load(w: &Workspace, session: &Session, old: &mut Option<Self>) -> Result<Self> {
         let docs = Self::read_round(w, session)?;
+        let chinese = questionnaire::uses_chinese(w, session.response_language.as_deref())?;
         let mut form = old
             .take()
             .filter(|f| f.session == session.id)
@@ -92,13 +93,11 @@ impl AnswerForm {
                 visible: true,
                 scroll: 0,
                 message: String::new(),
-                chinese: session
-                    .response_language
-                    .as_deref()
-                    .is_some_and(|tag| tag.eq_ignore_ascii_case("zh-TW")),
+                chinese,
                 file_prompt: None,
                 refresh_error: None,
             });
+        form.chinese = chinese;
         form.update_documents(docs);
         form.refresh_error = None;
         form.visible = true;

@@ -78,6 +78,42 @@ fn review_requires_all_candidate_units_and_real_source_quotations() {
 }
 
 #[test]
+fn evidence_delimiters_only_wrap_verbatim_text_from_the_named_source() {
+    let (mut packet, mut review) = fixture();
+    let other = "Only the second source has this sentence.";
+    packet.sources.push(Source {
+        path: "other.txt".into(),
+        content: other.into(),
+        sha256: hash(other.as_bytes()),
+    });
+    review["checked_sources"] = json!(["interview.txt", "other.txt"]);
+    let literal = "“already quoted”";
+    packet.sources[0].content.push_str(literal);
+    for (input, expected) in [
+        ("「The process uses email.」", "The process uses email."),
+        ("“The process uses email.”", "The process uses email."),
+        (r#""The process uses email.""#, "The process uses email."),
+        (literal, literal),
+    ] {
+        review["assessments"][1]["evidence"][0]["quote"] = json!(input);
+        assert_eq!(
+            parse(&packet, review.clone()).unwrap().assessments[1].evidence[0].quote,
+            expected
+        );
+    }
+    for invalid in [
+        "「Only the second source has this sentence.」",
+        "「The process uses Email.」",
+        "“The process uses email.」",
+        "「「The process uses email.」」",
+        "「 」",
+    ] {
+        review["assessments"][1]["evidence"][0]["quote"] = json!(invalid);
+        assert!(parse(&packet, review.clone()).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn unsupported_unit_must_match_a_finding_and_cannot_be_overridden_by_supported_decision() {
     let (packet, review) = fixture();
     let mut changed = review.clone();
@@ -87,8 +123,11 @@ fn unsupported_unit_must_match_a_finding_and_cannot_be_overridden_by_supported_d
     changed["body"] = json!("");
     assert!(parse(&packet, changed).is_err());
     let mut changed = review.clone();
-    changed["findings"][0]["claim"] = json!("The process uses email.");
+    changed["findings"][0]["claim"] = json!("「The process uses email.」");
     assert!(parse(&packet, changed).is_err());
+    let mut extra = review.clone();
+    extra["findings"].as_array_mut().unwrap().push(json!({"claim":"“The process uses email.”","reason":"Unrelated finding on a supported unit."}));
+    assert!(parse(&packet, extra).is_err());
     let mut changed = review;
     changed["assessments"][2]["classification"] = json!("unknown");
     assert!(parse(&packet, changed).is_err());

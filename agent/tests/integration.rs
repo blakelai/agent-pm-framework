@@ -620,7 +620,7 @@ async fn steering_replaces_a_confirmed_preview_before_dispatch_and_requires_new_
     let review = supported_review(
         "01_Sources/Assets/grounding.txt",
         args["content"].as_str().unwrap(),
-        quoted,
+        &format!("「{quoted}」"),
     );
     let (url, _, requests, server) = server(vec![
         chat(
@@ -4376,6 +4376,52 @@ fn linked_local_question_requires_a_current_pin_without_creating_a_question() {
     )
     .unwrap();
     atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+    for reference in [
+        "[[QUESTION-local]]",
+        "[[07_Decisions/QUESTION-local#scope|Decision]]",
+        "[[../07_Decisions/QUESTION-local]]",
+        "[[/07_Decisions/QUESTION-local]]",
+    ] {
+        let mut draft = grounding_args(&w, reference);
+        let err = pm_agent::grounding::Packet::prepare(&w, &draft).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Existing local Question linked without a pinned citation"),
+            "{reference}: {err}"
+        );
+        draft["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":path,"sha256":hash(original.as_bytes())}));
+        pm_agent::grounding::Packet::prepare(&w, &draft).unwrap();
+    }
+    for reference in [
+        "[[./QUESTION-local]]",
+        "[[missing/QUESTION-local]]",
+        "[[00_Governance/Settings]]",
+        "[external](https://example.org/07_Decisions/QUESTION-local.md)",
+    ] {
+        pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, reference)).unwrap();
+    }
+    let non_question = note(
+        json!({"type":"decision","id":"DEC-SYN"}),
+        "# Unrelated decision",
+    )
+    .unwrap();
+    atomic_write(
+        &w.path("07_Decisions/QUESTION-unrelated.md").unwrap(),
+        non_question.as_bytes(),
+    )
+    .unwrap();
+    pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, "[[QUESTION-unrelated]]"))
+        .unwrap();
+    let duplicate = note(json!({"type":"Reference","title":"Unrelated"}), "# Local").unwrap();
+    atomic_write(
+        &w.path("02_Domain/QUESTION-local.md").unwrap(),
+        duplicate.as_bytes(),
+    )
+    .unwrap();
+    pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, "[[QUESTION-local]]")).unwrap();
     let mut args = grounding_args(
         &w,
         "See [decision](../07_Decisions/QUESTION-local.md#scope).",

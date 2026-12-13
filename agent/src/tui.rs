@@ -779,7 +779,6 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
         "Press F12 to recover the interrupted answer before using a questionnaire"
     );
     let id = session.id.clone();
-    let response_language = session.response_language.clone();
     let imported = if action == "import" {
         let file = questionnaire::read(workspace, path)?;
         anyhow::ensure!(
@@ -799,13 +798,7 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
         form.import_questionnaire(file)?;
         form.visible = true;
     } else {
-        let saved = questionnaire::export(
-            workspace,
-            path,
-            &id,
-            response_language.as_deref(),
-            form.documents(),
-        )?;
+        let saved = questionnaire::export(workspace, path, &id, form.chinese, form.documents())?;
         let hint = if form.chinese {
             format!(
                 "已匯出問卷至 {}。編輯後，在本對話的 F12 表單按 F6 匯入，或輸入 /questionnaire import PATH。",
@@ -863,15 +856,20 @@ fn accept_round(
     replies: &[crate::runtime::RoundReply],
 ) -> Result<()> {
     let session = app.session.as_mut().context("No active session")?;
+    let chinese = questionnaire::uses_chinese(workspace, session.response_language.as_deref())?;
     session.submit_round(workspace, store, replies)?;
     let summary = replies
         .iter()
         .filter_map(|reply| {
             let question = session.questions.iter().find(|q| q.path == reply.path)?;
             let response = if reply.withdraw {
-                "Withdrawn"
+                if chinese { "已撤回" } else { "Withdrawn" }
             } else {
-                reply.answer.as_deref().unwrap_or("Pending confirmation")
+                reply.answer.as_deref().unwrap_or(if chinese {
+                    "待確認"
+                } else {
+                    "Pending confirmation"
+                })
             };
             Some(format!("{}\n{response}", question.question))
         })
@@ -886,11 +884,7 @@ fn accept_round(
         .filter(|reply| reply.answer.is_none() && !reply.withdraw)
         .count();
     let open = session.questions.iter().filter(|q| q.is_pending()).count();
-    let summary = if session
-        .response_language
-        .as_deref()
-        .is_some_and(|tag| tag.eq_ignore_ascii_case("zh-TW"))
-    {
+    let summary = if chinese {
         format!(
             "已儲存 {saved} 筆回答 · 暫緩 {deferred} 題 · 對話中仍有 {open} 題待釐清\n\n{summary}"
         )
@@ -1737,7 +1731,8 @@ mod tests {
         use crate::{clarification, records};
 
         let (_dir, workspace, store, mut app) = questionnaire_fixture();
-        app.session.as_mut().unwrap().response_language = Some("zh-TW".into());
+        crate::governance::settings(&workspace, Some("zh-TW")).unwrap();
+        assert!(app.session.as_ref().unwrap().response_language.is_none());
         let (tx, mut events) = mpsc::unbounded_channel();
         let (done, mut outcomes) = mpsc::unbounded_channel();
         let config = workspace.root.join("no-provider-config.toml");
@@ -1766,6 +1761,7 @@ mod tests {
         command(&format!("/questionnaire import {path}")).unwrap();
         assert!(events.try_recv().is_err() && outcomes.try_recv().is_err());
 
+        assert!(app.answer_form.as_ref().unwrap().chinese);
         let question_path = "07_Decisions/Q-OWNER.md";
         let record = records::read(&workspace, question_path).unwrap();
         assert!(record.metadata["answer_path"].is_null());
@@ -1779,6 +1775,7 @@ mod tests {
                 .all(|r| r.answer.is_none() && !r.withdraw)
         );
         accept_round(&workspace, &store, &mut app, &replies).unwrap();
+        assert!(transcript_text(&app).contains("已儲存 1 筆回答 · 暫緩 2 題"));
         let session: Session = store.load(&app.session.as_ref().unwrap().id).unwrap();
         assert_eq!(session.status, Status::Ready);
         let record = records::read(&workspace, question_path).unwrap();
@@ -1806,6 +1803,7 @@ mod tests {
             questionnaire_command(&workspace, &mut app, &format!("export {path}")).unwrap();
             let markdown = std::fs::read_to_string(workspace.path(&path).unwrap()).unwrap();
             assert!(markdown.contains(title), "{name}");
+            assert_eq!(app.answer_form.as_ref().unwrap().chinese, name == "auto");
             questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
         }
     }
