@@ -682,6 +682,19 @@ fn captured_user_prompt(item: &Value) -> Option<&str> {
     .then_some(prompt)
 }
 
+#[derive(Serialize, Deserialize)]
+struct PlannedQuestion {
+    path: String,
+    question: String,
+    document: String,
+    sha256: String,
+    notice: String,
+}
+#[derive(Serialize, Deserialize)]
+struct QuestionIntent {
+    questions: Vec<PlannedQuestion>,
+}
+
 pub struct Runtime {
     pub workspace: Workspace,
     config: Config,
@@ -1497,6 +1510,7 @@ impl Runtime {
                     continue;
                 }
                 // A crash after dispatch never silently repeats a potentially completed operation.
+                let mut question_intent = None;
                 if let Some((status, result)) = self.store.call_result_for(&s.id, &call)? {
                     if matches!(status.as_str(), "completed" | "reconciled") {
                         record_tool(&mut s.history, &call, &result.unwrap_or_default());
@@ -1505,13 +1519,21 @@ impl Runtime {
                         self.save(s)?;
                         continue;
                     }
-                    s.status = Status::NeedsReconciliation;
-                    self.save(s)?;
-                    let _ = events.send(Event::Notice(format!(
+                    if call.name == "ask_clarification" && status == "started" {
+                        question_intent = result
+                            .as_deref()
+                            .and_then(|raw| serde_json::from_str::<QuestionIntent>(raw).ok())
+                            .filter(|plan| !plan.questions.is_empty());
+                    }
+                    if question_intent.is_none() {
+                        s.status = Status::NeedsReconciliation;
+                        self.save(s)?;
+                        let _ = events.send(Event::Notice(format!(
                         "Reconcile interrupted call {} before continuing; it will not be retried",
                         call.name
                     )));
-                    return Ok(());
+                        return Ok(());
+                    }
                 }
                 let mut gate = None;
                 if call.name == "write_draft" {
@@ -1740,7 +1762,33 @@ impl Runtime {
                 }
                 approved = None;
                 if call.name == "ask_clarification" {
-                    let outcome = self.ask(s, &args, events);
+                    let plan = match question_intent {
+                        Some(plan) => Ok(plan),
+                        None => self.plan_questions(s, &args).and_then(|plan| {
+                            self.store.begin_question_round(
+                                &s.id,
+                                &call,
+                                &serde_json::to_string(&plan)?,
+                            )?;
+                            Ok(plan)
+                        }),
+                    };
+                    let outcome = match plan {
+                        Ok(plan) => {
+                            if let Err(error) = self.publish_questions(s, plan, events) {
+                                s.status = Status::NeedsReconciliation;
+                                let message = format!(
+                                    "Question publication interrupted: {error:#}. Inspect planned question files before /reconcile ACTUAL_OUTCOME."
+                                );
+                                s.error = Some(message.clone());
+                                self.save(s)?;
+                                let _ = events.send(Event::Notice(message));
+                                return Ok(());
+                            }
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    };
                     let waiting = outcome.is_ok();
                     let receipt = match outcome {
                         Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
@@ -1769,10 +1817,17 @@ impl Runtime {
                     if waiting {
                         self.check_ask_interruption(s.clarification_round.len());
                     }
-                    self.save(s)?;
                     if waiting {
+                        self.store.finish_call_with_session(
+                            &s.id,
+                            call.local_id(),
+                            "completed",
+                            &receipt.to_string(),
+                            s,
+                        )?;
                         return Ok(());
                     }
+                    self.save(s)?;
                     continue;
                 }
                 if call.name == "delegate_research" {
@@ -2226,7 +2281,7 @@ impl Runtime {
         }
         Ok(false)
     }
-    fn ask(&self, s: &mut Session, args: &Value, events: &UnboundedSender<Event>) -> Result<()> {
+    fn plan_questions(&self, s: &Session, args: &Value) -> Result<QuestionIntent> {
         let mut prepared = Vec::new();
         for item in std::iter::once(args).chain(args["related"].as_array().into_iter().flatten()) {
             let question = tools::string(item, "question")?;
@@ -2242,18 +2297,57 @@ impl Runtime {
                 .as_str()
                 .map(|v| format!("\nSuggested answer: {v}"))
                 .unwrap_or_default();
-            prepared.push((path, question, document, format!("Question: {id}\n{question}\n\n{body}{proposal}\n\nUse /answer {id} TEXT or defer with /continue-independent.")));
+            prepared.push(PlannedQuestion { path, question: question.into(), sha256: hash(document.as_bytes()), document, notice: format!("Question: {id}\n{question}\n\n{body}{proposal}\n\nUse /answer {id} TEXT or defer with /continue-independent.") });
+        }
+        Ok(QuestionIntent {
+            questions: prepared,
+        })
+    }
+    fn ask(&self, s: &mut Session, args: &Value, events: &UnboundedSender<Event>) -> Result<()> {
+        let plan = self.plan_questions(s, args)?;
+        self.publish_questions(s, plan, events)
+    }
+    fn publish_questions(
+        &self,
+        s: &mut Session,
+        plan: QuestionIntent,
+        events: &UnboundedSender<Event>,
+    ) -> Result<()> {
+        for (index, q) in plan.questions.iter().enumerate() {
+            #[cfg(test)]
+            self.check_ask_interruption(index);
+            let _ = index;
+            let path = self.workspace.path(&q.path)?;
+            ensure!(
+                hash(q.document.as_bytes()) == q.sha256,
+                "Invalid planned question hash for {}",
+                q.path
+            );
+            if !path.try_exists()?
+                && let Err(error) = crate::workspace::atomic_create(&path, q.document.as_bytes())
+                && !path.try_exists()?
+            {
+                return Err(error);
+            }
+            ensure!(
+                self.workspace.read(&q.path)?.as_bytes() == q.document.as_bytes(),
+                "Question content differs at {}. Inspect this file and record the actual outcome with /reconcile ACTUAL_OUTCOME.",
+                q.path
+            );
         }
         s.round_answer_receipts.clear();
         s.clarification_round.clear();
-        for (path, question, document, notice) in prepared {
-            #[cfg(test)]
-            self.check_ask_interruption(s.clarification_round.len());
-            atomic_write(&self.workspace.path(&path)?, document.as_bytes())?;
+        for PlannedQuestion {
+            path,
+            question,
+            notice,
+            ..
+        } in plan.questions
+        {
             s.clarification_round.push(path.clone());
             s.questions.push(Question {
                 path,
-                question: question.into(),
+                question,
                 answer: None,
                 resolved: false,
                 withdrawn: false,

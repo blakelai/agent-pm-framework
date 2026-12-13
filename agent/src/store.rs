@@ -151,6 +151,15 @@ impl Store {
         self.conn.lock().unwrap().execute("INSERT INTO ledger(session,call_id,name,arguments,status) VALUES (?1,?2,?3,?4,'started')",params![session,id,name,args])?;
         Ok(())
     }
+    pub(crate) fn begin_question_round(
+        &self,
+        session: &str,
+        call: &crate::provider::Call,
+        plan: &str,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute("INSERT INTO ledger(session,call_id,name,arguments,status,result) VALUES (?1,?2,?3,?4,'started',?5)",params![session,call.local_id(),call.name,call.arguments,plan])?;
+        Ok(())
+    }
     pub fn finish_call(&self, session: &str, id: &str, status: &str, result: &str) -> Result<()> {
         self.conn
             .lock()

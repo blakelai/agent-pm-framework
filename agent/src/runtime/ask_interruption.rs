@@ -1,4 +1,4 @@
-//! Current crash-window behavior, not a promise that orphaned notes should survive retries.
+//! Resume direct clarification at each Vault/SQLite publication boundary.
 use super::*;
 use crate::session_contract::{config, fixture};
 use axum::{Router, routing::post};
@@ -51,7 +51,7 @@ fn notes(w: &Workspace, session_id: &str) -> BTreeMap<String, String> {
     files
 }
 
-async fn characterize(stop: Option<usize>) {
+async fn exercise_reopen(stop: Option<usize>, alter: bool) {
     let (_dir, w) = fixture();
     let args = json!({"question": QUESTIONS[0].0, "body": QUESTIONS[0].1,
         "related":[{"question": QUESTIONS[1].0, "body": QUESTIONS[1].1}]});
@@ -115,6 +115,7 @@ async fn characterize(stop: Option<usize>) {
         .await
         .unwrap();
     let mut saved: Session = rt.store.load(&id).unwrap();
+    let mut planned_notes = BTreeMap::new();
     if stop.is_some() {
         assert_eq!(saved.status, Status::Running);
         assert!(saved.questions.is_empty() && saved.clarification_round.is_empty());
@@ -126,12 +127,43 @@ async fn characterize(stop: Option<usize>) {
             args
         );
         assert!(!saved.history.iter().any(|m| m["role"] == "tool"));
+        let (state, raw) = rt
+            .store
+            .call_result_for(&id, &saved.pending[0])
+            .unwrap()
+            .unwrap();
+        assert_eq!(state, "started");
+        let plan: QuestionIntent = serde_json::from_str(&raw.unwrap()).unwrap();
+        for q in plan.questions {
+            assert_eq!(hash(q.document.as_bytes()), q.sha256);
+            assert!(planned_notes.insert(q.path, q.document).is_none());
+        }
+        assert_eq!(planned_notes.len(), 2);
+        if alter {
+            let path = before.keys().next().unwrap();
+            let mut changed = before[path].clone();
+            changed.push_str("Manual edit");
+            std::fs::write(w.path(path).unwrap(), &changed).unwrap();
+            saved.request_continue();
+            rt.run(&mut saved, None, &events, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(saved.status, Status::NeedsReconciliation);
+            assert_eq!(w.read(path).unwrap(), changed);
+            assert_eq!(saved.pending.len(), 1);
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            server.abort();
+            return;
+        }
         saved.request_continue();
         rt.run(&mut saved, None, &events, &CancellationToken::new())
             .await
             .unwrap();
     }
     let after = notes(&w, &id);
+    if stop.is_some() {
+        assert_eq!(after, planned_notes);
+    }
     let saved: Session = rt.store.load(&id).unwrap();
     assert_eq!(saved.status, Status::WaitingClarification);
     assert!(saved.pending.is_empty());
@@ -146,9 +178,6 @@ async fn characterize(stop: Option<usize>) {
         assert_eq!(&q.path, path);
         assert_eq!(q.question, title);
         assert_eq!(parse_note(&after[path]).unwrap().0["title"], title);
-        if stop.is_some() {
-            assert!(!before.contains_key(path));
-        }
     }
     let replies: Vec<_> = saved
         .history
@@ -159,7 +188,7 @@ async fn characterize(stop: Option<usize>) {
     assert_eq!(replies[0]["tool_call_id"], "ask-booking");
     let receipt: Value = serde_json::from_str(replies[0]["content"].as_str().unwrap()).unwrap();
     assert_eq!(receipt["question_paths"], json!(saved.clarification_round));
-    assert_eq!(after.len(), 2 + stop.unwrap_or(0));
+    assert_eq!(after.len(), 2);
     for (path, raw) in before {
         assert_eq!(after[&path], raw);
     }
@@ -189,17 +218,22 @@ async fn characterize(stop: Option<usize>) {
 
 #[tokio::test]
 async fn before_first_question_write() {
-    characterize(Some(0)).await;
+    exercise_reopen(Some(0), false).await;
 }
 #[tokio::test]
 async fn after_first_question_write() {
-    characterize(Some(1)).await;
+    exercise_reopen(Some(1), false).await;
 }
 #[tokio::test]
 async fn after_all_questions_before_session_save() {
-    characterize(Some(2)).await;
+    exercise_reopen(Some(2), false).await;
 }
 #[tokio::test]
 async fn completed_round_reopened_without_replay() {
-    characterize(None).await;
+    exercise_reopen(None, false).await;
+}
+
+#[tokio::test]
+async fn manually_edited_partial_round_requires_reconciliation() {
+    exercise_reopen(Some(1), true).await;
 }
