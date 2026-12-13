@@ -3,6 +3,7 @@ mod approval_prompt;
 mod completion;
 mod delivery;
 mod editor;
+mod file_argument;
 mod file_search;
 mod form;
 mod inspection;
@@ -198,15 +199,16 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
     tokio::task::spawn_blocking(move || {
         file_search::worker(file_workspace, requests, file_results)
     });
-    let mut previous_query: Option<String> = None;
+    let mut previous_query = None;
     let mut file_ticket = 0u64;
     let mut draft_read_running = false;
     loop {
-        if app.file_query() != previous_query.as_deref() {
-            previous_query = app.file_query().map(String::from);
+        let current_query = app.file_query().map(|q| (q.to_owned(), app.file_usage()));
+        if current_query != previous_query {
+            previous_query = current_query;
             file_ticket = file_ticket.wrapping_add(1);
-            if let Some(query) = &previous_query {
-                let _ = file_requests.send((file_ticket, query.clone()));
+            if let Some((query, usage)) = &previous_query {
+                let _ = file_requests.send((file_ticket, query.clone(), usage.clone()));
             }
         }
         tokio::select! {
@@ -1482,12 +1484,8 @@ fn dispatch(
     }
     let config = Config::load(config_path);
     if let Some(command) = input.strip_prefix("/pm ") {
-        let parts = command
-            .split_whitespace()
-            .map(String::from)
-            .collect::<Vec<_>>();
+        let parts = file_argument::pm_args(command)?;
         let command = parts.first().context("Missing PM command")?.clone();
-        // More complex file paths/arguments use the CLI, which preserves shell quoting.
         let args = parts[1..].to_vec();
         let workspace = workspace.clone();
         let done = done.clone();

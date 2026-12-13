@@ -85,6 +85,7 @@ pub struct Popup {
     pub range: Range<usize>,
     pub skill: bool,
     pub file_query: Option<String>,
+    pub(super) file_usage: super::file_argument::Use,
     pub file_searching: bool,
 }
 
@@ -128,6 +129,22 @@ pub(super) fn suggest_file(editor: &Editor) -> Option<Popup> {
     if editor.text[editor.cursor..end].contains(['"', '@']) {
         return None;
     }
+    use super::file_argument::{Use, usage};
+    let prefix = &before[..start];
+    let file_usage = usage(prefix, &editor.text[end..]);
+    if file_usage == Use::Question
+        || (file_usage == Use::Mention
+            && [
+                "/attach ",
+                "/force-withdraw-question ",
+                "/questionnaire export ",
+                "/questionnaire import ",
+            ]
+            .iter()
+            .any(|command| prefix.starts_with(command)))
+    {
+        return None;
+    }
     Some(Popup {
         items: Vec::new(),
         selected: 0,
@@ -135,6 +152,7 @@ pub(super) fn suggest_file(editor: &Editor) -> Option<Popup> {
         area: Rect::default(),
         range: start..end,
         skill: false,
+        file_usage,
         file_query: Some(query.into()),
         file_searching: !query.is_empty(),
     })
@@ -179,7 +197,7 @@ pub(super) fn answer_argument(editor: &Editor) -> Option<(Range<usize>, &str)> {
 
 pub(super) fn suggest_answer(editor: &Editor, choices: &[Item]) -> Option<Popup> {
     let (range, query) = answer_argument(editor)?;
-    let query = query.to_lowercase();
+    let query = query.trim_start_matches('@').to_lowercase();
     let items = choices
         .iter()
         .filter(|i| {
@@ -194,6 +212,7 @@ pub(super) fn suggest_answer(editor: &Editor, choices: &[Item]) -> Option<Popup>
         area: Rect::default(),
         range,
         skill: false,
+        file_usage: Default::default(),
         file_query: None,
         file_searching: false,
     })
@@ -281,6 +300,7 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
         area: Rect::default(),
         range,
         skill,
+        file_usage: Default::default(),
         file_query: None,
         file_searching: false,
     })

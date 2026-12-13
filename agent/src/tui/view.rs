@@ -1026,7 +1026,9 @@ impl App {
             && self.dismissed_completion.as_ref() != Some(&signature)
         {
             if let Some(mut popup) = completion::suggest_file(&self.input) {
-                if let Some(previous) = previous.filter(|p| p.file_query == popup.file_query) {
+                if let Some(previous) = previous.filter(|p| {
+                    p.file_query == popup.file_query && p.file_usage == popup.file_usage
+                }) {
                     popup.items = previous.items;
                     popup.selected = previous.selected;
                     popup.offset = previous.offset;
@@ -1045,6 +1047,11 @@ impl App {
         } else {
             None
         };
+    }
+    pub(super) fn file_usage(&self) -> super::file_argument::Use {
+        self.completion
+            .as_ref()
+            .map_or_else(Default::default, |p| p.file_usage.clone())
     }
     pub(super) fn file_query(&self) -> Option<&str> {
         if self.mode != Mode::Chat
