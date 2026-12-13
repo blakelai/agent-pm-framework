@@ -711,7 +711,7 @@ fn deleted_reference_and_invalid_settings_reject_reviewed_create() {
 #[test]
 fn local_properties_failure_blocks_references_but_not_independent_writes() {
     let (_dir, w) = fixture();
-    let bad = "07_Decisions/Other.md";
+    let bad = "07_Decisions/Existing-note.md";
     workspace::atomic_write(
         &w.path(bad).unwrap(),
         b"---\nid: OTHER\ntype: decision\ntitle: Other\ncustom:\n  nested: true\n---\n# Other",
@@ -729,11 +729,12 @@ fn local_properties_failure_blocks_references_but_not_independent_writes() {
             .any(|f| f.file == bad && f.code == "PROPERTIES")
     );
     let mut edit = Edit::load(&w, "07_Decisions/RISK-LOCAL.md").unwrap();
-    edit.apply(&Target::Body, "# Related\n[[Other]]").unwrap();
+    edit.apply(&Target::Body, "# Related\n[[Existing-note]]")
+        .unwrap();
     assert!(edit.preview(&w).is_err());
     put(
         &w,
-        "02_Domain/Other.md",
+        "02_Domain/Existing-note.md",
         json!({"id":"OTHER-GOOD","type":"reference","title":"Good"}),
         "# Other",
     );
@@ -747,13 +748,8 @@ fn local_properties_failure_blocks_references_but_not_independent_writes() {
     set(&mut collision, "id", "OTHER");
     set(&mut collision, "title", "Collision");
     collision.apply(&Target::Body, "# Collision").unwrap();
-    assert!(
-        collision
-            .preview(&w)
-            .unwrap_err()
-            .to_string()
-            .contains("Duplicate document ID")
-    );
+    let err = collision.preview(&w).unwrap_err().to_string();
+    assert!(err.contains("Duplicate document ID"), "{err}");
     put(
         &w,
         "07_Decisions/Collision.md",
