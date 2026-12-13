@@ -159,8 +159,14 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
             }
         }
         if let Some(contexts) = d.metadata.get("contexts") {
-            for context in contexts.as_array().context("contexts must be a list")? {
-                let context = context.as_str().context("context must be a string")?;
+            if !contexts.is_array() {
+                unresolved.insert(format!("{consumer}: contexts must be a list"));
+            }
+            for value in contexts.as_array().into_iter().flatten() {
+                let Some(context) = value.as_str() else {
+                    unresolved.insert(format!("{consumer}: context must be a string"));
+                    continue;
+                };
                 let targets: Vec<_> = records
                     .active
                     .iter()

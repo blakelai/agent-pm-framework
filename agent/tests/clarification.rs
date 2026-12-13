@@ -712,3 +712,92 @@ fn invalid_record_shape_remains_visible_to_draft_scope() {
     );
     assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), h);
 }
+
+#[test]
+fn open_scope_with_unrelated_invalid_and_duplicate_records() {
+    let (_dir, w) = fixture();
+    scoped(&w);
+    let bad = "07_Decisions/Unrelated.md";
+    workspace::atomic_write(&w.path(bad).unwrap(),b"---\nid: ANCILLARY\ntype: decision\ntitle: Old\nextra:\n  nested: true\n---\n# No dependencies").unwrap();
+    for path in ["07_Decisions/Alpha.md", "07_Decisions/Beta.md"] {
+        put(
+            &w,
+            path,
+            json!({"id":"COLLISION","type":"reference","title":"Old"}),
+            "# Independent",
+        );
+    }
+    // Unresolved edges on an unrelated consumer are not evidence about this candidate.
+    put(
+        &w,
+        "07_Decisions/Bad-context.md",
+        json!({"id":"BAD-CONTEXT","type":"reference","title":"Old","contexts":42}),
+        "# Historical note",
+    );
+    let path = "04_Requirements/SMALL.md";
+    let evidence = citations(&w, "04_Requirements/REQ-FREE.md");
+    let saved = w
+        .save_draft(path, &draft("SMALL", "# Small classroom"), None, &evidence)
+        .unwrap();
+    let full = pm_agent::validation::inspect(&w).unwrap();
+    assert!(full.iter().any(|f| f.file == bad && f.code == "PROPERTIES"));
+    assert!(
+        full.iter()
+            .any(|f| f.code == "DUPLICATE_ID" && f.message == "COLLISION")
+    );
+    for body in [
+        "# Depends on [[REQ-ROOT|large]]",
+        "# Uses [[Alpha]]",
+        "# Uses [[Unrelated]]",
+        "# Uses [[Bad-context]]",
+    ] {
+        assert!(
+            w.save_draft(path, &draft("SMALL", body), Some(&saved), &evidence)
+                .is_err()
+        );
+        assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+    }
+    let alternate_path = citations(&w, "04_Requirements//REQ-ROOT.md");
+    assert!(
+        w.save_draft(
+            path,
+            &draft("SMALL", "# Revised"),
+            Some(&saved),
+            &alternate_path
+        )
+        .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+    // A clean intermediate can still depend on an ambiguous record.
+    let middle = doc(&w, "MIDDLE", "# Depends on [[Alpha|alias]]");
+    assert!(
+        w.save_draft(
+            path,
+            &draft("SMALL", "# Via [[MIDDLE]]"),
+            Some(&saved),
+            &evidence
+        )
+        .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+    std::fs::remove_file(w.path(&middle).unwrap()).unwrap();
+    let old = doc(&w, "OLD", "# Prior dependency [[REQ-ROOT|large]]");
+    let bytes = w.read(&old).unwrap();
+    assert!(
+        w.save_draft(
+            &old,
+            &draft("OLD", "# Removed link"),
+            Some(&workspace::hash(bytes.as_bytes())),
+            &evidence
+        )
+        .is_err()
+    );
+    assert_eq!(w.read(&old).unwrap(), bytes);
+    let invalid = w.read(bad).unwrap() + "\n[[REQ-ROOT|large]]";
+    workspace::atomic_write(&w.path(bad).unwrap(), invalid.as_bytes()).unwrap();
+    assert!(
+        w.save_draft(path, &draft("SMALL", "# Revised"), Some(&saved), &evidence)
+            .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+}

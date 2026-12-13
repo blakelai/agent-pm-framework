@@ -1149,6 +1149,56 @@ fn change_references(
     paths
 }
 
+/// Invalid records must not disappear from the reverse edges of a blocked scope.
+pub(crate) fn check_invalid_dependents(records: &Records, scope: &BTreeSet<String>) -> Result<()> {
+    for (d, error) in &records.invalid {
+        let refs = change_references(records, d, &mut Findings::default());
+        for path in refs {
+            ensure!(!scope.contains(&records.scope_path(&path)?), "{error}");
+        }
+    }
+    Ok(())
+}
+
+/// Resolve outgoing edges for an independence proof, including evidence's ID-based links.
+pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTreeSet<String>> {
+    let mut checks = Findings::default();
+    let mut paths = change_references(records, d, &mut checks);
+    property_types(d, &mut checks);
+    if let Some(f) = checks.0.first() {
+        anyhow::bail!("{}: {}: {}", d.path, f.code, f.message);
+    }
+    for name in context_names(&d.metadata) {
+        ensure!(
+            records
+                .active
+                .iter()
+                .chain(records.invalid.iter().map(|(d, _)| d))
+                .filter(|doc| doc.kind == "glossary" && doc.metadata["context"] == name)
+                .count()
+                == 1,
+            "{}: ambiguous or missing glossary context {name}",
+            d.path
+        );
+    }
+    if d.kind == "evidence" {
+        for (field, prefix, kind) in [
+            ("source_id", "", "source"),
+            ("repo_id", "REPO-", "repository"),
+        ] {
+            if let Some(value) = d.metadata.get(field) {
+                let id = value
+                    .as_str()
+                    .context("Evidence dependency must be a string")?;
+                let doc = records.by_id(&format!("{prefix}{id}"))?;
+                ensure!(doc.kind == kind, "Invalid evidence dependency: {field}");
+                paths.insert(doc.path.clone());
+            }
+        }
+    }
+    Ok(paths)
+}
+
 fn inspect_change(
     records: &mut Records,
     candidate: &Document,

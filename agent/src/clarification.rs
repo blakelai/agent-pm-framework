@@ -497,6 +497,7 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
     }
     let mut roots = list(&d.metadata, "affected_ids")?;
     for path in list(&d.metadata, "affected_paths")? {
+        let path = records.scope_path(&path)?;
         paths.insert(path.clone(), "Explicit affected path".into());
         if let Some(id) = records
             .active
@@ -523,12 +524,16 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
             });
         }
     }
+    records.by_id(d.id.as_deref().context("Open question needs an ID")?)?;
+    let blocked = paths.keys().cloned().collect();
+    crate::validation::check_invalid_dependents(records, &blocked)?;
+    dependency_closure(records, blocked)?;
     Ok(paths)
 }
 
 /// Describe the same recorded dependency closure that protects proposed writes.
 pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
-    let records = Records::load(w)?;
+    let records = Records::for_edit(w)?;
     let mut lines = Vec::new();
     let mut scoped = true;
     for q in records
@@ -606,20 +611,56 @@ pub fn blockers(
     citations: &[Value],
 ) -> Result<Vec<Blocker>> {
     let records = Records::for_edit(w)?;
-    // Scoped questions depend on an ID-keyed transitive graph. An ambiguous
-    // graph cannot establish that a proposed write is independent.
-    if records.active.iter().any(|d| {
-        d.kind == "question"
-            && d.metadata.get("clarification_schema").is_some()
-            && d.metadata["workflow_status"] == "open"
-            && d.metadata["blocking_scope"] == "records"
-    }) {
-        if let Some((_, error)) = records.invalid.first() {
-            anyhow::bail!("Cannot establish the open question dependency graph: {error}");
-        }
-        records.ensure_unique_ids()?;
-    }
     blockers_in(&records, path, content, citations)
+}
+
+/// Follow dependencies from the proposed version, the persisted version and citations.
+fn candidate_scope(
+    records: &Records,
+    path: &str,
+    content: Option<&str>,
+    citations: &[Value],
+) -> Result<BTreeSet<String>> {
+    let mut seeds = BTreeSet::from([path.to_owned()]);
+    if let Some(text) = content {
+        let candidate = records::parse_document(path, text)?;
+        seeds.extend(crate::validation::scope_dependencies(records, &candidate)?);
+        if let Some(id) = &candidate.id
+            && records
+                .active
+                .iter()
+                .chain(records.invalid.iter().map(|(d, _)| d))
+                .any(|d| d.id.as_ref() == Some(id))
+        {
+            seeds.insert(records.by_id(id)?.path.clone());
+        }
+    }
+    seeds.extend(
+        citations
+            .iter()
+            .filter_map(|c| c["path"].as_str())
+            .map(str::to_owned),
+    );
+    dependency_closure(records, seeds)
+}
+
+fn dependency_closure(records: &Records, seeds: BTreeSet<String>) -> Result<BTreeSet<String>> {
+    let mut pending: Vec<_> = seeds.into_iter().collect();
+    let mut visited = BTreeSet::new();
+    while let Some(path) = pending.pop() {
+        let path = records.scope_path(&path)?;
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        records.require_usable(&path)?;
+        if let Some(d) = records.active.iter().find(|d| d.path == path) {
+            if let Some(id) = &d.id {
+                records.by_id(id)?;
+            }
+            pending.extend(crate::validation::scope_dependencies(records, d)?);
+        }
+    }
+    Ok(visited)
 }
 
 fn blockers_in(
@@ -636,92 +677,19 @@ fn blockers_in(
     if questions.is_empty() {
         return Ok(vec![]);
     }
-    let mut targets = BTreeSet::from([path.to_string()]);
-    let mut unresolved = vec![];
-    let mut versions = content
-        .map(workspace::parse_note)
-        .transpose()?
-        .into_iter()
-        .collect::<Vec<_>>();
-    let proposed_id = versions
-        .first()
-        .and_then(|(m, _)| m["id"].as_str())
-        .map(String::from);
-    for d in records.active.iter().filter(|d| {
-        d.path == path
-            || proposed_id
-                .as_deref()
-                .is_some_and(|id| d.id.as_deref() == Some(id))
-    }) {
-        versions.push((d.metadata.clone(), d.body.clone()));
-    }
-    for (meta, body) in versions {
-        // The same ID under a new filename still refers to the scoped record.
-        if let Some(id) = meta["id"].as_str().and_then(|id| records.by_id(id).ok()) {
-            targets.insert(id.path.clone());
-        }
-        for field in inspection::dependency_fields(meta["type"].as_str().unwrap_or_default()) {
-            let references = meta.get(*field).filter(|value| !value.is_null());
-            match records.targets(references, &[]) {
-                Ok(dependencies) => targets.extend(dependencies.into_iter().map(|doc| doc.path)),
-                Err(error) => unresolved.push(format!("{field}: {error}")),
-            }
-        }
-        for raw in records::wiki_refs(&format!("{meta}\n{body}")) {
-            match records.resolve_path(raw) {
-                Ok(p) => {
-                    targets.insert(p);
-                }
-                Err(e) => unresolved.push(e.to_string()),
-            }
-        }
-        for c in meta["contexts"].as_array().into_iter().flatten() {
-            let matches: Vec<_> = records
-                .active
-                .iter()
-                .filter(|d| d.kind == "glossary" && d.metadata["context"] == *c)
-                .collect();
-            if matches.len() == 1 {
-                targets.insert(matches[0].path.clone());
-            } else {
-                unresolved.push("Ambiguous or missing glossary context".into());
-            }
-        }
-        for p in meta["evidence_paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .chain(
-                meta["sources"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| s["resource"].as_str()),
-            )
-        {
-            targets.insert(p.into());
-        }
-    }
-    for citation in citations {
-        if let Some(p) = citation["path"].as_str() {
-            targets.insert(p.into());
-        }
-    }
+    let targets = candidate_scope(records, path, content, citations);
     let mut found = vec![];
     for q in questions {
         let reason = match affected(records, q) {
             Err(e) => Some(format!("Question contract unavailable: {e:#}")),
             Ok(paths) if paths.is_empty() => None,
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),
-            Ok(paths) => targets
-                .iter()
-                .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}")))
-                .or_else(|| {
-                    (!unresolved.is_empty()).then(|| {
-                        format!("Cannot establish independence: {}", unresolved.join("; "))
-                    })
-                }),
+            Ok(paths) => match &targets {
+                Err(error) => Some(format!("Cannot establish independence: {error:#}")),
+                Ok(targets) => targets
+                    .iter()
+                    .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}"))),
+            },
         };
         if let Some(reason) = reason {
             found.push(Blocker {

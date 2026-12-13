@@ -392,6 +392,15 @@ impl Records {
         }
         self.resolve_path(reference)
     }
+    /// Use the same relative spelling as the index after ordinary Vault path checks.
+    pub(crate) fn scope_path(&self, path: &str) -> Result<String> {
+        let checked = self.workspace.path(path)?;
+        Ok(checked
+            .strip_prefix(&self.workspace.root)?
+            .to_str()
+            .context("Non-UTF-8 record path")?
+            .to_owned())
+    }
     pub(crate) fn require_usable(&self, path: &str) -> Result<()> {
         if let Some((_, error)) = self.invalid.iter().find(|(d, _)| d.path == path) {
             bail!("{error}");
