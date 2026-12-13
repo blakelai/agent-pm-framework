@@ -1105,7 +1105,7 @@ fn dispatch(
         app.notice("Answer correction cancelled.");
         return Ok(None);
     }
-    if let Some(token) = input.strip_prefix("/confirm-answer ") {
+    if input == "/confirm-answer" || input.starts_with("/confirm-answer ") {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
         let review = app
             .answer_correction
@@ -1115,7 +1115,11 @@ fn dispatch(
             .session
             .as_mut()
             .context("Resume the originating session")?;
-        review.apply(workspace, session, store, token.trim())?;
+        let token = match input.strip_prefix("/confirm-answer ") {
+            Some(token) => token.trim().to_owned(),
+            None => review.token()?,
+        };
+        review.apply(workspace, session, store, &token)?;
         app.answer_correction = None;
         app.notice("Corrected the selected answer. The question remains open. Review affected drafts before using them.");
         refresh::manual(workspace, app, false);
@@ -1153,7 +1157,7 @@ fn dispatch(
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            app.notice(&format!("Correct answer for {}\nPrevious: {}\nProposed: {}\nDrafts with affected evidence pins:\n{}\n/confirm-answer {} to save or /cancel-answer to discard",d.path,review.previous,review.replacement,impacted,review.token()?));
+            app.notice(&format!("Correct answer for {}\nPrevious: {}\nProposed: {}\nDrafts with affected evidence pins:\n{}\n/confirm-answer to save or /cancel-answer to discard",d.path,review.previous,review.replacement,impacted));
             app.answer_correction = Some(review);
             return Ok(None);
         }
@@ -1779,6 +1783,51 @@ mod tests {
             KeyCode::Char(key),
             KeyModifiers::CONTROL,
         )))
+    }
+
+    #[test]
+    fn answer_completion_filters_foreign_and_closed_records_and_never_submits_selection() {
+        use crate::workspace::{atomic_write, note};
+        use crossterm::event::{Event as E, KeyCode, KeyEvent, KeyModifiers};
+        let (_dir, w, _, mut app) = questionnaire_fixture();
+        app.mode = view::Mode::Chat;
+        app.focus = view::Focus::Composer;
+        for (id, field, value) in [
+            ("Q-DATE", "session_id", "elsewhere"),
+            ("Q-REGION", "workflow_status", "resolved"),
+        ] {
+            let path = format!("07_Decisions/{id}.md");
+            let doc = crate::records::read(&w, &path).unwrap();
+            let mut meta = doc.metadata;
+            meta[field] = serde_json::json!(value);
+            atomic_write(
+                &w.path(&path).unwrap(),
+                note(meta, &doc.body).unwrap().as_bytes(),
+            )
+            .unwrap();
+        }
+        let key = |code| E::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for query in ["Q-DATE", "region", "owns"] {
+            app.input.clear();
+            app.event(E::Paste(format!("/answer {query}")));
+            app.refresh_answer_choices(&w);
+            assert_eq!(app.event(key(KeyCode::Tab)), Command::None);
+            assert_eq!(
+                app.input.text,
+                if query == "owns" {
+                    "/answer Q-OWNER ".into()
+                } else {
+                    format!("/answer {query}")
+                }
+            );
+        }
+        let path = "07_Decisions/Q-OWNER.md";
+        assert!(crate::records::read(&w, path).unwrap().metadata["answer_path"].is_null());
+        app.input.clear();
+        app.event(E::Paste("/answer".into()));
+        app.refresh_answer_choices(&w);
+        assert_eq!(app.event(key(KeyCode::Esc)), Command::None);
+        assert_eq!(app.input.text, "/answer");
     }
 
     #[test]

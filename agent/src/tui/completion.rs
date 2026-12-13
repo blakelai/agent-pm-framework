@@ -7,6 +7,8 @@ use std::ops::Range;
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/help", "Show controls and commands"),
     ("/attach", "Attach a PNG or JPEG from a local path"),
+    ("/cancel-answer", "Discard the pending answer correction"),
+    ("/confirm-answer", "Save the reviewed answer correction"),
     ("/status", "Inspect this session and reported usage"),
     ("/budget", "Inspect reported session usage and token guard"),
     (
