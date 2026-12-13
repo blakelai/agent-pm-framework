@@ -1767,7 +1767,14 @@ impl App {
                     self.project_files.scroll_key(k.code);
                 }
                 Event::Mouse(m) => {
-                    self.project_files.mouse(m);
+                    if let Some(super::project_link::MouseAction::OpenLink { source, target }) =
+                        self.project_files.mouse(m)
+                    {
+                        return Command::OpenProjectLink {
+                            target,
+                            source: Some(source),
+                        };
+                    }
                 }
                 _ => {}
             }
@@ -4046,6 +4053,48 @@ mod tests {
         key(&mut app, KeyCode::F(3));
         draw(&mut app, 100, 22);
         assert_eq!(app.project_files.area.width, 20);
+    }
+
+    #[test]
+    fn nested_question_preview_routes_relative_links_and_restores_the_draft_on_close() {
+        use super::super::{
+            answer_form::AnswerForm, project_link::open, tests::questionnaire_fixture,
+        };
+        let (_dir, w, _store, mut app) = questionnaire_fixture();
+        app.switch(Mode::Chat);
+        app.answer_form =
+            Some(AnswerForm::load(&w, app.session.as_ref().unwrap(), &mut None).unwrap());
+        app.event(Event::Paste("unsent answer".into()));
+        let parent = "07_Decisions/Parent.md";
+        for (path, body) in [
+            (parent, "[Related](./Next.md)"),
+            ("07_Decisions/Next.md", "# Child"),
+        ] {
+            crate::workspace::atomic_write(&w.path(path).unwrap(), body.as_bytes()).unwrap();
+        }
+        open(&w, &mut app, parent, None).unwrap();
+        let click = |app: &mut App, label: &str| {
+            let frame = draw(app, 100, 30);
+            for row in 0..frame.area.height {
+                let line = buffer_row(&frame, row);
+                if let Some(index) = line.find(label) {
+                    let point = Rect::new(line[..index].width() as u16, row, 1, 1);
+                    app.event(mouse(MouseEventKind::Down(MouseButton::Left), point));
+                    return app.event(mouse(MouseEventKind::Up(MouseButton::Left), point));
+                }
+            }
+            panic!("Missing {label}");
+        };
+        let Command::OpenProjectLink { target, source } = click(&mut app, "Related") else {
+            panic!("Expected a nested project link");
+        };
+        assert_eq!(source.as_deref(), Some(parent));
+        open(&w, &mut app, &target, source.as_deref()).unwrap();
+        click(&mut app, "×");
+        assert!(app.answer_form.as_ref().unwrap().viewing_link);
+        click(&mut app, "×");
+        assert!(app.answer_form.as_ref().unwrap().visible);
+        assert!(buffer_text(&draw(&mut app, 100, 30)).contains("unsent answer"));
     }
 
     #[test]

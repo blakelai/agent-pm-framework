@@ -343,6 +343,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         let result = project_link::open(&workspace, &mut app, &target, source.as_deref());
                         if let Err(e) = result {
                             let message = format!("Could not open {target}: {e:#}");
+                            app.return_to_answer_form();
                             if let Some(form) = app.answer_form.as_mut().filter(|form| form.visible) {
                                 form.message = message;
                             } else {
@@ -1754,7 +1755,7 @@ mod tests {
     use super::*;
     use crate::workspace::Document;
 
-    fn questionnaire_fixture() -> (tempfile::TempDir, Workspace, Store, App) {
+    pub(super) fn questionnaire_fixture() -> (tempfile::TempDir, Workspace, Store, App) {
         use crate::{
             clarification,
             session_contract::{config, fixture},
