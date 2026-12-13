@@ -169,7 +169,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/new` | Start a separate session, retaining the previous one |
 | `/exit`, `/quit` | Exit Chat, waiting for active work to stop and record its outcome |
 
-Stages are `workflow`, `intake`, `system`, `language`, `brd`, `prd`, `backlog`, `estimate` and `review`. The runtime loads the corresponding existing Skill and Playbook. Additional [custom project Skills](Skills.md) can be explicitly selected with a leading `$skill-name` or CLI `chat --skill NAME`; use `pm-agent --vault . skills` to inspect the catalog. Slash PM arguments currently split on whitespace; use the CLI for paths containing spaces or more complex arguments. Do not send secrets through either interface.
+Stages are `workflow`, `intake`, `system`, `language`, `brd`, `prd`, `backlog`, `estimate` and `review`. The runtime loads the corresponding existing Skill and Playbook. Additional [custom project Skills](Skills.md) can be explicitly selected with a leading `$skill-name` or CLI `chat --skill NAME`; use `pm-agent --vault . skills` to inspect the catalog. In Chat, quote a `/pm` argument containing spaces as a JSON string, for example `/pm ingest "00_Inbox/classroom brief.md"`. You can also type `@` in a file-argument position and select a path from the file picker; it inserts the path in the format that command expects. Do not send secrets through either interface.
 
 ## Built-in project operations
 
