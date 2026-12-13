@@ -233,11 +233,15 @@ impl Files {
         }
     }
 
+    pub fn show(&mut self) {
+        self.visible = self.has_tabs();
+    }
+
     pub fn toggle(&mut self) -> bool {
         if self.visible {
             self.hide();
-        } else if self.has_tabs() {
-            self.visible = true;
+        } else {
+            self.show();
         }
         self.visible
     }

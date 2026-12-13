@@ -1769,11 +1769,12 @@ impl App {
             Event::Key(k)
                 if k.code == KeyCode::F(3)
                     && k.kind == KeyEventKind::Press
-                    && !self.project_files.area.is_empty() =>
+                    && self.project_files.has_tabs() =>
             {
                 if self.focus == Focus::ProjectFile {
                     self.focus_question();
                 } else {
+                    self.project_files.show();
                     self.focus = Focus::ProjectFile;
                 }
                 return Command::None;
@@ -4171,12 +4172,18 @@ mod tests {
         let narrow = buffer_text(&draw(&mut app, 40, 30));
         assert!(narrow.contains("Child") && !narrow.contains("Clarification"));
         assert_eq!(app.focus, Focus::ProjectFile);
+        key(&mut app, KeyCode::F(3));
+        assert!(buffer_text(&draw(&mut app, 40, 30)).contains("Clarification"));
+        key(&mut app, KeyCode::F(3));
+        assert_eq!(buffer_text(&draw(&mut app, 40, 30)), narrow);
         let wide = buffer_text(&draw(&mut app, 100, 30));
         assert!(wide.contains("unsent answer kept") && wide.contains("Child"));
         click(&mut app, "×");
         assert!(app.project_files.has_tabs());
         click(&mut app, "×");
         assert!(app.answer_form.as_ref().unwrap().visible);
+        key(&mut app, KeyCode::F(3));
+        assert_eq!(app.focus, Focus::Composer);
         assert!(buffer_text(&draw(&mut app, 100, 30)).contains("unsent answer"));
     }
 
