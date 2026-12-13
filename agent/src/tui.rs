@@ -592,6 +592,19 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                         refresh::manual(&workspace,&mut app,false);
                     },
+                    Command::ForceWithdrawSession(review)=>{
+                        let result = app.session.as_ref().filter(|_| !app.busy).context("Open the originating idle Chat").and_then(|s| review.apply(&workspace,&store,&lock,&s.id));
+                        match result {
+                            Ok(session)=>{
+                                app.finish_session(session);
+                                app.answer_form = None;
+                                app.notice(&format!("Withdrew {} questions; each original is preserved in Question-Withdrawals.", review.questions.len()));
+                            }
+                            Err(error)=>app.notice(&format!("Batch withdrawal stopped: {error:#}")),
+                        }
+                        refresh::manual(&workspace,&mut app,false);
+                        refresh_chat_questions(&workspace,&mut app);
+                    },
                     Command::ForceWithdrawQuestion(review)=>{
                         if app.busy {
                             app.notice("Wait for the active Chat operation to finish.");
@@ -1186,7 +1199,21 @@ fn dispatch(
     {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let path = path.trim();
-        anyhow::ensure!(!path.is_empty(), "Use /force-withdraw-question PATH");
+        if path == "--all" {
+            let id = &app
+                .session
+                .as_ref()
+                .context("Resume a saved Chat to review its questions")?
+                .id;
+            let review =
+                crate::clarification::force_withdrawal::SessionReview::open(workspace, store, id)?;
+            app.confirm_force_withdraw_session(review);
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            !path.is_empty(),
+            "Use /force-withdraw-question PATH or --all"
+        );
         let review = crate::clarification::force_withdrawal::Review::open(workspace, path)?;
         app.confirm_force_withdrawal(review);
         return Ok(None);
@@ -2541,6 +2568,128 @@ mod tests {
                 assert!(app.answer_form.as_ref().unwrap().visible);
             }
         }
+    }
+
+    #[test]
+    fn force_withdraw_session_previews_exact_set_and_refuses_stale_or_replayed_confirmation() {
+        use crate::clarification::force_withdrawal::SessionReview;
+        use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent};
+
+        let (_dir, w, store, mut app) = questionnaire_fixture();
+        let lock = WorkspaceLock::acquire(&w).unwrap();
+        let id = app.session.as_ref().unwrap().id.clone();
+        let write_field = |path: &str, field: &str, value: &str| {
+            let mut doc = crate::records::read(&w, path).unwrap();
+            doc.metadata[field] = serde_json::json!(value);
+            crate::clarification::write_version(
+                &w,
+                &doc,
+                &crate::workspace::note(doc.metadata.clone(), &doc.body).unwrap(),
+            )
+            .unwrap();
+        };
+        let a = "07_Decisions/Q-OWNER.md";
+        let b = "07_Decisions/Q-DATE.md";
+        let c = "07_Decisions/Q-REGION.md";
+        write_field(c, "session_id", "another-chat");
+        let foreign = w.read(c).unwrap();
+        let before = w.read(a).unwrap();
+        let press = |app: &mut App, code| app.event(TermEvent::Key(KeyEvent::from(code)));
+        press(&mut app, KeyCode::F(2));
+        let (tx, _) = mpsc::unbounded_channel();
+        let (done, _) = mpsc::unbounded_channel();
+        let review = |app: &mut App| {
+            dispatch(
+                &w,
+                &w.path("offline.toml").unwrap(),
+                app,
+                &store,
+                "/force-withdraw-question --all".into(),
+                &tx,
+                &done,
+            )
+            .unwrap();
+        };
+        review(&mut app);
+        assert_eq!(press(&mut app, KeyCode::Enter), Command::None);
+        assert_eq!(w.read(a).unwrap(), before);
+        review(&mut app);
+        press(&mut app, KeyCode::Down);
+        let Command::ForceWithdrawSession(old) = press(&mut app, KeyCode::Enter) else {
+            panic!("Expected reviewed batch");
+        };
+        assert_eq!(old.questions.len(), 2);
+        assert!(old.apply(&w, &store, &lock, "another-chat").is_err());
+        write_field(b, "workflow_status", "resolved");
+        let closed = w.read(b).unwrap();
+        assert!(old.apply(&w, &store, &lock, &id).is_err());
+        let current = SessionReview::open(&w, &store, &id).unwrap();
+        assert_eq!(current.questions.len(), 1);
+        assert_eq!(current.questions[0].0, "Q-OWNER");
+        assert!(w.read(&current.questions[0].1.backup_path).is_err());
+        current.apply(&w, &store, &lock, &id).unwrap();
+        assert_eq!(w.read(&current.questions[0].1.backup_path).unwrap(), before);
+        let empty = SessionReview::open(&w, &store, &id).unwrap();
+        assert!(empty.questions.is_empty());
+        assert!(empty.apply(&w, &store, &lock, &id).is_err());
+        assert!(current.apply(&w, &store, &lock, &id).is_err());
+        assert_eq!(w.read(b).unwrap(), closed);
+        assert_eq!(w.read(c).unwrap(), foreign);
+    }
+
+    #[test]
+    fn force_withdraw_session_partial_failure_requires_new_review_and_preserves_receipts() {
+        use crate::clarification::force_withdrawal::SessionReview;
+        let (_dir, w, store, app) = questionnaire_fixture();
+        let lock = WorkspaceLock::acquire(&w).unwrap();
+        let session = app.session.unwrap();
+        let id = &session.id;
+        let review = SessionReview::open(&w, &store, id).unwrap();
+        assert_eq!(review.questions.len(), 3);
+        let first = &review.questions[0].1;
+        let second = &review.questions[1].1;
+        let before = w.read(&first.path).unwrap();
+        let second_before = w.read(&second.path).unwrap();
+        let backup = w.path(&second.backup_path).unwrap();
+        crate::workspace::atomic_write(&backup, b"conflicting archived bytes").unwrap();
+        let error = review.apply(&w, &store, &lock, id).unwrap_err().to_string();
+        assert!(error.contains("Withdrew 1 of 3"), "{error}");
+        assert_eq!(w.read(&first.backup_path).unwrap(), before);
+        assert_eq!(w.read(&second.path).unwrap(), second_before);
+        assert!(review.apply(&w, &store, &lock, id).is_err());
+        std::fs::remove_file(backup).unwrap(); // synthetic fault injection only
+        let remainder = SessionReview::open(&w, &store, id).unwrap();
+        assert_eq!(remainder.questions.len(), 2);
+        let saved = remainder.apply(&w, &store, &lock, id).unwrap();
+        assert!(saved.questions.iter().all(|q| q.withdrawn));
+        assert_eq!(saved.status, Status::Ready);
+
+        let (_dir, w, id, path) = interrupted_final_withdrawal();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let original: serde_json::Value = store.load(&id).unwrap();
+        assert!(original["pending_withdrawal"].is_object());
+        assert!(
+            SessionReview::open(&w, &store, &id)
+                .unwrap_err()
+                .to_string()
+                .contains("F12")
+        );
+        assert_eq!(store.load::<serde_json::Value>(&id).unwrap(), original);
+
+        let mut pending = original;
+        pending["pending_withdrawal"] = serde_json::Value::Null;
+        pending["pending_round_answer"] = serde_json::json!({
+            "path": path, "source":"01_Sources/Assets/USER-synthetic.md",
+            "answer_hash":"fixture", "finish":[]
+        });
+        store.save(&id, &pending).unwrap();
+        assert!(
+            SessionReview::open(&w, &store, &id)
+                .unwrap_err()
+                .to_string()
+                .contains("pending answer")
+        );
+        assert_eq!(store.load::<serde_json::Value>(&id).unwrap(), pending);
     }
 
     #[test]

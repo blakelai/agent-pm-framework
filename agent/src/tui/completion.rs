@@ -29,7 +29,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/delete-session", "Review deletion of a saved session: ID"),
     (
         "/force-withdraw-question",
-        "Review forced withdrawal of one question: PATH",
+        "Review forced withdrawal: PATH, or --all for this Chat",
     ),
     (
         "/rewind",
