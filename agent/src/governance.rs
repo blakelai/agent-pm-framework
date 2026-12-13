@@ -33,7 +33,7 @@ pub fn settings(workspace: &Workspace, language: Option<&str>) -> Result<Value> 
     Ok(json!({"document_language":tag,"agent_language":"en"}))
 }
 /// Keep formatting, comments and unknown properties when editing an ordinary
-/// Obsidian language scalar. Older inline-JSON headers use the canonical writer.
+/// Obsidian language scalar. Leave other representations to the original editor.
 fn settings_with_language(
     original: &str,
     expected: Value,
@@ -69,12 +69,9 @@ fn settings_with_language(
         }
         offset += line.len();
     }
-    let canonical = note(expected.clone(), body)?;
-    ensure!(
-        parse_settings(&canonical).is_ok_and(|(m, _)| m == expected),
-        "Cannot preserve all Settings properties when updating document_language. Edit that property directly in Obsidian"
-    );
-    Ok(canonical)
+    anyhow::bail!(
+        "Cannot safely edit document_language in place. Edit that property directly in Obsidian or put its language tag on the same line as document_language and retry. Settings.md was left unchanged."
+    )
 }
 pub fn status(records: &Records) -> Result<Value> {
     let config = records::read(&records.workspace, "06_Delivery/Planning.md")?;

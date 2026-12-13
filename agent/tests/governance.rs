@@ -74,6 +74,14 @@ async fn settings_block_yaml_is_read_consistently_without_migrating_the_note() {
     assert_eq!(updated.metadata, expected);
     assert_eq!(updated.body, d.body);
 
+    let folded = original.replace("zh-TW # current locale", ">- # current locale\r\n  zh-TW");
+    put(&folded);
+    assert_eq!(w.language().unwrap(), "zh-TW");
+    let result = run(&w, "settings", &["--document-language", "ja"]).await;
+    assert_ne!(result["exit_code"], 0);
+    assert!(result.to_string().contains("Obsidian"));
+    assert_eq!(w.read(path).unwrap(), folded);
+
     for (field, expected) in [
         ("generated:\n  by: [broken}", "file line 6"),
         ("extra:\n  42: numeric-key", "property \"extra\""),
