@@ -1091,11 +1091,6 @@ fn dispatch(
     tx: &mpsc::UnboundedSender<Event>,
     done: &mpsc::UnboundedSender<Outcome>,
 ) -> Result<Option<CancellationToken>> {
-    let reconcile = input
-        .strip_prefix("/reconcile")
-        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-        .map(str::trim);
-    anyhow::ensure!(reconcile != Some(""), "Use /reconcile ACTUAL_OUTCOME");
     if app.rewind_draft.is_some() {
         return dispatch_inference(
             workspace,
@@ -1107,6 +1102,11 @@ fn dispatch(
             done,
         );
     }
+    let reconcile = input
+        .strip_prefix("/reconcile")
+        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        .map(str::trim);
+    anyhow::ensure!(reconcile != Some(""), "Use /reconcile ACTUAL_OUTCOME");
     if input == "/steer" || input.starts_with("/steer ") {
         bail!("Use /steer TEXT while a Chat turn is running");
     }
@@ -3173,7 +3173,7 @@ mod tests {
         assert_eq!(store.sessions().unwrap().len(), 1);
         assert!(received.try_recv().is_err());
         app.input.clear();
-        app.input.insert("Edited draft");
+        app.input.insert("/reconcile");
         let input = app.input.take();
         dispatch(&w, &path, &mut app, store, input, &tx, &done)
             .unwrap()
@@ -3199,9 +3199,9 @@ mod tests {
             parent.history
         );
         assert!(app.attachments.is_empty() && app.rewind_draft.is_none());
-        assert_eq!(transcript_text(&app).matches("Edited draft").count(), 1);
+        assert_eq!(transcript_text(&app).matches("/reconcile").count(), 1);
         let request = received.try_recv().unwrap().to_string();
-        assert!(request.contains("Edited draft") && request.contains("data:image/png;base64,"));
+        assert!(request.contains("/reconcile") && request.contains("data:image/png;base64,"));
         assert!(!request.contains("Original draft") && !request.contains("Superseded answer"));
         server.abort();
     }
