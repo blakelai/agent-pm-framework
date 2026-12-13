@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 pub struct Rendered {
     pub lines: Vec<Line<'static>>,
     pub links: Vec<String>,
+    pub headings: std::collections::BTreeMap<String, usize>,
     link_hits: Vec<(usize, Range<usize>, usize)>,
     // The separator to restore after a terminal wrap, indexed by the preceding row.
     soft_wraps: Vec<(usize, &'static str)>,
@@ -19,6 +20,12 @@ pub struct Rendered {
 impl Rendered {
     pub fn extend(&mut self, other: Self) {
         let offset = self.lines.len();
+        self.headings.extend(
+            other
+                .headings
+                .into_iter()
+                .map(|(key, row)| (key, row + offset)),
+        );
         self.soft_wraps.extend(
             other
                 .soft_wraps
@@ -94,6 +101,7 @@ pub fn layout(lines: Vec<Line<'static>>, width: usize) -> Rendered {
         lines.into_iter().map(SourceLine::from).collect(),
         width,
         vec![],
+        vec![],
     )
 }
 
@@ -116,7 +124,12 @@ impl SourceLine {
     }
 }
 
-fn layout_blocks(lines: Vec<SourceLine>, width: usize, groups: Vec<Range<usize>>) -> Rendered {
+fn layout_blocks(
+    lines: Vec<SourceLine>,
+    width: usize,
+    groups: Vec<Range<usize>>,
+    headings: Vec<(usize, String)>,
+) -> Rendered {
     let width = width.max(1);
     let mut out = Rendered::default();
     let mut starts = Vec::with_capacity(lines.len() + 1);
@@ -176,6 +189,19 @@ fn layout_blocks(lines: Vec<SourceLine>, width: usize, groups: Vec<Range<usize>>
         }
     }
     starts.push(out.lines.len());
+    for (line, title) in headings {
+        let base = crate::okf::heading_slug(&title);
+        if base.is_empty() {
+            continue;
+        }
+        let mut key = base.clone();
+        let mut duplicate = 0;
+        while out.headings.contains_key(&key) {
+            duplicate += 1;
+            key = format!("{base}-{duplicate}");
+        }
+        out.headings.insert(key, starts[line]);
+    }
     let groups = groups
         .into_iter()
         .filter_map(|group| {
@@ -221,6 +247,7 @@ pub fn render(source: &str, width: usize) -> Rendered {
     let mut list_items = vec![];
     let mut code_start = None;
     let mut code_blocks = vec![];
+    let mut headings = vec![];
     let mut links = vec![];
     let mut link_stack = vec![];
     let mut quote = 0;
@@ -313,6 +340,16 @@ pub fn render(source: &str, width: usize) -> Rendered {
             Event::End(tag) => {
                 match tag {
                     TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => {
+                        if matches!(tag, TagEnd::Heading(_)) && !current.0.is_empty() {
+                            headings.push((
+                                lines.len(),
+                                current
+                                    .0
+                                    .iter()
+                                    .map(|(span, _)| span.content.as_ref())
+                                    .collect(),
+                            ));
+                        }
                         flush(&mut current, &mut lines);
                         if tag == TagEnd::CodeBlock
                             && let Some(start) = code_start.take()
@@ -423,7 +460,7 @@ pub fn render(source: &str, width: usize) -> Rendered {
     }
     flush(&mut current, &mut lines);
     code_blocks.extend(list_items);
-    let mut rendered = layout_blocks(lines, width, code_blocks);
+    let mut rendered = layout_blocks(lines, width, code_blocks, headings);
     rendered.links = links;
     rendered
 }
@@ -523,6 +560,26 @@ mod tests {
             "中文👩‍💻e\u{301}",
         ] {
             assert!(!render(s, 4).lines.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod heading_navigation {
+    use super::*;
+    #[test]
+    fn duplicate_cjk_heading_offsets_follow_terminal_wrap() {
+        let source = "# Intro\n\nlong words ".to_string()
+            + &" text".repeat(60)
+            + "\n\n## 場地 **規則**\n\nparagraph\n\n## 場地 規則\n";
+        let mut first = 0;
+        for width in [60, 12] {
+            let view = render(&source, width);
+            let row = view.headings["場地-規則"];
+            assert!(row > first);
+            assert!(view.headings["場地-規則-1"] > row);
+            assert!(view.lines[row].to_string().contains("場地"));
+            first = row;
         }
     }
 }

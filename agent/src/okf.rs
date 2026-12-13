@@ -464,7 +464,7 @@ impl Links<'_> {
     }
 }
 
-fn heading_slug(title: &str) -> String {
+pub(crate) fn heading_slug(title: &str) -> String {
     title
         .trim()
         .to_lowercase()

@@ -108,6 +108,15 @@ pub(super) fn open(
         page: 0,
         max_scroll: 0,
         rendered: None,
+        fragment: target
+            .split_once('#')
+            .map(|(_, raw)| {
+                percent_encoding::percent_decode_str(raw)
+                    .decode_utf8_lossy()
+                    .into_owned()
+            })
+            .filter(|s| !s.is_empty()),
+        missing_heading: None,
     });
     Ok(())
 }
@@ -120,6 +129,8 @@ pub(super) struct Preview {
     page: usize,
     max_scroll: usize,
     rendered: Option<(u16, markdown::Rendered)>,
+    fragment: Option<String>,
+    missing_heading: Option<String>,
 }
 
 impl Preview {
@@ -153,6 +164,24 @@ impl Preview {
         let lines = &self.rendered.as_ref().unwrap().1.lines;
         self.page = body.height as usize;
         self.max_scroll = lines.len().saturating_sub(self.page);
+        if let Some(fragment) = self.fragment.take() {
+            match self
+                .rendered
+                .as_ref()
+                .unwrap()
+                .1
+                .headings
+                .get(&crate::okf::heading_slug(&fragment))
+            {
+                Some(row) => {
+                    self.scroll = *row;
+                    self.missing_heading = None;
+                }
+                None => {
+                    self.missing_heading = Some(fragment);
+                }
+            }
+        }
         self.scroll = self.scroll.min(self.max_scroll);
         frame.render_widget(
             Paragraph::new(lines[self.scroll..(self.scroll + self.page).min(lines.len())].to_vec()),
@@ -197,6 +226,9 @@ impl Files {
             if tab.text != preview.text {
                 let scroll = tab.scroll;
                 *tab = Preview { scroll, ..preview };
+            } else {
+                tab.fragment = preview.fragment;
+                tab.missing_heading = None;
             }
             self.active = index;
         } else {
@@ -258,7 +290,9 @@ impl Files {
             && self.visible
             && area.width < Self::MIN_CHAT_WIDTH + Self::MIN_FILES_WIDTH
         {
-            self.cancel_pointer();
+            if self.area != area || self.max_width != 0 {
+                self.cancel_pointer();
+            }
             self.max_width = 0;
             self.area = area;
             return (Rect::default(), area);
@@ -466,12 +500,19 @@ impl Files {
         }
         self.draw_tabs(frame, tab_row);
         let tab = &mut self.tabs[self.active];
+        tab.draw(frame, body);
+        let label = tab
+            .missing_heading
+            .as_ref()
+            .map(|s| format!("Heading missing: #{s} · {}", tab.path));
         frame.render_widget(
-            Paragraph::new(ellipsize(&tab.path, path.width as usize))
-                .style(Style::default().fg(Color::Gray)),
+            Paragraph::new(ellipsize(
+                label.as_deref().unwrap_or(&tab.path),
+                path.width as usize,
+            ))
+            .style(Style::default().fg(Color::Gray)),
             path,
         );
-        tab.draw(frame, body);
         self.body = body;
     }
 
@@ -554,6 +595,22 @@ mod tests {
     use super::*;
     use crate::workspace::{atomic_write, note};
     use serde_json::json;
+
+    #[test]
+    fn narrow_redraw_keeps_link_press_but_geometry_change_cancels_it() {
+        let mut files = Files {
+            visible: true,
+            ..Files::default()
+        };
+        let narrow = Rect::new(0, 1, 42, 30);
+        files.layout(narrow, true);
+        let point = Position::new(12, 8);
+        files.link_press = Some(point);
+        files.layout(narrow, true);
+        assert_eq!(files.link_press, Some(point));
+        files.layout(Rect::new(0, 1, 41, 30), true);
+        assert_eq!(files.link_press, None);
+    }
 
     #[test]
     fn empty_file_pane_ignores_tab_and_scroll_commands() {
