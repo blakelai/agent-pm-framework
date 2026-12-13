@@ -226,15 +226,15 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
     let candidates = chains
         .into_iter()
         .map(|(id, chain)| {
-            let d = records.by_id(&id).unwrap();
-            Candidate {
+            let d = records.by_id(&id)?;
+            Ok(Candidate {
                 id,
                 path: d.path.clone(),
                 kind: d.kind.clone(),
                 chain,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
     Ok((candidates, unresolved.into_iter().collect()))
 }
 

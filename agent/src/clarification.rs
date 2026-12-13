@@ -165,6 +165,7 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
     }
     for path in paths {
         safe_target(&records.workspace, &path)?;
+        records.require_usable(&path)?;
     }
     Ok(())
 }
@@ -478,6 +479,7 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
     scope(records, &d.metadata)?;
     match d.metadata["workflow_status"].as_str() {
         Some("resolved") => {
+            records.by_id(d.id.as_deref().context("Resolved question needs an ID")?)?;
             answer(&records.workspace, d)?;
             records::string(&d.metadata, "resolution")?;
             chrono::DateTime::parse_from_rfc3339(&records::string(&d.metadata, "resolution_at")?)?;
@@ -607,8 +609,14 @@ pub fn blockers(
     // Scoped questions depend on an ID-keyed transitive graph. An ambiguous
     // graph cannot establish that a proposed write is independent.
     if records.active.iter().any(|d| {
-        d.kind == "question" && d.metadata.get("clarification_schema").is_some() && !withdrawn(d)
+        d.kind == "question"
+            && d.metadata.get("clarification_schema").is_some()
+            && d.metadata["workflow_status"] == "open"
+            && d.metadata["blocking_scope"] == "records"
     }) {
+        if let Some((_, error)) = records.invalid.first() {
+            anyhow::bail!("Cannot establish the open question dependency graph: {error}");
+        }
         records.ensure_unique_ids()?;
     }
     blockers_in(&records, path, content, citations)

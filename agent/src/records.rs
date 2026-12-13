@@ -57,7 +57,11 @@ pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
         parse_project_note(text)
     }
     .with_context(|| path.to_owned())?;
-    Ok(Document {
+    Ok(document(path, text, metadata, body))
+}
+
+fn document(path: &str, text: &str, metadata: Value, body: String) -> Document {
+    Document {
         path: path.into(),
         title: metadata["title"].as_str().unwrap_or(path).into(),
         kind: metadata["type"].as_str().unwrap_or("").into(),
@@ -65,7 +69,7 @@ pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
         hash: hash(text.as_bytes()),
         metadata,
         body,
-    })
+    }
 }
 
 // Flat Properties are a persisted contract of the existing working Vault, separate
@@ -184,11 +188,35 @@ fn json_property(text: &str) -> Result<Value> {
     Ok(value)
 }
 
+pub(crate) fn record_shape(d: &Document) -> Result<()> {
+    if d.kind == crate::reviews::KIND || d.metadata["workflow_schema"] == crate::reviews::PROFILE {
+        ensure!(
+            d.kind == crate::reviews::KIND && d.id.as_deref().is_some_and(|id| !id.is_empty()),
+            "Material reviews require type=material_review and a nonempty ID: {}",
+            d.path
+        );
+    }
+    if d.metadata.get("clarification_schema").is_some() {
+        ensure!(
+            d.kind == "question" && d.id.as_deref().is_some_and(|id| !id.is_empty()),
+            "Scoped clarification requires type=question and a nonempty ID: {}",
+            d.path
+        );
+    }
+    ensure!(
+        !truth(&d.metadata["id"]) || d.id.is_some(),
+        "Document id must be a string: {}",
+        d.path
+    );
+    Ok(())
+}
+
 pub struct Records {
     pub workspace: Workspace,
     pub active: Vec<Document>,
     all: Vec<String>,
     candidate_path: Option<String>,
+    pub(crate) invalid: Vec<(Document, String)>,
 }
 impl Records {
     pub fn load(workspace: &Workspace) -> Result<Self> {
@@ -219,31 +247,45 @@ impl Records {
         })?;
         all.sort_unstable();
         let mut active = Vec::new();
+        let mut invalid = Vec::new();
         for mut paths in managed {
             paths.sort_unstable();
             for path in paths {
-                let d = read(workspace, &path)?;
-                if d.kind == crate::reviews::KIND
-                    || d.metadata["workflow_schema"] == crate::reviews::PROFILE
-                {
-                    ensure!(
-                        d.kind == crate::reviews::KIND
-                            && d.id.as_deref().is_some_and(|id| !id.is_empty()),
-                        "Material reviews require type=material_review and a nonempty ID: {}",
-                        d.path
-                    );
-                }
-                if d.metadata.get("clarification_schema").is_some() {
-                    ensure!(
-                        d.kind == "question" && d.id.as_deref().is_some_and(|id| !id.is_empty()),
-                        "Scoped clarification requires type=question and a nonempty ID: {}",
-                        d.path
-                    );
-                }
+                let text = workspace.read(&path)?;
+                let parsed = parse_document(&path, &text).and_then(|d| {
+                    record_shape(&d)?;
+                    Ok(d)
+                });
+                let d = match parsed {
+                    Ok(d) => d,
+                    Err(error) => {
+                        if unique_ids || path == SETTINGS || path == "00_Governance/Project.md" {
+                            return Err(error);
+                        }
+                        // General YAML can identify a note even when its flat Properties are invalid.
+                        // Keep its identity and edges for scope checks, never as a usable record.
+                        let (meta, body) = parse_note(&text).with_context(|| {
+                            format!("Cannot establish record scope for {path}: {error:#}")
+                        })?;
+                        ensure!(
+                            meta["type"].is_string()
+                                && meta["type"] != "question"
+                                && meta.get("clarification_schema").is_none()
+                                && meta["type"] != crate::reviews::KIND
+                                && meta["workflow_schema"] != crate::reviews::PROFILE
+                                && meta["decision_type"] != "baseline_approval",
+                            "Cannot establish governed record scope for {path}: {error:#}"
+                        );
+                        invalid.push((
+                            document(&path, &text, meta, body),
+                            format!("{path}: {error:#}"),
+                        ));
+                        continue;
+                    }
+                };
                 if !truth(&d.metadata["id"]) {
                     continue;
                 }
-                ensure!(d.id.is_some(), "Document id must be a string: {}", d.path);
                 active.push(d);
             }
         }
@@ -251,6 +293,7 @@ impl Records {
             workspace: workspace.clone(),
             active,
             all,
+            invalid,
             candidate_path: None,
         };
         if unique_ids {
@@ -266,6 +309,13 @@ impl Records {
         Ok(())
     }
     pub fn by_id(&self, id: &str) -> Result<&Document> {
+        if let Some((_, error)) = self
+            .invalid
+            .iter()
+            .find(|(d, _)| d.id.as_deref() == Some(id))
+        {
+            bail!("{error}");
+        }
         let found: Vec<_> = self
             .active
             .iter()
@@ -287,6 +337,7 @@ impl Records {
             workspace: workspace.clone(),
             active,
             all: paths,
+            invalid: Vec::new(),
             candidate_path: None,
         }
     }
@@ -341,8 +392,15 @@ impl Records {
         }
         self.resolve_path(reference)
     }
+    pub(crate) fn require_usable(&self, path: &str) -> Result<()> {
+        if let Some((_, error)) = self.invalid.iter().find(|(d, _)| d.path == path) {
+            bail!("{error}");
+        }
+        Ok(())
+    }
     pub fn resolve(&self, reference: &str) -> Result<Document> {
         let path = self.resolve_path(reference)?;
+        self.require_usable(&path)?;
         if let Some(document) = self.active.iter().find(|d| d.path == path) {
             return Ok(document.clone());
         }

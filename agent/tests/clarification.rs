@@ -628,3 +628,87 @@ fn draft_create_and_update_with_unrelated_invalid_live_records() {
     );
     assert!(!w.path(collision).unwrap().exists());
 }
+
+#[test]
+fn resolved_scope_checks_its_own_identity_and_answer_with_unrelated_collisions() {
+    let (_dir, w) = fixture();
+    let q = scoped(&w);
+    let source = "01_Sources/Assets/USER-actual.txt";
+    workspace::atomic_write(&w.path(source).unwrap(), b"Actual fixture answer").unwrap();
+    c::record_answer(&w, &q, "session-test", source).unwrap();
+    c::resolve(
+        &w,
+        &q,
+        "session-test",
+        "Supplied answer establishes the rule.",
+    )
+    .unwrap();
+    for path in ["07_Decisions/A.md", "07_Decisions/B.md"] {
+        put(
+            &w,
+            path,
+            json!({"id":"DUP","type":"reference","title":"Ancillary"}),
+            "# Ancillary",
+        );
+    }
+    let dest = "04_Requirements/NEW.md";
+    let evidence = citations(&w, "04_Requirements/REQ-FREE.md");
+    w.save_draft(dest, &draft("NEW", "# Independent"), None, &evidence)
+        .unwrap();
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "DUPLICATE_ID")
+    );
+    let duplicate_root = "07_Decisions/DuplicateRoot.md";
+    put(
+        &w,
+        duplicate_root,
+        json!({"id":"REQ-ROOT","type":"reference","title":"Ambiguous target"}),
+        "# Duplicate",
+    );
+    assert!(!c::blockers(&w, dest, None, &[]).unwrap().is_empty());
+    std::fs::remove_file(w.path(duplicate_root).unwrap()).unwrap();
+    workspace::atomic_write(&w.path(source).unwrap(), b"Changed").unwrap();
+    assert!(!c::blockers(&w, dest, None, &[]).unwrap().is_empty());
+}
+
+#[test]
+fn invalid_record_shape_remains_visible_to_draft_scope() {
+    let (_dir, w) = fixture();
+    let source = "04_Requirements/REQ-FREE.md";
+    let evidence = citations(&w, source);
+    let bad = "07_Decisions/Bad.md";
+    put(
+        &w,
+        bad,
+        json!({"id":7,"type":"decision","title":"Bad"}),
+        "# Old",
+    );
+    let path = "04_Requirements/NEW.md";
+    let h = w
+        .save_draft(path, &draft("NEW", "# Independent"), None, &evidence)
+        .unwrap();
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == bad && f.code == "PROPERTY_TYPE")
+    );
+    assert!(
+        w.save_draft(path, &draft("NEW", "# Cites [[Bad]]"), Some(&h), &evidence)
+            .is_err()
+    );
+    put(
+        &w,
+        bad,
+        json!({"id":7,"type":"decision","title":"Bad"}),
+        "# Cites [[NEW]]",
+    );
+    assert!(
+        w.save_draft(path, &draft("NEW", "# Revised"), Some(&h), &evidence)
+            .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), h);
+}

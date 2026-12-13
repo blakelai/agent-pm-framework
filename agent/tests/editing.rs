@@ -707,3 +707,65 @@ fn deleted_reference_and_invalid_settings_reject_reviewed_create() {
     assert!(edit.save(&w, &preview).is_err());
     assert!(!w.path(&preview.path).unwrap().exists());
 }
+
+#[test]
+fn local_properties_failure_blocks_references_but_not_independent_writes() {
+    let (_dir, w) = fixture();
+    let bad = "07_Decisions/Other.md";
+    workspace::atomic_write(
+        &w.path(bad).unwrap(),
+        b"---\nid: OTHER\ntype: decision\ntitle: Other\ncustom:\n  nested: true\n---\n# Other",
+    )
+    .unwrap();
+    let mut edit = Edit::create(&w, "risk").unwrap();
+    set(&mut edit, "id", "RISK-LOCAL");
+    set(&mut edit, "title", "Local");
+    edit.apply(&Target::Body, "# Independent").unwrap();
+    save(&w, &edit);
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == bad && f.code == "PROPERTIES")
+    );
+    let mut edit = Edit::load(&w, "07_Decisions/RISK-LOCAL.md").unwrap();
+    edit.apply(&Target::Body, "# Related\n[[Other]]").unwrap();
+    assert!(edit.preview(&w).is_err());
+    put(
+        &w,
+        "02_Domain/Other.md",
+        json!({"id":"OTHER-GOOD","type":"reference","title":"Good"}),
+        "# Other",
+    );
+    assert!(
+        edit.preview(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous link")
+    );
+    let mut collision = Edit::create(&w, "risk").unwrap();
+    set(&mut collision, "id", "OTHER");
+    set(&mut collision, "title", "Collision");
+    collision.apply(&Target::Body, "# Collision").unwrap();
+    assert!(
+        collision
+            .preview(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("Duplicate document ID")
+    );
+    put(
+        &w,
+        "07_Decisions/Collision.md",
+        json!({"id":"OTHER","type":"reference","title":"Collision"}),
+        "# Collision",
+    );
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "DUPLICATE_ID" && f.message == "OTHER")
+    );
+    workspace::atomic_write(&w.path(bad).unwrap(), b"---\nid: [\n---\n# Opaque").unwrap();
+    assert!(edit.preview(&w).is_err());
+}

@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Finding {
     pub level: &'static str,
     pub code: &'static str,
@@ -96,15 +96,21 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             }
             let Some(d) = findings.check("PROPERTIES", path, records::parse_document(path, &text))
             else {
+                // The Properties error remains visible. A readable YAML string ID still
+                // participates in collision detection, without admitting the record.
+                if let Ok((meta, _)) = crate::workspace::parse_note(&text)
+                    && let Some(id) = meta["id"].as_str().filter(|id| !id.is_empty())
+                    && !ids.insert(id.to_owned())
+                {
+                    findings.error("DUPLICATE_ID", path, id);
+                }
                 continue;
             };
+            findings.check("PROPERTY_TYPE", path, records::record_shape(&d));
             if !truth(&d.metadata["id"]) {
                 continue;
             }
-            let Some(id) = &d.id else {
-                findings.error("PROPERTY_TYPE", path, "id must be a string");
-                continue;
-            };
+            let Some(id) = &d.id else { continue };
             if !ids.insert(id.clone()) {
                 findings.error("DUPLICATE_ID", path, id.clone());
             }
@@ -1117,6 +1123,17 @@ fn change_references(
             records.targets(meta.get(*field).filter(|v| !v.is_null()), &[]),
         ) {
             paths.extend(targets.into_iter().map(|d| d.path));
+        } else {
+            // An unusable record still owns its path. Retain identifiable edges
+            // even when one member makes the typed dependency list fail.
+            paths.extend(
+                meta[*field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|reference| records.resolve_path(reference).ok()),
+            );
         }
     }
     for name in context_names(meta) {
@@ -1124,6 +1141,7 @@ fn change_references(
             records
                 .active
                 .iter()
+                .chain(records.invalid.iter().map(|(d, _)| d))
                 .filter(|d| d.kind == "glossary" && d.metadata["context"] == name)
                 .map(|d| d.path.clone()),
         );
@@ -1136,12 +1154,14 @@ fn inspect_change(
     candidate: &Document,
     readiness: bool,
 ) -> Result<Vec<Finding>> {
+    records.require_usable(&candidate.path)?;
     let language = crate::locale::language_tag(&records.workspace.language()?)?;
     if let Some(id) = &candidate.id {
         ensure!(
             !records
                 .active
                 .iter()
+                .chain(records.invalid.iter().map(|(d, _)| d))
                 .any(|d| d.path != candidate.path && d.id.as_ref() == Some(id)),
             "Duplicate document ID: {id}"
         );
@@ -1160,6 +1180,16 @@ fn inspect_change(
         &mut Findings::default(),
     ));
     let mut impacted = dependencies.clone();
+    let mut invalid_before = Vec::new();
+    for (d, error) in &records.invalid {
+        let mut checks = Findings::default();
+        let refs = change_references(records, d, &mut checks);
+        ensure!(
+            !impacted.contains(&d.path) && !refs.contains(&candidate.path),
+            "{error}"
+        );
+        invalid_before.push((refs, checks.0));
+    }
     let before_contexts = glossaries(records);
     for d in &records.active {
         let mut checks = Findings::default();
@@ -1178,6 +1208,17 @@ fn inspect_change(
     records.overlay(candidate);
     let mut checks = Findings::default();
     impacted.extend(change_references(records, candidate, &mut checks));
+    for ((d, error), (previous, previous_findings)) in records.invalid.iter().zip(invalid_before) {
+        let mut checks = Findings::default();
+        let refs = change_references(records, d, &mut checks);
+        ensure!(
+            !impacted.contains(&d.path)
+                && !refs.contains(&candidate.path)
+                && refs == previous
+                && checks.0 == previous_findings,
+            "{error}"
+        );
+    }
     property_types(candidate, &mut checks);
     let contexts = glossaries(records);
     if readiness {
