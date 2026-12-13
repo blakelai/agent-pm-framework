@@ -48,7 +48,7 @@ use std::path::PathBuf;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 pub use view::App;
-use view::{Command, HELP, Panel};
+use view::{Command, Panel};
 
 enum Outcome {
     Session(Box<Session>),
@@ -1102,20 +1102,24 @@ fn dispatch(
             done,
         );
     }
-    let reconcile = input
-        .strip_prefix("/reconcile")
-        .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-        .map(str::trim);
-    anyhow::ensure!(reconcile != Some(""), "Use /reconcile ACTUAL_OUTCOME");
-    if input == "/steer" || input.starts_with("/steer ") {
-        bail!("Use /steer TEXT while a Chat turn is running");
-    }
-    let reconcile = reconcile.map(str::to_owned);
+    use completion::Known;
     let input = if input.starts_with('/') {
         input.trim_end().to_owned()
     } else {
         input
     };
+    let known = completion::known(&input);
+    if let Some((spec, "")) = known
+        && !spec.optional
+    {
+        bail!("Use {}", spec.usage());
+    }
+    let argument = |kind| known.filter(|(s, _)| s.kind == kind).map(|(_, arg)| arg);
+    let reconcile = argument(Known::Reconcile);
+    if input == "/steer" || input.starts_with("/steer ") {
+        bail!("Use /steer TEXT while a Chat turn is running");
+    }
+    let reconcile = reconcile.map(str::to_owned);
     // Local commands remain visible immediately. Inference inputs wait for acceptance.
     if input.starts_with('/')
         && !matches!(
@@ -1395,7 +1399,7 @@ fn dispatch(
         return Ok(None);
     }
     if input == "/help" {
-        app.append(&format!("\n{HELP}\n"));
+        app.append(&format!("\n{}\n", view::help()));
         return Ok(None);
     }
     if let Some(query) = input.strip_prefix("/search ") {
@@ -1406,7 +1410,7 @@ fn dispatch(
         app.filter.clear();
         return Ok(None);
     }
-    if let Some(stage) = input.strip_prefix("/stage ") {
+    if let Some(stage) = argument(Known::Stage) {
         if app.session.is_some() {
             bail!("Use /new before selecting a different stage");
         }
@@ -1423,7 +1427,7 @@ fn dispatch(
         app.list_sessions(&store.sessions()?);
         return Ok(None);
     }
-    if input == "/resume" {
+    if argument(Known::Resume) == Some("") {
         app.sessions_menu(store.sessions()?);
         return Ok(None);
     }
@@ -1449,7 +1453,7 @@ fn dispatch(
         app.status = "New session; previous sessions remain saved".into();
         return Ok(None);
     }
-    if let Some(id) = input.strip_prefix("/resume ") {
+    if let Some(id) = argument(Known::Resume) {
         resume_session(workspace, app, store, id.trim())?;
         return Ok(None);
     }
@@ -2883,6 +2887,12 @@ mod tests {
         };
         let mut app = App::new(vec![]);
         app.event(TerminalEvent::Key(KeyEvent::from(KeyCode::F(2))));
+        assert_eq!(
+            submit(&mut app, "/stage").unwrap_err().to_string(),
+            "Use /stage STAGE"
+        );
+        assert!(submit(&mut app, "/stage　prd").unwrap().is_none());
+        assert_eq!(app.stage, "prd");
         app.session = Some(current.clone());
         for command in ["/session", "/sessions"] {
             assert!(submit(&mut app, command).unwrap().is_none());

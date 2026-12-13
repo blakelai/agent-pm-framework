@@ -4,6 +4,62 @@ use crate::skills::Catalog;
 use ratatui::layout::Rect;
 use std::ops::Range;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Known {
+    Stage,
+    Resume,
+    Reconcile,
+}
+pub(super) struct Spec {
+    pub kind: Known,
+    pub name: &'static str,
+    aliases: &'static [&'static str],
+    argument: &'static str,
+    pub optional: bool,
+    description: &'static str,
+}
+impl Spec {
+    pub fn usage(&self) -> String {
+        if self.optional {
+            format!("{} [{}]", self.name, self.argument)
+        } else {
+            format!("{} {}", self.name, self.argument)
+        }
+    }
+}
+pub(super) const SPECS: &[Spec] = &[
+    Spec {
+        kind: Known::Stage,
+        name: "/stage",
+        aliases: &[],
+        argument: "STAGE",
+        optional: false,
+        description: "Choose a workflow stage for a new session",
+    },
+    Spec {
+        kind: Known::Resume,
+        name: "/resume",
+        aliases: &[],
+        argument: "ID",
+        optional: true,
+        description: "Choose a saved session or enter its ID",
+    },
+    Spec {
+        kind: Known::Reconcile,
+        name: "/reconcile",
+        aliases: &[],
+        argument: "ACTUAL_OUTCOME",
+        optional: false,
+        description: "Record the actual outcome of an interrupted call",
+    },
+];
+pub(super) fn known(input: &str) -> Option<(&'static Spec, &str)> {
+    let (name, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+    SPECS
+        .iter()
+        .find(|spec| spec.name == name || spec.aliases.contains(&name))
+        .map(|spec| (spec, args.trim()))
+}
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/help", "Show controls and commands"),
     ("/attach", "Attach a PNG or JPEG from a local path"),
@@ -18,14 +74,12 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/skills", "Choose a project Skill"),
     ("/skills clear", "Clear additional Skills for this session"),
     ("/language", "Choose the response language for new sessions"),
-    ("/stage", "Choose a workflow stage for a new session"),
     ("/search", "Filter project documents"),
     ("/pm", "Run a native project-management command"),
     ("/probe", "Explicitly test the configured provider"),
     ("/probe last", "Read the last saved provider observation"),
     ("/session", "List saved sessions"),
     ("/sessions", "Alias for /session"),
-    ("/resume", "Choose a saved session or enter its ID"),
     ("/delete-session", "Review deletion of a saved session: ID"),
     (
         "/force-withdraw-question",
@@ -59,10 +113,6 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "/discard-pending",
         "Clear undispatched tools before replanning",
-    ),
-    (
-        "/reconcile",
-        "Record the actual outcome of an interrupted call",
     ),
     ("/new", "Start a fresh session"),
     (
@@ -234,11 +284,16 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
     {
         (start..end, token.to_string(), skills.to_vec(), true)
     } else if before.starts_with('/') && !before.contains('\n') {
-        let options = if before.starts_with("/stage ") {
+        let mut query = before.to_owned();
+        let options = if let Some((spec, argument)) = known(before)
+            && spec.kind == Known::Stage
+            && before.len() > spec.name.len()
+        {
+            query = format!("{} {argument}", spec.name);
             crate::runtime::STAGES
                 .iter()
                 .map(|(name, _, _)| Item {
-                    value: format!("/stage {name}"),
+                    value: format!("{} {name}", spec.name),
                     description: "Workflow stage (new sessions only)".into(),
                 })
                 .collect()
@@ -279,16 +334,22 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
         {
             COMMANDS
                 .iter()
+                .copied()
+                .chain(SPECS.iter().flat_map(|s| {
+                    std::iter::once(s.name)
+                        .chain(s.aliases.iter().copied())
+                        .map(move |name| (name, s.description))
+                }))
                 .filter(|(value, _)| active_turn || *value != "/steer")
                 .map(|(value, description)| Item {
-                    value: (*value).into(),
-                    description: (*description).into(),
+                    value: value.into(),
+                    description: description.into(),
                 })
                 .collect()
         } else {
             return None;
         };
-        (0..end, before.to_string(), options, false)
+        (0..end, query, options, false)
     } else {
         return None;
     };
@@ -470,5 +531,21 @@ mod tests {
         h.recall(&mut e, true);
         assert_eq!(e.text, "未送出\ndraft");
         assert_eq!(e.cursor, 3);
+    }
+}
+
+#[cfg(test)]
+mod command_specs {
+    use super::*;
+    #[test]
+    fn help_dispatch_and_picker_share_command_names() {
+        for spec in SPECS {
+            assert!(super::super::view::help().contains(&spec.usage()));
+            assert_eq!(
+                known(&format!("{}　example", spec.name)).unwrap().1,
+                "example"
+            );
+            assert!(known(&format!("{}x", spec.name)).is_none());
+        }
     }
 }
