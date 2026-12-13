@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod ask_interruption;
 mod round;
 use crate::{
     approval::{Decision, GlobalApprovals, Grant},
@@ -689,6 +691,8 @@ pub struct Runtime {
     limits: crate::budget::Limits,
     global_approvals: GlobalApprovals,
     preview_prd_drafts: bool,
+    #[cfg(test)]
+    interrupt_ask_after_files: Option<usize>,
 }
 impl Runtime {
     pub async fn open(workspace: Workspace, config: Config) -> Result<Self> {
@@ -734,6 +738,8 @@ impl Runtime {
             limits,
             global_approvals: GlobalApprovals::default(),
             preview_prd_drafts: false,
+            #[cfg(test)]
+            interrupt_ask_after_files: None,
         })
     }
     pub fn set_global_approval_path(&mut self, path: std::path::PathBuf) {
@@ -1759,6 +1765,10 @@ impl Runtime {
                             "{\"status\":\"blocked_by_clarification\"}",
                         );
                     }
+                    #[cfg(test)]
+                    if waiting {
+                        self.check_ask_interruption(s.clarification_round.len());
+                    }
                     self.save(s)?;
                     if waiting {
                         return Ok(());
@@ -2237,6 +2247,8 @@ impl Runtime {
         s.round_answer_receipts.clear();
         s.clarification_round.clear();
         for (path, question, document, notice) in prepared {
+            #[cfg(test)]
+            self.check_ask_interruption(s.clarification_round.len());
             atomic_write(&self.workspace.path(&path)?, document.as_bytes())?;
             s.clarification_round.push(path.clone());
             s.questions.push(Question {
