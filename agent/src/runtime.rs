@@ -2207,6 +2207,7 @@ impl Runtime {
                 .collect(),
             request_number: ledger.requests.len(),
             state: "started".into(),
+            outcome: None,
             review: None,
             response: None,
             error: None,
@@ -2221,7 +2222,9 @@ impl Runtime {
             biased;
             _ = steering.cancelled() => {
                 s.request_ledger.as_mut().unwrap().finish(crate::budget::State::Cancelled, None);
-                s.draft_reviews.last_mut().unwrap().state = "superseded".into();
+                let observation=s.draft_reviews.last_mut().unwrap();
+                observation.state = "superseded".into();
+                observation.outcome=Some(grounding::ReviewOutcome::Cancelled);
                 self.save(s)?;
                 return Ok(None);
             }
@@ -2249,11 +2252,26 @@ impl Runtime {
             .as_ref()
             .ok()
             .map(|c| json!({"text":c.text,"calls":c.calls}));
-        let reviewed = result.and_then(|c| grounding::parse(packet, &c));
+        use grounding::ReviewOutcome;
+        let failure = if cancel.is_cancelled() {
+            ReviewOutcome::Cancelled
+        } else if result.is_err() {
+            ReviewOutcome::ProviderFailure
+        } else {
+            ReviewOutcome::InvalidResponse
+        };
+        let reviewed = result
+            .and_then(|c| grounding::parse(packet, &c))
+            .map_err(|error| anyhow::anyhow!("{} {error:#}", failure.guidance()));
         let observation = s.draft_reviews.last_mut().unwrap();
         match &reviewed {
             Ok(review) => {
                 observation.state = "completed".into();
+                observation.outcome = Some(match review.decision {
+                    grounding::Decision::Supported => ReviewOutcome::Supported,
+                    grounding::Decision::NeedsClarification => ReviewOutcome::HumanDecision,
+                    grounding::Decision::ReviseDraft => ReviewOutcome::RevisionRequired,
+                });
                 observation.review = Some(review.clone());
             }
             Err(error) => {
@@ -2263,6 +2281,7 @@ impl Runtime {
                     "failed"
                 }
                 .into();
+                observation.outcome = Some(failure);
                 observation.error = Some(error.to_string());
             }
         }
@@ -2481,6 +2500,7 @@ impl Runtime {
                             grounding::Decision::ReviseDraft => "revision required",
                             grounding::Decision::NeedsClarification => "needs clarification",
                         })
+                        .or_else(|| review.outcome.map(|o| o.guidance()))
                         .unwrap_or("unavailable")
                 ));
             }
