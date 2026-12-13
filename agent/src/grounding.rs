@@ -189,7 +189,7 @@ fn check_upstream_pins(
         );
         return Ok(());
     }
-    let records = crate::records::Records::load(w)?;
+    let records = crate::records::Records::for_edit(w)?;
     for target in records.targets(meta.get(field), &[kind])? {
         ensure!(
             sources.contains_key(&target.path),

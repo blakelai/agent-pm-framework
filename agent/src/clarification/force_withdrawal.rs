@@ -14,7 +14,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub(super) const REASON: &str = "operator_forced_withdrawal";
-const SNAPSHOTS: &str = "07_Decisions/Snapshots/Question-Withdrawals";
+use crate::vault_paths::WITHDRAWAL_ARCHIVE;
 
 pub(crate) fn is_forced(question: &Document) -> bool {
     question.metadata["withdrawal_reason"] == REASON && withdrawn(question)
@@ -22,7 +22,7 @@ pub(crate) fn is_forced(question: &Document) -> bool {
 
 pub(crate) fn snapshot_location(path: &str, version: &str) -> Result<(String, String)> {
     let identity = hash(&serde_json::to_vec(&(path, version))?);
-    Ok((format!("{SNAPSHOTS}/{identity}.md"), identity))
+    Ok((format!("{WITHDRAWAL_ARCHIVE}/{identity}.md"), identity))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

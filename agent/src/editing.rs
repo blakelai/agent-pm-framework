@@ -643,7 +643,7 @@ impl Edit {
                 );
             }
         }
-        let record_set = records::Records::load(w)?;
+        let record_set = records::Records::for_edit(w)?;
         if d.kind == crate::reviews::KIND {
             crate::reviews::check(&record_set, &d)?;
             crate::reviews::current(&record_set, &d)?;
@@ -703,8 +703,8 @@ impl Edit {
                 }
             }
         }
-        for f in validation::inspect_candidate(w, &d)? {
-            ensure!(f.level != "ERROR", "{}: {}", f.code, f.message);
+        for f in validation::inspect_candidate(record_set, &d)? {
+            ensure!(f.level != "ERROR", "{}: {}: {}", f.file, f.code, f.message);
             warnings.push(format!("{}: {}", f.code, f.message));
         }
         Ok((d, content, warnings))

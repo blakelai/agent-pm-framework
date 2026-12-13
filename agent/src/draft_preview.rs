@@ -37,7 +37,7 @@ impl Preview {
             String::new()
         };
         let diff = inspection::diff(&before, &packet.candidate)?;
-        let records = Records::load(w)?;
+        let records = Records::for_edit(w)?;
         let baselines = baseline_versions(&records, packet)?;
         let mut text = format!("{}\n\nProposed changes\n", packet.path);
         for line in diff.lines.iter().filter(|line| line.kind != ' ') {
@@ -104,7 +104,7 @@ impl Preview {
             self.packet_sha256 == packet.fingerprint()?,
             "Draft or evidence changed"
         );
-        let baselines = baseline_versions(&Records::load(w)?, &packet)?;
+        let baselines = baseline_versions(&Records::for_edit(w)?, &packet)?;
         ensure!(
             self.baselines_sha256 == hash(&serde_json::to_vec(&baselines)?),
             "Applicable baseline versions or decisions changed"

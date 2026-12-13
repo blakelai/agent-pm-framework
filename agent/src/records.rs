@@ -188,9 +188,20 @@ pub struct Records {
     pub workspace: Workspace,
     pub active: Vec<Document>,
     all: Vec<String>,
+    candidate_path: Option<String>,
 }
 impl Records {
     pub fn load(workspace: &Workspace) -> Result<Self> {
+        Self::load_index(workspace, true)
+    }
+
+    /// Keep every active record for candidate validation. The write scope checks
+    /// ID collisions explicitly, and by_id still rejects ambiguous lookups.
+    pub(crate) fn for_edit(workspace: &Workspace) -> Result<Self> {
+        Self::load_index(workspace, false)
+    }
+
+    fn load_index(workspace: &Workspace, unique_ids: bool) -> Result<Self> {
         let mut all = Vec::new();
         let mut managed = vec![Vec::new(); MANAGED.len()];
         workspace.visit_documents(MANAGED, |path, _| {
@@ -208,7 +219,6 @@ impl Records {
         })?;
         all.sort_unstable();
         let mut active = Vec::new();
-        let mut ids = BTreeSet::new();
         for mut paths in managed {
             paths.sort_unstable();
             for path in paths {
@@ -234,19 +244,26 @@ impl Records {
                     continue;
                 }
                 ensure!(d.id.is_some(), "Document id must be a string: {}", d.path);
-                ensure!(
-                    ids.insert(d.id.clone().unwrap()),
-                    "Duplicate document ID: {}",
-                    d.id.as_deref().unwrap()
-                );
                 active.push(d);
             }
         }
-        Ok(Self {
+        let records = Self {
             workspace: workspace.clone(),
             active,
             all,
-        })
+            candidate_path: None,
+        };
+        if unique_ids {
+            records.ensure_unique_ids()?;
+        }
+        Ok(records)
+    }
+    pub(crate) fn ensure_unique_ids(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        for id in self.active.iter().filter_map(|d| d.id.as_ref()) {
+            ensure!(ids.insert(id), "Duplicate document ID: {id}");
+        }
+        Ok(())
     }
     pub fn by_id(&self, id: &str) -> Result<&Document> {
         let found: Vec<_> = self
@@ -270,13 +287,27 @@ impl Records {
             workspace: workspace.clone(),
             active,
             all: paths,
+            candidate_path: None,
         }
     }
+    pub(crate) fn overlay(&mut self, candidate: &Document) {
+        self.active.retain(|d| d.path != candidate.path);
+        if !self.all.contains(&candidate.path) {
+            self.all.push(candidate.path.clone());
+        }
+        self.candidate_path = Some(candidate.path.clone());
+        if candidate.id.is_some() {
+            self.active.push(candidate.clone());
+        }
+    }
+
     pub fn resolve_path(&self, reference: &str) -> Result<String> {
-        resolve_reference_path(
+        resolve_file_in(
             &self.workspace,
+            reference_target(reference),
             reference,
             self.all.iter().map(String::as_str),
+            self.candidate_path.as_deref(),
         )
     }
     pub(crate) fn resolve_body_link(&self, source: &str, reference: &str) -> Result<String> {
@@ -285,17 +316,27 @@ impl Records {
         if path.is_empty() && target.starts_with('#') {
             return Ok(source.into());
         }
+        if let Some(rooted) = path.strip_prefix('/') {
+            return resolve_file_in(
+                &self.workspace,
+                rooted,
+                reference,
+                std::iter::empty(),
+                self.candidate_path.as_deref(),
+            );
+        }
         if path.starts_with("./") || path.starts_with("../") {
             let parent = Path::new(source)
                 .parent()
                 .context("Link source needs a parent")?;
             let path = crate::okf::normalized(&parent.join(path))
                 .with_context(|| format!("Invalid relative link: {reference}"))?;
-            return resolve_file(
+            return resolve_file_in(
                 &self.workspace,
                 &path.to_string_lossy(),
                 reference,
                 std::iter::empty(),
+                self.candidate_path.as_deref(),
             );
         }
         self.resolve_path(reference)
@@ -334,11 +375,14 @@ pub(crate) fn resolve_reference_path<'a>(
     reference: &str,
     paths: impl Iterator<Item = &'a str>,
 ) -> Result<String> {
+    resolve_file(workspace, reference_target(reference), reference, paths)
+}
+
+fn reference_target(reference: &str) -> &str {
     let path = reference.strip_prefix("[[").unwrap_or(reference);
     let path = path.strip_suffix("]]").unwrap_or(path);
     let (target, _) = split_wiki_alias(path);
-    let path = target.split_once('#').map_or(target, |(path, _)| path);
-    resolve_file(workspace, path, reference, paths)
+    target.split_once('#').map_or(target, |(path, _)| path)
 }
 
 pub(crate) fn resolve_file<'a>(
@@ -347,12 +391,24 @@ pub(crate) fn resolve_file<'a>(
     reference: &str,
     paths: impl Iterator<Item = &'a str>,
 ) -> Result<String> {
+    resolve_file_in(workspace, path, reference, paths, None)
+}
+
+fn resolve_file_in<'a>(
+    workspace: &Workspace,
+    path: &str,
+    reference: &str,
+    paths: impl Iterator<Item = &'a str>,
+    candidate: Option<&str>,
+) -> Result<String> {
     let direct = workspace.path(path)?;
-    if direct.is_file() {
+    if direct.is_file() || candidate == Some(path) {
         return Ok(path.into());
     }
     let markdown = format!("{path}.md");
-    if !path.ends_with(".md") && workspace.path(&markdown)?.is_file() {
+    if !path.ends_with(".md")
+        && (workspace.path(&markdown)?.is_file() || candidate == Some(markdown.as_str()))
+    {
         return Ok(markdown);
     }
     let mut exact = vec![];
@@ -375,7 +431,7 @@ pub(crate) fn resolve_file<'a>(
         "Unresolved or ambiguous link: {reference}"
     );
     ensure!(
-        workspace.path(matches[0])?.is_file(),
+        workspace.path(matches[0])?.is_file() || candidate == Some(matches[0]),
         "Link target is not a file: {reference}"
     );
     Ok(matches[0].to_owned())

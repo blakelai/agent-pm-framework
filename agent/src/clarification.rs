@@ -603,7 +603,15 @@ pub fn blockers(
     content: Option<&str>,
     citations: &[Value],
 ) -> Result<Vec<Blocker>> {
-    blockers_in(&Records::load(w)?, path, content, citations)
+    let records = Records::for_edit(w)?;
+    // Scoped questions depend on an ID-keyed transitive graph. An ambiguous
+    // graph cannot establish that a proposed write is independent.
+    if records.active.iter().any(|d| {
+        d.kind == "question" && d.metadata.get("clarification_schema").is_some() && !withdrawn(d)
+    }) {
+        records.ensure_unique_ids()?;
+    }
+    blockers_in(&records, path, content, citations)
 }
 
 fn blockers_in(

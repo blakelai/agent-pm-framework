@@ -129,7 +129,7 @@ pub(crate) fn ensure_current_source(w: &Workspace, path: &str) -> Result<()> {
     if !is_captured_input(path) {
         return Ok(());
     }
-    let records = Records::load(w)?;
+    let records = Records::for_edit(w)?;
     for q in records.active.iter().filter(|d| d.kind == "question") {
         ensure!(
             !q.metadata["previous_answers"]

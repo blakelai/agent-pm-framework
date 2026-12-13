@@ -382,7 +382,8 @@ impl Workspace {
     ) -> Result<String> {
         ensure!(
             DRAFT_ROOTS.iter().any(|p| relative.starts_with(p))
-                && !Path::new(relative).starts_with(crate::consolidation::ROOT),
+                && !Path::new(relative).starts_with(crate::consolidation::ROOT)
+                && !Path::new(relative).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE),
             "Agent writes are restricted to project drafts under: {}. Choose a permitted Markdown path; use PM tools for controlled operations.",
             DRAFT_ROOTS.join(", ")
         );
@@ -464,6 +465,10 @@ impl Workspace {
                 );
             }
             ensure!(
+                meta["id"] == m["id"],
+                "Preserve the existing document ID so inbound references remain valid"
+            );
+            ensure!(
                 meta.get("baseline_id").is_none_or(Value::is_null),
                 "Pinned content requires a new versioned draft"
             );
@@ -506,6 +511,11 @@ impl Workspace {
         );
         let output = note(Value::Object(properties), &body)?;
         crate::clarification::ensure_draft(self, relative, &output, citations)?;
+        let candidate = crate::records::parse_document(relative, &output)?;
+        crate::validation::inspect_draft_links(
+            &mut crate::records::Records::for_edit(self)?,
+            &candidate,
+        )?;
         Ok(output)
     }
 }
