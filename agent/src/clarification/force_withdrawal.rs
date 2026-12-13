@@ -1,7 +1,10 @@
 //! Standalone recovery of an exact question file, independent of its session and scope.
 use super::{PROFILE, safe_target, withdrawn, write_version};
 use crate::{
-    records, vault_paths,
+    records,
+    runtime::{Session, Status},
+    store::Store,
+    vault_paths,
     workspace::{self, Document, Workspace, WorkspaceLock, hash},
 };
 use anyhow::{Context, Result, ensure};
@@ -67,6 +70,83 @@ impl Review {
         }
         write_version(w, &question, &replacement)
             .with_context(|| format!("Original question preserved at {}", review.backup_path))
+    }
+}
+
+/// A batch is limited to open records with an explicit owner. Ambiguous legacy
+/// records can still be recovered with the separately reviewed, exact-path command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionReview {
+    pub session_id: String,
+    saved_version: String,
+    pub questions: Vec<(String, Review)>,
+}
+
+impl SessionReview {
+    pub fn open(w: &Workspace, store: &Store, session_id: &str) -> Result<Self> {
+        let session: Session = store.load(session_id)?;
+        ensure!(session.id == session_id, "Saved session identity changed");
+        session.require_withdrawal_recovery()?;
+        ensure!(
+            !session.has_pending_round_answer(),
+            "Open F12 to recover the pending answer first"
+        );
+        ensure!(
+            session.pending.is_empty()
+                && !matches!(
+                    session.status,
+                    Status::Running
+                        | Status::WaitingApproval
+                        | Status::WaitingDraftReview
+                        | Status::NeedsReconciliation
+                ),
+            "Finish or reconcile the pending Chat operation before batch withdrawal"
+        );
+        let mut questions = Vec::new();
+        for doc in records::Records::load(w)?.active {
+            if super::can_withdraw(&doc, session_id, false) {
+                let (review, current, _) = load(w, &doc.path)?;
+                ensure!(
+                    doc.hash == current.hash,
+                    "Question changed during review: {}",
+                    doc.path
+                );
+                questions.push((doc.id.context("Question has no ID")?, review));
+            }
+        }
+        Ok(Self {
+            session_id: session.id.clone(),
+            saved_version: hash(&serde_json::to_vec(&session)?),
+            questions,
+        })
+    }
+
+    pub fn apply(
+        &self,
+        w: &Workspace,
+        store: &Store,
+        lock: &WorkspaceLock,
+        active_id: &str,
+    ) -> Result<Session> {
+        lock.verify(w)?;
+        ensure!(
+            self.session_id == active_id && !self.questions.is_empty(),
+            "Select the originating Chat and review its open questions again"
+        );
+        ensure!(
+            Self::open(w, store, active_id)? == *self,
+            "The session or its open questions changed. Run /force-withdraw-question --all to review again."
+        );
+        for (index, (id, review)) in self.questions.iter().enumerate() {
+            review.apply(w, lock).with_context(|| format!(
+                "Withdrew {index} of {} reviewed questions before stopping at {id} ({}). Earlier withdrawals retain their backups. Run /force-withdraw-question --all to review the remaining questions.",
+                self.questions.len(), review.path
+            ))?;
+        }
+        let mut session: Session = store.load(active_id)?;
+        session.refresh_questions(w).and_then(|()| store.save(active_id, &session))
+            .context("Reviewed questions withdrawn and backed up; reopen the saved Chat to refresh its question state")?;
+        Ok(session)
     }
 }
 

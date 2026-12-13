@@ -169,6 +169,38 @@ fn check_question_links(
     }
     Ok(())
 }
+/// Resolve declared upstream records before the semantic reviewer sees the draft.
+fn check_upstream_pins(
+    w: &Workspace,
+    meta: &Value,
+    sources: &BTreeMap<String, Source>,
+) -> Result<()> {
+    let (field, kind) = match meta["type"].as_str() {
+        Some("prd") => ("parents", "brd"),
+        Some("requirement") => ("parents", "prd"),
+        Some("pbi") => ("satisfies", "requirement"),
+        Some("testcase") => ("requirements", "requirement"),
+        _ => return Ok(()),
+    };
+    if meta[field].is_null() || meta[field].as_array().is_some_and(Vec::is_empty) {
+        ensure!(
+            meta["type"] != "testcase",
+            "A test design needs an existing requirement in requirements. Inspect its acceptance criteria before drafting."
+        );
+        return Ok(());
+    }
+    let records = crate::records::Records::load(w)?;
+    for target in records.targets(meta.get(field), &[kind])? {
+        ensure!(
+            sources.contains_key(&target.path),
+            "Read the existing upstream {kind} at {} with expected_sha256 {} and include its version in citations before retrying.",
+            target.path,
+            target.hash
+        );
+    }
+    Ok(())
+}
+
 impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let path = tools::string(args, "path")?;
@@ -203,6 +235,7 @@ impl Packet {
                 );
                 continue;
             }
+            crate::clarification::correction::ensure_current_source(w, &source_path)?;
             let text = w.read(&source_path)?;
             let digest = hash(text.as_bytes());
             ensure!(
@@ -248,7 +281,8 @@ impl Packet {
             );
         }
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
-        let (_, body) = parse_note(&candidate)?;
+        let (meta, body) = parse_note(&candidate)?;
+        check_upstream_pins(w, &meta, &sources)?;
         check_question_links(w, path, &body, &sources)?;
         Ok(Self {
             document_language: w.language()?,

@@ -1,4 +1,5 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
+pub(crate) mod correction;
 pub mod force_withdrawal;
 pub(crate) mod withdrawal;
 use crate::{
@@ -14,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PROFILE: &str = "clarification-v1";
 const RESPONSE_FIELDS: &[&str] = &[
     "workflow_status",
+    "previous_answers",
     "answer_path",
     "answer_sha256",
     "answer_source",
@@ -236,6 +238,7 @@ pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> 
         is_captured_input(source),
         "Answer must use a captured user input"
     );
+    correction::ensure_current_source(w, source)?;
     write_answer(w, d, session, source, &w.read(source)?)
 }
 
@@ -315,6 +318,17 @@ pub(crate) fn prepare_answer_note(
     );
     ensure!(!answer.trim().is_empty(), "Answer cannot be empty");
     let mut d = d.clone();
+    if d.metadata["clarification_schema"] == PROFILE && d.metadata["answer_path"].is_string() {
+        let same_source = d.metadata["answer_path"] == source;
+        ensure!(
+            self::answer(w, &d).is_err()
+                || (same_source && existing_answer_source(w, &d, session, answer).is_some()),
+            "A current answer already exists. Preview its correction in Chat with /answer QUESTION-ID TEXT."
+        );
+        if !same_source {
+            correction::archive_capture(&mut d, None)?;
+        }
+    }
     if d.metadata.get("clarification_schema").is_some() {
         validate_recipient(&Records::load(w)?, &d, session)?;
         d.metadata["session_id"] = json!(session);
@@ -510,6 +524,78 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
     Ok(paths)
 }
 
+/// Describe the same recorded dependency closure that protects proposed writes.
+pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
+    let records = Records::load(w)?;
+    let mut lines = Vec::new();
+    let mut scoped = true;
+    for q in records
+        .active
+        .iter()
+        .filter(|d| d.kind == "question" && !cleared(&records, d))
+    {
+        if q.metadata["workflow_status"] == "resolved"
+            && q.metadata["clarification_schema"].is_null()
+        {
+            continue;
+        }
+        lines.push(format!(
+            "{} — {}",
+            q.id.as_deref().unwrap_or(&q.path),
+            q.title
+        ));
+        match affected(&records, q) {
+            Ok(paths) if !paths.is_empty() && !paths.contains_key("*") => {
+                lines.extend(
+                    paths
+                        .into_iter()
+                        .map(|(path, reason)| format!("  {path}: {reason}")),
+                );
+            }
+            Ok(_) => {
+                scoped = false;
+                lines.push("  Project-wide or undetermined scope.".into());
+            }
+            Err(error) => {
+                scoped = false;
+                lines.push(format!("  Scope unavailable: {error}"));
+            }
+        }
+    }
+    let eligible = scoped && !lines.is_empty();
+    let mut next = if eligible {
+        "Can continue: evidence-backed work outside the listed dependencies. Each proposed write is checked against its targets, sources and dependencies."
+    } else {
+        "Independent writes cannot be established. Inspect existing evidence and clarify the scope first."
+    }.to_string();
+    if eligible {
+        let mut examples = Vec::new();
+        for doc in records.active.iter().filter(|doc| {
+            matches!(
+                doc.kind.as_str(),
+                "brd" | "prd" | "requirement" | "pbi" | "testcase"
+            )
+        }) {
+            if blockers_in(&records, &doc.path, None, &[])?.is_empty() {
+                examples.push(format!("  {} — {}", doc.path, doc.title));
+                if examples.len() == 5 {
+                    break;
+                }
+            }
+        }
+        if !examples.is_empty() {
+            next.push_str(
+                "\nExisting records outside the recorded blockers, available to inspect:\n",
+            );
+            next.push_str(&examples.join("\n"));
+        }
+    }
+    Ok((
+        format!("{next}\n\nAwaiting clarification\n{}", lines.join("\n")),
+        eligible,
+    ))
+}
+
 /// Evaluate both current and proposed dependencies; removing a link cannot bypass a gate.
 pub fn blockers(
     w: &Workspace,
@@ -517,7 +603,15 @@ pub fn blockers(
     content: Option<&str>,
     citations: &[Value],
 ) -> Result<Vec<Blocker>> {
-    let records = Records::load(w)?;
+    blockers_in(&Records::load(w)?, path, content, citations)
+}
+
+fn blockers_in(
+    records: &Records,
+    path: &str,
+    content: Option<&str>,
+    citations: &[Value],
+) -> Result<Vec<Blocker>> {
     let questions: Vec<_> = records
         .active
         .iter()
@@ -600,7 +694,7 @@ pub fn blockers(
     }
     let mut found = vec![];
     for q in questions {
-        let reason = match affected(&records, q) {
+        let reason = match affected(records, q) {
             Err(e) => Some(format!("Question contract unavailable: {e:#}")),
             Ok(paths) if paths.is_empty() => None,
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),

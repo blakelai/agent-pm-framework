@@ -10,6 +10,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
+pub(crate) const SETTINGS: &str = "00_Governance/Settings.md";
 pub const MAX_FILE: u64 = 2 * 1024 * 1024;
 pub(crate) const DRAFT_ROOTS: &[&str] = &[
     "02_Domain/",
@@ -117,8 +118,7 @@ fn trim_blank_body_lines(body: &str) -> &str {
     &body[skipped..]
 }
 
-pub fn parse_note(text: &str) -> Result<(Value, String)> {
-    let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+fn frontmatter(normalized: &str) -> Result<(&str, &str)> {
     let rest = normalized
         .strip_prefix("---\n")
         .context("Knowledge document requires YAML frontmatter")?;
@@ -126,12 +126,52 @@ pub fn parse_note(text: &str) -> Result<(Value, String)> {
         .split_once("\n---\n")
         .or_else(|| rest.strip_suffix("\n---").map(|head| (head, "")))
         .context("Unclosed YAML frontmatter")?;
+    Ok((head, trim_blank_body_lines(body)))
+}
+
+pub fn parse_note(text: &str) -> Result<(Value, String)> {
+    let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let (head, body) = frontmatter(&normalized)?;
     let yaml: serde_yaml::Value =
         serde_yaml::from_str(head).context("Invalid or duplicate YAML properties")?;
     let meta: Value = serde_json::to_value(yaml)?;
     ensure!(meta.is_object(), "Properties must be an object");
-    Ok((meta, trim_blank_body_lines(body).to_owned()))
+    Ok((meta, body.to_owned()))
 }
+/// Settings are Obsidian YAML. Other managed records retain their flat-property
+/// reader because their scalar spelling participates in legacy semantic hashes.
+pub(crate) fn parse_settings(text: &str) -> Result<(Value, String)> {
+    let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let (head, body) = frontmatter(&normalized)?;
+    let properties: serde_yaml::Mapping = serde_yaml::from_str(head).map_err(|error| {
+        if let Some(location) = error.location() {
+            anyhow::anyhow!(
+                "Invalid Settings YAML at file line {}, column {}. Check mapping indentation and duplicate keys: {error}",
+                location.line() + 1, location.column()
+            )
+        } else {
+            anyhow::anyhow!("Invalid Settings YAML. Use one mapping with unique property names: {error}")
+        }
+    })?;
+    let mut metadata = serde_json::Map::new();
+    for (key, yaml) in properties {
+        let key = key
+            .as_str()
+            .context("Settings property names must be text; quote numeric or boolean keys")?;
+        let value = serde_json::to_value(&yaml).with_context(|| {
+            format!(
+                "Settings property {key:?} needs JSON-compatible YAML values and text mapping keys"
+            )
+        })?;
+        ensure!(
+            serde_yaml::to_value(&value)? == yaml,
+            "Settings property {key:?} cannot be preserved as JSON-compatible YAML. Use text mapping keys and finite, untagged values"
+        );
+        metadata.insert(key.into(), value);
+    }
+    Ok((Value::Object(metadata), body.into()))
+}
+
 pub fn note(meta: Value, body: &str) -> Result<String> {
     // JSON scalar syntax matches the existing Python/Obsidian property contract.
     let object = meta.as_object().context("Properties must be an object")?;
@@ -278,7 +318,12 @@ impl Workspace {
             if matches!(relative.as_str(), "index.md" | "log.md") && !text.starts_with("---\n") {
                 (json!({"type":"Navigation","title":relative}), text.clone())
             } else {
-                match parse_note(&text) {
+                let parsed = if relative == SETTINGS {
+                    parse_settings(&text)
+                } else {
+                    parse_note(&text)
+                };
+                match parsed {
                     Ok(note) => note,
                     Err(error) if relative.starts_with(".agents/skills/") => (
                         json!({"type":"Invalid Skill","title":relative,"error":error.to_string()}),
@@ -302,8 +347,8 @@ impl Workspace {
         })
     }
     pub fn language(&self) -> Result<String> {
-        let path = "00_Governance/Settings.md";
-        let (m, _) = parse_note(&self.read(path)?).with_context(|| {
+        let path = SETTINGS;
+        let (m, _) = parse_settings(&self.read(path)?).with_context(|| {
             format!(
                 "Cannot parse project language settings\nPath: {}",
                 self.root.join(path).display()
@@ -393,6 +438,7 @@ impl Workspace {
         );
         for citation in citations {
             let path = citation["path"].as_str().context("Citation needs path")?;
+            crate::clarification::correction::ensure_current_source(self, path)?;
             let current = self.read(path)?;
             ensure!(
                 citation["sha256"] == hash(current.as_bytes()),

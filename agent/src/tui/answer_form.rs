@@ -1,4 +1,5 @@
 //! A session-local draft for the current clarification round.
+use super::selection::Selection;
 use super::{editor::Editor, markdown, questionnaire, view::Command};
 use crate::{
     records,
@@ -6,11 +7,12 @@ use crate::{
     workspace::{Document, Workspace},
 };
 use anyhow::{Result, ensure};
-use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::{
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Position, Rect},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
+use std::time::{Duration, Instant};
 
 fn label(chinese: bool, english: &'static str, traditional: &'static str) -> &'static str {
     if chinese { traditional } else { english }
@@ -68,7 +70,106 @@ impl Item {
     }
 }
 
+#[derive(Default)]
+struct BodyView {
+    area: Rect,
+    rendered: markdown::Rendered,
+    drag_started: bool,
+    selection: Option<Selection>,
+    last_click: Option<(Position, Instant)>,
+    copied: Option<String>,
+}
+
+impl BodyView {
+    fn word_at(&self, row: usize, column: usize) -> Option<String> {
+        let line = Editor {
+            text: self.rendered.lines.get(row)?.to_string(),
+            cursor: 0,
+        };
+        let cell = line.cell(usize::from(self.area.width), 0, column);
+        if cell.glyph.is_empty() {
+            return None;
+        }
+        let mut first = row;
+        while first > 0 && self.rendered.separator_after(first - 1) != "\n" {
+            first -= 1;
+        }
+        let mut text = String::new();
+        for at in first..row {
+            text.push_str(&self.rendered.lines[at].to_string());
+            text.push_str(self.rendered.separator_after(at));
+        }
+        let offset = text.len() + cell.glyph.start;
+        text.push_str(&line.text);
+        let mut at = row;
+        while at + 1 < self.rendered.lines.len() && self.rendered.separator_after(at) != "\n" {
+            text.push_str(self.rendered.separator_after(at));
+            at += 1;
+            text.push_str(&self.rendered.lines[at].to_string());
+        }
+        let editor = Editor { text, cursor: 0 };
+        let range = editor.unit_at(offset)?;
+        Some(editor.text[range].to_owned())
+    }
+
+    fn mouse(&mut self, m: crossterm::event::MouseEvent, scroll: usize, source: &str) -> Command {
+        let point = Position::new(m.column, m.row);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) if self.area.contains(point) => {
+                self.selection = Some(Selection::new(self.area, point));
+                self.copied = None;
+                self.drag_started = false;
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(s) = &mut self.selection {
+                    self.drag_started = true;
+                    s.update(point);
+                    self.last_click = None;
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(mut selection) = self.selection.take() else {
+                    return Command::None;
+                };
+                selection.update(point);
+                if let Some(text) = selection.text(&self.rendered, scroll) {
+                    self.copied = Some(text.clone());
+                    return Command::CopyText(text);
+                }
+                if self.drag_started {
+                    return Command::None;
+                }
+                let Some(row) = selection.clicked_row() else {
+                    return Command::None;
+                };
+                let row = row + scroll;
+                let col = usize::from(point.x - self.area.x);
+                let double = self
+                    .last_click
+                    .is_some_and(|(p, t)| p == point && t.elapsed() < Duration::from_millis(450));
+                self.last_click = Some((point, Instant::now()));
+                if double && let Some(text) = self.word_at(row, col) {
+                    self.copied = Some(text.clone());
+                    return Command::CopyText(text);
+                }
+                if let Some(target) = self.rendered.link_at(row, col) {
+                    return Command::OpenProjectLink {
+                        target: target.to_owned(),
+                        source: Some(source.to_owned()),
+                    };
+                }
+            }
+            _ => {}
+        }
+        Command::None
+    }
+}
+
 pub(super) struct AnswerForm {
+    body_view: BodyView,
+    answer_area: Rect,
+    answer_offset: usize,
+    pub viewing_link: bool,
     session: String,
     items: Vec<Item>,
     index: usize,
@@ -76,6 +177,7 @@ pub(super) struct AnswerForm {
     scroll: u16,
     pub message: String,
     pub chinese: bool,
+    pub work_scope: Option<(String, bool)>,
     file_prompt: Option<(&'static str, Editor)>,
     refresh_error: Option<String>,
 }
@@ -87,6 +189,10 @@ impl AnswerForm {
             .take()
             .filter(|f| f.session == session.id)
             .unwrap_or_else(|| Self {
+                body_view: BodyView::default(),
+                answer_area: Rect::default(),
+                answer_offset: 0,
+                viewing_link: false,
                 session: session.id.clone(),
                 items: vec![],
                 index: 0,
@@ -94,6 +200,7 @@ impl AnswerForm {
                 scroll: 0,
                 message: String::new(),
                 chinese,
+                work_scope: None,
                 file_prompt: None,
                 refresh_error: None,
             });
@@ -144,6 +251,7 @@ impl AnswerForm {
             .unwrap_or(0);
         if selected.is_none_or(|doc| version(doc) != version(&docs[index])) {
             self.scroll = 0;
+            self.body_view = BodyView::default();
         }
         let mut previous = std::mem::take(&mut self.items);
         self.items = docs
@@ -248,6 +356,24 @@ impl AnswerForm {
         if matches!(event, Event::Key(_) | Event::Paste(_)) {
             self.message.clear();
         }
+        if let Some((_, eligible)) = &self.work_scope {
+            if let Event::Key(k) = event
+                && k.kind == KeyEventKind::Press
+            {
+                match k.code {
+                    KeyCode::Enter if *eligible => {
+                        self.work_scope = None;
+                        self.visible = false;
+                        return Command::Submit("/continue-independent".into());
+                    }
+                    KeyCode::Esc => self.work_scope = None,
+                    KeyCode::PageDown => self.scroll = self.scroll.saturating_add(5),
+                    KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(5),
+                    _ => {}
+                }
+            }
+            return Command::None;
+        }
         if let Some((action, path)) = &mut self.file_prompt {
             match event {
                 Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
@@ -265,6 +391,50 @@ impl AnswerForm {
             }
             return Command::None;
         }
+        if let Event::Mouse(m) = event {
+            if matches!(
+                m.kind,
+                MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+            ) {
+                if self.body_view.area.contains(Position::new(m.column, m.row)) {
+                    self.body_view.selection = None;
+                    self.scroll = if m.kind == MouseEventKind::ScrollDown {
+                        self.scroll.saturating_add(3)
+                    } else {
+                        self.scroll.saturating_sub(3)
+                    };
+                }
+                return Command::None;
+            }
+            let area = self.answer_area;
+            if m.kind == MouseEventKind::Down(MouseButton::Left)
+                && area.contains(Position::new(m.column, m.row))
+            {
+                self.body_view.copied = None;
+                self.body_view.last_click = None;
+                self.body_view.selection = None;
+                let item = &mut self.items[self.index];
+                if item.disposition == Disposition::Answer {
+                    item.editor.click(
+                        area.width as usize,
+                        self.answer_offset + usize::from(m.row - area.y),
+                        usize::from(m.column - area.x),
+                    );
+                }
+                return Command::None;
+            }
+            return self
+                .body_view
+                .mouse(m, self.scroll as usize, &self.items[self.index].doc.path);
+        }
+        if matches!(event, Event::Key(k) if k.code == KeyCode::Char('c') && k.modifiers == KeyModifiers::CONTROL)
+            && let Some(text) = &self.body_view.copied
+        {
+            return Command::CopyText(text.clone());
+        }
+        self.body_view.selection = None;
+        self.body_view.last_click = None;
+        self.body_view.copied = None;
         let count = self.items.len();
         let item = &mut self.items[self.index];
         match event {
@@ -274,6 +444,10 @@ impl AnswerForm {
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 match (k.code, k.modifiers.contains(KeyModifiers::CONTROL)) {
+                    (KeyCode::F(7), _) => {
+                        self.scroll = 0;
+                        return Command::Submit("/work-scope".into());
+                    }
                     (KeyCode::F(n @ (5 | 6)), _) if k.kind == KeyEventKind::Press => {
                         self.file_prompt =
                             Some((if n == 5 { "export" } else { "import" }, Editor::default()));
@@ -381,6 +555,23 @@ impl AnswerForm {
         Command::None
     }
     pub fn draw(&mut self, f: &mut ratatui::Frame) {
+        if let Some((text, eligible)) = &self.work_scope {
+            let title = if *eligible {
+                "Enter: Continue only unaffected work · Esc: Return · PgUp/PgDn"
+            } else {
+                "Work scope · Esc: Return · PgUp/PgDn"
+            };
+            let block = Block::default().borders(Borders::ALL).title(title);
+            let area = block.inner(f.area());
+            let body = Paragraph::new(text.as_str()).wrap(Wrap { trim: false });
+            self.scroll = self.scroll.min(
+                body.line_count(area.width)
+                    .saturating_sub(area.height as usize) as u16,
+            );
+            f.render_widget(block, f.area());
+            f.render_widget(body.scroll((self.scroll, 0)), area);
+            return;
+        }
         if let Some((action, path)) = &self.file_prompt {
             let title = match (*action, self.chinese) {
                 ("export", true) => "匯出問卷 · 輸入新的 .md 路徑",
@@ -458,11 +649,11 @@ impl AnswerForm {
                 _ => "Ctrl+D 暫緩 · Ctrl+U 撤回 · Ctrl+R 採用建議",
             };
             format!(
-                "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF5 匯出問卷 · F6 匯入問卷 · 待核對 {review_count} · 暫存回答 {staged} · 留白／暫緩 {blank}"
+                "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF7 檢視可繼續的工作 · F5 匯出問卷 · F6 匯入問卷 · 待核對 {review_count} · 暫存回答 {staged} · 留白／暫緩 {blank}"
             )
         } else {
             format!(
-                "{keys}\nF5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred"
+                "{keys}\nF7 Review work scope · F5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred"
             )
         };
         let key_rows = Paragraph::new(keys).wrap(Wrap { trim: true });
@@ -540,14 +731,29 @@ impl AnswerForm {
                 )
             ));
         }
-        let lines = markdown::render(&body, usize::from(context.width.max(1))).lines;
+        if self.body_view.area != context {
+            self.body_view.selection = None;
+        }
+        self.body_view.area = context;
+        self.body_view.rendered = markdown::render(&body, usize::from(context.width.max(1)));
+        let lines = &self.body_view.rendered.lines;
         self.scroll = self.scroll.min(
             lines
                 .len()
                 .saturating_sub(context.height as usize)
                 .min(u16::MAX as usize) as u16,
         );
-        f.render_widget(Paragraph::new(lines).scroll((self.scroll, 0)), context);
+        f.render_widget(
+            Paragraph::new(lines.clone()).scroll((self.scroll, 0)),
+            context,
+        );
+        if let Some(s) = &self.body_view.selection {
+            s.paint(
+                &self.body_view.rendered,
+                self.scroll as usize,
+                f.buffer_mut(),
+            );
+        }
         let block = Block::default()
             .borders(Borders::ALL)
             .title(match item.disposition {
@@ -556,10 +762,12 @@ impl AnswerForm {
                 Disposition::Withdraw => label(self.chinese, "Withdraw on submit", "儲存時撤回"),
             });
         let area = block.inner(answer);
+        self.answer_area = area;
         f.render_widget(block, answer);
         if item.disposition == Disposition::Answer && !area.is_empty() {
             let (rows, (y, x)) = item.editor.rows(area.width as usize);
             let offset = (y + 1).saturating_sub(area.height as usize);
+            self.answer_offset = offset;
             f.render_widget(Paragraph::new(rows[offset..].join("\n")), area);
             f.set_cursor_position((area.x + x as u16, area.y + (y - offset) as u16));
         }
@@ -579,6 +787,46 @@ mod tests {
     };
     use crossterm::event::KeyEvent;
     use serde_json::json;
+
+    #[test]
+    fn body_selection_uses_rendered_wrapping_and_word_copy() {
+        use crossterm::event::MouseEvent;
+        let mut view = BodyView {
+            area: Rect::new(3, 5, 10, 3),
+            rendered: markdown::render("Intro\n\nBooking 中\npolicy detail", 10),
+            ..Default::default()
+        };
+        let scroll = view
+            .rendered
+            .lines
+            .iter()
+            .position(|line| line.to_string().starts_with("Booking"))
+            .unwrap();
+        let mut mouse = |kind, x, y| {
+            view.mouse(
+                MouseEvent {
+                    kind,
+                    column: x,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                scroll,
+                "Q.md",
+            )
+        };
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        mouse(down, 3, 5);
+        mouse(MouseEventKind::Drag(MouseButton::Left), 8, 6);
+        assert_eq!(
+            mouse(up, 8, 6),
+            Command::CopyText("Booking 中 policy".into())
+        );
+        mouse(down, 4, 5);
+        mouse(up, 4, 5);
+        mouse(down, 4, 5);
+        assert_eq!(mouse(up, 4, 5), Command::CopyText("Booking".into()));
+    }
 
     #[test]
     fn reopening_refreshes_external_resolutions_and_keeps_only_current_drafts() {

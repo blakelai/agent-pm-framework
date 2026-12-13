@@ -49,7 +49,7 @@ pub const TABS: &[(&str, &str)] = &[
 ];
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply or file preview to open a tab in the right pane. Drag the divider between Chat and Files to resize the panes. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /delete-session ID, /force-withdraw-question PATH, /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads. Delete, Backspace (Mac Delete), right-click or Control-click on a row, or clicking Delete selected opens deletion review. Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Drag question text or double-click a word to copy. Click a project document link to inspect it and press Esc to return. F7 reviews what can continue. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply or file preview to open a tab in the right pane. Drag the divider between Chat and Files to resize the panes. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /delete-session ID, /force-withdraw-question PATH or --all (review this Chat’s open questions), /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /confirm-answer, /cancel-answer, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads. Delete, Backspace (Mac Delete), right-click or Control-click on a row, or clicking Delete selected opens deletion review. Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -96,6 +96,7 @@ pub enum Command {
     ReviewSessionDeletion(String),
     DeleteSession(crate::session_delete::Review),
     ForceWithdrawQuestion(crate::clarification::force_withdrawal::Review),
+    ForceWithdrawSession(crate::clarification::force_withdrawal::SessionReview),
     EditCheckpoint(usize),
     Steer {
         turn_id: String,
@@ -190,6 +191,7 @@ enum Choice {
     ResumeSession(String),
     DeleteSession(crate::session_delete::Review),
     ForceWithdrawQuestion(crate::clarification::force_withdrawal::Review),
+    ForceWithdrawSession(crate::clarification::force_withdrawal::SessionReview),
     OpenRoundAnswers,
     ConfirmRoundRecovery(RoundRecoveryReview, RoundRecoveryAction),
     None,
@@ -228,6 +230,7 @@ impl Menu {
                 Choice::ResumeSession(_)
                     | Choice::DeleteSession(_)
                     | Choice::ForceWithdrawQuestion(_)
+                    | Choice::ForceWithdrawSession(_)
                     | Choice::ConfirmRoundRecovery(..)
             )
         })
@@ -286,6 +289,7 @@ pub struct App {
     pub(super) panel: Panel,
     project_files: super::project_link::Files,
     pub(super) form: Option<super::form::Form>,
+    pub(super) answer_correction: Option<crate::clarification::correction::Review>,
     pub(super) answer_form: Option<super::answer_form::AnswerForm>,
     pub docs: Snapshot,
     pub tab: usize,
@@ -303,6 +307,7 @@ pub struct App {
     pub(super) messages: Transcript,
     pub(super) approval: Option<super::approval_prompt::Prompt>,
     pub(super) history: History,
+    answer_choices: Vec<completion::Item>,
     completions: Vec<completion::Item>,
     completion: Option<Popup>,
     dismissed_completion: Option<(String, usize)>,
@@ -359,6 +364,7 @@ impl App {
             panel: Panel::Workspace,
             project_files: super::project_link::Files::default(),
             form: None,
+            answer_correction: None,
             answer_form: None,
             docs: docs.into(),
             tab: 0,
@@ -376,6 +382,7 @@ impl App {
             messages: Transcript::default(),
             approval: None,
             history: History::default(),
+            answer_choices: vec![],
             completions: vec![],
             completion: None,
             dismissed_completion: None,
@@ -806,6 +813,9 @@ impl App {
             Ok(()) => "Copied to clipboard".into(),
             Err(error) => format!("Copy failed · {error:#}"),
         };
+        if let Some(form) = self.answer_form.as_mut().filter(|f| f.visible) {
+            form.message = message.clone();
+        }
         self.copy_feedback = Some((Instant::now() + Duration::from_secs(4), message));
     }
     pub(super) fn tick_chat(&mut self, now: Instant) -> bool {
@@ -864,20 +874,27 @@ impl App {
 
     pub(super) fn open_rewind(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.busy
-                && self.input.text.is_empty()
-                && self.attachments.is_empty()
-                && !self.draft_read_pending
-                && self.rewind_draft.is_none(),
-            "Rewind is available with an empty composer when Chat is idle"
+            !self.busy,
+            "A Chat operation is active. Wait for it to finish before opening Rewind."
         );
-        let session = self
-            .session
-            .as_ref()
-            .filter(|session| session.can_rewind())
-            .ok_or_else(|| {
-                anyhow::anyhow!("Open a saved session with no pending work to rewind")
-            })?;
+        anyhow::ensure!(
+            self.rewind_draft.is_none(),
+            "A rewind edit is already open. Send it to branch or press Esc to discard the edit."
+        );
+        anyhow::ensure!(
+            !self.draft_read_pending,
+            "A clipboard or attachment read is pending. Wait for it to finish."
+        );
+        anyhow::ensure!(
+            self.input.text.is_empty() && self.attachments.is_empty(),
+            "The composer contains unsent text or attachments. Save your draft elsewhere or send it before opening Rewind."
+        );
+        let session = self.session.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "No saved Chat is open. Use /resume to choose a session, or send a first message."
+            )
+        })?;
+        session.check_rewind()?;
         let indices = session
             .history
             .iter()
@@ -962,6 +979,41 @@ impl App {
         self.completions = completion::skills(catalog);
         self.refresh_completion();
     }
+    pub(super) fn refresh_answer_choices(&mut self, workspace: &crate::workspace::Workspace) {
+        if completion::answer_argument(&self.input).is_none() {
+            self.answer_choices.clear();
+            return;
+        }
+        let mut items = Vec::new();
+        if let Some(session) = self.session.as_ref().filter(|_| !self.busy)
+            && let Ok(records) = crate::records::Records::load(workspace)
+        {
+            for doc in &records.active {
+                if doc.metadata["session_id"] != session.id
+                    && !session.questions.iter().any(|q| q.path == doc.path)
+                {
+                    continue;
+                }
+                if let Some(correctable) = session.answer_option(&records, doc)
+                    && let Some(id) = &doc.id
+                {
+                    let label = if correctable {
+                        "Answered · preview correction"
+                    } else {
+                        "Open"
+                    };
+                    items.push(completion::Item {
+                        value: id.clone(),
+                        description: format!("{label} · {}", doc.title),
+                    });
+                }
+            }
+        }
+        if items != self.answer_choices {
+            self.answer_choices = items;
+            self.refresh_completion();
+        }
+    }
     fn refresh_completion(&mut self) {
         let signature = (self.input.text.clone(), self.input.cursor);
         let previous = self.completion.take();
@@ -974,13 +1026,19 @@ impl App {
             && self.dismissed_completion.as_ref() != Some(&signature)
         {
             if let Some(mut popup) = completion::suggest_file(&self.input) {
-                if let Some(previous) = previous.filter(|p| p.file_query == popup.file_query) {
+                if let Some(previous) = previous.filter(|p| {
+                    p.file_query == popup.file_query && p.file_usage == popup.file_usage
+                }) {
                     popup.items = previous.items;
                     popup.selected = previous.selected;
                     popup.offset = previous.offset;
                     popup.file_searching = previous.file_searching;
                 }
                 Some(popup)
+            } else if self.rewind_draft.is_none()
+                && completion::answer_argument(&self.input).is_some()
+            {
+                completion::suggest_answer(&self.input, &self.answer_choices)
             } else if self.rewind_draft.is_none() {
                 completion::suggest(&self.input, &self.completions, self.active_turn.is_some())
             } else {
@@ -989,6 +1047,11 @@ impl App {
         } else {
             None
         };
+    }
+    pub(super) fn file_usage(&self) -> super::file_argument::Use {
+        self.completion
+            .as_ref()
+            .map_or_else(Default::default, |p| p.file_usage.clone())
     }
     pub(super) fn file_query(&self) -> Option<&str> {
         if self.mode != Mode::Chat
@@ -1029,6 +1092,10 @@ impl App {
         }
         self.history.edited();
         self.dismiss_completion();
+        if self.input.text == "/answer " {
+            self.dismissed_completion = None;
+            self.refresh_completion();
+        }
     }
     pub fn usage_text(&self) -> String {
         match &self.usage {
@@ -1264,6 +1331,32 @@ impl App {
         self.popup(&format!("Delete {}", review.id), rows);
     }
 
+    pub(super) fn confirm_force_withdraw_session(
+        &mut self,
+        review: crate::clarification::force_withdrawal::SessionReview,
+    ) {
+        let count = review.questions.len();
+        if count == 0 {
+            self.notice("No open questions explicitly owned by this Chat. For a legacy question, review its exact path individually.");
+            return;
+        }
+        let mut rows = vec![("Cancel".into(), Choice::None), (format!("Confirm withdrawal of {count} questions"), Choice::ForceWithdrawSession(review.clone())),
+            ("Each original is backed up. Its blocks are released; missing decisions remain unknown.".into(),Choice::None)];
+        rows.extend(review.questions.iter().map(|(id, q)| {
+            (
+                format!("{id} · {}", transcript::one_line(&q.path, usize::MAX)),
+                Choice::None,
+            )
+        }));
+        self.popup(
+            &format!(
+                "Withdraw {count} open questions · Chat {}",
+                review.session_id
+            ),
+            rows,
+        );
+    }
+
     pub(super) fn confirm_force_withdrawal(
         &mut self,
         review: crate::clarification::force_withdrawal::Review,
@@ -1478,6 +1571,7 @@ impl App {
             Choice::Skills => return Command::Skills,
             Choice::ResumeSession(id) => return Command::ResumeSession(id),
             Choice::DeleteSession(review) => return Command::DeleteSession(review),
+            Choice::ForceWithdrawSession(review) => return Command::ForceWithdrawSession(review),
             Choice::ForceWithdrawQuestion(review) => return Command::ForceWithdrawQuestion(review),
             Choice::OpenRoundAnswers => return Command::OpenRoundAnswers,
             Choice::ConfirmRoundRecovery(review, action) => {
@@ -1663,6 +1757,32 @@ impl App {
         if let Some(form) = self.answer_form.as_mut().filter(|f| f.visible) {
             return form.event(event);
         }
+        if self.answer_form.as_ref().is_some_and(|f| f.viewing_link) {
+            match event {
+                Event::Key(k) if k.code == KeyCode::Esc && k.kind == KeyEventKind::Press => {
+                    self.return_to_answer_form();
+                    return Command::None;
+                }
+                Event::Key(k) if k.kind != KeyEventKind::Release => {
+                    self.project_files.scroll_key(k.code);
+                }
+                Event::Mouse(m) => {
+                    if let Some(super::project_link::MouseAction::OpenLink { source, target }) =
+                        self.project_files.mouse(m)
+                    {
+                        return Command::OpenProjectLink {
+                            target,
+                            source: Some(source),
+                        };
+                    }
+                }
+                _ => {}
+            }
+            if !self.project_files.has_tabs() {
+                self.return_to_answer_form();
+            }
+            return Command::None;
+        }
         let before = (self.input.text.clone(), self.input.cursor);
         let was_skill = self.completion.as_ref().is_some_and(|p| p.skill);
         let command = self.handle_event(event);
@@ -1677,6 +1797,14 @@ impl App {
         }
         command
     }
+    pub(super) fn return_to_answer_form(&mut self) {
+        if let Some(form) = self.answer_form.as_mut().filter(|f| f.viewing_link) {
+            self.project_files.hide();
+            form.viewing_link = false;
+            form.visible = true;
+            self.focus = Focus::Composer;
+        }
+    }
     fn foreground(&mut self) -> Foreground<'_> {
         match &mut self.form {
             Some(form) => Foreground::Form(form),
@@ -1684,6 +1812,10 @@ impl App {
         }
     }
     pub(super) fn show_project_file(&mut self, preview: super::project_link::Preview) {
+        if let Some(form) = self.answer_form.as_mut().filter(|f| f.visible) {
+            form.visible = false;
+            form.viewing_link = true;
+        }
         self.project_files.open(preview);
         self.dismiss_completion();
         self.focus = Focus::ProjectFile;
@@ -2461,7 +2593,12 @@ impl App {
                         if key.code != KeyCode::Enter
                             || !matches!(
                                 self.input.text.trim_end(),
-                                "/session" | "/sessions" | "/resume" | "/rewind"
+                                "/session"
+                                    | "/sessions"
+                                    | "/resume"
+                                    | "/rewind"
+                                    | "/cancel-answer"
+                                    | "/confirm-answer"
                             )
                         {
                             self.accept_completion();
@@ -2761,11 +2898,14 @@ impl App {
                 self.regions.recovery,
             );
         } else {
-            let (chat, files) = self.project_files.layout(outer[1]);
+            let from_question = self.answer_form.as_ref().is_some_and(|f| f.viewing_link);
+            let (chat, files) = self.project_files.layout(outer[1], from_question);
             if files.is_empty() && self.focus == Focus::ProjectFile {
                 self.focus = Focus::Composer;
             }
-            self.draw_chat(f, chat);
+            if !chat.is_empty() {
+                self.draw_chat(f, chat);
+            }
             if !files.is_empty() {
                 self.project_files.draw(f, self.focus == Focus::ProjectFile);
             }
@@ -3115,6 +3255,8 @@ impl App {
                 "Type a filename or path"
             } else if popup.file_query.is_some() {
                 "No matching project files · Esc dismisses"
+            } else if completion::answer_argument(&self.input).is_some() {
+                "No eligible matching questions in this Chat · Esc dismisses"
             } else if popup.skill {
                 "No valid matching Skills · /skills lists errors"
             } else {
@@ -3144,6 +3286,8 @@ impl App {
             "{} · ↑↓ select · Tab/Enter insert · Esc close",
             if popup.file_query.is_some() {
                 "Project files"
+            } else if completion::answer_argument(&self.input).is_some() {
+                "Questions in this Chat"
             } else if popup.skill {
                 "Skills"
             } else {
@@ -3909,6 +4053,48 @@ mod tests {
         key(&mut app, KeyCode::F(3));
         draw(&mut app, 100, 22);
         assert_eq!(app.project_files.area.width, 20);
+    }
+
+    #[test]
+    fn nested_question_preview_routes_relative_links_and_restores_the_draft_on_close() {
+        use super::super::{
+            answer_form::AnswerForm, project_link::open, tests::questionnaire_fixture,
+        };
+        let (_dir, w, _store, mut app) = questionnaire_fixture();
+        app.switch(Mode::Chat);
+        app.answer_form =
+            Some(AnswerForm::load(&w, app.session.as_ref().unwrap(), &mut None).unwrap());
+        app.event(Event::Paste("unsent answer".into()));
+        let parent = "07_Decisions/Parent.md";
+        for (path, body) in [
+            (parent, "[Related](./Next.md)"),
+            ("07_Decisions/Next.md", "# Child"),
+        ] {
+            crate::workspace::atomic_write(&w.path(path).unwrap(), body.as_bytes()).unwrap();
+        }
+        open(&w, &mut app, parent, None).unwrap();
+        let click = |app: &mut App, label: &str| {
+            let frame = draw(app, 100, 30);
+            for row in 0..frame.area.height {
+                let line = buffer_row(&frame, row);
+                if let Some(index) = line.find(label) {
+                    let point = Rect::new(line[..index].width() as u16, row, 1, 1);
+                    app.event(mouse(MouseEventKind::Down(MouseButton::Left), point));
+                    return app.event(mouse(MouseEventKind::Up(MouseButton::Left), point));
+                }
+            }
+            panic!("Missing {label}");
+        };
+        let Command::OpenProjectLink { target, source } = click(&mut app, "Related") else {
+            panic!("Expected a nested project link");
+        };
+        assert_eq!(source.as_deref(), Some(parent));
+        open(&w, &mut app, &target, source.as_deref()).unwrap();
+        click(&mut app, "×");
+        assert!(app.answer_form.as_ref().unwrap().viewing_link);
+        click(&mut app, "×");
+        assert!(app.answer_form.as_ref().unwrap().visible);
+        assert!(buffer_text(&draw(&mut app, 100, 30)).contains("unsent answer"));
     }
 
     #[test]

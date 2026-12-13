@@ -3,7 +3,7 @@ use crate::{
     pm_command::{Cli, Command},
     records::{self, Records, truth},
     traceability,
-    workspace::{Workspace, atomic_write, hash, note, parse_note},
+    workspace::{SETTINGS, Workspace, atomic_write, atomic_write_with, hash, note, parse_settings},
 };
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
@@ -17,13 +17,61 @@ pub fn handles(command: &str) -> bool {
 pub fn settings(workspace: &Workspace, language: Option<&str>) -> Result<Value> {
     let old = workspace.language()?;
     let tag = locale::language_tag(language.unwrap_or(&old))?;
-    if language.is_some() {
-        let path = "00_Governance/Settings.md";
-        let (mut meta, body) = parse_note(&workspace.read(path)?)?;
+    if language.is_some() && old != tag {
+        let original = workspace.read(SETTINGS)?;
+        let (mut meta, body) = parse_settings(&original)?;
         meta["document_language"] = json!(tag);
-        atomic_write(&workspace.path(path)?, note(meta, &body)?.as_bytes())?;
+        let updated = settings_with_language(&original, meta, &body, &tag)?;
+        atomic_write_with(&workspace.path(SETTINGS)?, updated.as_bytes(), |_| {
+            ensure!(
+                workspace.read(SETTINGS)? == original,
+                "Settings changed during update. Reread the file and retry"
+            );
+            Ok(())
+        })?;
     }
     Ok(json!({"document_language":tag,"agent_language":"en"}))
+}
+/// Keep formatting, comments and unknown properties when editing an ordinary
+/// Obsidian language scalar. Leave other representations to the original editor.
+fn settings_with_language(
+    original: &str,
+    expected: Value,
+    body: &str,
+    tag: &str,
+) -> Result<String> {
+    let mut offset = original
+        .find('\n')
+        .context("Missing Settings frontmatter")?
+        + 1;
+    for line in original[offset..].split_inclusive('\n') {
+        let raw = line.trim_end_matches(['\n', '\r']);
+        if raw == "---" {
+            break;
+        }
+        if let Some((key, rest)) = raw.split_once(':')
+            && matches!(
+                key,
+                "document_language" | "\"document_language\"" | "'document_language'"
+            )
+        {
+            // Only replace the scalar itself, leaving inline comments in place.
+            let old = rest.split_once('#').map_or(rest, |(value, _)| value).trim();
+            if !old.is_empty() {
+                let start = offset + key.len() + 1 + rest.len() - rest.trim_start().len();
+                let mut candidate = original.to_owned();
+                candidate.replace_range(start..start + old.len(), &serde_json::to_string(tag)?);
+                if parse_settings(&candidate).is_ok_and(|(m, b)| m == expected && b == body) {
+                    return Ok(candidate);
+                }
+            }
+            break;
+        }
+        offset += line.len();
+    }
+    anyhow::bail!(
+        "Cannot safely edit document_language in place. Edit that property directly in Obsidian or put its language tag on the same line as document_language and retry. Settings.md was left unchanged."
+    )
 }
 pub fn status(records: &Records) -> Result<Value> {
     let config = records::read(&records.workspace, "06_Delivery/Planning.md")?;

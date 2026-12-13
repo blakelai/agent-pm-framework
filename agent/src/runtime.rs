@@ -197,6 +197,47 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 impl Session {
+    /// The same local ownership and state check drives Chat suggestions and submission.
+    pub(crate) fn answer_option(
+        &self,
+        records: &crate::records::Records,
+        d: &crate::workspace::Document,
+    ) -> Option<bool> {
+        if !self.pending.is_empty()
+            || self.has_pending_round_answer()
+            || self.require_withdrawal_recovery().is_err()
+            || matches!(
+                self.status,
+                Status::Running
+                    | Status::WaitingDraftReview
+                    | Status::WaitingApproval
+                    | Status::NeedsReconciliation
+            )
+            || d.kind != "question"
+            || d.metadata["session_id"]
+                .as_str()
+                .is_some_and(|id| id != self.id)
+        {
+            return None;
+        }
+        let member = self.questions.iter().find(|q| q.path == d.path);
+        if member.is_some_and(|q| !q.is_pending()) {
+            return None;
+        }
+        let scoped = d.metadata["clarification_schema"] == clarification::PROFILE;
+        if !(d.metadata["workflow_status"] == "open"
+            || (!scoped && d.metadata["workflow_status"].is_null()))
+            || (member.is_none() && !scoped)
+        {
+            return None;
+        }
+        clarification::validate_recipient(records, d, &self.id).ok()?;
+        Some(
+            scoped
+                && d.metadata["answer_path"].is_string()
+                && clarification::answer(&records.workspace, d).is_ok(),
+        )
+    }
     pub(crate) fn refresh_questions(&mut self, w: &Workspace) -> Result<()> {
         let had_blockers = !self.blocked_questions.is_empty();
         let mut withdrawn = Vec::new();
@@ -242,6 +283,19 @@ impl Session {
                 .find(|q| q.path == path && q.is_pending())
             {
                 q.answer = None;
+            }
+        }
+        for q in &mut self.questions {
+            let d = crate::records::read(w, &q.path)?;
+            if q.is_pending() && d.metadata["previous_answers"].is_array() {
+                let Ok(current) = clarification::answer(w, &d) else {
+                    q.answer = None;
+                    continue;
+                };
+                if q.answer.as_ref() != Some(&current) {
+                    self.history.push(json!({"role":"user","content":format!("Correction to {}: {}\n[Application source locator: {}; SHA256: {}. Earlier answers are historical. The question remains open.]",q.path,current,d.metadata["answer_path"],d.metadata["answer_sha256"])}));
+                    q.answer = Some(current);
+                }
             }
         }
         if !self.blocked_questions.is_empty() {
@@ -372,25 +426,62 @@ impl Session {
     }
 
     pub(crate) fn can_rewind(&self) -> bool {
-        self.pending_withdrawal.is_none()
-            && self.pending.is_empty()
-            && self.deferred_steering.is_none()
-            && !self.questions.iter().any(Question::is_pending)
-            && !matches!(
-                self.status,
-                Status::Running
-                    | Status::WaitingClarification
-                    | Status::WaitingApproval
-                    | Status::WaitingDraftReview
-                    | Status::NeedsReconciliation
-            )
+        self.check_rewind().is_ok()
+    }
+
+    pub(crate) fn check_rewind(&self) -> Result<()> {
+        let mut reasons = Vec::new();
+        if let Err(error) = self.require_withdrawal_recovery() {
+            reasons.push(error.to_string());
+        }
+        if !self.pending.is_empty() {
+            reasons.push(format!(
+                "{} queued tool call(s), starting with {}.",
+                self.pending.len(),
+                self.pending[0].name
+            ));
+        }
+        if self.deferred_steering.is_some() {
+            reasons.push("A steering message awaits delivery. Reconcile the interrupted tool if required, then use /continue.".into());
+        }
+        let open: Vec<_> = self.questions.iter().filter(|q| q.is_pending()).collect();
+        if let Some(first) = open.first() {
+            reasons.push(format!("{} open question(s), including {}. Switch to Browse (F2), then use F9 for scope and resolution checks. An answer alone leaves the question open.",open.len(),first.path));
+        }
+        let action = match self.status {
+            Status::Running => {
+                "The session has a running turn. Wait for it to finish, or inspect /status if it was interrupted."
+            }
+            Status::WaitingClarification => {
+                "Chat is waiting for clarification. Inspect /work-scope and use F12 for the current round."
+            }
+            Status::WaitingApproval => {
+                "A tool needs a decision. Review the approval picker and allow or deny the call."
+            }
+            Status::WaitingDraftReview => {
+                "A draft preview needs a decision. Review the preview in Chat, then confirm it or press Esc to discard."
+            }
+            Status::NeedsReconciliation => {
+                "A dispatched tool has an unknown outcome. Inspect the result and record /reconcile ACTUAL_OUTCOME."
+            }
+            _ if !self.pending.is_empty() => {
+                "Use /continue to handle the queued work, or review /discard-pending if it should be abandoned."
+            }
+            _ => "",
+        };
+        if !action.is_empty() {
+            reasons.push(action.to_owned());
+        }
+        ensure!(
+            reasons.is_empty(),
+            "Rewind blocked. {}\nTo read earlier messages without branching, scroll up in Chat.",
+            reasons.join("\n")
+        );
+        Ok(())
     }
 
     pub(crate) fn fork_at(&self, index: usize, config: &Config) -> Result<Self> {
-        ensure!(
-            self.can_rewind(),
-            "Finish the pending session work before rewinding"
-        );
+        self.check_rewind()?;
         self.rewind_prompt(index)
             .context("Rewind checkpoint no longer exists")?;
         let mut branch = Self::new(config, &self.stage)?;
@@ -727,6 +818,10 @@ impl Runtime {
             .iter()
             .find(|d| d.path == id || d.id.as_deref() == Some(id))
             .context("Question ID or exact path not found")?;
+        ensure!(
+            s.answer_option(&records, d).is_some(),
+            "Question is no longer answerable in this session"
+        );
         let path = d.path.clone();
         if !s.questions.iter().any(|q| q.path == path) {
             ensure!(
@@ -1002,6 +1097,7 @@ impl Runtime {
         );
         prompt.push_str("Keep ordinary conversation in the session. Before creating a project record, check existing records and evidence, reuse or update the relevant record, and create a new one only when it fills a specific project gap. Archive actual clarification replies through their question records. Use workspace-relative Markdown links to cite project files in replies.\n");
         prompt.push_str("For a Vault-wide requirement or source question use query_context. Follow recorded relationships and use include_code only for an explicit implementation search. For a Vault-wide current-system question use system_context. Read captured documents and reusable Evidence. For each remaining gap, list captured paths, then use delegate_research with the document query, objective, steps and exact snapshot scope. Resume from its Evidence ID. For source-restricted research, analyze the permitted files directly. Use list_source_files with the authorized source or repository ID and read authorized paths at their hashes. Start with the permitted Wiki, then read permitted implementation files for remaining gaps. For individual-file scope use known paths and hashes directly. This route uses no Vault-wide context search or delegation. Cite snapshot, path, hash and lines and report gaps. The context and repo filters do not enforce source permissions.\n");
+        prompt.push_str("Before asking for a missing business rule, inspect the supplied upstream record first. Within the authorized source scope, use the known ID/path or query_documents_v2 with current scope, an exact type (brd, prd or requirement), the task term, and limit 5. Inspect relevant matches with read_document at their returned SHA256. Follow their recorded parents and original evidence when needed. Cite the inspected paths and hashes in write_draft. Ask a scoped question only for a premise still missing or conflicting after that inspection. A record requested as output is not missing input: design a new test case from existing requirements and acceptance criteria, without referencing a future test case or implying execution.\n");
         if self.preview_prd_drafts {
             prompt.push_str("Chat pauses a supported PRD write_draft call for user review. Use one PRD candidate per call. Only the application records confirmation after showing the exact proposal. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
         }
@@ -2420,6 +2516,71 @@ mod tests {
         rt.chat_instruction(&mut session, "Review the brief first", &[])
             .unwrap();
         assert!(session.questions.last().unwrap().answer.is_none());
+    }
+
+    #[test]
+    fn rewind_explains_each_protected_state_and_only_counts_open_questions() {
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let mut s = Session::new(&cfg, "workflow").unwrap();
+        s.history
+            .push(json!({"role":"user","content":"Original request\n\n[Application source locator: 01_Sources/Assets/USER-test.md; SHA256: digest; answer target: none]"}));
+        for (status, instruction) in [
+            (Status::Running, "running turn"),
+            (Status::WaitingApproval, "approval picker"),
+            (Status::WaitingDraftReview, "draft preview"),
+            (Status::WaitingClarification, "F12"),
+            (Status::NeedsReconciliation, "/reconcile"),
+        ] {
+            s.status = status;
+            assert!(
+                s.fork_at(0, &cfg)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(instruction)
+            );
+        }
+        s.status = Status::Ready;
+        s.questions.push(Question {
+            path: "07_Decisions/QUESTION-A.md".into(),
+            question: "Who approves?".into(),
+            answer: Some("Coordinator".into()),
+            resolved: false,
+            withdrawn: false,
+        });
+        s.pending.push(Call {
+            id: "test".into(),
+            execution_id: None,
+            name: "read_document".into(),
+            arguments: "{}".into(),
+        });
+        let reason = s.check_rewind().unwrap_err().to_string();
+        assert!(
+            reason.contains("read_document")
+                && reason.contains("QUESTION-A")
+                && reason.contains("F9")
+        );
+        s.questions[0].withdrawn = true;
+        s.pending.clear();
+        s.deferred_steering = Some(
+            serde_json::from_value(
+                json!({"id":"c","turn_id":"t","received_at":"now","text":"Change the wording"}),
+            )
+            .unwrap(),
+        );
+        assert!(
+            s.check_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("steering message")
+        );
+        s.deferred_steering = None;
+        let branch = s.fork_at(0, &cfg).unwrap();
+        assert_ne!(s.id, branch.id);
+        assert_eq!(s.history.len(), 1);
+        assert!(branch.history.is_empty());
     }
 
     #[test]

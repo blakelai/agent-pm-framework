@@ -7,6 +7,8 @@ use std::ops::Range;
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/help", "Show controls and commands"),
     ("/attach", "Attach a PNG or JPEG from a local path"),
+    ("/cancel-answer", "Discard the pending answer correction"),
+    ("/confirm-answer", "Save the reviewed answer correction"),
     ("/status", "Inspect this session and reported usage"),
     ("/budget", "Inspect reported session usage and token guard"),
     (
@@ -27,7 +29,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/delete-session", "Review deletion of a saved session: ID"),
     (
         "/force-withdraw-question",
-        "Review forced withdrawal of one question: PATH",
+        "Review forced withdrawal: PATH, or --all for this Chat",
     ),
     (
         "/rewind",
@@ -38,6 +40,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (
         "/continue-independent",
         "Continue only supported independent work",
+    ),
+    (
+        "/work-scope",
+        "Inspect what awaits clarification and what can continue",
     ),
     ("/answer", "Answer a recorded question: ID TEXT"),
     (
@@ -79,6 +85,7 @@ pub struct Popup {
     pub range: Range<usize>,
     pub skill: bool,
     pub file_query: Option<String>,
+    pub(super) file_usage: super::file_argument::Use,
     pub file_searching: bool,
 }
 
@@ -122,6 +129,22 @@ pub(super) fn suggest_file(editor: &Editor) -> Option<Popup> {
     if editor.text[editor.cursor..end].contains(['"', '@']) {
         return None;
     }
+    use super::file_argument::{Use, usage};
+    let prefix = &before[..start];
+    let file_usage = usage(prefix, &editor.text[end..]);
+    if file_usage == Use::Question
+        || (file_usage == Use::Mention
+            && [
+                "/attach ",
+                "/force-withdraw-question ",
+                "/questionnaire export ",
+                "/questionnaire import ",
+            ]
+            .iter()
+            .any(|command| prefix.starts_with(command)))
+    {
+        return None;
+    }
     Some(Popup {
         items: Vec::new(),
         selected: 0,
@@ -129,6 +152,7 @@ pub(super) fn suggest_file(editor: &Editor) -> Option<Popup> {
         area: Rect::default(),
         range: start..end,
         skill: false,
+        file_usage,
         file_query: Some(query.into()),
         file_searching: !query.is_empty(),
     })
@@ -143,6 +167,55 @@ pub fn skills(catalog: &Catalog) -> Vec<Item> {
             description: skill.description.clone(),
         })
         .collect()
+}
+
+pub(super) fn answer_argument(editor: &Editor) -> Option<(Range<usize>, &str)> {
+    let before = editor.text.get(..editor.cursor)?;
+    let tail = before.strip_prefix("/answer")?;
+    let query = if tail.is_empty() {
+        if editor
+            .text
+            .as_bytes()
+            .get(editor.cursor)
+            .is_some_and(|b| !b.is_ascii_whitespace())
+        {
+            return None;
+        }
+        ""
+    } else {
+        tail.strip_prefix(' ')?
+    };
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    let start = editor.cursor - query.len();
+    let end = editor.text[editor.cursor..]
+        .find(char::is_whitespace)
+        .map_or(editor.text.len(), |i| editor.cursor + i);
+    Some((start..end, query))
+}
+
+pub(super) fn suggest_answer(editor: &Editor, choices: &[Item]) -> Option<Popup> {
+    let (range, query) = answer_argument(editor)?;
+    let query = query.trim_start_matches('@').to_lowercase();
+    let items = choices
+        .iter()
+        .filter(|i| {
+            i.value.to_lowercase().contains(&query) || i.description.to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect();
+    Some(Popup {
+        items,
+        selected: 0,
+        offset: 0,
+        area: Rect::default(),
+        range,
+        skill: false,
+        file_usage: Default::default(),
+        file_query: None,
+        file_searching: false,
+    })
 }
 
 pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Popup> {
@@ -184,7 +257,11 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                 description: label.into(),
             })
             .collect()
-        } else if before.starts_with("/pm ") {
+        } else if let Some(operation) = before.strip_prefix("/pm ") {
+            // The PM operation picker has finished once the first argument begins.
+            if operation.trim_start().contains(char::is_whitespace) {
+                return None;
+            }
             crate::pm_command::OPERATIONS
                 .iter()
                 .map(|op| Item {
@@ -227,6 +304,7 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
         area: Rect::default(),
         range,
         skill,
+        file_usage: Default::default(),
         file_query: None,
         file_searching: false,
     })
@@ -250,9 +328,24 @@ impl Popup {
         } else {
             !suffix.starts_with(char::is_whitespace)
         };
-        let text = format!("{}{}", item.value, if trailing_space { " " } else { "" });
+        let answer_arg = answer_argument(editor).is_some() && self.range.start >= "/answer".len();
+        let prefix = if answer_arg && self.range.start == "/answer".len() {
+            " "
+        } else {
+            ""
+        };
+        let text = format!(
+            "{prefix}{}{}",
+            item.value,
+            if trailing_space { " " } else { "" }
+        );
+        let existing_separator = if answer_arg && !trailing_space {
+            suffix.chars().next().map_or(0, char::len_utf8)
+        } else {
+            0
+        };
         editor.text.replace_range(self.range.clone(), &text);
-        editor.cursor = self.range.start + text.len();
+        editor.cursor = self.range.start + text.len() + existing_separator;
     }
 }
 
@@ -311,6 +404,15 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pm_completion_releases_enter_after_editing_file_command_arguments() {
+        let mut editor = Editor::default();
+        editor.insert("/pm evi");
+        assert!(suggest(&editor, &[], false).is_some());
+        editor.insert("dence --path \"openwiki/課程 @2.md\" --end 2");
+        assert!(suggest(&editor, &[], false).is_none());
+    }
 
     #[test]
     fn questionnaire_completion_releases_enter_when_a_path_has_been_entered() {

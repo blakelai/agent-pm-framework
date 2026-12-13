@@ -3,6 +3,7 @@ mod approval_prompt;
 mod completion;
 mod delivery;
 mod editor;
+mod file_argument;
 mod file_search;
 mod form;
 mod inspection;
@@ -198,15 +199,16 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
     tokio::task::spawn_blocking(move || {
         file_search::worker(file_workspace, requests, file_results)
     });
-    let mut previous_query: Option<String> = None;
+    let mut previous_query = None;
     let mut file_ticket = 0u64;
     let mut draft_read_running = false;
     loop {
-        if app.file_query() != previous_query.as_deref() {
-            previous_query = app.file_query().map(String::from);
+        let current_query = app.file_query().map(|q| (q.to_owned(), app.file_usage()));
+        if current_query != previous_query {
+            previous_query = current_query;
             file_ticket = file_ticket.wrapping_add(1);
-            if let Some(query) = &previous_query {
-                let _ = file_requests.send((file_ticket, query.clone()));
+            if let Some((query, usage)) = &previous_query {
+                let _ = file_requests.send((file_ticket, query.clone(), usage.clone()));
             }
         }
         tokio::select! {
@@ -259,7 +261,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
             },
             _ = repaint.tick() => {
                 if app.mode == view::Mode::Chat { dirty |= app.tick_chat(std::time::Instant::now()); }
-                if dirty { terminal.draw(|f| app.draw(f))?; dirty = false; }
+                if dirty { app.refresh_answer_choices(&workspace); terminal.draw(|f| app.draw(f))?; dirty = false; }
             },
             Some(event)=rx.recv()=>{ dirty = true; app.provider_event(event); },
             Some(outcome)=done_rx.recv()=>{
@@ -305,7 +307,9 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
             event=events.next()=>{
                 dirty = true;
                 let Some(event)=event else {break;};
-                let command = app.event(event?);
+                let event = event?;
+                app.refresh_answer_choices(&workspace);
+                let command = app.event(event);
                 if command != Command::None { monitor.invalidate(); }
                 match command {
                     Command::Recovery => app.panel=Panel::Recovery(recovery::Recovery::default()),
@@ -338,7 +342,13 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::OpenProjectLink{target,source}=>{
                         let result = project_link::open(&workspace, &mut app, &target, source.as_deref());
                         if let Err(e) = result {
-                            app.notice(&format!("Error: Could not open project link\n{e:#}"));
+                            let message = format!("Could not open {target}: {e:#}");
+                            app.return_to_answer_form();
+                            if let Some(form) = app.answer_form.as_mut().filter(|form| form.visible) {
+                                form.message = message;
+                            } else {
+                                app.notice(&message);
+                            }
                         }
                     },
                     command @ (Command::PasteClipboard | Command::AttachImage(_))=>{
@@ -590,6 +600,19 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                         refresh::manual(&workspace,&mut app,false);
                     },
+                    Command::ForceWithdrawSession(review)=>{
+                        let result = app.session.as_ref().filter(|_| !app.busy).context("Open the originating idle Chat").and_then(|s| review.apply(&workspace,&store,&lock,&s.id));
+                        match result {
+                            Ok(session)=>{
+                                app.finish_session(session);
+                                app.answer_form = None;
+                                app.notice(&format!("Withdrew {} questions; each original is preserved in Question-Withdrawals.", review.questions.len()));
+                            }
+                            Err(error)=>app.notice(&format!("Batch withdrawal stopped: {error:#}")),
+                        }
+                        refresh::manual(&workspace,&mut app,false);
+                        refresh_chat_questions(&workspace,&mut app);
+                    },
                     Command::ForceWithdrawQuestion(review)=>{
                         if app.busy {
                             app.notice("Wait for the active Chat operation to finish.");
@@ -721,7 +744,7 @@ fn question_hint(session: &Session) -> Option<String> {
             .any(crate::runtime::Question::is_pending)
     {
         Some(
-            "Questions still affect this work. Switch to Browse (F2), then open Questions (F9)."
+            "Questions still affect this work. Use /work-scope in Chat or open Questions in Browse (F9)."
                 .into(),
         )
     } else {
@@ -1098,6 +1121,80 @@ fn dispatch(
     {
         app.user_message(&input);
     }
+    if input == "/cancel-answer" {
+        app.answer_correction = None;
+        app.notice("Answer correction cancelled.");
+        return Ok(None);
+    }
+    if input == "/confirm-answer" || input.starts_with("/confirm-answer ") {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        let review = app
+            .answer_correction
+            .as_ref()
+            .context("Preview the correction again with /answer ID TEXT")?;
+        let session = app
+            .session
+            .as_mut()
+            .context("Resume the originating session")?;
+        let token = match input.strip_prefix("/confirm-answer ") {
+            Some(token) => token.trim().to_owned(),
+            None => review.token()?,
+        };
+        review.apply(workspace, session, store, &token)?;
+        app.answer_correction = None;
+        app.notice("Corrected the selected answer. The question remains open. Review affected drafts before using them.");
+        refresh::manual(workspace, app, false);
+        return Ok(None);
+    }
+    if let Some((id, text)) = input
+        .strip_prefix("/answer ")
+        .and_then(|s| s.split_once(char::is_whitespace))
+        && let Some(session) = &app.session
+    {
+        let records = crate::records::Records::load(workspace)?;
+        if let Some(d) = records
+            .active
+            .iter()
+            .find(|d| d.path == id || d.id.as_deref() == Some(id))
+            && session.answer_option(&records, d) == Some(true)
+        {
+            anyhow::ensure!(
+                !app.busy && app.attachments.is_empty(),
+                "Preview a text correction after the active operation and attachments have been handled"
+            );
+            let review = crate::clarification::correction::Review::open(
+                workspace,
+                session,
+                &d.path,
+                text.trim(),
+            )?;
+            let impacted = if review.impacted.is_empty() {
+                "None recorded".into()
+            } else {
+                review
+                    .impacted
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            app.notice(&format!("Correct answer for {}\nPrevious: {}\nProposed: {}\nDrafts with affected evidence pins:\n{}\n/confirm-answer to save or /cancel-answer to discard",d.path,review.previous,review.replacement,impacted));
+            app.answer_correction = Some(review);
+            return Ok(None);
+        }
+    }
+    if input == "/work-scope" {
+        let scope = crate::clarification::work_scope(workspace)?;
+        if let Some(form) = app.answer_form.as_mut().filter(|f| f.visible) {
+            form.work_scope = Some(scope);
+        } else {
+            app.notice(&scope.0);
+            if scope.1 {
+                app.notice("Use /continue-independent to continue only unaffected work.");
+            }
+        }
+        return Ok(None);
+    }
     if let Some(arguments) = input.strip_prefix("/questionnaire")
         && (arguments.is_empty() || arguments.starts_with(' '))
     {
@@ -1110,7 +1207,21 @@ fn dispatch(
     {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let path = path.trim();
-        anyhow::ensure!(!path.is_empty(), "Use /force-withdraw-question PATH");
+        if path == "--all" {
+            let id = &app
+                .session
+                .as_ref()
+                .context("Resume a saved Chat to review its questions")?
+                .id;
+            let review =
+                crate::clarification::force_withdrawal::SessionReview::open(workspace, store, id)?;
+            app.confirm_force_withdraw_session(review);
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            !path.is_empty(),
+            "Use /force-withdraw-question PATH or --all"
+        );
         let review = crate::clarification::force_withdrawal::Review::open(workspace, path)?;
         app.confirm_force_withdrawal(review);
         return Ok(None);
@@ -1324,6 +1435,7 @@ fn dispatch(
         return Ok(None);
     }
     if input == "/new" {
+        app.answer_correction = None;
         app.session = None;
         app.usage = None;
         app.reset_chat();
@@ -1378,12 +1490,8 @@ fn dispatch(
     }
     let config = Config::load(config_path);
     if let Some(command) = input.strip_prefix("/pm ") {
-        let parts = command
-            .split_whitespace()
-            .map(String::from)
-            .collect::<Vec<_>>();
+        let parts = file_argument::pm_args(command)?;
         let command = parts.first().context("Missing PM command")?.clone();
-        // More complex file paths/arguments use the CLI, which preserves shell quoting.
         let args = parts[1..].to_vec();
         let workspace = workspace.clone();
         let done = done.clone();
@@ -1570,10 +1678,7 @@ fn edit_checkpoint(
 ) -> Result<()> {
     let parent = app.session.as_ref().context("No saved session")?;
     let saved: Session = store.load(&parent.id)?;
-    anyhow::ensure!(
-        saved.can_rewind(),
-        "Finish the pending session work before rewinding"
-    );
+    saved.check_rewind()?;
     let item = saved
         .history
         .get(index)
@@ -1639,6 +1744,7 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     };
     app.stage = session.stage.clone();
     app.usage = session.usage.clone();
+    app.answer_correction = None;
     app.resume_chat(&session);
     app.session = Some(session);
     Ok(())
@@ -1649,7 +1755,7 @@ mod tests {
     use super::*;
     use crate::workspace::Document;
 
-    fn questionnaire_fixture() -> (tempfile::TempDir, Workspace, Store, App) {
+    pub(super) fn questionnaire_fixture() -> (tempfile::TempDir, Workspace, Store, App) {
         use crate::{
             clarification,
             session_contract::{config, fixture},
@@ -1705,6 +1811,162 @@ mod tests {
             KeyCode::Char(key),
             KeyModifiers::CONTROL,
         )))
+    }
+
+    #[test]
+    fn answer_completion_filters_foreign_and_closed_records_and_never_submits_selection() {
+        use crate::workspace::{atomic_write, note};
+        use crossterm::event::{Event as E, KeyCode, KeyEvent, KeyModifiers};
+        let (_dir, w, _, mut app) = questionnaire_fixture();
+        app.mode = view::Mode::Chat;
+        app.focus = view::Focus::Composer;
+        for (id, field, value) in [
+            ("Q-DATE", "session_id", "elsewhere"),
+            ("Q-REGION", "workflow_status", "resolved"),
+        ] {
+            let path = format!("07_Decisions/{id}.md");
+            let doc = crate::records::read(&w, &path).unwrap();
+            let mut meta = doc.metadata;
+            meta[field] = serde_json::json!(value);
+            atomic_write(
+                &w.path(&path).unwrap(),
+                note(meta, &doc.body).unwrap().as_bytes(),
+            )
+            .unwrap();
+        }
+        let key = |code| E::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for query in ["Q-DATE", "region", "owns"] {
+            app.input.clear();
+            app.event(E::Paste(format!("/answer {query}")));
+            app.refresh_answer_choices(&w);
+            assert_eq!(app.event(key(KeyCode::Tab)), Command::None);
+            assert_eq!(
+                app.input.text,
+                if query == "owns" {
+                    "/answer Q-OWNER ".into()
+                } else {
+                    format!("/answer {query}")
+                }
+            );
+        }
+        let path = "07_Decisions/Q-OWNER.md";
+        assert!(crate::records::read(&w, path).unwrap().metadata["answer_path"].is_null());
+        app.input.clear();
+        app.event(E::Paste("/answer".into()));
+        app.refresh_answer_choices(&w);
+        assert_eq!(app.event(key(KeyCode::Esc)), Command::None);
+        assert_eq!(app.input.text, "/answer");
+    }
+
+    #[test]
+    fn correction_reviews_only_pinned_drafts_and_keeps_the_previous_answer_historical() {
+        use crate::{
+            clarification, records,
+            workspace::{atomic_write, hash, note},
+        };
+        use serde_json::json;
+        let (_dir, w, store, mut app) = questionnaire_fixture();
+        let s = app.session.as_mut().unwrap();
+        let a = s.questions[0].path.clone();
+        let b = s.questions[1].path.clone();
+        let first = clarification::capture_answer(
+            &w,
+            &records::read(&w, &a).unwrap(),
+            &s.id,
+            "Deposit is 20",
+        )
+        .unwrap();
+        clarification::capture_answer(
+            &w,
+            &records::read(&w, &b).unwrap(),
+            &s.id,
+            "Booking opens Monday",
+        )
+        .unwrap();
+        let before_b = w.read(&b).unwrap();
+        let draft = "04_Requirements/REQ-DEPOSIT.md";
+        let text=note(json!({"id":"REQ-DEPOSIT","type":"requirement","title":"Deposit","doc_status":"draft","sources":[{"resource":first,"sha256":hash(b"Deposit is 20")}]}),"# Deposit").unwrap();
+        atomic_write(&w.path(draft).unwrap(), text.as_bytes()).unwrap();
+        let open = |session: &Session| {
+            clarification::correction::Review::open(&w, session, &a, "Deposit is 30").unwrap()
+        };
+        let preview = open(s);
+        assert_eq!(preview.impacted.keys().collect::<Vec<_>>(), vec![draft]);
+        drop(preview);
+        assert_eq!(
+            clarification::answer(&w, &records::read(&w, &a).unwrap()).unwrap(),
+            "Deposit is 20"
+        );
+        let stale = open(s);
+        atomic_write(
+            &w.path(draft).unwrap(),
+            format!("{text}\nRevised").as_bytes(),
+        )
+        .unwrap();
+        assert!(stale.apply(&w, s, &store, &stale.token().unwrap()).is_err());
+        let preview = open(s);
+        let token = preview.token().unwrap();
+        preview.apply(&w, s, &store, &token).unwrap();
+        assert!(preview.apply(&w, s, &store, &token).is_err());
+        let current = records::read(&w, &a).unwrap();
+        assert_eq!(current.metadata["previous_answers"][0]["path"], first);
+        assert_eq!(w.read(&first).unwrap(), "Deposit is 20");
+        assert_eq!(current.metadata["workflow_status"], "open");
+        assert_eq!(
+            clarification::answer(&w, &current).unwrap(),
+            "Deposit is 30"
+        );
+        assert_eq!(w.read(&b).unwrap(), before_b);
+        assert_eq!(w.read(draft).unwrap(), format!("{text}\nRevised"));
+        let old = json!({"path": "04_Requirements/DRAFT.md","content":note(json!({"id":"DRAFT","title":"Draft","type":"prd","language":"en","doc_status":"draft"}),"# Booking").unwrap(),"citations":[{"path":first,"sha256":hash(b"Deposit is 20")}]});
+        assert!(
+            crate::grounding::Packet::prepare(&w, &old)
+                .unwrap_err()
+                .to_string()
+                .contains("Superseded answer")
+        );
+        let mut restored: Session = store.load(&s.id).unwrap();
+        restored.refresh_questions(&w).unwrap();
+        assert_eq!(
+            restored.questions[0].answer.as_deref(),
+            Some("Deposit is 30")
+        );
+    }
+
+    #[test]
+    fn work_scope_can_be_dismissed_and_reopens_with_current_blockers() {
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+        let (_dir, workspace, _, mut app) = questionnaire_fixture();
+        open_round_answers(&workspace, &mut app).unwrap();
+        let key = |code| TerminalEvent::Key(KeyEvent::from(code));
+        assert_eq!(
+            app.event(key(KeyCode::F(7))),
+            Command::Submit("/work-scope".into())
+        );
+        let project = crate::clarification::work_scope(&workspace).unwrap();
+        assert!(!project.1);
+        app.answer_form.as_mut().unwrap().work_scope = Some(project);
+        assert_eq!(app.event(key(KeyCode::Enter)), Command::None);
+        app.event(key(KeyCode::Esc));
+        assert!(app.answer_form.as_ref().unwrap().visible);
+        for q in &app.session.as_ref().unwrap().questions {
+            let d = crate::records::read(&workspace, &q.path).unwrap();
+            let mut meta = d.metadata;
+            meta["blocking_scope"] = serde_json::json!("records");
+            meta["affected_paths"] = serde_json::json!(["04_Requirements/REQ-LARGE.md"]);
+            std::fs::write(
+                workspace.path(&q.path).unwrap(),
+                crate::workspace::note(meta, &d.body).unwrap(),
+            )
+            .unwrap();
+        }
+        let scoped = crate::clarification::work_scope(&workspace).unwrap();
+        assert!(scoped.1 && scoped.0.contains("REQ-LARGE.md"));
+        app.answer_form.as_mut().unwrap().work_scope = Some(scoped);
+        assert_eq!(
+            app.event(key(KeyCode::Enter)),
+            Command::Submit("/continue-independent".into())
+        );
     }
 
     #[test]
@@ -2313,6 +2575,128 @@ mod tests {
     }
 
     #[test]
+    fn force_withdraw_session_previews_exact_set_and_refuses_stale_or_replayed_confirmation() {
+        use crate::clarification::force_withdrawal::SessionReview;
+        use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent};
+
+        let (_dir, w, store, mut app) = questionnaire_fixture();
+        let lock = WorkspaceLock::acquire(&w).unwrap();
+        let id = app.session.as_ref().unwrap().id.clone();
+        let write_field = |path: &str, field: &str, value: &str| {
+            let mut doc = crate::records::read(&w, path).unwrap();
+            doc.metadata[field] = serde_json::json!(value);
+            crate::clarification::write_version(
+                &w,
+                &doc,
+                &crate::workspace::note(doc.metadata.clone(), &doc.body).unwrap(),
+            )
+            .unwrap();
+        };
+        let a = "07_Decisions/Q-OWNER.md";
+        let b = "07_Decisions/Q-DATE.md";
+        let c = "07_Decisions/Q-REGION.md";
+        write_field(c, "session_id", "another-chat");
+        let foreign = w.read(c).unwrap();
+        let before = w.read(a).unwrap();
+        let press = |app: &mut App, code| app.event(TermEvent::Key(KeyEvent::from(code)));
+        press(&mut app, KeyCode::F(2));
+        let (tx, _) = mpsc::unbounded_channel();
+        let (done, _) = mpsc::unbounded_channel();
+        let review = |app: &mut App| {
+            dispatch(
+                &w,
+                &w.path("offline.toml").unwrap(),
+                app,
+                &store,
+                "/force-withdraw-question --all".into(),
+                &tx,
+                &done,
+            )
+            .unwrap();
+        };
+        review(&mut app);
+        assert_eq!(press(&mut app, KeyCode::Enter), Command::None);
+        assert_eq!(w.read(a).unwrap(), before);
+        review(&mut app);
+        press(&mut app, KeyCode::Down);
+        let Command::ForceWithdrawSession(old) = press(&mut app, KeyCode::Enter) else {
+            panic!("Expected reviewed batch");
+        };
+        assert_eq!(old.questions.len(), 2);
+        assert!(old.apply(&w, &store, &lock, "another-chat").is_err());
+        write_field(b, "workflow_status", "resolved");
+        let closed = w.read(b).unwrap();
+        assert!(old.apply(&w, &store, &lock, &id).is_err());
+        let current = SessionReview::open(&w, &store, &id).unwrap();
+        assert_eq!(current.questions.len(), 1);
+        assert_eq!(current.questions[0].0, "Q-OWNER");
+        assert!(w.read(&current.questions[0].1.backup_path).is_err());
+        current.apply(&w, &store, &lock, &id).unwrap();
+        assert_eq!(w.read(&current.questions[0].1.backup_path).unwrap(), before);
+        let empty = SessionReview::open(&w, &store, &id).unwrap();
+        assert!(empty.questions.is_empty());
+        assert!(empty.apply(&w, &store, &lock, &id).is_err());
+        assert!(current.apply(&w, &store, &lock, &id).is_err());
+        assert_eq!(w.read(b).unwrap(), closed);
+        assert_eq!(w.read(c).unwrap(), foreign);
+    }
+
+    #[test]
+    fn force_withdraw_session_partial_failure_requires_new_review_and_preserves_receipts() {
+        use crate::clarification::force_withdrawal::SessionReview;
+        let (_dir, w, store, app) = questionnaire_fixture();
+        let lock = WorkspaceLock::acquire(&w).unwrap();
+        let session = app.session.unwrap();
+        let id = &session.id;
+        let review = SessionReview::open(&w, &store, id).unwrap();
+        assert_eq!(review.questions.len(), 3);
+        let first = &review.questions[0].1;
+        let second = &review.questions[1].1;
+        let before = w.read(&first.path).unwrap();
+        let second_before = w.read(&second.path).unwrap();
+        let backup = w.path(&second.backup_path).unwrap();
+        crate::workspace::atomic_write(&backup, b"conflicting archived bytes").unwrap();
+        let error = review.apply(&w, &store, &lock, id).unwrap_err().to_string();
+        assert!(error.contains("Withdrew 1 of 3"), "{error}");
+        assert_eq!(w.read(&first.backup_path).unwrap(), before);
+        assert_eq!(w.read(&second.path).unwrap(), second_before);
+        assert!(review.apply(&w, &store, &lock, id).is_err());
+        std::fs::remove_file(backup).unwrap(); // synthetic fault injection only
+        let remainder = SessionReview::open(&w, &store, id).unwrap();
+        assert_eq!(remainder.questions.len(), 2);
+        let saved = remainder.apply(&w, &store, &lock, id).unwrap();
+        assert!(saved.questions.iter().all(|q| q.withdrawn));
+        assert_eq!(saved.status, Status::Ready);
+
+        let (_dir, w, id, path) = interrupted_final_withdrawal();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let original: serde_json::Value = store.load(&id).unwrap();
+        assert!(original["pending_withdrawal"].is_object());
+        assert!(
+            SessionReview::open(&w, &store, &id)
+                .unwrap_err()
+                .to_string()
+                .contains("F12")
+        );
+        assert_eq!(store.load::<serde_json::Value>(&id).unwrap(), original);
+
+        let mut pending = original;
+        pending["pending_withdrawal"] = serde_json::Value::Null;
+        pending["pending_round_answer"] = serde_json::json!({
+            "path": path, "source":"01_Sources/Assets/USER-synthetic.md",
+            "answer_hash":"fixture", "finish":[]
+        });
+        store.save(&id, &pending).unwrap();
+        assert!(
+            SessionReview::open(&w, &store, &id)
+                .unwrap_err()
+                .to_string()
+                .contains("pending answer")
+        );
+        assert_eq!(store.load::<serde_json::Value>(&id).unwrap(), pending);
+    }
+
+    #[test]
     fn chat_force_withdrawal_requires_confirmation_and_f12_recovers_the_saved_round() {
         use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
 
@@ -2664,6 +3048,39 @@ mod tests {
             original_settings
         );
         assert_awaiting_reconciliation(&w, &store);
+    }
+
+    #[test]
+    fn rewind_explains_the_local_composer_and_saved_recovery_without_changing_either() {
+        let mut app = App::new(vec![]);
+        assert!(
+            app.open_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("/resume")
+        );
+        app.busy = true;
+        assert!(
+            app.open_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("active")
+        );
+        app.busy = false;
+        app.input.insert("unsent");
+        assert!(
+            app.open_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("unsent")
+        );
+        assert_eq!(app.input.take(), "unsent");
+        let (_dir, w, id, _) = interrupted_final_withdrawal();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let before: serde_json::Value = store.load(&id).unwrap();
+        resume_session(&w, &mut app, &store, &id).unwrap();
+        assert!(app.open_rewind().unwrap_err().to_string().contains("F12"));
+        assert_eq!(store.load::<serde_json::Value>(&id).unwrap(), before);
     }
 
     #[tokio::test]

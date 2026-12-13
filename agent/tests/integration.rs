@@ -3144,6 +3144,120 @@ async fn invalid_question_scope_replans_before_dispatching_parallel_writes() {
 }
 
 #[tokio::test]
+async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
+    let (_dir, w) = fixture();
+    let rule = "A small classroom booking requires a time slot.";
+    let brd = "04_Requirements/BRD-BOOK.md";
+    let prd = "04_Requirements/PRD-BOOK.md";
+    let req = "04_Requirements/REQ-SMALL.md";
+    let large = "04_Requirements/REQ-LARGE.md";
+    let pbi = "05_Backlog/PBI-SMALL.md";
+    let tc = "08_Verification/Cases/TC-SMALL.md";
+    let pin = |path: &str, text: &str| json!({"path":path, "sha256":hash(text.as_bytes())});
+    let brd_note = note(json!({"type":"brd","id":"BRD-BOOK","title":"Classroom booking","language":"en","doc_status":"draft"}), &format!("# Booking\n\n{rule} Large-room deposit policy is disputed.")).unwrap();
+    atomic_write(&w.path(brd).unwrap(), brd_note.as_bytes()).unwrap();
+    let prd_note = note(json!({"type":"prd","id":"PRD-BOOK","title":"Booking","language":"en","parents":["[[BRD-BOOK]]"],"sources":[{"resource":brd,"sha256":hash(brd_note.as_bytes())}]}), &format!("# Requirements\n\n{rule}")).unwrap();
+    atomic_write(&w.path(prd).unwrap(), prd_note.as_bytes()).unwrap();
+    let (url, queue, _, server) = server(vec![
+        chat("",vec![call(0,"discover","query_documents_v2",json!({"type":"brd","query":"Classroom","limit":5}))]),
+        chat("",vec![call(0,"inspect","read_document",json!({"path":brd,"expected_sha256":hash(brd_note.as_bytes())}))]),
+        chat("",vec![call(0,"ask-deposit","ask_clarification",json!({"question":"Which deposit rule applies to the large classroom?","body":"The booking BRD records a disputed large-room policy.","blocking_scope":"records","affected_paths":[large]}))]),
+    ]).await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "workflow").unwrap();
+    rt.input(&mut session,"Use the classroom booking brief to draft the supported requirements, backlog and test design.").unwrap();
+    let (tx, _) = events();
+    rt.run(&mut session, None, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::WaitingClarification);
+    assert_eq!(session.questions.len(), 1);
+    let question = session.questions[0].path.clone();
+    let before = w.read(&question).unwrap();
+    let args = |path: &str, mut meta: Value, citations: Value| {
+        meta["title"] = json!("Small classroom booking");
+        meta["language"] = json!("en");
+        meta["doc_status"] = json!("draft");
+        let body = match meta["type"].as_str() {
+            Some("pbi") => format!("# Booking backlog\n\n## Acceptance criteria\nAC-1: {rule}"),
+            Some("testcase") => "# Time slot required\n\nSubmit a small-room booking without a slot. Expect the booking to remain incomplete.".into(),
+            _ => format!("# Design\n\n{rule}"),
+        };
+        json!({"path":path,"content":note(meta,&body).unwrap(),"expected_hash":null,"citations":citations})
+    };
+    let r = args(
+        req,
+        json!({"type":"requirement","id":"REQ-SMALL","parents":["[[PRD-BOOK]]"],"version":1}),
+        json!([pin(prd, &prd_note), pin(brd, &brd_note)]),
+    );
+    let mut missing = r.clone();
+    missing["citations"] = json!([pin(brd, &brd_note)]);
+    assert!(
+        pm_agent::grounding::Packet::prepare(&w, &missing)
+            .unwrap_err()
+            .to_string()
+            .contains(prd)
+    );
+    let overlap = args(
+        large,
+        json!({"type":"requirement","id":"REQ-LARGE","parents":["[[PRD-BOOK]]"]}),
+        json!([pin(prd, &prd_note)]),
+    );
+    assert!(pm_agent::grounding::Packet::prepare(&w, &overlap).is_err());
+    let packet = pm_agent::grounding::Packet::prepare(&w, &r).unwrap();
+    let req_pin = pin(req, &packet.candidate);
+    let b = args(
+        pbi,
+        json!({"type":"pbi","id":"PBI-SMALL","satisfies":["[[REQ-SMALL]]"]}),
+        json!([req_pin]),
+    );
+    let t = args(
+        tc,
+        json!({"type":"testcase","id":"TC-SMALL","requirements":["[[REQ-SMALL]]"]}),
+        json!([req_pin]),
+    );
+    let mut script = Vec::new();
+    for (id, draft, sources) in [
+        ("req", r, vec![brd, prd]),
+        ("pbi", b, vec![brd, prd, req]),
+        ("tc", t, vec![brd, prd, req]),
+    ] {
+        script.push(chat("", vec![call(0, id, "write_draft", draft.clone())]));
+        script.push(chat("",vec![call(0,&format!("review-{id}"),"submit_grounding_review",json!({"decision":"supported","checked_sources":sources,"assessments":assessment_values(draft["content"].as_str().unwrap(),brd,rule),"findings":[],"question":"","body":""}))]));
+    }
+    script.push(chat(
+        "Small classroom design complete. Large classroom deposit remains open.",
+        vec![],
+    ));
+    queue.lock().unwrap().extend(script);
+    rt.continue_independent(&mut session).unwrap();
+    rt.run(&mut session, None, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        session.status,
+        Status::WaitingClarification,
+        "{:?}",
+        session.error
+    );
+    assert_eq!(session.questions.len(), 1);
+    assert_eq!(w.read(&question).unwrap(), before);
+    assert!(!w.path(large).unwrap().exists());
+    for path in [req, pbi, tc] {
+        assert!(w.path(path).unwrap().is_file(), "{path}");
+    }
+    let records = pm_agent::records::Records::load(&w).unwrap();
+    let coverage =
+        pm_agent::traceability::evidence_for(&records, records.by_id("REQ-SMALL").unwrap())
+            .unwrap();
+    assert_eq!(coverage.pbis[0].path, pbi);
+    assert_eq!(coverage.cases[0].path, tc);
+    assert!(coverage.runs.is_empty());
+    server.abort();
+}
+
+#[tokio::test]
 async fn scoped_question_allows_explicit_independent_work_but_blocks_other_sessions() {
     let (_dir, w) = fixture();
     let root = "04_Requirements/REQ-SCOPED.md";

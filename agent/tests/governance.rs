@@ -36,6 +36,77 @@ async fn run(w: &Workspace, command: &str, args: &[&str]) -> Value {
 }
 
 #[tokio::test]
+async fn settings_block_yaml_is_read_consistently_without_migrating_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::at(dir.path().to_owned());
+    let path = "00_Governance/Settings.md";
+    let original = "\u{feff}---\r\ntype: project_settings\r\nid: SETTINGS\r\ndocument_language: zh-TW # current locale\r\nagent_language: en\r\ngenerated:\r\n  by: '班務小組'\r\n  options:\r\n    - active: true\r\n      label: '01'\r\ndescription: |-\r\n  Two lines\r\n  of context.\r\n---\r\n\r\n# 班務設定\r\n";
+    let put = |content: &str| atomic_write(&w.path(path).unwrap(), content.as_bytes()).unwrap();
+    put(original);
+    assert_eq!(
+        run(&w, "settings", &[]).await["settings"]["document_language"],
+        "zh-TW"
+    );
+    assert_eq!(run(&w, "coverage", &[]).await["exit_code"], 0);
+    let raw = tools::execute(&w, "read_document", &json!({"path":path}))
+        .await
+        .unwrap();
+    assert_eq!(raw["content"], original);
+    let d = records::read(&w, path).unwrap();
+    assert_eq!(
+        d.metadata["generated"],
+        json!({"by":"班務小組","options":[{"active":true,"label":"01"}]})
+    );
+    assert_eq!(d.metadata["description"], "Two lines\nof context.");
+    assert_eq!(w.read(path).unwrap(), original);
+
+    assert_eq!(
+        run(&w, "settings", &["--document-language", "ja-JP"]).await["exit_code"],
+        0
+    );
+    assert_eq!(
+        w.read(path).unwrap(),
+        original.replace("zh-TW #", "\"ja-JP\" #")
+    );
+    let updated = records::read(&w, path).unwrap();
+    let mut expected = d.metadata;
+    expected["document_language"] = json!("ja-JP");
+    assert_eq!(updated.metadata, expected);
+    assert_eq!(updated.body, d.body);
+
+    let folded = original.replace("zh-TW # current locale", ">- # current locale\r\n  zh-TW");
+    put(&folded);
+    assert_eq!(w.language().unwrap(), "zh-TW");
+    let result = run(&w, "settings", &["--document-language", "ja"]).await;
+    assert_ne!(result["exit_code"], 0);
+    assert!(result.to_string().contains("Obsidian"));
+    assert_eq!(w.read(path).unwrap(), folded);
+
+    for (field, expected) in [
+        ("generated:\n  by: [broken}", "file line 6"),
+        ("extra:\n  42: numeric-key", "property \"extra\""),
+        ("extra: .nan", "property \"extra\""),
+        ("extra: !custom tagged", "property \"extra\""),
+        ("document_language: fr", "duplicate"),
+    ] {
+        let text = format!(
+            "---\ntype: project_settings\ndocument_language: en\nagent_language: en\n{field}\n---\n# Settings\n"
+        );
+        put(&text);
+        let error = format!("{:#}", records::read(&w, path).unwrap_err());
+        assert!(error.contains(path) && error.contains(expected), "{error}");
+        assert_ne!(
+            run(&w, "settings", &["--document-language", "ja"]).await["exit_code"],
+            0
+        );
+        assert_eq!(w.read(path).unwrap(), text);
+    }
+    let unrelated = "04_Requirements/REQ-TEST.md";
+    atomic_write(&w.path(unrelated).unwrap(), original.as_bytes()).unwrap();
+    assert!(records::read(&w, unrelated).is_err());
+}
+
+#[tokio::test]
 async fn changing_only_a_pbi_mapping_updates_requirement_coverage() {
     let dir = tempfile::tempdir().unwrap();
     let put = |path: &str, meta: Value| {
