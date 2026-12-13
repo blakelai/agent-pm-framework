@@ -4509,9 +4509,12 @@ fn linked_local_question_requires_a_current_pin_without_creating_a_question() {
             .push(json!({"path":path,"sha256":hash(original.as_bytes())}));
         pm_agent::grounding::Packet::prepare(&w, &draft).unwrap();
     }
+    for reference in ["[[./QUESTION-local]]", "[[missing/QUESTION-local]]"] {
+        let error =
+            pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, reference)).unwrap_err();
+        assert!(error.to_string().contains("LINK"), "{error}");
+    }
     for reference in [
-        "[[./QUESTION-local]]",
-        "[[missing/QUESTION-local]]",
         "[[00_Governance/Settings]]",
         "[external](https://example.org/07_Decisions/QUESTION-local.md)",
     ] {
@@ -4535,7 +4538,9 @@ fn linked_local_question_requires_a_current_pin_without_creating_a_question() {
         duplicate.as_bytes(),
     )
     .unwrap();
-    pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, "[[QUESTION-local]]")).unwrap();
+    let error = pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, "[[QUESTION-local]]"))
+        .unwrap_err();
+    assert!(error.to_string().contains("ambiguous link"), "{error}");
     let mut args = grounding_args(
         &w,
         "See [decision](../07_Decisions/QUESTION-local.md#scope).",

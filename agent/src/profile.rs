@@ -126,6 +126,7 @@ pub(crate) fn authored(path: &str) -> bool {
         // Application contributor instructions retain their native format.
         // Vault AGENTS.md and the application knowledge guides still follow OKF.
         && path != "agent/AGENTS.md"
+        && !Path::new(path).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE)
         && !RAW.iter().any(|r| path.starts_with(r))
         && !Path::new(path)
             .components()

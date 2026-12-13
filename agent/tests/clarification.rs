@@ -245,6 +245,40 @@ fn force_withdraw_cli_releases_only_the_reviewed_question_and_allows_the_draft()
         w.read(review["backup_path"].as_str().unwrap()).unwrap(),
         edited
     );
+    let reopened = Workspace::open(&w.root).unwrap();
+    let (catalog, _) = pm_agent::retrieval::refresh(&reopened, true).unwrap();
+    assert_eq!(
+        catalog
+            .iter()
+            .filter(|d| d.id.as_deref() == Some("QUESTION-TEST"))
+            .count(),
+        1
+    );
+    let validate = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&reopened.root)
+            .args(["pm", "validate"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1)); // unrelated incomplete fixture requirements
+        reopened.read("90_Agent/Reports/Quality-Report.md").unwrap()
+    };
+    assert!(!validate().contains("DUPLICATE_ID"));
+    let duplicate = "07_Decisions/active-copy.md";
+    workspace::atomic_write(
+        &reopened.path(duplicate).unwrap(),
+        reopened.read(&path).unwrap().as_bytes(),
+    )
+    .unwrap();
+    assert!(validate().contains("DUPLICATE_ID"));
+    std::fs::remove_file(reopened.path(duplicate).unwrap()).unwrap();
+    assert_eq!(
+        reopened
+            .read(review["backup_path"].as_str().unwrap())
+            .unwrap(),
+        edited
+    );
     let question = records::read(&w, &path).unwrap();
     assert_eq!(question.id.as_deref(), Some("QUESTION-TEST"));
     assert_eq!(question.metadata["workflow_status"], "withdrawn");
@@ -549,4 +583,221 @@ fn citation_edges_contexts_and_legacy_records_have_explicit_behavior() {
             .len(),
         1
     );
+}
+
+#[test]
+fn draft_create_and_update_with_unrelated_invalid_live_records() {
+    let (_dir, w) = fixture();
+    let source = "04_Requirements/REQ-FREE.md";
+    let evidence = citations(&w, source);
+    for path in ["07_Decisions/A.md", "07_Decisions/B.md"] {
+        put(
+            &w,
+            path,
+            json!({"id":"DUP","type":"reference","title":"Legacy"}),
+            "# Legacy\n[[Missing]]",
+        );
+    }
+    let path = "04_Requirements/REQ-WRITE.md";
+    let receipt = w
+        .save_draft(path, &draft("REQ-WRITE", "# First"), None, &evidence)
+        .unwrap();
+    let saved = w
+        .save_draft(
+            path,
+            &draft("REQ-WRITE", "# Second"),
+            Some(&receipt),
+            &evidence,
+        )
+        .unwrap();
+    for (id, body) in [
+        ("REQ-WRITE", "# Broken\n[[Missing]]"),
+        ("REQ-WRITE", "# Broken\n[Missing](Missing.md)"),
+        ("DUP", "# Changed identity"),
+    ] {
+        assert!(
+            w.save_draft(path, &draft(id, body), Some(&saved), &evidence)
+                .is_err()
+        );
+        assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+    }
+    let collision = "04_Requirements/New.md";
+    assert!(
+        w.save_draft(collision, &draft("DUP", "# New"), None, &evidence)
+            .is_err()
+    );
+    assert!(!w.path(collision).unwrap().exists());
+}
+
+#[test]
+fn resolved_scope_checks_its_own_identity_and_answer_with_unrelated_collisions() {
+    let (_dir, w) = fixture();
+    let q = scoped(&w);
+    let source = "01_Sources/Assets/USER-actual.txt";
+    workspace::atomic_write(&w.path(source).unwrap(), b"Actual fixture answer").unwrap();
+    c::record_answer(&w, &q, "session-test", source).unwrap();
+    c::resolve(
+        &w,
+        &q,
+        "session-test",
+        "Supplied answer establishes the rule.",
+    )
+    .unwrap();
+    for path in ["07_Decisions/A.md", "07_Decisions/B.md"] {
+        put(
+            &w,
+            path,
+            json!({"id":"DUP","type":"reference","title":"Ancillary"}),
+            "# Ancillary",
+        );
+    }
+    let dest = "04_Requirements/NEW.md";
+    let evidence = citations(&w, "04_Requirements/REQ-FREE.md");
+    w.save_draft(dest, &draft("NEW", "# Independent"), None, &evidence)
+        .unwrap();
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "DUPLICATE_ID")
+    );
+    let duplicate_root = "07_Decisions/DuplicateRoot.md";
+    put(
+        &w,
+        duplicate_root,
+        json!({"id":"REQ-ROOT","type":"reference","title":"Ambiguous target"}),
+        "# Duplicate",
+    );
+    assert!(!c::blockers(&w, dest, None, &[]).unwrap().is_empty());
+    std::fs::remove_file(w.path(duplicate_root).unwrap()).unwrap();
+    workspace::atomic_write(&w.path(source).unwrap(), b"Changed").unwrap();
+    assert!(!c::blockers(&w, dest, None, &[]).unwrap().is_empty());
+}
+
+#[test]
+fn invalid_record_shape_remains_visible_to_draft_scope() {
+    let (_dir, w) = fixture();
+    let source = "04_Requirements/REQ-FREE.md";
+    let evidence = citations(&w, source);
+    let bad = "07_Decisions/Bad.md";
+    put(
+        &w,
+        bad,
+        json!({"id":7,"type":"decision","title":"Bad"}),
+        "# Old",
+    );
+    let path = "04_Requirements/NEW.md";
+    let h = w
+        .save_draft(path, &draft("NEW", "# Independent"), None, &evidence)
+        .unwrap();
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == bad && f.code == "PROPERTY_TYPE")
+    );
+    assert!(
+        w.save_draft(path, &draft("NEW", "# Cites [[Bad]]"), Some(&h), &evidence)
+            .is_err()
+    );
+    put(
+        &w,
+        bad,
+        json!({"id":7,"type":"decision","title":"Bad"}),
+        "# Cites [[NEW]]",
+    );
+    assert!(
+        w.save_draft(path, &draft("NEW", "# Revised"), Some(&h), &evidence)
+            .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), h);
+}
+
+#[test]
+fn open_scope_with_unrelated_invalid_and_duplicate_records() {
+    let (_dir, w) = fixture();
+    scoped(&w);
+    let bad = "07_Decisions/Unrelated.md";
+    workspace::atomic_write(&w.path(bad).unwrap(),b"---\nid: ANCILLARY\ntype: decision\ntitle: Old\nextra:\n  nested: true\n---\n# No dependencies").unwrap();
+    for path in ["07_Decisions/Alpha.md", "07_Decisions/Beta.md"] {
+        put(
+            &w,
+            path,
+            json!({"id":"COLLISION","type":"reference","title":"Old"}),
+            "# Independent",
+        );
+    }
+    // Unresolved edges on an unrelated consumer are not evidence about this candidate.
+    put(
+        &w,
+        "07_Decisions/Bad-context.md",
+        json!({"id":"BAD-CONTEXT","type":"reference","title":"Old","contexts":42}),
+        "# Historical note",
+    );
+    let path = "04_Requirements/SMALL.md";
+    let evidence = citations(&w, "04_Requirements/REQ-FREE.md");
+    let saved = w
+        .save_draft(path, &draft("SMALL", "# Small classroom"), None, &evidence)
+        .unwrap();
+    let full = pm_agent::validation::inspect(&w).unwrap();
+    assert!(full.iter().any(|f| f.file == bad && f.code == "PROPERTIES"));
+    assert!(
+        full.iter()
+            .any(|f| f.code == "DUPLICATE_ID" && f.message == "COLLISION")
+    );
+    for body in [
+        "# Depends on [[REQ-ROOT|large]]",
+        "# Uses [[Alpha]]",
+        "# Uses [[Unrelated]]",
+        "# Uses [[Bad-context]]",
+    ] {
+        assert!(
+            w.save_draft(path, &draft("SMALL", body), Some(&saved), &evidence)
+                .is_err()
+        );
+        assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+    }
+    let alternate_path = citations(&w, "04_Requirements//REQ-ROOT.md");
+    assert!(
+        w.save_draft(
+            path,
+            &draft("SMALL", "# Revised"),
+            Some(&saved),
+            &alternate_path
+        )
+        .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+    // A clean intermediate can still depend on an ambiguous record.
+    let middle = doc(&w, "MIDDLE", "# Depends on [[Alpha|alias]]");
+    assert!(
+        w.save_draft(
+            path,
+            &draft("SMALL", "# Via [[MIDDLE]]"),
+            Some(&saved),
+            &evidence
+        )
+        .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
+    std::fs::remove_file(w.path(&middle).unwrap()).unwrap();
+    let old = doc(&w, "OLD", "# Prior dependency [[REQ-ROOT|large]]");
+    let bytes = w.read(&old).unwrap();
+    assert!(
+        w.save_draft(
+            &old,
+            &draft("OLD", "# Removed link"),
+            Some(&workspace::hash(bytes.as_bytes())),
+            &evidence
+        )
+        .is_err()
+    );
+    assert_eq!(w.read(&old).unwrap(), bytes);
+    let invalid = w.read(bad).unwrap() + "\n[[REQ-ROOT|large]]";
+    workspace::atomic_write(&w.path(bad).unwrap(), invalid.as_bytes()).unwrap();
+    assert!(
+        w.save_draft(path, &draft("SMALL", "# Revised"), Some(&saved), &evidence)
+            .is_err()
+    );
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
 }

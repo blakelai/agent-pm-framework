@@ -120,6 +120,8 @@ impl Category {
     }
 }
 
+pub(crate) const WITHDRAWAL_ARCHIVE: &str = "07_Decisions/Snapshots/Question-Withdrawals";
+
 pub(crate) fn excluded_document_component(name: &OsStr) -> bool {
     matches!(
         name.to_str(),

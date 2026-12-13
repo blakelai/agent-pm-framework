@@ -235,14 +235,26 @@ fn feature_readiness_and_done_require_the_pinned_baseline_and_passing_run() {
     let (_d, w) = fixture();
     put(
         &w,
+        "01_Sources/Evidence/EVD-1.md",
+        json!({"id":"EVD-1","type":"evidence","title":"Fixture evidence"}),
+        "# Evidence",
+    );
+    put(
+        &w,
+        "04_Requirements/BRD-1.md",
+        json!({"id":"BRD-1","type":"brd","title":"Fixture BRD"}),
+        "# BRD",
+    );
+    put(
+        &w,
         "04_Requirements/PRD/PRD-1.md",
-        json!({"id":"PRD-1","type":"prd","title":"Synthetic PRD","language":"en","version":1,"doc_status":"draft"}),
+        json!({"id":"PRD-1","type":"prd","owner":"Fixture actor","contexts":["test"],"evidence":["[[EVD-1]]"],"parents":["[[BRD-1]]"],"title":"Synthetic PRD","language":"en","version":1,"doc_status":"draft"}),
         "# Synthetic PRD",
     );
     put(
         &w,
         "04_Requirements/REQ-1.md",
-        json!({"id":"REQ-1","type":"requirement","title":"Synthetic requirement","language":"en","version":1,"doc_status":"draft"}),
+        json!({"id":"REQ-1","type":"requirement","owner":"Fixture actor","contexts":["test"],"evidence":["[[EVD-1]]"],"parents":["[[PRD-1]]"],"title":"Synthetic requirement","language":"en","version":1,"doc_status":"draft"}),
         "# Synthetic requirement",
     );
     put(
@@ -576,4 +588,180 @@ fn schedule_preview_exposes_dependency_checks_and_rechecks_changed_capacity() {
     save(&w, &allocation);
     assert!(proposal.save(&w, &preview).is_err());
     assert!(w.read(&d.path).unwrap().contains("sprint: null"));
+}
+
+#[test]
+fn editor_scopes_existing_errors_and_rechecks_dependencies_before_save() {
+    let (_dir, w) = fixture();
+    let broken = "07_Decisions/Broken.md";
+    let copy = "07_Decisions/Other.md";
+    for path in [broken, copy] {
+        put(
+            &w,
+            path,
+            json!({"id":"COLLISION","type":"decision","title":"Old decision","workflow_status":"draft"}),
+            "# Old\n[[Missing]]",
+        );
+    }
+    let mut edit = Edit::create(&w, "risk").unwrap();
+    set(&mut edit, "id", "RISK-LOCAL");
+    set(&mut edit, "title", "Local risk");
+    edit.apply(&Target::Body, "# Local risk\nA location. ^here")
+        .unwrap();
+    let path = edit.preview(&w).unwrap().path;
+    save(&w, &edit);
+    let mut edit = Edit::load(&w, &path).unwrap();
+    edit.apply(&Target::Body, "# Revised\nA location. ^here")
+        .unwrap();
+    save(&w, &edit);
+    let full = pm_agent::validation::inspect(&w).unwrap();
+    assert!(
+        full.iter()
+            .any(|f| f.code == "DUPLICATE_ID" && f.message == "COLLISION")
+    );
+    assert!(full.iter().any(|f| f.code == "LINK" && f.file == broken));
+    let saved = w.read(&path).unwrap();
+    let mut edit = Edit::load(&w, &path).unwrap();
+    for body in ["# Broken\n[[Absent]]", "# Related\n[[Broken]]"] {
+        edit.apply(&Target::Body, body).unwrap();
+        assert!(edit.preview(&w).is_err());
+        assert_eq!(w.read(&path).unwrap(), saved);
+    }
+    put(
+        &w,
+        "07_Decisions/Reader.md",
+        json!({"id":"READER","type":"reference","title":"Reader"}),
+        "# Reader\n[[RISK-LOCAL#^here]]",
+    );
+    edit.apply(&Target::Body, "# Removes the cited block")
+        .unwrap();
+    let error = edit.preview(&w).unwrap_err().to_string();
+    assert!(
+        error.contains("Reader.md") && error.contains("LINK"),
+        "{error}"
+    );
+    assert_eq!(w.read(&path).unwrap(), saved);
+}
+
+#[test]
+fn a_new_filename_cannot_make_an_existing_reference_ambiguous() {
+    let (_dir, w) = fixture();
+    let mut edit = Edit::create(&w, "risk").unwrap();
+    set(&mut edit, "id", "RISK-NEW");
+    set(&mut edit, "title", "New risk");
+    edit.apply(&Target::Body, "# New risk").unwrap();
+    let reviewed = edit.preview(&w).unwrap();
+    put(
+        &w,
+        "02_Domain/RISK-NEW.md",
+        json!({"id":"DOMAIN-OTHER","type":"reference","title":"Other"}),
+        "# Existing note with a different ID",
+    );
+    put(
+        &w,
+        "07_Decisions/Reader.md",
+        json!({"id":"READER","type":"reference","title":"Reader"}),
+        "# Reader\n[[RISK-NEW]]",
+    );
+    let error = edit.save(&w, &reviewed).err().unwrap().to_string();
+    assert!(
+        error.contains("Reader.md") && error.contains("ambiguous link"),
+        "{error}"
+    );
+    assert!(!w.path(&reviewed.path).unwrap().exists());
+    assert!(!w.path("90_Agent/Runs").unwrap().exists());
+}
+
+#[test]
+fn deleted_reference_and_invalid_settings_reject_reviewed_create() {
+    let (_dir, w) = fixture();
+    let cited = "07_Decisions/Cited.md";
+    let create_source = || {
+        put(
+            &w,
+            cited,
+            json!({"id":"CITED","type":"reference","title":"Cited"}),
+            "# Source",
+        )
+    };
+    create_source();
+    let mut edit = Edit::create(&w, "risk").unwrap();
+    set(&mut edit, "id", "RISK-CITED");
+    set(&mut edit, "title", "Cited risk");
+    edit.apply(&Target::Body, "# Risk\n[Cited](./Cited.md)")
+        .unwrap();
+    let preview = edit.preview(&w).unwrap();
+    std::fs::remove_file(w.path(cited).unwrap()).unwrap();
+    let err = edit.save(&w, &preview).err().unwrap().to_string();
+    assert!(err.contains("LINK") && err.contains("Cited"), "{err}");
+    assert!(!w.path(&preview.path).unwrap().exists());
+
+    create_source();
+    let preview = edit.preview(&w).unwrap();
+    put(
+        &w,
+        "00_Governance/Settings.md",
+        json!({"type":"settings","title":"Settings","document_language":"en","agent_language":"invalid"}),
+        "# Settings",
+    );
+    assert!(edit.save(&w, &preview).is_err());
+    assert!(!w.path(&preview.path).unwrap().exists());
+}
+
+#[test]
+fn local_properties_failure_blocks_references_but_not_independent_writes() {
+    let (_dir, w) = fixture();
+    let bad = "07_Decisions/Existing-note.md";
+    workspace::atomic_write(
+        &w.path(bad).unwrap(),
+        b"---\nid: OTHER\ntype: decision\ntitle: Other\ncustom:\n  nested: true\n---\n# Other",
+    )
+    .unwrap();
+    let mut edit = Edit::create(&w, "risk").unwrap();
+    set(&mut edit, "id", "RISK-LOCAL");
+    set(&mut edit, "title", "Local");
+    edit.apply(&Target::Body, "# Independent").unwrap();
+    save(&w, &edit);
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == bad && f.code == "PROPERTIES")
+    );
+    let mut edit = Edit::load(&w, "07_Decisions/RISK-LOCAL.md").unwrap();
+    edit.apply(&Target::Body, "# Related\n[[Existing-note]]")
+        .unwrap();
+    assert!(edit.preview(&w).is_err());
+    put(
+        &w,
+        "02_Domain/Existing-note.md",
+        json!({"id":"OTHER-GOOD","type":"reference","title":"Good"}),
+        "# Other",
+    );
+    assert!(
+        edit.preview(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous link")
+    );
+    let mut collision = Edit::create(&w, "risk").unwrap();
+    set(&mut collision, "id", "OTHER");
+    set(&mut collision, "title", "Collision");
+    collision.apply(&Target::Body, "# Collision").unwrap();
+    let err = collision.preview(&w).unwrap_err().to_string();
+    assert!(err.contains("Duplicate document ID"), "{err}");
+    put(
+        &w,
+        "07_Decisions/Collision.md",
+        json!({"id":"OTHER","type":"reference","title":"Collision"}),
+        "# Collision",
+    );
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "DUPLICATE_ID" && f.message == "OTHER")
+    );
+    workspace::atomic_write(&w.path(bad).unwrap(), b"---\nid: [\n---\n# Opaque").unwrap();
+    assert!(edit.preview(&w).is_err());
 }

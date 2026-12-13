@@ -170,6 +170,12 @@ fn change_decision_requires_impact_and_preserves_history() {
             .contains("impact_evidence")
     );
     set(&mut e, "impact_evidence", "[[00_Governance/Project]]");
+    let error = e.preview(&w).unwrap_err().to_string();
+    assert!(
+        error.contains("REQ-1.md") && error.contains("OWNERSHIP"),
+        "{error}"
+    );
+    set(&mut e, "affected_records", "[[02_Domain/fixture/CONTEXT]]");
     let p = e.preview(&w).unwrap();
     e.save(&w, &p).unwrap();
     assert!(

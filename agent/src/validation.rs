@@ -21,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Finding {
     pub level: &'static str,
     pub code: &'static str,
@@ -65,6 +65,7 @@ fn managed(path: &str) -> bool {
     records::MANAGED
         .iter()
         .any(|p| path.starts_with(&format!("{p}/")))
+        && !Path::new(path).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE)
         && !path.split('/').any(|p| p == "Baselines")
 }
 fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Records {
@@ -95,52 +96,71 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             }
             let Some(d) = findings.check("PROPERTIES", path, records::parse_document(path, &text))
             else {
+                // The Properties error remains visible. A readable YAML string ID still
+                // participates in collision detection, without admitting the record.
+                if let Ok((meta, _)) = crate::workspace::parse_note(&text)
+                    && let Some(id) = meta["id"].as_str().filter(|id| !id.is_empty())
+                    && !ids.insert(id.to_owned())
+                {
+                    findings.error("DUPLICATE_ID", path, id);
+                }
                 continue;
             };
+            findings.check("PROPERTY_TYPE", path, records::record_shape(&d));
             if !truth(&d.metadata["id"]) {
                 continue;
             }
-            let Some(id) = &d.id else {
-                findings.error("PROPERTY_TYPE", path, "id must be a string");
-                continue;
-            };
+            let Some(id) = &d.id else { continue };
             if !ids.insert(id.clone()) {
                 findings.error("DUPLICATE_ID", path, id.clone());
             }
             if !truth(&d.metadata["type"]) {
                 findings.error("TYPE", path, "Missing type");
             }
-            for field in [
-                "parents",
-                "evidence",
-                "depends_on",
-                "contexts",
-                "satisfies",
-                "origins",
-                "requirements",
-                "cases",
-                "requirement_versions",
-                "items",
-                "test_runs",
-                "ac_coverage",
-            ] {
-                if let Some(value) = d.metadata.get(field) {
-                    if !value.is_array() {
-                        findings.error("PROPERTY_TYPE", path, format!("{field} must be a list"));
-                    } else if value.as_array().unwrap().iter().any(|v| !v.is_string()) {
-                        findings.error(
-                            "PROPERTY_TYPE",
-                            path,
-                            format!("{field} entries must be strings"),
-                        );
-                    }
-                }
-            }
+            property_types(&d, findings);
             active.push(d);
         }
     }
-    Records::for_validation(workspace, active, paths.to_vec())
+    Records::for_validation(
+        workspace,
+        active,
+        paths
+            .iter()
+            .filter(|p| !Path::new(p).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE))
+            .cloned()
+            .collect(),
+    )
 }
+fn property_types(d: &Document, findings: &mut Findings) {
+    let path = &d.path;
+    for field in [
+        "parents",
+        "evidence",
+        "depends_on",
+        "contexts",
+        "satisfies",
+        "origins",
+        "requirements",
+        "cases",
+        "requirement_versions",
+        "items",
+        "test_runs",
+        "ac_coverage",
+    ] {
+        if let Some(value) = d.metadata.get(field) {
+            if !value.is_array() {
+                findings.error("PROPERTY_TYPE", path, format!("{field} must be a list"));
+            } else if value.as_array().unwrap().iter().any(|v| !v.is_string()) {
+                findings.error(
+                    "PROPERTY_TYPE",
+                    path,
+                    format!("{field} entries must be strings"),
+                );
+            }
+        }
+    }
+}
+
 struct Glossary<'a> {
     document: &'a Document,
     terms: Vec<(String, Vec<String>)>,
@@ -208,7 +228,8 @@ fn has_block_anchor(body: &str, anchor: &str) -> bool {
     Prose::new(body).block_anchors().any(|(_, id)| id == anchor)
 }
 
-fn check_links(records: &Records, d: &Document, findings: &mut Findings) {
+fn linked_paths(records: &Records, d: &Document, findings: &mut Findings) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
     let mut properties = vec![];
     property_wiki_refs(&d.metadata, &mut properties);
     let prose = Prose::new(&d.body);
@@ -235,9 +256,14 @@ fn check_links(records: &Records, d: &Document, findings: &mut Findings) {
                     records.resolve_path(reference)?
                 };
                 let (target, _) = records::split_wiki_alias(reference);
+                paths.insert(path.clone());
                 if let Some((_, anchor)) = target.split_once("#^") {
                     let found = if path == d.path {
                         has_block_anchor(&d.body, anchor)
+                    } else if let Some(target) =
+                        records.active.iter().find(|record| record.path == path)
+                    {
+                        has_block_anchor(&target.body, anchor)
                     } else {
                         let text = profile::read_text(&records.workspace, &path)?;
                         let (_, body) = profile::frontmatter(&text)?;
@@ -249,6 +275,46 @@ fn check_links(records: &Records, d: &Document, findings: &mut Findings) {
             })(),
         );
     }
+    // Markdown file links are relative to the containing note. External URLs
+    // and anchors without a file do not introduce a Vault document dependency.
+    for event in prose.parser() {
+        use pulldown_cmark::{Event, LinkType, Tag};
+        let Event::Start(Tag::Link {
+            dest_url,
+            link_type,
+            ..
+        }) = event
+        else {
+            continue;
+        };
+        if matches!(link_type, LinkType::WikiLink { .. })
+            || dest_url.starts_with("//")
+            || reqwest::Url::parse(&dest_url).is_ok()
+        {
+            continue;
+        }
+        let raw = dest_url.split(['?', '#']).next().unwrap_or_default();
+        let file = crate::okf::decode(raw);
+        if !file.ends_with(".md") {
+            continue;
+        }
+        let reference = if file.starts_with('/') {
+            file.to_owned()
+        } else {
+            format!("./{file}")
+        };
+        if let Some(path) = findings.check(
+            "LINK",
+            &d.path,
+            records.resolve_body_link(&d.path, &reference),
+        ) {
+            paths.insert(path);
+        }
+    }
+    paths
+}
+fn check_links(records: &Records, d: &Document, findings: &mut Findings) {
+    linked_paths(records, d, findings);
 }
 fn agent_document(path: &str) -> bool {
     path.starts_with("90_Agent/")
@@ -1008,23 +1074,251 @@ pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
 }
 /// Apply the same record/readiness checks to an unsaved editor candidate.
 pub(crate) fn inspect_candidate(
-    workspace: &Workspace,
+    mut records: Records,
     candidate: &Document,
 ) -> Result<Vec<Finding>> {
-    let mut records = Records::load(workspace)?;
-    records.active.retain(|d| d.path != candidate.path);
+    inspect_change(&mut records, candidate, true)
+}
+
+pub(crate) fn inspect_draft_links(records: &mut Records, candidate: &Document) -> Result<()> {
+    for finding in inspect_change(records, candidate, false)? {
+        ensure!(
+            finding.level != "ERROR",
+            "{}: {}: {}",
+            finding.file,
+            finding.code,
+            finding.message
+        );
+    }
+    Ok(())
+}
+
+fn change_references(
+    records: &Records,
+    document: &Document,
+    checks: &mut Findings,
+) -> BTreeSet<String> {
+    let mut paths = linked_paths(records, document, checks);
+    let meta = &document.metadata;
+    paths.extend(
+        meta["evidence_paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned),
+    );
+    paths.extend(
+        meta["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|source| source["resource"].as_str())
+            .map(str::to_owned),
+    );
+    for field in crate::inspection::dependency_fields(&document.kind) {
+        if let Some(targets) = checks.check(
+            "DEPENDENCY",
+            &document.path,
+            records.targets(meta.get(*field).filter(|v| !v.is_null()), &[]),
+        ) {
+            paths.extend(targets.into_iter().map(|d| d.path));
+        } else {
+            // An unusable record still owns its path. Retain identifiable edges
+            // even when one member makes the typed dependency list fail.
+            paths.extend(
+                meta[*field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|reference| records.resolve_path(reference).ok()),
+            );
+        }
+    }
+    for name in context_names(meta) {
+        paths.extend(
+            records
+                .active
+                .iter()
+                .chain(records.invalid.iter().map(|(d, _)| d))
+                .filter(|d| d.kind == "glossary" && d.metadata["context"] == name)
+                .map(|d| d.path.clone()),
+        );
+    }
+    paths
+}
+
+/// Invalid records must not disappear from the reverse edges of a blocked scope.
+pub(crate) fn check_invalid_dependents(records: &Records, scope: &BTreeSet<String>) -> Result<()> {
+    for (d, error) in &records.invalid {
+        let refs = change_references(records, d, &mut Findings::default());
+        for path in refs {
+            ensure!(!scope.contains(&records.scope_path(&path)?), "{error}");
+        }
+    }
+    Ok(())
+}
+
+/// Resolve outgoing edges for an independence proof, including evidence's ID-based links.
+pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTreeSet<String>> {
+    let mut checks = Findings::default();
+    let mut paths = change_references(records, d, &mut checks);
+    property_types(d, &mut checks);
+    if let Some(f) = checks.0.first() {
+        anyhow::bail!("{}: {}: {}", d.path, f.code, f.message);
+    }
+    for name in context_names(&d.metadata) {
+        ensure!(
+            records
+                .active
+                .iter()
+                .chain(records.invalid.iter().map(|(d, _)| d))
+                .filter(|doc| doc.kind == "glossary" && doc.metadata["context"] == name)
+                .count()
+                == 1,
+            "{}: ambiguous or missing glossary context {name}",
+            d.path
+        );
+    }
+    if d.kind == "evidence" {
+        for (field, prefix, kind) in [
+            ("source_id", "", "source"),
+            ("repo_id", "REPO-", "repository"),
+        ] {
+            if let Some(value) = d.metadata.get(field) {
+                let id = value
+                    .as_str()
+                    .context("Evidence dependency must be a string")?;
+                let doc = records.by_id(&format!("{prefix}{id}"))?;
+                ensure!(doc.kind == kind, "Invalid evidence dependency: {field}");
+                paths.insert(doc.path.clone());
+            }
+        }
+    }
+    Ok(paths)
+}
+
+fn inspect_change(
+    records: &mut Records,
+    candidate: &Document,
+    readiness: bool,
+) -> Result<Vec<Finding>> {
+    records.require_usable(&candidate.path)?;
+    let language = crate::locale::language_tag(&records.workspace.language()?)?;
     if let Some(id) = &candidate.id {
         ensure!(
-            !records.active.iter().any(|d| d.id.as_ref() == Some(id)),
+            !records
+                .active
+                .iter()
+                .chain(records.invalid.iter().map(|(d, _)| d))
+                .any(|d| d.path != candidate.path && d.id.as_ref() == Some(id)),
             "Duplicate document ID: {id}"
         );
-        records.active.push(candidate.clone());
     }
-    Ok(candidate_findings(
-        &records,
+    // Compare each diagnostic with its own prior occurrences. A fixed error in
+    // one record must never cancel a newly introduced error elsewhere.
+    let mut prior = BTreeMap::new();
+    let old = records.active.iter().find(|d| d.path == candidate.path);
+    let mut dependencies = old
+        .map(|d| change_references(records, d, &mut Findings::default()))
+        .unwrap_or_default();
+    // Keep dependencies from both versions: removing a link cannot erase evidence of impact.
+    dependencies.extend(change_references(
+        records,
         candidate,
-        &workspace.language()?,
-    ))
+        &mut Findings::default(),
+    ));
+    let mut impacted = dependencies.clone();
+    let mut invalid_before = Vec::new();
+    for (d, error) in &records.invalid {
+        let mut checks = Findings::default();
+        let refs = change_references(records, d, &mut checks);
+        ensure!(
+            !impacted.contains(&d.path) && !refs.contains(&candidate.path),
+            "{error}"
+        );
+        invalid_before.push((refs, checks.0));
+    }
+    let before_contexts = glossaries(records);
+    for d in &records.active {
+        let mut checks = Findings::default();
+        let references = change_references(records, d, &mut checks);
+        if references.contains(&candidate.path) {
+            impacted.insert(d.path.clone());
+        }
+        property_types(d, &mut checks);
+        if readiness || impacted.contains(&d.path) {
+            inspect_record(records, d, Some(&language), &before_contexts, &mut checks);
+        }
+        for f in checks.0.into_iter().filter(|f| f.level == "ERROR") {
+            *prior.entry((f.file, f.code, f.message)).or_insert(0usize) += 1;
+        }
+    }
+    records.overlay(candidate);
+    let mut checks = Findings::default();
+    impacted.extend(change_references(records, candidate, &mut checks));
+    for ((d, error), (previous, previous_findings)) in records.invalid.iter().zip(invalid_before) {
+        let mut checks = Findings::default();
+        let refs = change_references(records, d, &mut checks);
+        ensure!(
+            !impacted.contains(&d.path)
+                && !refs.contains(&candidate.path)
+                && refs == previous
+                && checks.0 == previous_findings,
+            "{error}"
+        );
+    }
+    property_types(candidate, &mut checks);
+    let contexts = glossaries(records);
+    if readiness {
+        inspect_record(records, candidate, Some(&language), &contexts, &mut checks);
+    }
+    let mut findings = checks.0;
+    for d in records.active.iter().filter(|d| d.path != candidate.path) {
+        let mut checks = Findings::default();
+        let inbound = change_references(records, d, &mut checks).contains(&candidate.path);
+        property_types(d, &mut checks);
+        let related = inbound || impacted.contains(&d.path);
+        let structural = checks.0.len();
+        if readiness || related {
+            inspect_record(records, d, Some(&language), &contexts, &mut checks);
+        }
+        if related && let Some(id) = &d.id {
+            records.by_id(id)?;
+        }
+        for (index, f) in checks
+            .0
+            .into_iter()
+            .enumerate()
+            .filter(|(_, f)| f.level == "ERROR")
+        {
+            let remaining = prior.get_mut(&(f.file.clone(), f.code, f.message.clone()));
+            let previously_present = remaining.is_some_and(|n| {
+                let present = *n > 0;
+                *n = n.saturating_sub(1);
+                present
+            });
+            // Chat may cite a work-in-progress record with outstanding readiness inputs.
+            // Existing structural and provenance failures still block a dependent write.
+            let required = readiness
+                || index < structural
+                || d.metadata["doc_status"] == "approved"
+                || matches!(
+                    f.code,
+                    "SOURCE_MISSING"
+                        | "SOURCE_CHANGED"
+                        | "STALE_EVIDENCE"
+                        | "SNAPSHOT_MISMATCH"
+                        | "EVIDENCE_SOURCE"
+                        | "PARENT_TYPE"
+                );
+            if !previously_present || related && required {
+                findings.push(f);
+            }
+        }
+    }
+    Ok(findings)
 }
 
 pub(crate) fn candidate_findings(

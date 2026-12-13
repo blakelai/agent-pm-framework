@@ -57,7 +57,11 @@ pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
         parse_project_note(text)
     }
     .with_context(|| path.to_owned())?;
-    Ok(Document {
+    Ok(document(path, text, metadata, body))
+}
+
+fn document(path: &str, text: &str, metadata: Value, body: String) -> Document {
+    Document {
         path: path.into(),
         title: metadata["title"].as_str().unwrap_or(path).into(),
         kind: metadata["type"].as_str().unwrap_or("").into(),
@@ -65,7 +69,7 @@ pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
         hash: hash(text.as_bytes()),
         metadata,
         body,
-    })
+    }
 }
 
 // Flat Properties are a persisted contract of the existing working Vault, separate
@@ -184,13 +188,48 @@ fn json_property(text: &str) -> Result<Value> {
     Ok(value)
 }
 
+pub(crate) fn record_shape(d: &Document) -> Result<()> {
+    if d.kind == crate::reviews::KIND || d.metadata["workflow_schema"] == crate::reviews::PROFILE {
+        ensure!(
+            d.kind == crate::reviews::KIND && d.id.as_deref().is_some_and(|id| !id.is_empty()),
+            "Material reviews require type=material_review and a nonempty ID: {}",
+            d.path
+        );
+    }
+    if d.metadata.get("clarification_schema").is_some() {
+        ensure!(
+            d.kind == "question" && d.id.as_deref().is_some_and(|id| !id.is_empty()),
+            "Scoped clarification requires type=question and a nonempty ID: {}",
+            d.path
+        );
+    }
+    ensure!(
+        !truth(&d.metadata["id"]) || d.id.is_some(),
+        "Document id must be a string: {}",
+        d.path
+    );
+    Ok(())
+}
+
 pub struct Records {
     pub workspace: Workspace,
     pub active: Vec<Document>,
     all: Vec<String>,
+    candidate_path: Option<String>,
+    pub(crate) invalid: Vec<(Document, String)>,
 }
 impl Records {
     pub fn load(workspace: &Workspace) -> Result<Self> {
+        Self::load_index(workspace, true)
+    }
+
+    /// Keep every active record for candidate validation. The write scope checks
+    /// ID collisions explicitly, and by_id still rejects ambiguous lookups.
+    pub(crate) fn for_edit(workspace: &Workspace) -> Result<Self> {
+        Self::load_index(workspace, false)
+    }
+
+    fn load_index(workspace: &Workspace, unique_ids: bool) -> Result<Self> {
         let mut all = Vec::new();
         let mut managed = vec![Vec::new(); MANAGED.len()];
         workspace.visit_documents(MANAGED, |path, _| {
@@ -208,47 +247,75 @@ impl Records {
         })?;
         all.sort_unstable();
         let mut active = Vec::new();
-        let mut ids = BTreeSet::new();
+        let mut invalid = Vec::new();
         for mut paths in managed {
             paths.sort_unstable();
             for path in paths {
-                let d = read(workspace, &path)?;
-                if d.kind == crate::reviews::KIND
-                    || d.metadata["workflow_schema"] == crate::reviews::PROFILE
-                {
-                    ensure!(
-                        d.kind == crate::reviews::KIND
-                            && d.id.as_deref().is_some_and(|id| !id.is_empty()),
-                        "Material reviews require type=material_review and a nonempty ID: {}",
-                        d.path
-                    );
-                }
-                if d.metadata.get("clarification_schema").is_some() {
-                    ensure!(
-                        d.kind == "question" && d.id.as_deref().is_some_and(|id| !id.is_empty()),
-                        "Scoped clarification requires type=question and a nonempty ID: {}",
-                        d.path
-                    );
-                }
+                let text = workspace.read(&path)?;
+                let parsed = parse_document(&path, &text).and_then(|d| {
+                    record_shape(&d)?;
+                    Ok(d)
+                });
+                let d = match parsed {
+                    Ok(d) => d,
+                    Err(error) => {
+                        if unique_ids || path == SETTINGS || path == "00_Governance/Project.md" {
+                            return Err(error);
+                        }
+                        // General YAML can identify a note even when its flat Properties are invalid.
+                        // Keep its identity and edges for scope checks, never as a usable record.
+                        let (meta, body) = parse_note(&text).with_context(|| {
+                            format!("Cannot establish record scope for {path}: {error:#}")
+                        })?;
+                        ensure!(
+                            meta["type"].is_string()
+                                && meta["type"] != "question"
+                                && meta.get("clarification_schema").is_none()
+                                && meta["type"] != crate::reviews::KIND
+                                && meta["workflow_schema"] != crate::reviews::PROFILE
+                                && meta["decision_type"] != "baseline_approval",
+                            "Cannot establish governed record scope for {path}: {error:#}"
+                        );
+                        invalid.push((
+                            document(&path, &text, meta, body),
+                            format!("{path}: {error:#}"),
+                        ));
+                        continue;
+                    }
+                };
                 if !truth(&d.metadata["id"]) {
                     continue;
                 }
-                ensure!(d.id.is_some(), "Document id must be a string: {}", d.path);
-                ensure!(
-                    ids.insert(d.id.clone().unwrap()),
-                    "Duplicate document ID: {}",
-                    d.id.as_deref().unwrap()
-                );
                 active.push(d);
             }
         }
-        Ok(Self {
+        let records = Self {
             workspace: workspace.clone(),
             active,
             all,
-        })
+            invalid,
+            candidate_path: None,
+        };
+        if unique_ids {
+            records.ensure_unique_ids()?;
+        }
+        Ok(records)
+    }
+    pub(crate) fn ensure_unique_ids(&self) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        for id in self.active.iter().filter_map(|d| d.id.as_ref()) {
+            ensure!(ids.insert(id), "Duplicate document ID: {id}");
+        }
+        Ok(())
     }
     pub fn by_id(&self, id: &str) -> Result<&Document> {
+        if let Some((_, error)) = self
+            .invalid
+            .iter()
+            .find(|(d, _)| d.id.as_deref() == Some(id))
+        {
+            bail!("{error}");
+        }
         let found: Vec<_> = self
             .active
             .iter()
@@ -270,13 +337,28 @@ impl Records {
             workspace: workspace.clone(),
             active,
             all: paths,
+            invalid: Vec::new(),
+            candidate_path: None,
         }
     }
+    pub(crate) fn overlay(&mut self, candidate: &Document) {
+        self.active.retain(|d| d.path != candidate.path);
+        if !self.all.contains(&candidate.path) {
+            self.all.push(candidate.path.clone());
+        }
+        self.candidate_path = Some(candidate.path.clone());
+        if candidate.id.is_some() {
+            self.active.push(candidate.clone());
+        }
+    }
+
     pub fn resolve_path(&self, reference: &str) -> Result<String> {
-        resolve_reference_path(
+        resolve_file_in(
             &self.workspace,
+            reference_target(reference),
             reference,
             self.all.iter().map(String::as_str),
+            self.candidate_path.as_deref(),
         )
     }
     pub(crate) fn resolve_body_link(&self, source: &str, reference: &str) -> Result<String> {
@@ -285,23 +367,49 @@ impl Records {
         if path.is_empty() && target.starts_with('#') {
             return Ok(source.into());
         }
+        if let Some(rooted) = path.strip_prefix('/') {
+            return resolve_file_in(
+                &self.workspace,
+                rooted,
+                reference,
+                std::iter::empty(),
+                self.candidate_path.as_deref(),
+            );
+        }
         if path.starts_with("./") || path.starts_with("../") {
             let parent = Path::new(source)
                 .parent()
                 .context("Link source needs a parent")?;
             let path = crate::okf::normalized(&parent.join(path))
                 .with_context(|| format!("Invalid relative link: {reference}"))?;
-            return resolve_file(
+            return resolve_file_in(
                 &self.workspace,
                 &path.to_string_lossy(),
                 reference,
                 std::iter::empty(),
+                self.candidate_path.as_deref(),
             );
         }
         self.resolve_path(reference)
     }
+    /// Use the same relative spelling as the index after ordinary Vault path checks.
+    pub(crate) fn scope_path(&self, path: &str) -> Result<String> {
+        let checked = self.workspace.path(path)?;
+        Ok(checked
+            .strip_prefix(&self.workspace.root)?
+            .to_str()
+            .context("Non-UTF-8 record path")?
+            .to_owned())
+    }
+    pub(crate) fn require_usable(&self, path: &str) -> Result<()> {
+        if let Some((_, error)) = self.invalid.iter().find(|(d, _)| d.path == path) {
+            bail!("{error}");
+        }
+        Ok(())
+    }
     pub fn resolve(&self, reference: &str) -> Result<Document> {
         let path = self.resolve_path(reference)?;
+        self.require_usable(&path)?;
         if let Some(document) = self.active.iter().find(|d| d.path == path) {
             return Ok(document.clone());
         }
@@ -334,11 +442,14 @@ pub(crate) fn resolve_reference_path<'a>(
     reference: &str,
     paths: impl Iterator<Item = &'a str>,
 ) -> Result<String> {
+    resolve_file(workspace, reference_target(reference), reference, paths)
+}
+
+fn reference_target(reference: &str) -> &str {
     let path = reference.strip_prefix("[[").unwrap_or(reference);
     let path = path.strip_suffix("]]").unwrap_or(path);
     let (target, _) = split_wiki_alias(path);
-    let path = target.split_once('#').map_or(target, |(path, _)| path);
-    resolve_file(workspace, path, reference, paths)
+    target.split_once('#').map_or(target, |(path, _)| path)
 }
 
 pub(crate) fn resolve_file<'a>(
@@ -347,12 +458,24 @@ pub(crate) fn resolve_file<'a>(
     reference: &str,
     paths: impl Iterator<Item = &'a str>,
 ) -> Result<String> {
+    resolve_file_in(workspace, path, reference, paths, None)
+}
+
+fn resolve_file_in<'a>(
+    workspace: &Workspace,
+    path: &str,
+    reference: &str,
+    paths: impl Iterator<Item = &'a str>,
+    candidate: Option<&str>,
+) -> Result<String> {
     let direct = workspace.path(path)?;
-    if direct.is_file() {
+    if direct.is_file() || candidate == Some(path) {
         return Ok(path.into());
     }
     let markdown = format!("{path}.md");
-    if !path.ends_with(".md") && workspace.path(&markdown)?.is_file() {
+    if !path.ends_with(".md")
+        && (workspace.path(&markdown)?.is_file() || candidate == Some(markdown.as_str()))
+    {
         return Ok(markdown);
     }
     let mut exact = vec![];
@@ -375,7 +498,7 @@ pub(crate) fn resolve_file<'a>(
         "Unresolved or ambiguous link: {reference}"
     );
     ensure!(
-        workspace.path(matches[0])?.is_file(),
+        workspace.path(matches[0])?.is_file() || candidate == Some(matches[0]),
         "Link target is not a file: {reference}"
     );
     Ok(matches[0].to_owned())
