@@ -446,7 +446,7 @@ impl Session {
         }
         let open: Vec<_> = self.questions.iter().filter(|q| q.is_pending()).collect();
         if let Some(first) = open.first() {
-            reasons.push(format!("{} open question(s), including {}. F9 shows scope and resolution checks. An answer alone leaves the question open.",open.len(),first.path));
+            reasons.push(format!("{} open question(s), including {}. Switch to Browse (F2), then use F9 for scope and resolution checks. An answer alone leaves the question open.",open.len(),first.path));
         }
         let action = match self.status {
             Status::Running => {
