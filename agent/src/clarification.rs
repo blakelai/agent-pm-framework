@@ -510,6 +510,33 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
     Ok(paths)
 }
 
+/// Describe the same recorded dependency closure that protects proposed writes.
+pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
+    let records = Records::load(w)?;
+    let mut lines = Vec::new();
+    let mut scoped = true;
+    for q in records.active.iter().filter(|d| d.kind == "question" && !cleared(&records, d)) {
+        if q.metadata["workflow_status"] == "resolved" && q.metadata["clarification_schema"].is_null() {
+            continue;
+        }
+        lines.push(format!("{} — {}", q.id.as_deref().unwrap_or(&q.path), q.title));
+        match affected(&records, q) {
+            Ok(paths) if !paths.is_empty() && !paths.contains_key("*") => {
+                lines.extend(paths.into_iter().map(|(path, reason)| format!("  {path}: {reason}")));
+            }
+            Ok(_) => { scoped = false; lines.push("  Project-wide or undetermined scope.".into()); }
+            Err(error) => { scoped = false; lines.push(format!("  Scope unavailable: {error}")); }
+        }
+    }
+    let eligible = scoped && !lines.is_empty();
+    let next = if eligible {
+        "Can continue: evidence-backed work outside the listed dependencies. Each proposed write is checked against its targets, sources and dependencies."
+    } else {
+        "Independent writes cannot be established. Inspect existing evidence and clarify the scope first."
+    };
+    Ok((format!("{next}\n\nAwaiting clarification\n{}", lines.join("\n")), eligible))
+}
+
 /// Evaluate both current and proposed dependencies; removing a link cannot bypass a gate.
 pub fn blockers(
     w: &Workspace,

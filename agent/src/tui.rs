@@ -721,7 +721,7 @@ fn question_hint(session: &Session) -> Option<String> {
             .any(crate::runtime::Question::is_pending)
     {
         Some(
-            "Questions still affect this work. Switch to Browse (F2), then open Questions (F9)."
+            "Questions still affect this work. Use /work-scope in Chat or open Questions in Browse (F9)."
                 .into(),
         )
     } else {
@@ -1097,6 +1097,16 @@ fn dispatch(
         && !input.starts_with("/reconcile ")
     {
         app.user_message(&input);
+    }
+    if input == "/work-scope" {
+        let scope = crate::clarification::work_scope(workspace)?;
+        if let Some(form) = app.answer_form.as_mut().filter(|f| f.visible) {
+            form.work_scope = Some(scope);
+        } else {
+            app.notice(&scope.0);
+            if scope.1 { app.notice("Use /continue-independent to continue only unaffected work."); }
+        }
+        return Ok(None);
     }
     if let Some(arguments) = input.strip_prefix("/questionnaire")
         && (arguments.is_empty() || arguments.starts_with(' '))
@@ -1705,6 +1715,32 @@ mod tests {
             KeyCode::Char(key),
             KeyModifiers::CONTROL,
         )))
+    }
+
+    #[test]
+    fn work_scope_can_be_dismissed_and_reopens_with_current_blockers() {
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent};
+        let (_dir, workspace, _, mut app) = questionnaire_fixture();
+        open_round_answers(&workspace, &mut app).unwrap();
+        let key = |code| TerminalEvent::Key(KeyEvent::from(code));
+        assert_eq!(app.event(key(KeyCode::F(7))), Command::Submit("/work-scope".into()));
+        let project = crate::clarification::work_scope(&workspace).unwrap();
+        assert!(!project.1);
+        app.answer_form.as_mut().unwrap().work_scope = Some(project);
+        assert_eq!(app.event(key(KeyCode::Enter)), Command::None);
+        app.event(key(KeyCode::Esc));
+        assert!(app.answer_form.as_ref().unwrap().visible);
+        for q in &app.session.as_ref().unwrap().questions {
+            let d = crate::records::read(&workspace, &q.path).unwrap();
+            let mut meta = d.metadata;
+            meta["blocking_scope"] = serde_json::json!("records");
+            meta["affected_paths"] = serde_json::json!(["04_Requirements/REQ-LARGE.md"]);
+            std::fs::write(workspace.path(&q.path).unwrap(), crate::workspace::note(meta, &d.body).unwrap()).unwrap();
+        }
+        let scoped = crate::clarification::work_scope(&workspace).unwrap();
+        assert!(scoped.1 && scoped.0.contains("REQ-LARGE.md"));
+        app.answer_form.as_mut().unwrap().work_scope = Some(scoped);
+        assert_eq!(app.event(key(KeyCode::Enter)), Command::Submit("/continue-independent".into()));
     }
 
     #[test]

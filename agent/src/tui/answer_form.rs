@@ -76,6 +76,7 @@ pub(super) struct AnswerForm {
     scroll: u16,
     pub message: String,
     pub chinese: bool,
+    pub work_scope: Option<(String, bool)>,
     file_prompt: Option<(&'static str, Editor)>,
     refresh_error: Option<String>,
 }
@@ -94,6 +95,7 @@ impl AnswerForm {
                 scroll: 0,
                 message: String::new(),
                 chinese,
+                work_scope: None,
                 file_prompt: None,
                 refresh_error: None,
             });
@@ -248,6 +250,22 @@ impl AnswerForm {
         if matches!(event, Event::Key(_) | Event::Paste(_)) {
             self.message.clear();
         }
+        if let Some((_, eligible)) = &self.work_scope {
+            if let Event::Key(k) = event && k.kind == KeyEventKind::Press {
+                match k.code {
+                    KeyCode::Enter if *eligible => {
+                        self.work_scope = None;
+                        self.visible = false;
+                        return Command::Submit("/continue-independent".into());
+                    }
+                    KeyCode::Esc => self.work_scope = None,
+                    KeyCode::PageDown => self.scroll = self.scroll.saturating_add(5),
+                    KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(5),
+                    _ => {}
+                }
+            }
+            return Command::None;
+        }
         if let Some((action, path)) = &mut self.file_prompt {
             match event {
                 Event::Key(k) if k.kind != KeyEventKind::Release => match k.code {
@@ -274,6 +292,7 @@ impl AnswerForm {
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 match (k.code, k.modifiers.contains(KeyModifiers::CONTROL)) {
+                    (KeyCode::F(7), _) => { self.scroll = 0; return Command::Submit("/work-scope".into()); }
                     (KeyCode::F(n @ (5 | 6)), _) if k.kind == KeyEventKind::Press => {
                         self.file_prompt =
                             Some((if n == 5 { "export" } else { "import" }, Editor::default()));
@@ -381,6 +400,16 @@ impl AnswerForm {
         Command::None
     }
     pub fn draw(&mut self, f: &mut ratatui::Frame) {
+        if let Some((text, eligible)) = &self.work_scope {
+            let title = if *eligible { "Enter: Continue only unaffected work · Esc: Return · PgUp/PgDn" } else { "Work scope · Esc: Return · PgUp/PgDn" };
+            let block = Block::default().borders(Borders::ALL).title(title);
+            let area = block.inner(f.area());
+            let body = Paragraph::new(text.as_str()).wrap(Wrap {trim:false});
+            self.scroll = self.scroll.min(body.line_count(area.width).saturating_sub(area.height as usize) as u16);
+            f.render_widget(block, f.area());
+            f.render_widget(body.scroll((self.scroll, 0)), area);
+            return;
+        }
         if let Some((action, path)) = &self.file_prompt {
             let title = match (*action, self.chinese) {
                 ("export", true) => "匯出問卷 · 輸入新的 .md 路徑",
@@ -458,11 +487,11 @@ impl AnswerForm {
                 _ => "Ctrl+D 暫緩 · Ctrl+U 撤回 · Ctrl+R 採用建議",
             };
             format!(
-                "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF5 匯出問卷 · F6 匯入問卷 · 待核對 {review_count} · 暫存回答 {staged} · 留白／暫緩 {blank}"
+                "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF7 檢視可繼續的工作 · F5 匯出問卷 · F6 匯入問卷 · 待核對 {review_count} · 暫存回答 {staged} · 留白／暫緩 {blank}"
             )
         } else {
             format!(
-                "{keys}\nF5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred"
+                "{keys}\nF7 Review work scope · F5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred"
             )
         };
         let key_rows = Paragraph::new(keys).wrap(Wrap { trim: true });

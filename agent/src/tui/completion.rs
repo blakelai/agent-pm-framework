@@ -39,6 +39,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/continue-independent",
         "Continue only supported independent work",
     ),
+    ("/work-scope", "Inspect what awaits clarification and what can continue"),
     ("/answer", "Answer a recorded question: ID TEXT"),
     (
         "/questionnaire export",
