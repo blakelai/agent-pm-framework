@@ -17,10 +17,9 @@ impl Review {
         let records = Records::load(w)?;
         let d = records::read(w, path)?;
         ensure!(
-            s.answer_option(&d).is_some() && d.metadata["session_id"] == s.id,
+            s.answer_option(&records, &d) == Some(true) && d.metadata["session_id"] == s.id,
             "Resume the originating session and select an open question"
         );
-        validate_recipient(&records, &d, &s.id)?;
         let previous = answer(w, &d)?;
         ensure!(
             !replacement.trim().is_empty() && replacement != previous,

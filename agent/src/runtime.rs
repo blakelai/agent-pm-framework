@@ -198,7 +198,11 @@ fn is_zero(value: &usize) -> bool {
 }
 impl Session {
     /// The same local ownership and state check drives Chat suggestions and submission.
-    pub(crate) fn answer_option(&self, d: &crate::workspace::Document) -> Option<bool> {
+    pub(crate) fn answer_option(
+        &self,
+        records: &crate::records::Records,
+        d: &crate::workspace::Document,
+    ) -> Option<bool> {
         if !self.pending.is_empty()
             || self.has_pending_round_answer()
             || self.require_withdrawal_recovery().is_err()
@@ -227,7 +231,12 @@ impl Session {
         {
             return None;
         }
-        Some(scoped && d.metadata["answer_path"].is_string())
+        clarification::validate_recipient(records, d, &self.id).ok()?;
+        Some(
+            scoped
+                && d.metadata["answer_path"].is_string()
+                && clarification::answer(&records.workspace, d).is_ok(),
+        )
     }
     pub(crate) fn refresh_questions(&mut self, w: &Workspace) -> Result<()> {
         let had_blockers = !self.blocked_questions.is_empty();
@@ -279,7 +288,10 @@ impl Session {
         for q in &mut self.questions {
             let d = crate::records::read(w, &q.path)?;
             if q.is_pending() && d.metadata["previous_answers"].is_array() {
-                let Ok(current) = clarification::answer(w,&d) else { q.answer = None; continue };
+                let Ok(current) = clarification::answer(w, &d) else {
+                    q.answer = None;
+                    continue;
+                };
                 if q.answer.as_ref() != Some(&current) {
                     self.history.push(json!({"role":"user","content":format!("Correction to {}: {}\n[Application source locator: {}; SHA256: {}. Earlier answers are historical. The question remains open.]",q.path,current,d.metadata["answer_path"],d.metadata["answer_sha256"])}));
                     q.answer = Some(current);
@@ -770,7 +782,7 @@ impl Runtime {
             .find(|d| d.path == id || d.id.as_deref() == Some(id))
             .context("Question ID or exact path not found")?;
         ensure!(
-            s.answer_option(d).is_some(),
+            s.answer_option(&records, d).is_some(),
             "Question is no longer answerable in this session"
         );
         let path = d.path.clone();

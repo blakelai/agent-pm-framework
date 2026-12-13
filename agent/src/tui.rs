@@ -259,7 +259,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
             },
             _ = repaint.tick() => {
                 if app.mode == view::Mode::Chat { dirty |= app.tick_chat(std::time::Instant::now()); }
-                if dirty { terminal.draw(|f| app.draw(f))?; dirty = false; }
+                if dirty { app.refresh_answer_choices(&workspace); terminal.draw(|f| app.draw(f))?; dirty = false; }
             },
             Some(event)=rx.recv()=>{ dirty = true; app.provider_event(event); },
             Some(outcome)=done_rx.recv()=>{
@@ -305,7 +305,9 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
             event=events.next()=>{
                 dirty = true;
                 let Some(event)=event else {break;};
-                let command = app.event(event?);
+                let event = event?;
+                app.refresh_answer_choices(&workspace);
+                let command = app.event(event);
                 if command != Command::None { monitor.invalidate(); }
                 match command {
                     Command::Recovery => app.panel=Panel::Recovery(recovery::Recovery::default()),
@@ -1129,8 +1131,7 @@ fn dispatch(
             .active
             .iter()
             .find(|d| d.path == id || d.id.as_deref() == Some(id))
-            && session.answer_option(d) == Some(true)
-            && crate::clarification::answer(workspace, d).is_ok()
+            && session.answer_option(&records, d) == Some(true)
         {
             anyhow::ensure!(
                 !app.busy && app.attachments.is_empty(),

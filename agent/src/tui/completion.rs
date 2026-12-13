@@ -149,6 +149,54 @@ pub fn skills(catalog: &Catalog) -> Vec<Item> {
         .collect()
 }
 
+pub(super) fn answer_argument(editor: &Editor) -> Option<(Range<usize>, &str)> {
+    let before = editor.text.get(..editor.cursor)?;
+    let tail = before.strip_prefix("/answer")?;
+    let query = if tail.is_empty() {
+        if editor
+            .text
+            .as_bytes()
+            .get(editor.cursor)
+            .is_some_and(|b| !b.is_ascii_whitespace())
+        {
+            return None;
+        }
+        ""
+    } else {
+        tail.strip_prefix(' ')?
+    };
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    let start = editor.cursor - query.len();
+    let end = editor.text[editor.cursor..]
+        .find(char::is_whitespace)
+        .map_or(editor.text.len(), |i| editor.cursor + i);
+    Some((start..end, query))
+}
+
+pub(super) fn suggest_answer(editor: &Editor, choices: &[Item]) -> Option<Popup> {
+    let (range, query) = answer_argument(editor)?;
+    let query = query.to_lowercase();
+    let items = choices
+        .iter()
+        .filter(|i| {
+            i.value.to_lowercase().contains(&query) || i.description.to_lowercase().contains(&query)
+        })
+        .cloned()
+        .collect();
+    Some(Popup {
+        items,
+        selected: 0,
+        offset: 0,
+        area: Rect::default(),
+        range,
+        skill: false,
+        file_query: None,
+        file_searching: false,
+    })
+}
+
 pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Popup> {
     let before = editor.text.get(..editor.cursor)?;
     let start = before
@@ -254,9 +302,24 @@ impl Popup {
         } else {
             !suffix.starts_with(char::is_whitespace)
         };
-        let text = format!("{}{}", item.value, if trailing_space { " " } else { "" });
+        let answer_arg = answer_argument(editor).is_some() && self.range.start >= "/answer".len();
+        let prefix = if answer_arg && self.range.start == "/answer".len() {
+            " "
+        } else {
+            ""
+        };
+        let text = format!(
+            "{prefix}{}{}",
+            item.value,
+            if trailing_space { " " } else { "" }
+        );
+        let existing_separator = if answer_arg && !trailing_space {
+            suffix.chars().next().map_or(0, char::len_utf8)
+        } else {
+            0
+        };
         editor.text.replace_range(self.range.clone(), &text);
-        editor.cursor = self.range.start + text.len();
+        editor.cursor = self.range.start + text.len() + existing_separator;
     }
 }
 

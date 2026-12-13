@@ -304,6 +304,7 @@ pub struct App {
     pub(super) messages: Transcript,
     pub(super) approval: Option<super::approval_prompt::Prompt>,
     pub(super) history: History,
+    answer_choices: Vec<completion::Item>,
     completions: Vec<completion::Item>,
     completion: Option<Popup>,
     dismissed_completion: Option<(String, usize)>,
@@ -378,6 +379,7 @@ impl App {
             messages: Transcript::default(),
             approval: None,
             history: History::default(),
+            answer_choices: vec![],
             completions: vec![],
             completion: None,
             dismissed_completion: None,
@@ -964,6 +966,41 @@ impl App {
         self.completions = completion::skills(catalog);
         self.refresh_completion();
     }
+    pub(super) fn refresh_answer_choices(&mut self, workspace: &crate::workspace::Workspace) {
+        if completion::answer_argument(&self.input).is_none() {
+            self.answer_choices.clear();
+            return;
+        }
+        let mut items = Vec::new();
+        if let Some(session) = self.session.as_ref().filter(|_| !self.busy)
+            && let Ok(records) = crate::records::Records::load(workspace)
+        {
+            for doc in &records.active {
+                if doc.metadata["session_id"] != session.id
+                    && !session.questions.iter().any(|q| q.path == doc.path)
+                {
+                    continue;
+                }
+                if let Some(correctable) = session.answer_option(&records, doc)
+                    && let Some(id) = &doc.id
+                {
+                    let label = if correctable {
+                        "Answered · preview correction"
+                    } else {
+                        "Open"
+                    };
+                    items.push(completion::Item {
+                        value: id.clone(),
+                        description: format!("{label} · {}", doc.title),
+                    });
+                }
+            }
+        }
+        if items != self.answer_choices {
+            self.answer_choices = items;
+            self.refresh_completion();
+        }
+    }
     fn refresh_completion(&mut self) {
         let signature = (self.input.text.clone(), self.input.cursor);
         let previous = self.completion.take();
@@ -983,6 +1020,10 @@ impl App {
                     popup.file_searching = previous.file_searching;
                 }
                 Some(popup)
+            } else if self.rewind_draft.is_none()
+                && completion::answer_argument(&self.input).is_some()
+            {
+                completion::suggest_answer(&self.input, &self.answer_choices)
             } else if self.rewind_draft.is_none() {
                 completion::suggest(&self.input, &self.completions, self.active_turn.is_some())
             } else {
@@ -1031,6 +1072,10 @@ impl App {
         }
         self.history.edited();
         self.dismiss_completion();
+        if self.input.text == "/answer " {
+            self.dismissed_completion = None;
+            self.refresh_completion();
+        }
     }
     pub fn usage_text(&self) -> String {
         match &self.usage {
@@ -3117,6 +3162,8 @@ impl App {
                 "Type a filename or path"
             } else if popup.file_query.is_some() {
                 "No matching project files · Esc dismisses"
+            } else if completion::answer_argument(&self.input).is_some() {
+                "No eligible matching questions in this Chat · Esc dismisses"
             } else if popup.skill {
                 "No valid matching Skills · /skills lists errors"
             } else {
@@ -3146,6 +3193,8 @@ impl App {
             "{} · ↑↓ select · Tab/Enter insert · Esc close",
             if popup.file_query.is_some() {
                 "Project files"
+            } else if completion::answer_argument(&self.input).is_some() {
+                "Questions in this Chat"
             } else if popup.skill {
                 "Skills"
             } else {

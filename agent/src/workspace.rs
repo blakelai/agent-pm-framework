@@ -393,7 +393,7 @@ impl Workspace {
         );
         for citation in citations {
             let path = citation["path"].as_str().context("Citation needs path")?;
-            crate::clarification::correction::ensure_current_source(self,path)?;
+            crate::clarification::correction::ensure_current_source(self, path)?;
             let current = self.read(path)?;
             ensure!(
                 citation["sha256"] == hash(current.as_bytes()),
