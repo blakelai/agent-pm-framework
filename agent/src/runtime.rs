@@ -2532,7 +2532,7 @@ mod tests {
         );
         let mut s = Session::new(&cfg, "workflow").unwrap();
         s.history
-            .push(json!({"role":"user","content":"Original request"}));
+            .push(json!({"role":"user","content":"Original request\n\n[Application source locator: 01_Sources/Assets/USER-test.md; SHA256: digest; answer target: none]"}));
         for (status, instruction) in [
             (Status::Running, "running turn"),
             (Status::WaitingApproval, "approval picker"),
