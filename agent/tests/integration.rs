@@ -3249,7 +3249,7 @@ async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
     }
     let records = pm_agent::records::Records::load(&w).unwrap();
     let coverage =
-        pm_agent::traceability::evidence_for(&records, &records.by_id("REQ-SMALL").unwrap())
+        pm_agent::traceability::evidence_for(&records, records.by_id("REQ-SMALL").unwrap())
             .unwrap();
     assert_eq!(coverage.pbis[0].path, pbi);
     assert_eq!(coverage.cases[0].path, tc);

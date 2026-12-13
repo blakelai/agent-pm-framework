@@ -95,6 +95,7 @@ async fn chain_checks_actual_linked_files_citations_and_unperformed_semantic_rev
     let w = Workspace::open(&path.join("vault")).unwrap();
     let citation = json!({"path":"01_Sources/Assets/interview.txt","sha256":hash(w.read("01_Sources/Assets/interview.txt").unwrap().as_bytes())});
     let mut script = vec![read_interview()];
+    let mut predecessors = Vec::new();
     for (id, kind, folder, parents) in [
         ("LANG-EVAL", "glossary", "02_Domain", json!([])),
         ("BRD-EVAL", "brd", "04_Requirements", json!([])),
@@ -123,11 +124,23 @@ async fn chain_checks_actual_linked_files_citations_and_unperformed_semantic_rev
             "# Synthetic draft\n\n**Access request**: A request for temporary application access. ^term-access\n"
         };
         let content = pm_agent::workspace::note(meta, body).unwrap();
-        script.push(message(vec![call(id,"write_draft",json!({"path":format!("{folder}/{id}.md"),"content":content,"expected_hash":null,"citations":[citation.clone()]}))]));
-        script.push(supported_review(
+        let path = format!("{folder}/{id}.md");
+        if let Some((prior, _)) = predecessors.last() {
+            script.push(message(vec![call(
+                "inspect-parent",
+                "read_document",
+                json!({"path":prior}),
+            )]));
+        }
+        scripted_write(
+            &mut script,
+            &mut predecessors,
+            &citation,
+            &w,
+            &path,
+            id,
             &content,
-            &w.read("01_Sources/Assets/interview.txt").unwrap(),
-        ));
+        );
     }
     for name in ["validate", "coverage"] {
         script.push(message(vec![call(
@@ -170,6 +183,7 @@ fn staged_script(w: &Workspace) -> Vec<String> {
     let citation = json!({"path":"01_Sources/Assets/interview.txt","sha256":hash(w.read("01_Sources/Assets/interview.txt").unwrap().as_bytes())});
     let mut script = vec![];
     let mut previous: Option<String> = None;
+    let mut predecessors = Vec::new();
     for (id, kind, folder, parents) in [
         ("LANG-EVAL", "glossary", "02_Domain", json!([])),
         ("BRD-EVAL", "brd", "04_Requirements", json!([])),
@@ -206,11 +220,15 @@ fn staged_script(w: &Workspace) -> Vec<String> {
         };
         let content = pm_agent::workspace::note(meta, body).unwrap();
         let document = format!("{folder}/{id}.md");
-        script.push(message(vec![call(id,"write_draft",json!({"path":document,"content":content,"expected_hash":null,"citations":[citation.clone()]}))]));
-        script.push(supported_review(
+        scripted_write(
+            &mut script,
+            &mut predecessors,
+            &citation,
+            w,
+            &document,
+            id,
             &content,
-            &w.read("01_Sources/Assets/interview.txt").unwrap(),
-        ));
+        );
         script.push(message(vec![call(
             "validate",
             "pm",
@@ -827,7 +845,47 @@ async fn cli_list_and_inspection_need_no_provider_and_path_boundaries_fail_close
     }
 }
 
-fn supported_review(content: &str, source: &str) -> String {
+// Script the exact materialized predecessor bytes that the later read will return.
+fn scripted_write(
+    script: &mut Vec<String>,
+    predecessors: &mut Vec<(String, String)>,
+    interview: &Value,
+    w: &Workspace,
+    path: &str,
+    id: &str,
+    content: &str,
+) {
+    let mut citations = vec![interview.clone()];
+    if let Some((path, sha)) = predecessors.last() {
+        citations.push(json!({"path":path,"sha256":sha}));
+    }
+    let mut checked = vec![interview["path"].as_str().unwrap().to_owned()];
+    checked.extend(predecessors.iter().map(|(p, _)| p.clone()));
+    script.push(message(vec![call(
+        id,
+        "write_draft",
+        json!({"path":path,"content":content,"expected_hash":null,"citations":citations}),
+    )]));
+    script.push(supported_review(
+        content,
+        &w.read(checked[0].as_str()).unwrap(),
+        &checked,
+    ));
+    if id.starts_with("BRD") || id.starts_with("PRD") || id.starts_with("REQ") {
+        let (mut meta, body) = pm_agent::workspace::parse_note(content).unwrap();
+        meta["evidence_paths"] = json!(citations.iter().map(|c| &c["path"]).collect::<Vec<_>>());
+        meta["sources"] = json!(
+            citations
+                .iter()
+                .map(|c| json!({"resource":c["path"],"sha256":c["sha256"]}))
+                .collect::<Vec<_>>()
+        );
+        let stored = pm_agent::workspace::note(meta, &body).unwrap();
+        predecessors.push((path.into(), hash(stored.as_bytes())));
+    }
+}
+
+fn supported_review(content: &str, source: &str, checked: &[String]) -> String {
     let assessments: Vec<_> = pm_agent::grounding::review_units(content).unwrap().iter().map(|unit| {
         if unit.text.starts_with('#') || unit.text.starts_with('|') {
             json!({"unit_id":unit.id,"classification":"structural","rationale":"Synthetic fixture markup.","evidence":[]})
@@ -838,7 +896,7 @@ fn supported_review(content: &str, source: &str) -> String {
     message(vec![call(
         "review",
         "submit_grounding_review",
-        json!({"decision":"supported","checked_sources":["01_Sources/Assets/interview.txt"],"assessments":assessments,"findings":[],"question":"","body":""}),
+        json!({"decision":"supported","checked_sources":checked,"assessments":assessments,"findings":[],"question":"","body":""}),
     )])
 }
 

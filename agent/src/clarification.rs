@@ -557,11 +557,33 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
         }
     }
     let eligible = scoped && !lines.is_empty();
-    let next = if eligible {
+    let mut next = if eligible {
         "Can continue: evidence-backed work outside the listed dependencies. Each proposed write is checked against its targets, sources and dependencies."
     } else {
         "Independent writes cannot be established. Inspect existing evidence and clarify the scope first."
-    };
+    }.to_string();
+    if eligible {
+        let mut examples = Vec::new();
+        for doc in records.active.iter().filter(|doc| {
+            matches!(
+                doc.kind.as_str(),
+                "brd" | "prd" | "requirement" | "pbi" | "testcase"
+            )
+        }) {
+            if blockers_in(&records, &doc.path, None, &[])?.is_empty() {
+                examples.push(format!("  {} — {}", doc.path, doc.title));
+                if examples.len() == 5 {
+                    break;
+                }
+            }
+        }
+        if !examples.is_empty() {
+            next.push_str(
+                "\nExisting records outside the recorded blockers, available to inspect:\n",
+            );
+            next.push_str(&examples.join("\n"));
+        }
+    }
     Ok((
         format!("{next}\n\nAwaiting clarification\n{}", lines.join("\n")),
         eligible,
@@ -575,7 +597,15 @@ pub fn blockers(
     content: Option<&str>,
     citations: &[Value],
 ) -> Result<Vec<Blocker>> {
-    let records = Records::load(w)?;
+    blockers_in(&Records::load(w)?, path, content, citations)
+}
+
+fn blockers_in(
+    records: &Records,
+    path: &str,
+    content: Option<&str>,
+    citations: &[Value],
+) -> Result<Vec<Blocker>> {
     let questions: Vec<_> = records
         .active
         .iter()
@@ -658,7 +688,7 @@ pub fn blockers(
     }
     let mut found = vec![];
     for q in questions {
-        let reason = match affected(&records, q) {
+        let reason = match affected(records, q) {
             Err(e) => Some(format!("Question contract unavailable: {e:#}")),
             Ok(paths) if paths.is_empty() => None,
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),
