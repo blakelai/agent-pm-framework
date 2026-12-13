@@ -3046,6 +3046,39 @@ mod tests {
         assert_awaiting_reconciliation(&w, &store);
     }
 
+    #[test]
+    fn rewind_explains_the_local_composer_and_saved_recovery_without_changing_either() {
+        let mut app = App::new(vec![]);
+        assert!(
+            app.open_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("/resume")
+        );
+        app.busy = true;
+        assert!(
+            app.open_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("active")
+        );
+        app.busy = false;
+        app.input.insert("unsent");
+        assert!(
+            app.open_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("unsent")
+        );
+        assert_eq!(app.input.take(), "unsent");
+        let (_dir, w, id, _) = interrupted_final_withdrawal();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let before: serde_json::Value = store.load(&id).unwrap();
+        resume_session(&w, &mut app, &store, &id).unwrap();
+        assert!(app.open_rewind().unwrap_err().to_string().contains("F12"));
+        assert_eq!(store.load::<serde_json::Value>(&id).unwrap(), before);
+    }
+
     #[tokio::test]
     async fn sending_a_rewind_edit_forks_the_saved_prefix_and_restores_images() {
         use crate::session_contract::{config, fixture};

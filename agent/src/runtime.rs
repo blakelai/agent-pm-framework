@@ -431,14 +431,8 @@ impl Session {
 
     pub(crate) fn check_rewind(&self) -> Result<()> {
         let mut reasons = Vec::new();
-        if let Some(batch) = &self.pending_withdrawal {
-            let recovery = match batch.kind {
-                clarification::withdrawal::Kind::DeleteSession => {
-                    "Open /session and review the interrupted session deletion."
-                }
-                _ => "Open F12 to review the interrupted withdrawal.",
-            };
-            reasons.push(recovery.to_owned());
+        if let Err(error) = self.require_withdrawal_recovery() {
+            reasons.push(error.to_string());
         }
         if !self.pending.is_empty() {
             reasons.push(format!(
