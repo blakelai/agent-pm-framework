@@ -1757,13 +1757,11 @@ impl App {
         if let Some(form) = self.answer_form.as_mut().filter(|f| f.visible) {
             return form.event(event);
         }
-        if let Some(form) = self.answer_form.as_mut().filter(|f| f.viewing_link) {
+        if self.answer_form.as_ref().is_some_and(|f| f.viewing_link) {
             match event {
                 Event::Key(k) if k.code == KeyCode::Esc && k.kind == KeyEventKind::Press => {
-                    self.project_files.hide();
-                    form.viewing_link = false;
-                    form.visible = true;
-                    self.focus = Focus::Composer;
+                    self.return_to_answer_form();
+                    return Command::None;
                 }
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     self.project_files.scroll_key(k.code);
@@ -1772,6 +1770,9 @@ impl App {
                     self.project_files.mouse(m);
                 }
                 _ => {}
+            }
+            if !self.project_files.has_tabs() {
+                self.return_to_answer_form();
             }
             return Command::None;
         }
@@ -1788,6 +1789,14 @@ impl App {
             }
         }
         command
+    }
+    pub(super) fn return_to_answer_form(&mut self) {
+        if let Some(form) = self.answer_form.as_mut().filter(|f| f.viewing_link) {
+            self.project_files.hide();
+            form.viewing_link = false;
+            form.visible = true;
+            self.focus = Focus::Composer;
+        }
     }
     fn foreground(&mut self) -> Foreground<'_> {
         match &mut self.form {

@@ -273,6 +273,9 @@ impl Files {
         self.body = Rect::default();
         self.link_press = None;
         let count = self.tabs.len();
+        if count == 0 {
+            return;
+        }
         self.active = if forward {
             (self.active + 1) % count
         } else {
@@ -283,6 +286,9 @@ impl Files {
     pub fn close_active(&mut self) {
         self.body = Rect::default();
         self.link_press = None;
+        if !self.has_tabs() {
+            return;
+        }
         self.tabs.remove(self.active);
         self.tab_hits.clear();
         if self.tabs.is_empty() {
@@ -293,7 +299,9 @@ impl Files {
     }
 
     pub fn scroll_key(&mut self, key: KeyCode) -> bool {
-        let tab = &mut self.tabs[self.active];
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return false;
+        };
         match key {
             KeyCode::Up => tab.scroll_by(-1),
             KeyCode::Down => tab.scroll_by(1),
@@ -529,6 +537,15 @@ mod tests {
     use super::*;
     use crate::workspace::{atomic_write, note};
     use serde_json::json;
+
+    #[test]
+    fn empty_file_pane_ignores_tab_and_scroll_commands() {
+        let mut files = Files::default();
+        files.close_active();
+        files.cycle(false);
+        assert!(!files.scroll_key(KeyCode::Down));
+        assert!(!files.has_tabs());
+    }
 
     #[test]
     fn question_links_use_exact_local_or_vault_targets_and_keep_access_checks() {
