@@ -2645,6 +2645,13 @@ mod tests {
         );
         let runtime = Runtime::open(workspace, cfg.clone()).await.unwrap();
         let mut session = Session::new(&cfg, "workflow").unwrap();
+        assert_eq!(
+            runtime
+                .reconcile(&mut session, "Observed outcome")
+                .unwrap_err()
+                .to_string(),
+            "No unknown operation awaiting reconciliation"
+        );
         let mut calls = ["list_documents", "read_document"].map(|name| Call {
             id: "call_0".into(),
             execution_id: None,
