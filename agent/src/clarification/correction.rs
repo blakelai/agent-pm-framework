@@ -91,30 +91,37 @@ impl Review {
             "Question changed after preview"
         );
         let mut revised = d.clone();
-        let mut history = revised
-            .metadata
-            .get("previous_answers")
-            .cloned()
-            .unwrap_or(json!([]));
-        history
-            .as_array_mut()
-            .context("Invalid answer history")?
-            .push(json!({
-                "path":d.metadata["answer_path"],"sha256":d.metadata["answer_sha256"],
-                "question_sha256":d.hash,"answer_for_sha256":d.metadata["answer_for_sha256"],
-                "received_at":d.metadata["answer_received_at"],"source":d.metadata["answer_source"],
-                "impacted_drafts":self.impacted
-            }));
-        revised.metadata["previous_answers"] = history;
-        revised
-            .metadata
-            .as_object_mut()
-            .unwrap()
-            .remove("answer_path");
+        archive_capture(&mut revised, Some(&self.impacted))?;
         capture_answer(w, &revised, &s.id, &self.replacement)?;
         s.refresh_questions(w)?;
         store.save(&s.id, s)
     }
+}
+
+/// Move the current receipt to history before publishing a different capture.
+pub(super) fn archive_capture(
+    d: &mut Document,
+    impacted: Option<&BTreeMap<String, String>>,
+) -> Result<()> {
+    let mut receipt = json!({
+        "path": d.metadata["answer_path"], "sha256": d.metadata["answer_sha256"],
+        "question_sha256": d.hash, "answer_for_sha256": d.metadata["answer_for_sha256"],
+        "received_at": d.metadata["answer_received_at"], "source": d.metadata["answer_source"]
+    });
+    if let Some(impacted) = impacted {
+        receipt["impacted_drafts"] = json!(impacted);
+    }
+    let meta = d
+        .metadata
+        .as_object_mut()
+        .context("Invalid question metadata")?;
+    meta.entry("previous_answers")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .context("Invalid answer history")?
+        .push(receipt);
+    meta.remove("answer_path");
+    Ok(())
 }
 
 /// Historical captures stay readable for audit, but cannot support another governed draft.

@@ -238,6 +238,7 @@ pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> 
         is_captured_input(source),
         "Answer must use a captured user input"
     );
+    correction::ensure_current_source(w, source)?;
     write_answer(w, d, session, source, &w.read(source)?)
 }
 
@@ -316,13 +317,18 @@ pub(crate) fn prepare_answer_note(
         "Answer must use a captured user input"
     );
     ensure!(!answer.trim().is_empty(), "Answer cannot be empty");
+    let mut d = d.clone();
     if d.metadata["clarification_schema"] == PROFILE && d.metadata["answer_path"].is_string() {
+        let same_source = d.metadata["answer_path"] == source;
         ensure!(
-            self::answer(w, d).is_err() || existing_answer_source(w, d, session, answer).is_some(),
+            self::answer(w, &d).is_err()
+                || (same_source && existing_answer_source(w, &d, session, answer).is_some()),
             "A current answer already exists. Preview its correction in Chat with /answer QUESTION-ID TEXT."
         );
+        if !same_source {
+            correction::archive_capture(&mut d, None)?;
+        }
     }
-    let mut d = d.clone();
     if d.metadata.get("clarification_schema").is_some() {
         validate_recipient(&Records::load(w)?, &d, session)?;
         d.metadata["session_id"] = json!(session);

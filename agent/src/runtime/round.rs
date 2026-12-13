@@ -626,6 +626,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn answering_a_revised_question_retires_the_original_capture() {
+        let (_dir, rt, mut session, replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let path = &replies[0].path;
+        let unrelated = w.read(&replies[1].path).unwrap();
+        rt.answer(&mut session, path, "First owner").unwrap();
+        let original = records::read(w, path).unwrap();
+        let source = original.metadata["answer_path"].as_str().unwrap();
+        let edited = format!("{}\nUpdated rationale", w.read(path).unwrap());
+        atomic_write(&w.path(path).unwrap(), edited.as_bytes()).unwrap();
+        rt.answer(&mut session, path, "New owner").unwrap();
+        let current = records::read(w, path).unwrap();
+        assert_eq!(current.metadata["previous_answers"][0]["path"], source);
+        assert_eq!(
+            current.metadata["previous_answers"][0]["answer_for_sha256"],
+            original.metadata["answer_for_sha256"]
+        );
+        assert!(clarification::correction::ensure_current_source(w, source).is_err());
+        assert!(
+            clarification::correction::ensure_current_source(
+                w,
+                current.metadata["answer_path"].as_str().unwrap()
+            )
+            .is_ok()
+        );
+        assert_eq!(w.read(source).unwrap(), "First owner");
+        assert_eq!(clarification::answer(w, &current).unwrap(), "New owner");
+        assert_eq!(current.metadata["workflow_status"], "open");
+        assert_eq!(w.read(&replies[1].path).unwrap(), unrelated);
+        assert!(
+            rt.answer(&mut session, path, "Different unreviewed owner")
+                .is_err()
+        );
+        rt.answer(&mut session, path, "New owner").unwrap();
+        assert_eq!(records::read(w, path).unwrap().hash, current.hash);
+    }
+
+    #[tokio::test]
     async fn resubmitting_the_same_question_answer_reuses_its_source() {
         let (_dir, rt, mut session, mut replies) = round_fixture().await;
         let w = &rt.workspace;
