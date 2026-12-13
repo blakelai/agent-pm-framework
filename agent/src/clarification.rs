@@ -515,17 +515,37 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
     let records = Records::load(w)?;
     let mut lines = Vec::new();
     let mut scoped = true;
-    for q in records.active.iter().filter(|d| d.kind == "question" && !cleared(&records, d)) {
-        if q.metadata["workflow_status"] == "resolved" && q.metadata["clarification_schema"].is_null() {
+    for q in records
+        .active
+        .iter()
+        .filter(|d| d.kind == "question" && !cleared(&records, d))
+    {
+        if q.metadata["workflow_status"] == "resolved"
+            && q.metadata["clarification_schema"].is_null()
+        {
             continue;
         }
-        lines.push(format!("{} — {}", q.id.as_deref().unwrap_or(&q.path), q.title));
+        lines.push(format!(
+            "{} — {}",
+            q.id.as_deref().unwrap_or(&q.path),
+            q.title
+        ));
         match affected(&records, q) {
             Ok(paths) if !paths.is_empty() && !paths.contains_key("*") => {
-                lines.extend(paths.into_iter().map(|(path, reason)| format!("  {path}: {reason}")));
+                lines.extend(
+                    paths
+                        .into_iter()
+                        .map(|(path, reason)| format!("  {path}: {reason}")),
+                );
             }
-            Ok(_) => { scoped = false; lines.push("  Project-wide or undetermined scope.".into()); }
-            Err(error) => { scoped = false; lines.push(format!("  Scope unavailable: {error}")); }
+            Ok(_) => {
+                scoped = false;
+                lines.push("  Project-wide or undetermined scope.".into());
+            }
+            Err(error) => {
+                scoped = false;
+                lines.push(format!("  Scope unavailable: {error}"));
+            }
         }
     }
     let eligible = scoped && !lines.is_empty();
@@ -534,7 +554,10 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
     } else {
         "Independent writes cannot be established. Inspect existing evidence and clarify the scope first."
     };
-    Ok((format!("{next}\n\nAwaiting clarification\n{}", lines.join("\n")), eligible))
+    Ok((
+        format!("{next}\n\nAwaiting clarification\n{}", lines.join("\n")),
+        eligible,
+    ))
 }
 
 /// Evaluate both current and proposed dependencies; removing a link cannot bypass a gate.

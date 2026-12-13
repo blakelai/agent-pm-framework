@@ -1104,7 +1104,9 @@ fn dispatch(
             form.work_scope = Some(scope);
         } else {
             app.notice(&scope.0);
-            if scope.1 { app.notice("Use /continue-independent to continue only unaffected work."); }
+            if scope.1 {
+                app.notice("Use /continue-independent to continue only unaffected work.");
+            }
         }
         return Ok(None);
     }
@@ -1723,7 +1725,10 @@ mod tests {
         let (_dir, workspace, _, mut app) = questionnaire_fixture();
         open_round_answers(&workspace, &mut app).unwrap();
         let key = |code| TerminalEvent::Key(KeyEvent::from(code));
-        assert_eq!(app.event(key(KeyCode::F(7))), Command::Submit("/work-scope".into()));
+        assert_eq!(
+            app.event(key(KeyCode::F(7))),
+            Command::Submit("/work-scope".into())
+        );
         let project = crate::clarification::work_scope(&workspace).unwrap();
         assert!(!project.1);
         app.answer_form.as_mut().unwrap().work_scope = Some(project);
@@ -1735,12 +1740,19 @@ mod tests {
             let mut meta = d.metadata;
             meta["blocking_scope"] = serde_json::json!("records");
             meta["affected_paths"] = serde_json::json!(["04_Requirements/REQ-LARGE.md"]);
-            std::fs::write(workspace.path(&q.path).unwrap(), crate::workspace::note(meta, &d.body).unwrap()).unwrap();
+            std::fs::write(
+                workspace.path(&q.path).unwrap(),
+                crate::workspace::note(meta, &d.body).unwrap(),
+            )
+            .unwrap();
         }
         let scoped = crate::clarification::work_scope(&workspace).unwrap();
         assert!(scoped.1 && scoped.0.contains("REQ-LARGE.md"));
         app.answer_form.as_mut().unwrap().work_scope = Some(scoped);
-        assert_eq!(app.event(key(KeyCode::Enter)), Command::Submit("/continue-independent".into()));
+        assert_eq!(
+            app.event(key(KeyCode::Enter)),
+            Command::Submit("/continue-independent".into())
+        );
     }
 
     #[test]

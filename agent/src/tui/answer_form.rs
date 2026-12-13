@@ -251,7 +251,9 @@ impl AnswerForm {
             self.message.clear();
         }
         if let Some((_, eligible)) = &self.work_scope {
-            if let Event::Key(k) = event && k.kind == KeyEventKind::Press {
+            if let Event::Key(k) = event
+                && k.kind == KeyEventKind::Press
+            {
                 match k.code {
                     KeyCode::Enter if *eligible => {
                         self.work_scope = None;
@@ -292,7 +294,10 @@ impl AnswerForm {
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 match (k.code, k.modifiers.contains(KeyModifiers::CONTROL)) {
-                    (KeyCode::F(7), _) => { self.scroll = 0; return Command::Submit("/work-scope".into()); }
+                    (KeyCode::F(7), _) => {
+                        self.scroll = 0;
+                        return Command::Submit("/work-scope".into());
+                    }
                     (KeyCode::F(n @ (5 | 6)), _) if k.kind == KeyEventKind::Press => {
                         self.file_prompt =
                             Some((if n == 5 { "export" } else { "import" }, Editor::default()));
@@ -401,11 +406,18 @@ impl AnswerForm {
     }
     pub fn draw(&mut self, f: &mut ratatui::Frame) {
         if let Some((text, eligible)) = &self.work_scope {
-            let title = if *eligible { "Enter: Continue only unaffected work · Esc: Return · PgUp/PgDn" } else { "Work scope · Esc: Return · PgUp/PgDn" };
+            let title = if *eligible {
+                "Enter: Continue only unaffected work · Esc: Return · PgUp/PgDn"
+            } else {
+                "Work scope · Esc: Return · PgUp/PgDn"
+            };
             let block = Block::default().borders(Borders::ALL).title(title);
             let area = block.inner(f.area());
-            let body = Paragraph::new(text.as_str()).wrap(Wrap {trim:false});
-            self.scroll = self.scroll.min(body.line_count(area.width).saturating_sub(area.height as usize) as u16);
+            let body = Paragraph::new(text.as_str()).wrap(Wrap { trim: false });
+            self.scroll = self.scroll.min(
+                body.line_count(area.width)
+                    .saturating_sub(area.height as usize) as u16,
+            );
             f.render_widget(block, f.area());
             f.render_widget(body.scroll((self.scroll, 0)), area);
             return;
