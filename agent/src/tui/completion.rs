@@ -257,7 +257,11 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                 description: label.into(),
             })
             .collect()
-        } else if before.starts_with("/pm ") {
+        } else if let Some(operation) = before.strip_prefix("/pm ") {
+            // The PM operation picker has finished once the first argument begins.
+            if operation.trim_start().contains(char::is_whitespace) {
+                return None;
+            }
             crate::pm_command::OPERATIONS
                 .iter()
                 .map(|op| Item {
@@ -400,6 +404,15 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pm_completion_releases_enter_after_editing_file_command_arguments() {
+        let mut editor = Editor::default();
+        editor.insert("/pm evi");
+        assert!(suggest(&editor, &[], false).is_some());
+        editor.insert("dence --path \"openwiki/課程 @2.md\" --end 2");
+        assert!(suggest(&editor, &[], false).is_none());
+    }
 
     #[test]
     fn questionnaire_completion_releases_enter_when_a_path_has_been_entered() {
