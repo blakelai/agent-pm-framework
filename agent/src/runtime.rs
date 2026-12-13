@@ -426,25 +426,68 @@ impl Session {
     }
 
     pub(crate) fn can_rewind(&self) -> bool {
-        self.pending_withdrawal.is_none()
-            && self.pending.is_empty()
-            && self.deferred_steering.is_none()
-            && !self.questions.iter().any(Question::is_pending)
-            && !matches!(
-                self.status,
-                Status::Running
-                    | Status::WaitingClarification
-                    | Status::WaitingApproval
-                    | Status::WaitingDraftReview
-                    | Status::NeedsReconciliation
-            )
+        self.check_rewind().is_ok()
+    }
+
+    pub(crate) fn check_rewind(&self) -> Result<()> {
+        let mut reasons = Vec::new();
+        if let Some(batch) = &self.pending_withdrawal {
+            let recovery = match batch.kind {
+                clarification::withdrawal::Kind::DeleteSession => {
+                    "Open /session and review the interrupted session deletion."
+                }
+                _ => "Open F12 to review the interrupted withdrawal.",
+            };
+            reasons.push(recovery.to_owned());
+        }
+        if !self.pending.is_empty() {
+            reasons.push(format!(
+                "{} queued tool call(s), starting with {}.",
+                self.pending.len(),
+                self.pending[0].name
+            ));
+        }
+        if self.deferred_steering.is_some() {
+            reasons.push("A steering message awaits delivery. Reconcile the interrupted tool if required, then use /continue.".into());
+        }
+        let open: Vec<_> = self.questions.iter().filter(|q| q.is_pending()).collect();
+        if let Some(first) = open.first() {
+            reasons.push(format!("{} open question(s), including {}. F9 shows scope and resolution checks. An answer alone leaves the question open.",open.len(),first.path));
+        }
+        let action = match self.status {
+            Status::Running => {
+                "The session has a running turn. Wait for it to finish, or inspect /status if it was interrupted."
+            }
+            Status::WaitingClarification => {
+                "Chat is waiting for clarification. Inspect /work-scope and use F12 for the current round."
+            }
+            Status::WaitingApproval => {
+                "A tool needs a decision. Review the approval picker and allow or deny the call."
+            }
+            Status::WaitingDraftReview => {
+                "A draft preview needs a decision. Review the preview in Chat, then confirm it or press Esc to discard."
+            }
+            Status::NeedsReconciliation => {
+                "A dispatched tool has an unknown outcome. Inspect the result and record /reconcile ACTUAL_OUTCOME."
+            }
+            _ if !self.pending.is_empty() => {
+                "Use /continue to handle the queued work, or review /discard-pending if it should be abandoned."
+            }
+            _ => "",
+        };
+        if !action.is_empty() {
+            reasons.push(action.to_owned());
+        }
+        ensure!(
+            reasons.is_empty(),
+            "Rewind blocked. {}\nTo read earlier messages without branching, scroll up in Chat.",
+            reasons.join("\n")
+        );
+        Ok(())
     }
 
     pub(crate) fn fork_at(&self, index: usize, config: &Config) -> Result<Self> {
-        ensure!(
-            self.can_rewind(),
-            "Finish the pending session work before rewinding"
-        );
+        self.check_rewind()?;
         self.rewind_prompt(index)
             .context("Rewind checkpoint no longer exists")?;
         let mut branch = Self::new(config, &self.stage)?;
@@ -2479,6 +2522,71 @@ mod tests {
         rt.chat_instruction(&mut session, "Review the brief first", &[])
             .unwrap();
         assert!(session.questions.last().unwrap().answer.is_none());
+    }
+
+    #[test]
+    fn rewind_explains_each_protected_state_and_only_counts_open_questions() {
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let mut s = Session::new(&cfg, "workflow").unwrap();
+        s.history
+            .push(json!({"role":"user","content":"Original request"}));
+        for (status, instruction) in [
+            (Status::Running, "running turn"),
+            (Status::WaitingApproval, "approval picker"),
+            (Status::WaitingDraftReview, "draft preview"),
+            (Status::WaitingClarification, "F12"),
+            (Status::NeedsReconciliation, "/reconcile"),
+        ] {
+            s.status = status;
+            assert!(
+                s.fork_at(0, &cfg)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(instruction)
+            );
+        }
+        s.status = Status::Ready;
+        s.questions.push(Question {
+            path: "07_Decisions/QUESTION-A.md".into(),
+            question: "Who approves?".into(),
+            answer: Some("Coordinator".into()),
+            resolved: false,
+            withdrawn: false,
+        });
+        s.pending.push(Call {
+            id: "test".into(),
+            execution_id: None,
+            name: "read_document".into(),
+            arguments: "{}".into(),
+        });
+        let reason = s.check_rewind().unwrap_err().to_string();
+        assert!(
+            reason.contains("read_document")
+                && reason.contains("QUESTION-A")
+                && reason.contains("F9")
+        );
+        s.questions[0].withdrawn = true;
+        s.pending.clear();
+        s.deferred_steering = Some(
+            serde_json::from_value(
+                json!({"id":"c","turn_id":"t","received_at":"now","text":"Change the wording"}),
+            )
+            .unwrap(),
+        );
+        assert!(
+            s.check_rewind()
+                .unwrap_err()
+                .to_string()
+                .contains("steering message")
+        );
+        s.deferred_steering = None;
+        let branch = s.fork_at(0, &cfg).unwrap();
+        assert_ne!(s.id, branch.id);
+        assert_eq!(s.history.len(), 1);
+        assert!(branch.history.is_empty());
     }
 
     #[test]

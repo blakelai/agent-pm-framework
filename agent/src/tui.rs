@@ -1647,10 +1647,7 @@ fn edit_checkpoint(
 ) -> Result<()> {
     let parent = app.session.as_ref().context("No saved session")?;
     let saved: Session = store.load(&parent.id)?;
-    anyhow::ensure!(
-        saved.can_rewind(),
-        "Finish the pending session work before rewinding"
-    );
+    saved.check_rewind()?;
     let item = saved
         .history
         .get(index)

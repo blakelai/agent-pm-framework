@@ -871,20 +871,27 @@ impl App {
 
     pub(super) fn open_rewind(&mut self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.busy
-                && self.input.text.is_empty()
-                && self.attachments.is_empty()
-                && !self.draft_read_pending
-                && self.rewind_draft.is_none(),
-            "Rewind is available with an empty composer when Chat is idle"
+            !self.busy,
+            "A Chat operation is active. Wait for it to finish before opening Rewind."
         );
-        let session = self
-            .session
-            .as_ref()
-            .filter(|session| session.can_rewind())
-            .ok_or_else(|| {
-                anyhow::anyhow!("Open a saved session with no pending work to rewind")
-            })?;
+        anyhow::ensure!(
+            self.rewind_draft.is_none(),
+            "A rewind edit is already open. Send it to branch or press Esc to discard the edit."
+        );
+        anyhow::ensure!(
+            !self.draft_read_pending,
+            "A clipboard or attachment read is pending. Wait for it to finish."
+        );
+        anyhow::ensure!(
+            self.input.text.is_empty() && self.attachments.is_empty(),
+            "The composer contains unsent text or attachments. Save your draft elsewhere or send it before opening Rewind."
+        );
+        let session = self.session.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "No saved Chat is open. Use /resume to choose a session, or send a first message."
+            )
+        })?;
+        session.check_rewind()?;
         let indices = session
             .history
             .iter()
