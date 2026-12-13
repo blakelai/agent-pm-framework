@@ -73,6 +73,21 @@ async fn native_validation_preserves_legacy_findings_and_strict_exit_contract() 
             .iter()
             .filter(|f| f["level"] == "WARN")
             .count();
+        let pending = expected
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "SOURCE_REVIEW")
+            .count();
+        assert_eq!(result["source_reviews"]["pending"], pending, "{name}");
+        if pending > 0 {
+            assert!(
+                result["source_reviews"]["next_step"]
+                    .as_str()
+                    .unwrap()
+                    .contains("F10 for Materials")
+            );
+        }
         assert_eq!(result["errors"], errors, "{name}");
         assert_eq!(result["warnings"], warnings, "{name}");
         assert_eq!(result["successful"], errors == 0, "{name}");

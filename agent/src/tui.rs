@@ -525,6 +525,17 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             app.notice(&format!("Error: Clarification withdrawal recovery\n{e:#}"));
                         }
                     },
+                    Command::Questionnaire(action, path) => {
+                        let result = questionnaire_command(&workspace, &mut app, &format!("{action} {path}"));
+                        if let Some(form) = &mut app.answer_form {
+                            form.visible = true;
+                            match result {
+                                Err(error) => form.message = format!("{error:#}"),
+                                Ok(()) if action == "export" => form.message = format!("{} {path}", if form.chinese { "已匯出問卷至" } else { "Exported questionnaire to" }),
+                                Ok(()) => {}
+                            }
+                        }
+                    }
                     Command::SendRound(replies)=>{
                         if let Some(form) = &mut app.answer_form { form.visible = false; }
                         match accept_round(&workspace, &store, &mut app, &replies) {
@@ -787,11 +798,19 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
         form.import_questionnaire(file)?;
         form.visible = true;
     } else {
-        let saved = questionnaire::export(workspace, path, &id, form.documents())?;
-        app.notice(&format!(
-            "Questionnaire exported to {}. After editing, use /questionnaire import PATH to review your answers.",
-            saved.display()
-        ));
+        let saved = questionnaire::export(workspace, path, &id, form.chinese, form.documents())?;
+        let hint = if form.chinese {
+            format!(
+                "已匯出問卷至 {}。編輯後，在本對話的 F12 表單按 F6 匯入，或輸入 /questionnaire import PATH。",
+                saved.display()
+            )
+        } else {
+            format!(
+                "Questionnaire exported to {}. After editing, press F6 in the F12 form or use /questionnaire import PATH to review your answers.",
+                saved.display()
+            )
+        };
+        app.notice(&hint);
     }
     Ok(())
 }
@@ -837,20 +856,43 @@ fn accept_round(
     replies: &[crate::runtime::RoundReply],
 ) -> Result<()> {
     let session = app.session.as_mut().context("No active session")?;
+    let chinese = questionnaire::uses_chinese(workspace, session.response_language.as_deref())?;
     session.submit_round(workspace, store, replies)?;
     let summary = replies
         .iter()
         .filter_map(|reply| {
             let question = session.questions.iter().find(|q| q.path == reply.path)?;
             let response = if reply.withdraw {
-                "Withdrawn"
+                if chinese { "已撤回" } else { "Withdrawn" }
             } else {
-                reply.answer.as_deref().unwrap_or("Pending confirmation")
+                reply.answer.as_deref().unwrap_or(if chinese {
+                    "待確認"
+                } else {
+                    "Pending confirmation"
+                })
             };
             Some(format!("{}\n{response}", question.question))
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    let saved = replies
+        .iter()
+        .filter(|reply| reply.answer.is_some() && !reply.withdraw)
+        .count();
+    let deferred = replies
+        .iter()
+        .filter(|reply| reply.answer.is_none() && !reply.withdraw)
+        .count();
+    let open = session.questions.iter().filter(|q| q.is_pending()).count();
+    let summary = if chinese {
+        format!(
+            "已儲存 {saved} 筆回答 · 暫緩 {deferred} 題 · 對話中仍有 {open} 題待釐清\n\n{summary}"
+        )
+    } else {
+        format!(
+            "{saved} answers saved · {deferred} deferred · {open} questions still open in this session\n\n{summary}"
+        )
+    };
     let session = session.clone();
     app.finish_session(session);
     app.provider_event(Event::InputAccepted {
@@ -1666,14 +1708,35 @@ mod tests {
     }
 
     #[test]
+    fn questionnaire_file_shortcuts_accept_a_path_and_cancel_to_the_draft() {
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers};
+        let (_dir, workspace, _store, mut app) = questionnaire_fixture();
+        open_round_answers(&workspace, &mut app).unwrap();
+        let key = |code| TerminalEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        for (number, action) in [(5, "export"), (6, "import")] {
+            app.event(key(KeyCode::F(number)));
+            app.event(TerminalEvent::Paste("exports/test round.md".into()));
+            assert_eq!(
+                app.event(key(KeyCode::Enter)),
+                Command::Questionnaire(action, "exports/test round.md".into())
+            );
+        }
+        app.event(key(KeyCode::F(5)));
+        app.event(key(KeyCode::Esc));
+        assert!(app.answer_form.as_ref().unwrap().visible);
+    }
+
+    #[test]
     fn questionnaire_commands_stage_answers_and_submit_a_partial_round() {
         use crate::{clarification, records};
 
         let (_dir, workspace, store, mut app) = questionnaire_fixture();
+        crate::governance::settings(&workspace, Some("zh-TW")).unwrap();
+        assert!(app.session.as_ref().unwrap().response_language.is_none());
         let (tx, mut events) = mpsc::unbounded_channel();
         let (done, mut outcomes) = mpsc::unbounded_channel();
         let config = workspace.root.join("no-provider-config.toml");
-        let path = "exports/rollout questions.md";
+        let path = "rollout questions.md";
         let mut command = |input: &str| {
             dispatch(
                 &workspace,
@@ -1691,12 +1754,14 @@ mod tests {
         let form = std::fs::read_to_string(&absolute).unwrap();
         assert!(command(&format!("/questionnaire export {path}")).is_err());
         assert_eq!(std::fs::read_to_string(&absolute).unwrap(), form);
+        assert!(form.contains("未回答的題目請留白"));
         let answer = "平台團隊\n\n- [Rollout brief](https://example.invalid/brief)";
         let filled = form.replacen("### Answer\n", &format!("### Answer\n\n{answer}\n"), 1);
         std::fs::write(&absolute, filled.replace('\n', "\r\n")).unwrap();
         command(&format!("/questionnaire import {path}")).unwrap();
         assert!(events.try_recv().is_err() && outcomes.try_recv().is_err());
 
+        assert!(app.answer_form.as_ref().unwrap().chinese);
         let question_path = "07_Decisions/Q-OWNER.md";
         let record = records::read(&workspace, question_path).unwrap();
         assert!(record.metadata["answer_path"].is_null());
@@ -1710,6 +1775,7 @@ mod tests {
                 .all(|r| r.answer.is_none() && !r.withdraw)
         );
         accept_round(&workspace, &store, &mut app, &replies).unwrap();
+        assert!(transcript_text(&app).contains("已儲存 1 筆回答 · 暫緩 2 題"));
         let session: Session = store.load(&app.session.as_ref().unwrap().id).unwrap();
         assert_eq!(session.status, Status::Ready);
         let record = records::read(&workspace, question_path).unwrap();
@@ -1720,6 +1786,26 @@ mod tests {
                 .iter()
                 .all(crate::runtime::Question::is_pending)
         );
+    }
+
+    #[test]
+    fn questionnaire_export_defaults_to_the_vault_language_and_respects_chat_overrides() {
+        let (_dir, workspace, _store, mut app) = questionnaire_fixture();
+        crate::governance::settings(&workspace, Some("zh-TW")).unwrap();
+        assert!(app.session.as_ref().unwrap().response_language.is_none());
+        for (name, language, title) in [
+            ("auto", None, "# 釐清問卷"),
+            ("english", Some("en"), "# Clarification questionnaire"),
+            ("unsupported", Some("fr"), "# Clarification questionnaire"),
+        ] {
+            app.session.as_mut().unwrap().response_language = language.map(str::to_owned);
+            let path = format!("exports/{name}.md");
+            questionnaire_command(&workspace, &mut app, &format!("export {path}")).unwrap();
+            let markdown = std::fs::read_to_string(workspace.path(&path).unwrap()).unwrap();
+            assert!(markdown.contains(title), "{name}");
+            assert_eq!(app.answer_form.as_ref().unwrap().chinese, name == "auto");
+            questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        }
     }
 
     #[test]
@@ -1760,10 +1846,29 @@ mod tests {
         );
         std::fs::write(&absolute, filled).unwrap();
         questionnaire_command(&workspace, &mut app, &format!("import {path}")).unwrap();
+        let check_counts = |app: &mut App, expected: &str| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 26)).unwrap();
+            terminal.draw(|frame| app.draw(frame)).unwrap();
+            let screen = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(screen.contains(expected), "{expected}");
+        };
+        app.event(crossterm::event::Event::Key(
+            crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Tab),
+        ));
+        check_counts(&mut app, "2 to review · 1 staged · 0 blank/deferred");
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         questionnaire_key(&mut app, 'y');
+        check_counts(&mut app, "1 to review · 2 staged · 0 blank/deferred");
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         questionnaire_key(&mut app, 'd');
+        check_counts(&mut app, "0 to review · 2 staged · 1 blank/deferred");
         let Command::SendRound(replies) = questionnaire_key(&mut app, 's') else {
             panic!("Unchanged answers should remain staged after reviewing the other questions");
         };
@@ -2045,6 +2150,7 @@ mod tests {
         assert!(screen(&mut app).contains("2 updated"));
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         let owner_screen = screen(&mut app);
+        assert!(owner_screen.contains("2 to review · 1 staged"));
         assert!(owner_screen.contains("Question updated"));
         assert!(owner_screen.contains("Who owns the pilot?"));
         assert!(owner_screen.contains("Operations team"));
@@ -2052,6 +2158,7 @@ mod tests {
 
         assert_eq!(questionnaire_key(&mut app, 's'), Command::None);
         let date_screen = screen(&mut app);
+        assert!(date_screen.contains("1 to review · 2 staged"));
         assert!(date_screen.contains("Question updated"));
         assert!(date_screen.contains("Scope · records"));
         assert!(date_screen.contains("04_Requirements/PRD/PRD-ROLLOUT.md"));

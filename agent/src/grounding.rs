@@ -20,7 +20,7 @@ Static code proves only what the inspected code states, not deployment or absenc
 Timeout, atomicity, retry, compensation, initial states and business benefits need supplied support
 or explicit premises and reasoning. Unknowns honestly left pending are acceptable in an independent draft.
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
-If any assertion is unsupported, contradictory or uncertain, return needs_clarification with its exact
+If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. For those return needs_clarification with the exact
 candidate quotation, explanation and specific questions/material requests. The question and body must use
 the packet's document_language. For the user-facing question, select the first decision that blocks progress.
 In the body, name what the inspected source establishes, the precise missing premise and the affected work.
@@ -85,6 +85,89 @@ pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
         "Grounding requires 1 through 256 nonempty body lines; narrow the draft. Nothing was truncated"
     );
     Ok(units)
+}
+/// Links identify local records but do not pin their bytes for the evidence reviewer.
+fn check_question_links(
+    w: &Workspace,
+    candidate_path: &str,
+    body: &str,
+    sources: &BTreeMap<String, Source>,
+) -> Result<()> {
+    use crate::records;
+    use pulldown_cmark::{Event, LinkType, Tag};
+    use std::path::Path;
+    let parent = Path::new(candidate_path)
+        .parent()
+        .context("Draft has no parent directory")?;
+    let prose = crate::markdown::Prose::new(body);
+    let mut wiki_paths = None;
+    for event in prose.parser() {
+        let (dest, wiki) = match event {
+            Event::Start(Tag::Link {
+                dest_url,
+                link_type,
+                ..
+            }) => (dest_url, matches!(link_type, LinkType::WikiLink { .. })),
+            Event::Start(Tag::Image {
+                dest_url,
+                link_type: LinkType::WikiLink { .. },
+                ..
+            }) => (dest_url, true),
+            _ => continue,
+        };
+        let raw = crate::okf::decode(dest.split('#').next().unwrap_or_default());
+        if raw.is_empty() || raw.starts_with("//") || reqwest::Url::parse(&raw).is_ok() {
+            continue;
+        }
+        let path = Path::new(raw.trim_start_matches('/'));
+        let rooted = raw.starts_with('/') || path.starts_with("07_Decisions");
+        let search_by_suffix = wiki && !rooted && !raw.starts_with("./") && !raw.starts_with("../");
+        let local = if rooted || search_by_suffix {
+            path.to_owned()
+        } else {
+            parent.join(path)
+        };
+        let Ok(lookup) = crate::okf::normalized(&local) else {
+            continue;
+        };
+        let Some(lookup) = lookup.to_str() else {
+            continue;
+        };
+        if !wiki && (!lookup.ends_with(".md") || !w.path(lookup)?.is_file()) {
+            continue;
+        }
+        // Only unqualified Wiki links search the Vault by suffix. Explicit relative and
+        // root-relative links must identify the exact file, including an implicit .md.
+        let candidates = if search_by_suffix {
+            if wiki_paths.is_none() {
+                let mut paths = Vec::new();
+                w.visit_documents(&[], |path, _| {
+                    paths.push(path);
+                    Ok(())
+                })?;
+                wiki_paths = Some(paths);
+            }
+            wiki_paths.as_deref().unwrap_or_default()
+        } else {
+            &[]
+        };
+        let Ok(target) =
+            records::resolve_file(w, lookup, &raw, candidates.iter().map(String::as_str))
+        else {
+            continue;
+        };
+        let path = Path::new(&target);
+        if path.parent() == Some(Path::new("07_Decisions"))
+            && target.ends_with(".md")
+            && !sources.contains_key(&target)
+            && records::read(w, &target)?.kind == "question"
+        {
+            anyhow::bail!(
+                "Existing local Question linked without a pinned citation: {target}. Use read_document to inspect this record and retry with its current path and SHA256 alongside the original sources. The operator need not supply the file. Its scope, answer and resolution still require separate evidence."
+            );
+        }
+    }
+    Ok(())
 }
 impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
@@ -165,6 +248,8 @@ impl Packet {
             );
         }
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
+        let (_, body) = parse_note(&candidate)?;
+        check_question_links(w, path, &body, &sources)?;
         Ok(Self {
             document_language: w.language()?,
             path: path.into(),
@@ -192,6 +277,7 @@ impl Packet {
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Supported,
+    ReviseDraft,
     NeedsClarification,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -241,7 +327,7 @@ pub fn spec() -> ToolSpec {
         parameters: json!({"type":"object","additionalProperties":false,
         "required":["decision","checked_sources","assessments","findings","question","body"],
         "properties":{
-            "decision":{"type":"string","enum":["supported","needs_clarification"]},
+            "decision":{"type":"string","enum":["supported","revise_draft","needs_clarification"]},
             "checked_sources":{"type":"array","description":"Every packet.sources.path exactly once, including duplicate-content paths and task/context notes. Copy the complete list, not only evidence for findings.","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string"}},
             "assessments":{"type":"array","description":"One assessment for EVERY packet.units entry, in any order; cover all assertions in each line.","minItems":1,"maxItems":256,"items":{
                 "type":"object","additionalProperties":false,"required":["unit_id","classification","rationale","evidence"],"properties":{
@@ -257,6 +343,25 @@ pub fn spec() -> ToolSpec {
         }}),
     }
 }
+fn normalize_verbatim(text: &mut String, contains: impl Fn(&str) -> bool) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    if contains(text) {
+        return true;
+    }
+    for (left, right) in [('「', '」'), ('“', '”'), ('"', '"')] {
+        if let Some(inner) = text.strip_prefix(left).and_then(|s| s.strip_suffix(right))
+            && !inner.trim().is_empty()
+            && contains(inner)
+        {
+            *text = inner.to_owned();
+            return true;
+        }
+    }
+    false
+}
+
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     ensure!(
         completion.calls.len() == 1 && completion.calls[0].name == spec().name,
@@ -264,7 +369,7 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     );
     let value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
     tools::validate_arguments(&spec().parameters, &value)?;
-    let review: Review = serde_json::from_value(value)?;
+    let mut review: Review = serde_json::from_value(value)?;
     ensure!(
         review.checked_sources.iter().collect::<BTreeSet<_>>()
             == packet.sources.iter().map(|s| &s.path).collect(),
@@ -280,20 +385,27 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
+    for finding in &mut review.findings {
+        ensure!(
+            normalize_verbatim(&mut finding.claim, |text| packet
+                .units
+                .iter()
+                .any(|unit| unit.text.contains(text))),
+            "Grounding finding must quote the actual candidate"
+        );
+    }
     let mut unresolved = false;
-    for assessment in &review.assessments {
+    for assessment in &mut review.assessments {
         ensure!(
             !assessment.rationale.trim().is_empty(),
             "Grounding assessment requires rationale"
         );
-        for evidence in &assessment.evidence {
+        for evidence in &mut assessment.evidence {
+            let source = packet.sources.iter().find(|s| s.path == evidence.path);
             ensure!(
-                !evidence.quote.trim().is_empty()
-                    && packet
-                        .sources
-                        .iter()
-                        .any(|source| source.path == evidence.path
-                            && source.content.contains(&evidence.quote)),
+                source.is_some_and(|s| normalize_verbatim(&mut evidence.quote, |text| s
+                    .content
+                    .contains(text))),
                 "Grounding evidence must quote the actual supplied source"
             );
         }
@@ -321,7 +433,7 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         }
     }
     ensure!(
-        unresolved == matches!(review.decision, Decision::NeedsClarification),
+        unresolved != matches!(review.decision, Decision::Supported),
         "Grounding decision must agree with unresolved candidate units"
     );
     match review.decision {
@@ -329,19 +441,30 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             review.findings.is_empty() && review.question.is_empty() && review.body.is_empty(),
             "Supported review cannot contain unresolved findings or questions"
         ),
-        Decision::NeedsClarification => {
+        Decision::NeedsClarification | Decision::ReviseDraft => {
+            let fields_valid = match review.decision {
+                Decision::ReviseDraft => review.question.is_empty() && review.body.is_empty(),
+                _ => !review.question.trim().is_empty() && !review.body.trim().is_empty(),
+            };
             ensure!(
-                !review.findings.is_empty()
-                    && !review.question.trim().is_empty()
-                    && !review.body.trim().is_empty(),
+                !review.findings.is_empty() && fields_valid,
                 "Grounding findings require a concrete clarification question and explanation"
             );
+            let unsupported_units: BTreeSet<_> = review
+                .assessments
+                .iter()
+                .filter(|a| a.classification == Classification::NeedsClarification)
+                .map(|a| a.unit_id)
+                .collect();
             for finding in &review.findings {
                 ensure!(
-                    packet.candidate.contains(&finding.claim)
-                        && !finding.claim.trim().is_empty()
-                        && !finding.reason.trim().is_empty(),
-                    "Grounding finding must quote the actual candidate and explain the missing support"
+                    !finding.reason.trim().is_empty()
+                        && packet
+                            .units
+                            .iter()
+                            .any(|unit| unsupported_units.contains(&unit.id)
+                                && unit.text.contains(&finding.claim)),
+                    "Grounding finding must quote an unsupported candidate unit and explain the missing support"
                 );
             }
         }

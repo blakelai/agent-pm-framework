@@ -620,7 +620,7 @@ async fn steering_replaces_a_confirmed_preview_before_dispatch_and_requires_new_
     let review = supported_review(
         "01_Sources/Assets/grounding.txt",
         args["content"].as_str().unwrap(),
-        quoted,
+        &format!("「{quoted}」"),
     );
     let (url, _, requests, server) = server(vec![
         chat(
@@ -3105,6 +3105,45 @@ async fn chat_cli_reopens_and_applies_only_the_named_draft_preview() {
 }
 
 #[tokio::test]
+async fn invalid_question_scope_replans_before_dispatching_parallel_writes() {
+    let (_dir, w) = fixture();
+    let planned = "04_Requirements/BRD-PILOT.md";
+    let question = json!({"question":"Which completion rule applies?","body":"Two sources disagree.","blocking_scope":"project","affected_ids":["BRD-PILOT"]});
+    let corrected = json!({"question":"Which completion rule applies?","body":"Two sources disagree.","blocking_scope":"records","affected_paths":[planned]});
+    let (url, _, requests, server) = server(vec![
+        chat(
+            "",
+            vec![
+                call(0, "invalid", "ask_clarification", question),
+                call(1, "later", "write_draft", json!({})),
+            ],
+        ),
+        chat(
+            "",
+            vec![call(0, "corrected", "ask_clarification", corrected)],
+        ),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "brd").unwrap();
+    rt.input(&mut session, "Identify conflicts in the brief.")
+        .unwrap();
+    rt.run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::WaitingClarification);
+    assert_eq!(session.questions.len(), 1);
+    let note = w.read(&session.questions[0].path).unwrap();
+    assert!(note.contains(planned));
+    assert!(!w.path(planned).unwrap().exists());
+    let replay = requests.lock().unwrap()[1].to_string();
+    assert!(replay.contains("invalid_question_scope"));
+    assert!(replay.contains("blocked_by_clarification"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn scoped_question_allows_explicit_independent_work_but_blocks_other_sessions() {
     let (_dir, w) = fixture();
     let root = "04_Requirements/REQ-SCOPED.md";
@@ -4327,6 +4366,89 @@ fn grounding_requires_all_source_paths_even_when_content_is_identical() {
     }
 }
 
+#[test]
+fn linked_local_question_requires_a_current_pin_without_creating_a_question() {
+    let (_dir, w) = fixture();
+    let path = "07_Decisions/QUESTION-local.md";
+    let original = note(
+        json!({"id":"QUESTION-local","type":"question","workflow_status":"open"}),
+        "# Which step?",
+    )
+    .unwrap();
+    atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+    for reference in [
+        "[[QUESTION-local]]",
+        "[[07_Decisions/QUESTION-local#scope|Decision]]",
+        "[[../07_Decisions/QUESTION-local]]",
+        "[[/07_Decisions/QUESTION-local]]",
+    ] {
+        let mut draft = grounding_args(&w, reference);
+        let err = pm_agent::grounding::Packet::prepare(&w, &draft).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Existing local Question linked without a pinned citation"),
+            "{reference}: {err}"
+        );
+        draft["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":path,"sha256":hash(original.as_bytes())}));
+        pm_agent::grounding::Packet::prepare(&w, &draft).unwrap();
+    }
+    for reference in [
+        "[[./QUESTION-local]]",
+        "[[missing/QUESTION-local]]",
+        "[[00_Governance/Settings]]",
+        "[external](https://example.org/07_Decisions/QUESTION-local.md)",
+    ] {
+        pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, reference)).unwrap();
+    }
+    let non_question = note(
+        json!({"type":"decision","id":"DEC-SYN"}),
+        "# Unrelated decision",
+    )
+    .unwrap();
+    atomic_write(
+        &w.path("07_Decisions/QUESTION-unrelated.md").unwrap(),
+        non_question.as_bytes(),
+    )
+    .unwrap();
+    pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, "[[QUESTION-unrelated]]"))
+        .unwrap();
+    let duplicate = note(json!({"type":"Reference","title":"Unrelated"}), "# Local").unwrap();
+    atomic_write(
+        &w.path("02_Domain/QUESTION-local.md").unwrap(),
+        duplicate.as_bytes(),
+    )
+    .unwrap();
+    pm_agent::grounding::Packet::prepare(&w, &grounding_args(&w, "[[QUESTION-local]]")).unwrap();
+    let mut args = grounding_args(
+        &w,
+        "See [decision](../07_Decisions/QUESTION-local.md#scope).",
+    );
+    let err = pm_agent::grounding::Packet::prepare(&w, &args).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("Existing local Question linked without a pinned citation")
+    );
+    args["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":path,"sha256":hash(original.as_bytes())}));
+    assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_ok());
+    atomic_write(
+        &w.path(path).unwrap(),
+        original.replace("Which step?", "Which state?").as_bytes(),
+    )
+    .unwrap();
+    assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_err());
+    let example = grounding_args(
+        &w,
+        "Example: `[decision](../07_Decisions/QUESTION-local.md)`.",
+    );
+    assert!(pm_agent::grounding::Packet::prepare(&w, &example).is_ok());
+}
+
 fn grounding_args(w: &Workspace, claim: &str) -> Value {
     let source = "01_Sources/Assets/grounding.txt";
     atomic_write(&w.path(source).unwrap(), b"Numeric baselines, integrations and timeout behavior are unknown. Integer durations from 1 through 7 are valid.").unwrap();
@@ -4349,6 +4471,45 @@ fn rejected_review(claim: &str) -> String {
             }),
         )],
     )
+}
+#[tokio::test]
+async fn editorial_revision_replans_without_writing_or_asking_for_a_decision() {
+    let (_dir, w) = fixture();
+    let claim = "No execution results exist.";
+    let review = json!({
+        "decision":"revise_draft","checked_sources":["01_Sources/Assets/grounding.txt"],
+        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsubstantiated assertion of absence.","evidence":[]}],
+        "findings":[{"claim":format!("「{claim}」"),"reason":"Remove the incidental assertion or describe the evidence boundary."}],
+        "question":"","body":""
+    });
+    let (url, _, _, _task) = server(vec![
+        chat(
+            "",
+            vec![call(0, "draft", "write_draft", grounding_args(&w, claim))],
+        ),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Draft remains unwritten.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "prd").unwrap();
+    rt.input(&mut session, "Prepare draft.").unwrap();
+    let (tx, _rx) = events();
+    rt.run(&mut session, None, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    let saved: Session = rt.store.load(&session.id).unwrap();
+    assert!(saved.questions.is_empty());
+    assert!(
+        serde_json::to_string(&saved.history)
+            .unwrap()
+            .contains("revision_required")
+    );
+    assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
 }
 #[tokio::test]
 async fn grounding_blocks_unsupported_baselines_dependencies_and_behaviors_with_scoped_questions() {

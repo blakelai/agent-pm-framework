@@ -166,12 +166,19 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
     }
     Ok(())
 }
+#[derive(Debug)]
+pub(crate) struct InvalidQuestionScope;
+impl std::fmt::Display for InvalidQuestionScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Invalid question scope. Preserve the affected work: use records with existing IDs or exact planned document paths. Use project with no targets only for a genuinely project-wide decision.")
+    }
+}
 pub fn ask_metadata(w: &Workspace, args: &Value, id: &str, session: &str) -> Result<Value> {
     let meta = json!({"type":"question","id":id,"title":crate::tools::string(args,"question")?,"language":w.language()?,
         "clarification_schema":PROFILE,"workflow_status":"open","blocking_scope":args["blocking_scope"].as_str().unwrap_or("project"),
         "affected_ids":args.get("affected_ids").cloned().unwrap_or(json!([])),"affected_paths":args.get("affected_paths").cloned().unwrap_or(json!([])),
         "owner":null,"due_date":null,"asked_at":records::timestamp(),"session_id":session});
-    scope(&Records::load(w)?, &meta)?;
+    scope(&Records::load(w)?, &meta).context(InvalidQuestionScope)?;
     Ok(meta)
 }
 fn basis(d: &Document) -> Result<String> {
@@ -542,6 +549,13 @@ pub fn blockers(
         // The same ID under a new filename still refers to the scoped record.
         if let Some(id) = meta["id"].as_str().and_then(|id| records.by_id(id).ok()) {
             targets.insert(id.path.clone());
+        }
+        for field in inspection::dependency_fields(meta["type"].as_str().unwrap_or_default()) {
+            let references = meta.get(*field).filter(|value| !value.is_null());
+            match records.targets(references, &[]) {
+                Ok(dependencies) => targets.extend(dependencies.into_iter().map(|doc| doc.path)),
+                Err(error) => unresolved.push(format!("{field}: {error}")),
+            }
         }
         for raw in records::wiki_refs(&format!("{meta}\n{body}")) {
             match records.resolve_path(raw) {

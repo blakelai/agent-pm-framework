@@ -76,6 +76,16 @@ pub struct DiffLine {
     pub text: String,
 }
 
+pub(crate) fn dependency_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "brd" | "prd" | "requirement" => &["parents"],
+        "pbi" => &["parents", "satisfies", "origins", "depends_on"],
+        "testcase" => &["requirements"],
+        "test_run" => &["cases"],
+        _ => &[],
+    }
+}
+
 pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<String>)> {
     let bypath: BTreeMap<_, _> = records
         .active
@@ -100,14 +110,7 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 }
             }
         }
-        let fields: &[&str] = match d.kind.as_str() {
-            "brd" | "prd" | "requirement" => &["parents"],
-            "pbi" => &["parents", "satisfies", "origins", "depends_on"],
-            "testcase" => &["requirements"],
-            "test_run" => &["cases"],
-            _ => &[],
-        };
-        for field in fields {
+        for field in dependency_fields(&d.kind) {
             let Some(value) = d.metadata.get(*field).filter(|v| !v.is_null()) else {
                 continue;
             };
