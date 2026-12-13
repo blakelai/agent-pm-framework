@@ -342,7 +342,12 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::OpenProjectLink{target,source}=>{
                         let result = project_link::open(&workspace, &mut app, &target, source.as_deref());
                         if let Err(e) = result {
-                            app.notice(&format!("Error: Could not open project link\n{e:#}"));
+                            let message = format!("Could not open {target}: {e:#}");
+                            if let Some(form) = app.answer_form.as_mut().filter(|form| form.visible) {
+                                form.message = message;
+                            } else {
+                                app.notice(&message);
+                            }
                         }
                     },
                     command @ (Command::PasteClipboard | Command::AttachImage(_))=>{

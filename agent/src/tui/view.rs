@@ -2882,11 +2882,14 @@ impl App {
                 self.regions.recovery,
             );
         } else {
-            let (chat, files) = self.project_files.layout(outer[1]);
+            let from_question = self.answer_form.as_ref().is_some_and(|f| f.viewing_link);
+            let (chat, files) = self.project_files.layout(outer[1], from_question);
             if files.is_empty() && self.focus == Focus::ProjectFile {
                 self.focus = Focus::Composer;
             }
-            self.draw_chat(f, chat);
+            if !chat.is_empty() {
+                self.draw_chat(f, chat);
+            }
             if !files.is_empty() {
                 self.project_files.draw(f, self.focus == Focus::ProjectFile);
             }

@@ -13,7 +13,11 @@ use std::path::Path;
 fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>) -> Result<String> {
     let wiki = target.starts_with("wiki:");
     let path = target.strip_prefix("wiki:").unwrap_or(target);
-    let path = path.split(['#', '?']).next().unwrap_or_default();
+    let path = if path.starts_with('#') {
+        source.context("A heading link needs a source document")?
+    } else {
+        path.split(['#', '?']).next().unwrap_or_default()
+    };
     let decoded = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .context("Invalid link encoding")?;
@@ -24,8 +28,10 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
         "Expected a local Vault path"
     );
     let candidate = Path::new(decoded.as_ref());
-    let source_relative =
-        source.filter(|_| !wiki || decoded.starts_with("./") || decoded.starts_with("../"));
+    let source_relative = source.filter(|_| {
+        !target.trim_start_matches("wiki:").starts_with('#')
+            && (!wiki || decoded.starts_with("./") || decoded.starts_with("../"))
+    });
     let relative = if candidate.is_absolute() {
         candidate
             .strip_prefix(&workspace.root)
@@ -35,7 +41,20 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
         let directory = Path::new(source)
             .parent()
             .context("Invalid source file path")?;
-        crate::okf::normalized(&directory.join(candidate))?
+        let local = crate::okf::normalized(&directory.join(candidate))?;
+        // Authored questions can cite the same Vault-relative paths used in Chat.
+        // Honor a local match first. Explicit ./ and ../ never change their base.
+        let local_path = local.to_str().context("Invalid source-relative path")?;
+        if !wiki
+            && decoded.contains('/')
+            && vault_paths::readable_knowledge(&decoded)
+            && !workspace.path(local_path)?.is_file()
+            && !workspace.path(&format!("{local_path}.md"))?.is_file()
+        {
+            candidate.to_owned()
+        } else {
+            local
+        }
     } else {
         candidate.strip_prefix(".").unwrap_or(candidate).to_owned()
     };
@@ -217,7 +236,16 @@ impl Files {
         self.cancel_pointer();
     }
 
-    pub fn layout(&mut self, area: Rect) -> (Rect, Rect) {
+    pub fn layout(&mut self, area: Rect, return_to_question: bool) -> (Rect, Rect) {
+        if return_to_question
+            && self.visible
+            && area.width < Self::MIN_CHAT_WIDTH + Self::MIN_FILES_WIDTH
+        {
+            self.cancel_pointer();
+            self.max_width = 0;
+            self.area = area;
+            return (Rect::default(), area);
+        }
         if !self.visible
             || area.width < Self::MIN_CHAT_WIDTH + Self::MIN_FILES_WIDTH
             || area.height < 5
@@ -286,6 +314,9 @@ impl Files {
     }
 
     fn divider(&self) -> Rect {
+        if self.max_width == 0 {
+            return Rect::default();
+        }
         Rect::new(
             self.area.x,
             self.area.y,
@@ -402,10 +433,12 @@ impl Files {
         .areas(block.inner(self.area));
         frame.render_widget(block, self.area);
         let divider = self.divider();
-        frame.render_widget(
-            Paragraph::new("↔").style(Style::default().fg(Color::Cyan)),
-            Rect::new(divider.x, divider.y + divider.height / 2, 1, 1),
-        );
+        if !divider.is_empty() {
+            frame.render_widget(
+                Paragraph::new("↔").style(Style::default().fg(Color::Cyan)),
+                Rect::new(divider.x, divider.y + divider.height / 2, 1, 1),
+            );
+        }
         self.draw_tabs(frame, tab_row);
         let tab = &mut self.tabs[self.active];
         frame.render_widget(
@@ -496,6 +529,37 @@ mod tests {
     use super::*;
     use crate::workspace::{atomic_write, note};
     use serde_json::json;
+
+    #[test]
+    fn question_links_use_exact_local_or_vault_targets_and_keep_access_checks() {
+        let (_dir, w) = crate::session_contract::fixture();
+        let app = App::new(vec![]);
+        let source = "07_Decisions/QUESTION-test.md";
+        let target = "04_Requirements/政策 課程.md";
+        for path in [source, target] {
+            atomic_write(&w.path(path).unwrap(), b"# test").unwrap();
+        }
+        for reference in [
+            "04_Requirements/政策%20課程.md#Details",
+            "wiki:../04_Requirements/政策 課程#Details",
+        ] {
+            assert_eq!(resolve(&w, &app, reference, Some(source)).unwrap(), target);
+        }
+        for reference in ["#Heading", "wiki:#Heading"] {
+            assert_eq!(resolve(&w, &app, reference, Some(source)).unwrap(), source);
+        }
+        for reference in [
+            "./04_Requirements/政策 課程.md",
+            "../../etc/passwd",
+            "https://example.invalid",
+            "../.pm-agent/config.toml",
+        ] {
+            assert!(resolve(&w, &app, reference, Some(source)).is_err());
+        }
+        let nested = format!("07_Decisions/{target}");
+        atomic_write(&w.path(&nested).unwrap(), b"# local").unwrap();
+        assert_eq!(resolve(&w, &app, target, Some(source)).unwrap(), nested);
+    }
 
     #[test]
     fn explicit_relative_wiki_links_do_not_open_suffix_matches() {
