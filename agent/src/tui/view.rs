@@ -47,7 +47,7 @@ pub const TABS: &[(&str, &str)] = &[
     ("✅", "Verification"),
     ("🤖", "Agent Runs"),
 ];
-pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. L shows document links. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
+pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. Click a document link or use L to open it in Files. Tab moves between panes. In Files, Left/Right switch tabs, Delete closes the current tab and Esc returns to Browse. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
 F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Drag question text or double-click a word to copy. Open a document beside the answer form. Click a pane or press F3 to switch focus. Esc in the answer pane returns to Chat and keeps Files open; Esc in Files returns to the form. Narrow terminals show one pane at a time. F7 reviews what can continue. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply or file preview to open a tab in the right pane. Drag the divider between Chat and Files to resize the panes. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n/help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /stage prd, /language [TAG|auto], /pm plan, /session (or /sessions), /resume [ID], /delete-session ID, /force-withdraw-question PATH or --all (review this Chat’s open questions), /rewind, /continue, /steer TEXT, /continue-independent, /answer QUESTION-ID TEXT, /confirm-answer, /cancel-answer, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /reconcile ACTUAL_OUTCOME, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads. Delete, Backspace (Mac Delete), right-click or Control-click on a row, or clicking Delete selected opens deletion review. Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
@@ -288,6 +288,8 @@ enum Foreground<'a> {
 pub struct App {
     pub(super) panel: Panel,
     project_files: super::project_link::Files,
+    inactive_files: super::project_link::Files,
+    browse_link_press: Option<(Position, String, String)>,
     pub(super) form: Option<super::form::Form>,
     pub(super) answer_correction: Option<crate::clarification::correction::Review>,
     pub(super) answer_form: Option<super::answer_form::AnswerForm>,
@@ -363,6 +365,8 @@ impl App {
         Self {
             panel: Panel::Workspace,
             project_files: super::project_link::Files::default(),
+            inactive_files: Default::default(),
+            browse_link_press: None,
             form: None,
             answer_correction: None,
             answer_form: None,
@@ -832,8 +836,12 @@ impl App {
         dirty
     }
     pub(super) fn reset_chat(&mut self) {
-        self.project_files = super::project_link::Files::default();
-        if self.focus == Focus::ProjectFile {
+        if self.mode == Mode::Chat {
+            self.project_files = Default::default();
+        } else {
+            self.inactive_files = Default::default();
+        }
+        if self.mode == Mode::Chat && self.focus == Focus::ProjectFile {
             self.focus = Focus::Composer;
         }
         self.discard_draft_read();
@@ -1163,6 +1171,9 @@ impl App {
         if self.mode == Mode::Browse {
             self.browser_focus = self.focus;
         }
+        self.project_files.cancel_pointer();
+        std::mem::swap(&mut self.project_files, &mut self.inactive_files);
+        self.browse_link_press = None;
         self.mode = mode;
         self.focus = if mode == Mode::Chat {
             Focus::Composer
@@ -1545,7 +1556,9 @@ impl App {
             }
             Choice::Links => {
                 let links = if self.mode == Mode::Chat {
-                    &self.transcript.links
+                    &self.transcript.links[..]
+                } else if self.focus == Focus::ProjectFile {
+                    self.project_files.active_links()
                 } else {
                     &self.document.links
                 };
@@ -1559,7 +1572,18 @@ impl App {
                 }
                 self.popup("Links — Enter opens the selected target", rows);
             }
-            Choice::Link(target) => return self.open_link(&target, None),
+            Choice::Link(target) => {
+                let source = if self.mode == Mode::Browse {
+                    if self.focus == Focus::ProjectFile {
+                        self.project_files.active_path().map(str::to_owned)
+                    } else {
+                        self.selected_path()
+                    }
+                } else {
+                    None
+                };
+                return self.open_link(&target, source);
+            }
             Choice::Reference => {
                 if let Some(path) = self.selected_path() {
                     self.switch(Mode::Chat);
@@ -1599,78 +1623,23 @@ impl App {
         if target.starts_with("https://") || target.starts_with("http://") {
             return Command::Open(target.into());
         }
-        if self.mode == Mode::Chat {
-            return Command::OpenProjectLink {
-                target: target.into(),
-                source,
-            };
+        Command::OpenProjectLink {
+            target: target.into(),
+            source,
         }
-        let wiki = target.starts_with("wiki:");
-        let target = target
-            .strip_prefix("wiki:")
-            .unwrap_or(target)
-            .split('#')
-            .next()
-            .unwrap_or("")
-            .replace("%20", " ");
-        let current = self.selected_path().unwrap_or_default();
-        let base = if wiki {
-            ""
-        } else {
-            current.rsplit_once('/').map(|p| p.0).unwrap_or("")
-        };
-        let mut parts = base
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect::<Vec<_>>();
-        for part in target.split('/') {
-            match part {
-                "." | "" => {}
-                ".." => {
-                    if parts.pop().is_none() {
-                        self.status = "Link escapes workspace".into();
-                        return Command::None;
-                    }
-                }
-                _ => parts.push(part.into()),
-            }
-        }
-        let path = parts.join("/");
-        let candidates = self
-            .docs
-            .iter()
-            .filter(|d| {
-                d.path == path
-                    || d.path == format!("{path}.md")
-                    || wiki
-                        && d.path
-                            .rsplit('/')
-                            .next()
-                            .is_some_and(|s| s == path || s == format!("{path}.md"))
-            })
-            .map(|d| d.path.clone())
-            .collect::<Vec<_>>();
-        if candidates.len() == 1 {
-            self.filter.clear();
-            self.category(0);
-            self.switch(Mode::Browse);
-            self.collapsed = false;
-            self.maximized = false;
-            self.selected = self
-                .visible()
-                .iter()
-                .position(|d| d.path == candidates[0])
-                .unwrap_or(0);
-            self.scroll = 0;
-            self.focus = Focus::Content;
-        } else if candidates.is_empty() && !wiki && !path.is_empty() {
-            return Command::Open(path);
-        } else {
-            self.status = "Link target missing or ambiguous; select an exact project path".into();
-        }
-        Command::None
     }
+    fn browse_link_at(&self, point: Position) -> Option<(Position, String, String)> {
+        let area = self.regions.content;
+        if !area.contains(point) {
+            return None;
+        }
+        let target = self.document.link_at(
+            self.scroll + usize::from(point.y - area.y),
+            usize::from(point.x - area.x),
+        )?;
+        Some((point, self.selected_path()?, target.into()))
+    }
+
     fn context_menu(&mut self) {
         if self.mode == Mode::Browse {
             self.popup(
@@ -1857,9 +1826,14 @@ impl App {
         if !self.project_files.has_tabs() || key.kind == KeyEventKind::Release {
             return false;
         }
+        let return_focus = if self.mode == Mode::Browse {
+            Focus::Content
+        } else {
+            Focus::Composer
+        };
         let press = key.kind == KeyEventKind::Press;
         match (key.code, key.modifiers) {
-            (KeyCode::F(3), KeyModifiers::NONE) if press => {
+            (KeyCode::F(3), KeyModifiers::NONE) if press && self.mode == Mode::Chat => {
                 self.toggle_project_files();
                 return true;
             }
@@ -1871,13 +1845,41 @@ impl App {
             _ if self.focus != Focus::ProjectFile => return false,
             (KeyCode::Esc, KeyModifiers::NONE) if press => {
                 self.project_files.hide();
-                self.focus = Focus::Composer;
+                self.focus = return_focus;
             }
-            (KeyCode::Tab, KeyModifiers::NONE) if press => self.focus = Focus::Composer,
+            (KeyCode::Tab, KeyModifiers::NONE) if press => {
+                if self.project_files.full_width() {
+                    self.project_files.hide();
+                }
+                self.focus = if self.mode == Mode::Browse {
+                    Focus::Documents
+                } else {
+                    return_focus
+                };
+            }
+            (KeyCode::BackTab, _) if press && self.mode == Mode::Browse => {
+                if self.project_files.full_width() {
+                    self.project_files.hide();
+                }
+                self.focus = Focus::Content;
+            }
+            (KeyCode::Char('j' | 'k'), KeyModifiers::NONE) if self.mode == Mode::Browse => {
+                self.project_files
+                    .scroll_key(if key.code == KeyCode::Char('j') {
+                        KeyCode::Down
+                    } else {
+                        KeyCode::Up
+                    });
+            }
+            (KeyCode::Char(c), KeyModifiers::NONE)
+                if self.mode == Mode::Browse && !matches!(c, 'l' | 'q') =>
+            {
+                return true;
+            }
             (KeyCode::Delete, KeyModifiers::NONE) if press => {
                 self.project_files.close_active();
                 if !self.project_files.has_tabs() {
-                    self.focus = Focus::Composer;
+                    self.focus = return_focus;
                 }
             }
             (KeyCode::Left | KeyCode::Right, KeyModifiers::NONE) => {
@@ -2041,7 +2043,23 @@ impl App {
                 _ => {}
             }
         }
-        if self.mode == Mode::Chat && self.menu.is_none() {
+        if self.mode == Mode::Browse && self.menu.is_none() {
+            match &event {
+                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => {
+                    self.browse_link_press = self.browse_link_at((m.column, m.row).into());
+                }
+                Event::Mouse(m) if m.kind == MouseEventKind::Up(MouseButton::Left) => {
+                    if let Some(link) = self.browse_link_press.take()
+                        && self.browse_link_at((m.column, m.row).into()).as_ref() == Some(&link)
+                    {
+                        return self.open_link(&link.2, Some(link.1));
+                    }
+                }
+                Event::Mouse(m) if m.kind == MouseEventKind::Moved => {}
+                _ => self.browse_link_press = None,
+            }
+        }
+        if self.menu.is_none() {
             match &event {
                 Event::Key(key) if self.file_key(*key) => return Command::None,
                 Event::Mouse(mouse)
@@ -2066,6 +2084,8 @@ impl App {
                                 self.dismiss_completion();
                                 self.focus = if self.project_files.has_tabs() {
                                     Focus::ProjectFile
+                                } else if self.mode == Mode::Browse {
+                                    Focus::Content
                                 } else {
                                     Focus::Composer
                                 };
@@ -2695,13 +2715,16 @@ impl App {
                 }
                 KeyCode::Enter => self.focus = Focus::Content,
                 KeyCode::Tab | KeyCode::BackTab => {
-                    self.focus = if self.focus == Focus::Documents {
-                        Focus::Content
-                    } else {
-                        self.collapsed = false;
-                        self.maximized = false;
-                        Focus::Documents
-                    };
+                    self.focus =
+                        if self.focus == Focus::Content && !self.project_files.area.is_empty() {
+                            Focus::ProjectFile
+                        } else if self.focus == Focus::Documents {
+                            Focus::Content
+                        } else {
+                            self.collapsed = false;
+                            self.maximized = false;
+                            Focus::Documents
+                        };
                 }
                 KeyCode::Up | KeyCode::Char('k') if self.focus == Focus::Documents => {
                     self.select(self.selected.saturating_sub(1))
@@ -2922,7 +2945,15 @@ impl App {
                 Paragraph::new(" F7 Delivery ").style(Style::default().fg(Color::Gray)),
                 self.regions.delivery,
             );
-            self.draw_browser(f, outer[1]);
+            let (browser, files) = self.project_files.layout(outer[1], true);
+            if !browser.is_empty() {
+                self.draw_browser(f, browser);
+            } else {
+                self.focus = Focus::ProjectFile;
+            }
+            if !files.is_empty() {
+                self.project_files.draw(f, self.focus == Focus::ProjectFile);
+            }
             self.regions.recovery = Rect::new(
                 outer[0].x + outer[0].width.min(76),
                 outer[0].y,
@@ -4147,6 +4178,54 @@ mod tests {
         click(&mut app, "×");
         assert!(app.answer_form.as_ref().unwrap().visible);
         assert!(buffer_text(&draw(&mut app, 100, 30)).contains("unsent answer"));
+    }
+
+    #[test]
+    fn browse_primary_links_keep_selection_and_reuse_file_tabs() {
+        let (_dir, w) = crate::session_contract::fixture();
+        let parent = "04_Requirements/BRD-ROOT.md";
+        let child = "04_Requirements/Child.md";
+        for (path, body) in [
+            (parent, "[Related](./Child.md)"),
+            (child, "[[BRD-ROOT|Parent]]"),
+        ] {
+            let text = crate::workspace::note(serde_json::json!({"type":"brd","title":path}), body)
+                .unwrap();
+            crate::workspace::atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+        }
+        let mut app = App::new(vec![crate::records::read(&w, parent).unwrap()]);
+        let frame = draw(&mut app, 100, 24);
+        let area = app.regions.content;
+        let row = buffer_row(&frame, area.y);
+        let x = row[..row.find("Related").unwrap()].width() as u16;
+        let point = Rect::new(x, area.y, 1, 1);
+        app.event(mouse(MouseEventKind::Down(MouseButton::Left), point));
+        let Command::OpenProjectLink { target, source } =
+            app.event(mouse(MouseEventKind::Up(MouseButton::Left), point))
+        else {
+            panic!("Expected a document link")
+        };
+        assert_eq!(source.as_deref(), Some(parent));
+        super::super::project_link::open(&w, &mut app, &target, source.as_deref()).unwrap();
+        assert_eq!(app.selected_path().as_deref(), Some(parent));
+        assert!(buffer_text(&draw(&mut app, 100, 24)).contains("Parent"));
+        assert_eq!(
+            app.action(Choice::Link("wiki:BRD-ROOT".into())),
+            Command::OpenProjectLink {
+                target: "wiki:BRD-ROOT".into(),
+                source: Some(child.into())
+            }
+        );
+        assert_eq!(
+            app.action(Choice::Link("https://example.invalid".into())),
+            Command::Open("https://example.invalid".into())
+        );
+        draw(&mut app, 40, 20);
+        assert!(app.project_files.full_width());
+        key(&mut app, KeyCode::Delete);
+        draw(&mut app, 40, 20);
+        assert_eq!(app.focus, Focus::Content);
+        assert_eq!(app.selected_path().as_deref(), Some(parent));
     }
 
     #[test]
