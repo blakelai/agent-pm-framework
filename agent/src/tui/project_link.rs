@@ -206,6 +206,10 @@ impl Files {
         self.visible = true;
     }
 
+    pub fn full_width(&self) -> bool {
+        self.max_width == 0 && !self.area.is_empty()
+    }
+
     pub fn has_tabs(&self) -> bool {
         !self.tabs.is_empty()
     }

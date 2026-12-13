@@ -169,7 +169,6 @@ pub(super) struct AnswerForm {
     body_view: BodyView,
     answer_area: Rect,
     answer_offset: usize,
-    pub viewing_link: bool,
     session: String,
     items: Vec<Item>,
     index: usize,
@@ -192,7 +191,6 @@ impl AnswerForm {
                 body_view: BodyView::default(),
                 answer_area: Rect::default(),
                 answer_offset: 0,
-                viewing_link: false,
                 session: session.id.clone(),
                 items: vec![],
                 index: 0,
@@ -554,7 +552,7 @@ impl AnswerForm {
         }
         Command::None
     }
-    pub fn draw(&mut self, f: &mut ratatui::Frame) {
+    pub fn draw(&mut self, f: &mut ratatui::Frame, pane: Rect, focused: bool) {
         if let Some((text, eligible)) = &self.work_scope {
             let title = if *eligible {
                 "Enter: Continue only unaffected work · Esc: Return · PgUp/PgDn"
@@ -562,13 +560,13 @@ impl AnswerForm {
                 "Work scope · Esc: Return · PgUp/PgDn"
             };
             let block = Block::default().borders(Borders::ALL).title(title);
-            let area = block.inner(f.area());
+            let area = block.inner(pane);
             let body = Paragraph::new(text.as_str()).wrap(Wrap { trim: false });
             self.scroll = self.scroll.min(
                 body.line_count(area.width)
                     .saturating_sub(area.height as usize) as u16,
             );
-            f.render_widget(block, f.area());
+            f.render_widget(block, pane);
             f.render_widget(body.scroll((self.scroll, 0)), area);
             return;
         }
@@ -580,8 +578,8 @@ impl AnswerForm {
                 _ => "Import questionnaire · Completed .md path",
             };
             let block = Block::default().borders(Borders::ALL).title(title);
-            let area = block.inner(f.area());
-            f.render_widget(block, f.area());
+            let area = block.inner(pane);
+            f.render_widget(block, pane);
             let (rows, (y, x)) = path.rows(area.width.max(1) as usize);
             let hint = if self.chinese {
                 "路徑範例 exports/round.md · Enter 確認 · Esc 取消"
@@ -589,7 +587,7 @@ impl AnswerForm {
                 "Example path: exports/round.md · Enter to confirm · Esc to cancel"
             };
             f.render_widget(Paragraph::new(format!("{hint}\n{}", rows.join("\n"))), area);
-            if x < area.width as usize && y + 1 < area.height as usize {
+            if focused && x < area.width as usize && y + 1 < area.height as usize {
                 f.set_cursor_position((area.x + x as u16, area.y + y as u16 + 1));
             }
             return;
@@ -612,8 +610,13 @@ impl AnswerForm {
             self.index + 1,
             self.items.len()
         ));
-        let inner = block.inner(f.area());
-        f.render_widget(block, f.area());
+        let block = if pane.width < f.area().width {
+            block.title_bottom(label(self.chinese, " F3 Switch pane ", " F3 切換窗格 "))
+        } else {
+            block
+        };
+        let inner = block.inner(pane);
+        f.render_widget(block, pane);
         let keys = match (&item.imported, item.version_changed) {
             (Some(review), _) if review.answer.is_some() => {
                 "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+Y  Use imported answer   Ctrl+K  Keep current choice\nCtrl+D  Defer   Ctrl+S  Submit round   Esc  Return to Chat"
@@ -769,7 +772,9 @@ impl AnswerForm {
             let offset = (y + 1).saturating_sub(area.height as usize);
             self.answer_offset = offset;
             f.render_widget(Paragraph::new(rows[offset..].join("\n")), area);
-            f.set_cursor_position((area.x + x as u16, area.y + (y - offset) as u16));
+            if focused {
+                f.set_cursor_position((area.x + x as u16, area.y + (y - offset) as u16));
+            }
         }
         f.render_widget(Paragraph::new(feedback_text), feedback);
         f.render_widget(key_rows, keys);
@@ -940,7 +945,9 @@ mod tests {
         assert_eq!(f.index, 1);
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
-        terminal.draw(|frame| f.draw(frame)).unwrap();
+        terminal
+            .draw(|frame| f.draw(frame, frame.area(), true))
+            .unwrap();
         let screen = terminal
             .backend()
             .buffer()
