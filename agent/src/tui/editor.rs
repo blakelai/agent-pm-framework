@@ -199,10 +199,10 @@ impl Editor {
                 self.insert(&c.to_string())
             }
             KeyCode::Enter => self.insert("\n"),
-            KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Left | KeyCode::Char('b') if key.modifiers == KeyModifiers::ALT => {
                 self.cursor = self.jump(false)
             }
-            KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
+            KeyCode::Right | KeyCode::Char('f') if key.modifiers == KeyModifiers::ALT => {
                 self.cursor = self.jump(true)
             }
             KeyCode::Left => self.cursor = self.left(),
