@@ -1,5 +1,7 @@
 //! Active project records and the legacy semantic-hash contract.
-use crate::workspace::{Document, Workspace, atomic_write, hash, note, parse_note};
+use crate::workspace::{
+    Document, SETTINGS, Workspace, atomic_write, hash, note, parse_note, parse_settings,
+};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
@@ -49,7 +51,12 @@ pub fn read(workspace: &Workspace, path: &str) -> Result<Document> {
     parse_document(path, &workspace.read(path)?)
 }
 pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
-    let (metadata, body) = parse_project_note(text).with_context(|| path.to_owned())?;
+    let (metadata, body) = if path == SETTINGS {
+        parse_settings(text)
+    } else {
+        parse_project_note(text)
+    }
+    .with_context(|| path.to_owned())?;
     Ok(Document {
         path: path.into(),
         title: metadata["title"].as_str().unwrap_or(path).into(),
