@@ -197,6 +197,38 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 impl Session {
+    /// The same local ownership and state check drives Chat suggestions and submission.
+    pub(crate) fn answer_option(&self, d: &crate::workspace::Document) -> Option<bool> {
+        if !self.pending.is_empty()
+            || self.has_pending_round_answer()
+            || self.require_withdrawal_recovery().is_err()
+            || matches!(
+                self.status,
+                Status::Running
+                    | Status::WaitingDraftReview
+                    | Status::WaitingApproval
+                    | Status::NeedsReconciliation
+            )
+            || d.kind != "question"
+            || d.metadata["session_id"]
+                .as_str()
+                .is_some_and(|id| id != self.id)
+        {
+            return None;
+        }
+        let member = self.questions.iter().find(|q| q.path == d.path);
+        if member.is_some_and(|q| !q.is_pending()) {
+            return None;
+        }
+        let scoped = d.metadata["clarification_schema"] == clarification::PROFILE;
+        if !(d.metadata["workflow_status"] == "open"
+            || (!scoped && d.metadata["workflow_status"].is_null()))
+            || (member.is_none() && !scoped)
+        {
+            return None;
+        }
+        Some(scoped && d.metadata["answer_path"].is_string())
+    }
     pub(crate) fn refresh_questions(&mut self, w: &Workspace) -> Result<()> {
         let had_blockers = !self.blocked_questions.is_empty();
         let mut withdrawn = Vec::new();
@@ -242,6 +274,16 @@ impl Session {
                 .find(|q| q.path == path && q.is_pending())
             {
                 q.answer = None;
+            }
+        }
+        for q in &mut self.questions {
+            let d = crate::records::read(w, &q.path)?;
+            if q.is_pending() && d.metadata["previous_answers"].is_array() {
+                let Ok(current) = clarification::answer(w,&d) else { q.answer = None; continue };
+                if q.answer.as_ref() != Some(&current) {
+                    self.history.push(json!({"role":"user","content":format!("Correction to {}: {}\n[Application source locator: {}; SHA256: {}. Earlier answers are historical. The question remains open.]",q.path,current,d.metadata["answer_path"],d.metadata["answer_sha256"])}));
+                    q.answer = Some(current);
+                }
             }
         }
         if !self.blocked_questions.is_empty() {
@@ -727,6 +769,10 @@ impl Runtime {
             .iter()
             .find(|d| d.path == id || d.id.as_deref() == Some(id))
             .context("Question ID or exact path not found")?;
+        ensure!(
+            s.answer_option(d).is_some(),
+            "Question is no longer answerable in this session"
+        );
         let path = d.path.clone();
         if !s.questions.iter().any(|q| q.path == path) {
             ensure!(

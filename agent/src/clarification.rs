@@ -1,4 +1,5 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
+pub(crate) mod correction;
 pub mod force_withdrawal;
 pub(crate) mod withdrawal;
 use crate::{
@@ -14,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PROFILE: &str = "clarification-v1";
 const RESPONSE_FIELDS: &[&str] = &[
     "workflow_status",
+    "previous_answers",
     "answer_path",
     "answer_sha256",
     "answer_source",
@@ -314,6 +316,12 @@ pub(crate) fn prepare_answer_note(
         "Answer must use a captured user input"
     );
     ensure!(!answer.trim().is_empty(), "Answer cannot be empty");
+    if d.metadata["clarification_schema"] == PROFILE && d.metadata["answer_path"].is_string() {
+        ensure!(
+            self::answer(w, d).is_err() || existing_answer_source(w, d, session, answer).is_some(),
+            "A current answer already exists. Preview its correction in Chat with /answer QUESTION-ID TEXT."
+        );
+    }
     let mut d = d.clone();
     if d.metadata.get("clarification_schema").is_some() {
         validate_recipient(&Records::load(w)?, &d, session)?;

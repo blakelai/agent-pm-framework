@@ -3193,9 +3193,18 @@ async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
     );
     let mut missing = r.clone();
     missing["citations"] = json!([pin(brd, &brd_note)]);
-    assert!(pm_agent::grounding::Packet::prepare(&w, &missing).unwrap_err().to_string().contains(prd));
-    let overlap = args(large,json!({"type":"requirement","id":"REQ-LARGE","parents":["[[PRD-BOOK]]"]}),json!([pin(prd,&prd_note)]));
-    assert!(pm_agent::grounding::Packet::prepare(&w,&overlap).is_err());
+    assert!(
+        pm_agent::grounding::Packet::prepare(&w, &missing)
+            .unwrap_err()
+            .to_string()
+            .contains(prd)
+    );
+    let overlap = args(
+        large,
+        json!({"type":"requirement","id":"REQ-LARGE","parents":["[[PRD-BOOK]]"]}),
+        json!([pin(prd, &prd_note)]),
+    );
+    assert!(pm_agent::grounding::Packet::prepare(&w, &overlap).is_err());
     let packet = pm_agent::grounding::Packet::prepare(&w, &r).unwrap();
     let req_pin = pin(req, &packet.candidate);
     let b = args(

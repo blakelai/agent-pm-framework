@@ -1098,6 +1098,65 @@ fn dispatch(
     {
         app.user_message(&input);
     }
+    if input == "/cancel-answer" {
+        app.answer_correction = None;
+        app.notice("Answer correction cancelled.");
+        return Ok(None);
+    }
+    if let Some(token) = input.strip_prefix("/confirm-answer ") {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        let review = app
+            .answer_correction
+            .as_ref()
+            .context("Preview the correction again with /answer ID TEXT")?;
+        let session = app
+            .session
+            .as_mut()
+            .context("Resume the originating session")?;
+        review.apply(workspace, session, store, token.trim())?;
+        app.answer_correction = None;
+        app.notice("Corrected the selected answer. The question remains open. Review affected drafts before using them.");
+        refresh::manual(workspace, app, false);
+        return Ok(None);
+    }
+    if let Some((id, text)) = input
+        .strip_prefix("/answer ")
+        .and_then(|s| s.split_once(char::is_whitespace))
+        && let Some(session) = &app.session
+    {
+        let records = crate::records::Records::load(workspace)?;
+        if let Some(d) = records
+            .active
+            .iter()
+            .find(|d| d.path == id || d.id.as_deref() == Some(id))
+            && session.answer_option(d) == Some(true)
+            && crate::clarification::answer(workspace, d).is_ok()
+        {
+            anyhow::ensure!(
+                !app.busy && app.attachments.is_empty(),
+                "Preview a text correction after the active operation and attachments have been handled"
+            );
+            let review = crate::clarification::correction::Review::open(
+                workspace,
+                session,
+                &d.path,
+                text.trim(),
+            )?;
+            let impacted = if review.impacted.is_empty() {
+                "None recorded".into()
+            } else {
+                review
+                    .impacted
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            app.notice(&format!("Correct answer for {}\nPrevious: {}\nProposed: {}\nDrafts with affected evidence pins:\n{}\n/confirm-answer {} to save or /cancel-answer to discard",d.path,review.previous,review.replacement,impacted,review.token()?));
+            app.answer_correction = Some(review);
+            return Ok(None);
+        }
+    }
     if input == "/work-scope" {
         let scope = crate::clarification::work_scope(workspace)?;
         if let Some(form) = app.answer_form.as_mut().filter(|f| f.visible) {
@@ -1336,6 +1395,7 @@ fn dispatch(
         return Ok(None);
     }
     if input == "/new" {
+        app.answer_correction = None;
         app.session = None;
         app.usage = None;
         app.reset_chat();
@@ -1651,6 +1711,7 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     };
     app.stage = session.stage.clone();
     app.usage = session.usage.clone();
+    app.answer_correction = None;
     app.resume_chat(&session);
     app.session = Some(session);
     Ok(())
@@ -1717,6 +1778,81 @@ mod tests {
             KeyCode::Char(key),
             KeyModifiers::CONTROL,
         )))
+    }
+
+    #[test]
+    fn correction_reviews_only_pinned_drafts_and_keeps_the_previous_answer_historical() {
+        use crate::{
+            clarification, records,
+            workspace::{atomic_write, hash, note},
+        };
+        use serde_json::json;
+        let (_dir, w, store, mut app) = questionnaire_fixture();
+        let s = app.session.as_mut().unwrap();
+        let a = s.questions[0].path.clone();
+        let b = s.questions[1].path.clone();
+        let first = clarification::capture_answer(
+            &w,
+            &records::read(&w, &a).unwrap(),
+            &s.id,
+            "Deposit is 20",
+        )
+        .unwrap();
+        clarification::capture_answer(
+            &w,
+            &records::read(&w, &b).unwrap(),
+            &s.id,
+            "Booking opens Monday",
+        )
+        .unwrap();
+        let before_b = w.read(&b).unwrap();
+        let draft = "04_Requirements/REQ-DEPOSIT.md";
+        let text=note(json!({"id":"REQ-DEPOSIT","type":"requirement","title":"Deposit","doc_status":"draft","sources":[{"resource":first,"sha256":hash(b"Deposit is 20")}]}),"# Deposit").unwrap();
+        atomic_write(&w.path(draft).unwrap(), text.as_bytes()).unwrap();
+        let open = |session: &Session| {
+            clarification::correction::Review::open(&w, session, &a, "Deposit is 30").unwrap()
+        };
+        let preview = open(s);
+        assert_eq!(preview.impacted.keys().collect::<Vec<_>>(), vec![draft]);
+        drop(preview);
+        assert_eq!(
+            clarification::answer(&w, &records::read(&w, &a).unwrap()).unwrap(),
+            "Deposit is 20"
+        );
+        let stale = open(s);
+        atomic_write(
+            &w.path(draft).unwrap(),
+            format!("{text}\nRevised").as_bytes(),
+        )
+        .unwrap();
+        assert!(stale.apply(&w, s, &store, &stale.token().unwrap()).is_err());
+        let preview = open(s);
+        let token = preview.token().unwrap();
+        preview.apply(&w, s, &store, &token).unwrap();
+        assert!(preview.apply(&w, s, &store, &token).is_err());
+        let current = records::read(&w, &a).unwrap();
+        assert_eq!(current.metadata["previous_answers"][0]["path"], first);
+        assert_eq!(w.read(&first).unwrap(), "Deposit is 20");
+        assert_eq!(current.metadata["workflow_status"], "open");
+        assert_eq!(
+            clarification::answer(&w, &current).unwrap(),
+            "Deposit is 30"
+        );
+        assert_eq!(w.read(&b).unwrap(), before_b);
+        assert_eq!(w.read(draft).unwrap(), format!("{text}\nRevised"));
+        let old = json!({"path": "04_Requirements/DRAFT.md","content":note(json!({"id":"DRAFT","title":"Draft","type":"prd","language":"en","doc_status":"draft"}),"# Booking").unwrap(),"citations":[{"path":first,"sha256":hash(b"Deposit is 20")}]});
+        assert!(
+            crate::grounding::Packet::prepare(&w, &old)
+                .unwrap_err()
+                .to_string()
+                .contains("Superseded answer")
+        );
+        let mut restored: Session = store.load(&s.id).unwrap();
+        restored.refresh_questions(&w).unwrap();
+        assert_eq!(
+            restored.questions[0].answer.as_deref(),
+            Some("Deposit is 30")
+        );
     }
 
     #[test]

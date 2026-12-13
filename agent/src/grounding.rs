@@ -235,6 +235,7 @@ impl Packet {
                 );
                 continue;
             }
+            crate::clarification::correction::ensure_current_source(w, &source_path)?;
             let text = w.read(&source_path)?;
             let digest = hash(text.as_bytes());
             ensure!(
