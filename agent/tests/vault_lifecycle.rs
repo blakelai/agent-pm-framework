@@ -639,3 +639,59 @@ fn offline_previous_baseline_upgrades_without_rewriting_unchanged_files() {
         "outside this baseline",
     );
 }
+
+#[test]
+fn reset_reviews_current_inventory_only_and_blocks_unknown_or_newer_markers() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let vault = root.join("classroom");
+    result(cli(root, &vault, &["vault", "init"]));
+    let marker = vault.join(MARKER);
+    let mut old: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    let path = "80_Templates/PBI.md";
+    let upstream = fs::read(vault.join(path)).unwrap();
+    fs::write(vault.join(path), "local classroom change").unwrap();
+    fs::write(vault.join("retired.md"), "unknown historical ownership").unwrap();
+    let settings = fs::read(vault.join("00_Governance/Settings.md")).unwrap();
+    for invalid in ["999.0.0", "not-a-version"] {
+        old["version"] = Value::from(invalid);
+        fs::write(&marker, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(
+            !cli(root, &vault, &["vault", "upgrade", "--reset-managed"])
+                .status
+                .success()
+        );
+    }
+    old["version"] = Value::from("0.0.1");
+    fs::write(&marker, serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(!cli(root, &vault, &["vault", "upgrade"]).status.success());
+    let args = ["vault", "upgrade", "--reset-managed"];
+    let plan = result(cli(root, &vault, &args));
+    assert!(
+        planned_file(&plan, path).unwrap()["diff"]
+            .as_str()
+            .unwrap()
+            .contains("-local classroom change")
+    );
+    let apply = [
+        "vault",
+        "upgrade",
+        "--reset-managed",
+        "--apply",
+        "--expect",
+        plan["plan_sha256"].as_str().unwrap(),
+    ];
+    fs::write(vault.join(path), "edit after preview").unwrap();
+    rejected(cli(root, &vault, &apply), "plan changed");
+    fs::write(vault.join(path), "local classroom change").unwrap();
+    result(cli(root, &vault, &apply));
+    assert_eq!(fs::read(vault.join(path)).unwrap(), upstream);
+    assert_eq!(
+        fs::read(vault.join("00_Governance/Settings.md")).unwrap(),
+        settings
+    );
+    assert_eq!(
+        fs::read_to_string(vault.join("retired.md")).unwrap(),
+        "unknown historical ownership"
+    );
+}
