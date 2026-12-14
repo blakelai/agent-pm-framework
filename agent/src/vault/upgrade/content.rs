@@ -99,6 +99,10 @@ pub(super) fn conflict_draft(base: &[u8], local: &[u8], upstream: &[u8]) -> Resu
             let marker = line
                 .strip_suffix(b"\n")
                 .context("Incomplete merge delimiter")?;
+            // An unterminated side needs a display newline only if a divider follows.
+            if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                bytes.push(b'\n');
+            }
             bytes.extend_from_slice(marker);
             bytes.push(b' ');
             bytes.extend_from_slice(token.as_bytes());
@@ -192,6 +196,16 @@ pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unterminated_conflicting_sides_end_before_generated_dividers() {
+        let draft = conflict_draft(b"base", b"local", b"upstream").unwrap();
+        let tag = &draft.token;
+        let expected = format!(
+            "<<<<<<< ours {tag}\nlocal\n||||||| original {tag}\nbase\n======= {tag}\nupstream\n>>>>>>> theirs {tag}\n"
+        );
+        assert_eq!(String::from_utf8(draft.bytes).unwrap(), expected);
+    }
 
     #[test]
     fn conflict_tokens_avoid_literal_input_and_preserve_unterminated_context() {
