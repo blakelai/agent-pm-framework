@@ -1,4 +1,5 @@
 mod chat_cli;
+mod material_review_cli;
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -94,7 +95,7 @@ enum Command {
     },
     /// Discover project Skills and report invalid dependencies without contacting a model.
     Skills,
-    /// Execute a deterministic native PM command without contacting a model.
+    /// Execute a native PM command. For operator material reviews, see pm review --help.
     #[command(disable_help_flag = true)]
     Pm {
         command: String,
@@ -355,6 +356,11 @@ enum BackupCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(Command::Pm { command, args }) = &cli.command
+        && command == "review"
+    {
+        return material_review_cli::run(&cli.vault, args);
+    }
     if let Some(Command::Vault { command }) = &cli.command {
         let report = pm_agent::vault::run(&cli.vault, command)?;
         println!("{}", serde_json::to_string_pretty(&report)?);

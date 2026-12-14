@@ -30,6 +30,39 @@ Record an actual review of an imported source or one material evidence claim. Ea
 
 An unavailable outcome records content that could not be understood despite intact archived bytes. Missing or damaged originals cannot establish a review in this editor: restore the archived bytes or import the supplied replacement and keep the dependent work pending. A new or changed extraction requires a new review form to capture its hash.
 
+## Prepare in a shell and record as an operator
+
+A coding agent can prepare a JSON file and run `pm review preview` against a read-only Vault. For example, save the following as `classroom-review.json` **outside the Vault**. Replace the sample target ID and observations with the actual material. For a claim, select its evidence ID and copy its exact locator.
+
+```json
+{
+  "target_id": "SRC-CLASSROOM",
+  "id": "REVIEW-CLASSROOM-P1",
+  "title": "Classroom booking observations",
+  "body": "# Classroom booking observations\n\nPage 1 contains the booking table.",
+  "coverage": "partial",
+  "locator": "page 1",
+  "review_scope": "Booking table on page 1 of 2",
+  "review_method": "Compared the table with the archived PDF",
+  "review_basis": "original",
+  "suggested_outcome": "follow_up",
+  "findings": "The room numbers matched the table.",
+  "follow_up": "Inspect page 2 before recording full coverage."
+}
+```
+
+```sh
+pm-agent --vault "$project" pm review preview --proposal classroom-review.json
+pm-agent --vault "$project" pm review preview --json --proposal - < classroom-review.json
+pm-agent --vault "$project" pm review record --proposal classroom-review.json --expect "$proposal_sha256"
+```
+
+Use the digest printed by preview for `proposal_sha256`. Preview writes no review or audit. The digest covers the exact proposal bytes, generated draft, original and note pins, and the project document snapshot used by the shared editor. A changed input requires a new preview. To link a correction, supply `previous_records` as a JSON array of wiki links. Select `original_and_extraction` when the review used the extracted text. Keep unrelated private content out of the proposal and its output.
+
+Run the last command yourself in a controlling terminal after inspecting the selected material. Enter your identity, actual review time with timezone, and actual outcome. Check the final destination, pins, scope, coverage, method and findings, then type `RECORD` to confirm them together. Any other final answer cancels. If a proposed observation or its coverage needs correcting, cancel, edit the proposal and preview again. A partial result requires follow-up and leaves the target pending. Source and claim reviews are independent.
+
+The terminal and digest cannot authenticate a person or stop another process with equivalent OS or PTY access. For strict separation give the agent read-only Vault access and no tool to drive the operator's terminal. These commands are separate from model grounding and the model-callable PM command registry.
+
 ## Record and verification contract
 
 Records live in 01_Sources/Reviews with type material_review and workflow_schema material-review-v1. They follow the [OKF profile](../90_Agent/OKF-Profile.md) and project language setting. The [template](../80_Templates/Material-Review.md) describes the fields; V fills only the version bindings from actual inputs. Original files, extracted text, source notes and evidence notes are never modified by the review save.

@@ -126,6 +126,19 @@ pub struct Preview {
     context: String,
     before: Option<String>,
 }
+impl Preview {
+    /// Fingerprint the displayed candidate and the same project guard used at save.
+    pub fn fingerprint(&self) -> Result<String> {
+        Ok(workspace::hash(&serde_json::to_vec(&(
+            &self.path,
+            &self.content,
+            &self.context,
+            &self.warnings,
+            &self.planning_changes,
+        ))?))
+    }
+}
+
 pub struct Saved {
     pub path: String,
     pub audit_path: Option<String>,
@@ -776,10 +789,15 @@ impl Edit {
             "Project inputs changed after preview; review the updated changes before saving"
         );
         unchanged(w, &current.path, current.before.as_deref())?;
-        workspace::atomic_write(&w.path(&current.path)?, current.content.as_bytes())?;
+        let destination = w.path(&current.path)?;
+        if self.original.is_none() && self.metadata["type"] == crate::reviews::KIND {
+            workspace::atomic_create(&destination, current.content.as_bytes())?;
+        } else {
+            workspace::atomic_write(&destination, current.content.as_bytes())?;
+        }
         let audit_path = format!("90_Agent/Runs/EDIT-{}.md", uuid::Uuid::new_v4());
         let body = format!(
-            "# Project edit record\n\n- Initiated through the local TUI; no user identity is inferred.\n- Project language: {}\n- Agent record language: en\n- Recorded at: {}\n- Document: [[{}]]\n- Before SHA256: {}\n- After SHA256: {}\n\n## Reviewed changes\n\n{}\n\n## Validation notes\n\n{}\n\nStructural checks do not establish business approval, semantic correctness or actual test execution. Forecast reports remain historical until recalculated.\n",
+            "# Project edit record\n\n- Initiated through the local operator editor; no user identity is inferred.\n- Project language: {}\n- Agent record language: en\n- Recorded at: {}\n- Document: [[{}]]\n- Before SHA256: {}\n- After SHA256: {}\n\n## Reviewed changes\n\n{}\n\n## Validation notes\n\n{}\n\nStructural checks do not establish business approval, semantic correctness or actual test execution. Forecast reports remain historical until recalculated.\n",
             w.language()?,
             records::timestamp(),
             current.path,

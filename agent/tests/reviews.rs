@@ -357,3 +357,34 @@ fn review_preview_is_bounded_and_changed_original_or_malformed_history_fails_clo
     assert!(Records::load(&w).is_err());
     assert!(materials::Catalog::load(&w).problem.is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn operator_cli_review_pty() {
+    let (_scratch, w, id) = fixture();
+    let source = records::read(&w, &Records::load(&w).unwrap().by_id(&id).unwrap().path).unwrap();
+    let result = std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/reviews/review_cli_pty.py"
+        ))
+        .arg(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg(&w.root)
+        .arg(&id)
+        .arg(&source.path)
+        .arg(source.metadata["asset"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(summary(&w, &id).verified && summary(&w, "EVD-ONE").verified);
+    assert!(
+        !validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| matches!(f.code, "SOURCE_REVIEW" | "EVIDENCE_REVIEW"))
+    );
+}
