@@ -12,9 +12,10 @@ Record an actual review of an imported source or one material evidence claim. Ea
 
 1. In Browse press F10. Select a material and Enter/R to check its original. Inspect the original in its desktop application and the relevant extracted text and claims.
 2. In Overview/Text, V starts a review of the source. In Evidence, V starts a review of the selected claim. The original must still match its archived hash. A changed target requires a fresh inspection.
-3. Supply a stable review ID, title and Markdown observations in the configured project language. Drafts may leave review facts unknown. Pins are captured automatically from actual files and are not editable in the form; actor, time, coverage, method and outcome are never filled automatically.
-4. To record the completed review, select workflow_status recorded and provide the fields below. Ctrl+S previews the complete proposed record; a separate Ctrl+S saves it and an English edit audit. Discard leaves the files unchanged.
-5. R reloads the material. Select 4 Reviews to read its history, use [ and ] to move between records, N to open a note, or E to edit a draft. Recorded outcomes are historical. V starts another review of the selected record's current target; explicitly link previous_records when correcting an earlier result.
+3. Use Up/Down to select a field and Enter to edit it. Enter or Tab accepts the field. Left/Right cycle choices while editing. The four groups ask where and how you inspected the material, what you found, and who reviewed it and when. A claim's locator is fixed. Partial coverage or a follow-up/unavailable outcome opens the follow-up field.
+4. New forms generate a stable review ID and a title naming the target. Findings supply the default Markdown body as literal text. **A** exposes title, owner and manual Markdown editing. Opening an existing draft preserves its body. **C** exposes explicit predecessor links when making a correction. V alone starts a new review without superseding any record.
+5. **Ctrl+S** previews a draft; a second **Ctrl+S** saves a draft. **Ctrl+R** previews a recorded review; a second **Ctrl+R** confirms that record and writes an edit audit. Check all observations, identity, actual time and pins in the preview. Esc returns to the form. Ctrl+D offers discard. No review facts are inferred from the OS account or save time.
+6. R reloads the material. Select 4 Reviews to read its history, use [ and ] to move between records, N to open a note, or E to edit a draft. Recorded outcomes remain historical.
 
 | Property | Meaning |
 |---|---|

@@ -352,6 +352,47 @@ impl Edit {
             tables: vec![],
         })
     }
+    pub(crate) fn review_metadata(&self) -> Option<&Value> {
+        (self.metadata["type"] == crate::reviews::KIND).then_some(&self.metadata)
+    }
+
+    pub(crate) fn initialize_review_form(&mut self) -> bool {
+        if self.review_metadata().is_none() || self.original.is_some() {
+            return false;
+        }
+        let label = if self.metadata["language"] == "zh-TW" {
+            "材料審閱"
+        } else {
+            "Material review"
+        };
+        self.metadata["id"] = json!(format!("REVIEW-{}", uuid::Uuid::new_v4()));
+        self.metadata["title"] = json!(format!(
+            "{label} · {}",
+            self.metadata["target_id"].as_str().unwrap_or_default()
+        ));
+        self.generate_review_body();
+        true
+    }
+
+    pub(crate) fn generate_review_body(&mut self) {
+        let heading = if self.metadata["language"] == "zh-TW" {
+            "審閱觀察"
+        } else {
+            "Review observations"
+        };
+        // Indented Markdown code keeps supplied observations literal, including wiki syntax.
+        self.body = format!("# {heading}\n\n");
+        for line in self.metadata["findings"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+        {
+            self.body.push_str("    ");
+            self.body.push_str(line);
+            self.body.push('\n');
+        }
+    }
+
     pub fn description(&self) -> String {
         if self.metadata["type"] == crate::reviews::KIND {
             format!(

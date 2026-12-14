@@ -1,3 +1,4 @@
+mod material;
 use super::editor::Editor;
 use crate::editing::{Edit, FieldType, Preview, Target};
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
@@ -20,6 +21,8 @@ pub struct Form {
     pub edit: Edit,
     pub preview: Option<Preview>,
     pub message: String,
+    material: Option<material::Controls>,
+    record_button: Rect,
     selected: usize,
     input: Editor,
     editing: bool,
@@ -43,9 +46,12 @@ impl Form {
         form.dirty = true;
         form
     }
-    pub fn new(edit: Edit) -> Self {
+    pub fn new(mut edit: Edit) -> Self {
+        let material = material::Controls::new(&mut edit);
         let mut form = Self {
             edit,
+            material,
+            record_button: Rect::default(),
             preview: None,
             message: String::new(),
             selected: 0,
@@ -65,7 +71,7 @@ impl Form {
         form
     }
     fn load(&mut self) {
-        let entries = self.edit.entries();
+        let entries = self.entries();
         self.selected = self.selected.min(entries.len().saturating_sub(1));
         self.input.clear();
         if let Some(e) = entries.get(self.selected) {
@@ -77,12 +83,22 @@ impl Form {
         if !self.editing {
             return true;
         }
-        let entries = self.edit.entries();
+        let entries = self.entries();
         let Some(entry) = entries.get(self.selected) else {
             return true;
         };
         match self.edit.apply(&entry.target, &self.input.text) {
             Ok(()) => {
+                if let Some(material) = &mut self.material {
+                    if matches!(entry.target, Target::Body) && entry.value != self.input.text {
+                        material.generate_body = false;
+                    }
+                    if material.generate_body
+                        && matches!(&entry.target, Target::Property(k) if k == "findings")
+                    {
+                        self.edit.generate_review_body();
+                    }
+                }
                 self.dirty |= entry.value != self.input.text;
                 self.editing = false;
                 self.message.clear();
@@ -101,10 +117,14 @@ impl Form {
         }
     }
     fn activate(&mut self) {
-        let entries = self.edit.entries();
+        let entries = self.entries();
         let Some(e) = entries.get(self.selected) else {
             return;
         };
+        if self.readonly(e) {
+            self.message = "Locator pinned to the selected claim".into();
+            return;
+        }
         match e.target {
             Target::AddRow(_) | Target::RemoveRow(_, _) => match self.edit.apply(&e.target, "") {
                 Ok(()) => {
@@ -116,11 +136,26 @@ impl Form {
             _ => self.editing = true,
         }
     }
-    fn review(&mut self) -> Action {
-        if self.preview.is_some() {
+    fn review(&mut self, record: bool) -> Action {
+        let status = if record { "recorded" } else { "draft" };
+        if self.preview.is_some()
+            && self
+                .edit
+                .review_metadata()
+                .is_none_or(|m| m["workflow_status"] == status)
+        {
             return Action::Save;
         }
         if self.apply() {
+            self.preview = None;
+            if self.material.is_some()
+                && let Err(error) = self
+                    .edit
+                    .apply(&Target::Property("workflow_status".into()), status)
+            {
+                self.message = error.to_string();
+                return Action::None;
+            }
             self.review_scroll = 0;
             Action::Review
         } else {
@@ -130,7 +165,6 @@ impl Form {
     fn leave(&mut self) -> Action {
         let pending = self.editing
             && self
-                .edit
                 .entries()
                 .get(self.selected)
                 .is_some_and(|e| e.value != self.input.text);
@@ -158,7 +192,8 @@ impl Form {
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 if k.modifiers.contains(KeyModifiers::CONTROL) {
                     match k.code {
-                        KeyCode::Char('s') => return self.review(),
+                        KeyCode::Char('r') if self.material.is_some() => return self.review(true),
+                        KeyCode::Char('s') => return self.review(false),
                         KeyCode::Char('d') | KeyCode::Char('q') => return self.leave(),
                         KeyCode::Char('c') if self.editing => {
                             self.input.clear();
@@ -214,7 +249,7 @@ impl Form {
                     return Action::None;
                 }
                 if self.editing {
-                    if let Some(entry) = self.edit.entries().get(self.selected) {
+                    if let Some(entry) = self.entries().get(self.selected) {
                         if let FieldType::Choice(values) = entry.kind
                             && matches!(k.code, KeyCode::Left | KeyCode::Right)
                         {
@@ -240,6 +275,20 @@ impl Form {
                     self.input.key(k);
                 } else {
                     match k.code {
+                        KeyCode::Char('a' | 'c') if self.material.is_some() => {
+                            let controls = self.material.as_mut().unwrap();
+                            if k.code == KeyCode::Char('a') {
+                                controls.advanced = !controls.advanced;
+                            } else {
+                                controls.correction = !controls.correction;
+                            }
+                            self.selected = 0;
+                            if let Some(i) = self.entries().iter().position(|e|
+                                matches!(&e.target, Target::Property(key) if key == if k.code == KeyCode::Char('a') { "title" } else { "previous_records" })) {
+                                self.selected = i;
+                            }
+                            self.load();
+                        }
                         KeyCode::Down => self.select(self.selected + 1),
                         KeyCode::Up => self.select(self.selected.saturating_sub(1)),
                         KeyCode::PageDown => {
@@ -258,8 +307,13 @@ impl Form {
             Event::Mouse(m) => {
                 let p = Position::new(m.column, m.row);
                 match m.kind {
+                    MouseEventKind::Down(MouseButton::Left)
+                        if self.material.is_some() && self.record_button.contains(p) =>
+                    {
+                        return self.review(true);
+                    }
                     MouseEventKind::Down(MouseButton::Left) if self.review_button.contains(p) => {
-                        return self.review();
+                        return self.review(false);
                     }
                     MouseEventKind::Down(MouseButton::Left) if self.discard_button.contains(p) => {
                         return self.leave();
@@ -284,8 +338,9 @@ impl Form {
                     MouseEventKind::Down(MouseButton::Left)
                         if self.preview.is_none() && self.content_area.contains(p) =>
                     {
-                        if self.edit.entries().get(self.selected).is_some_and(|e| {
-                            !matches!(e.target, Target::AddRow(_) | Target::RemoveRow(_, _))
+                        if self.entries().get(self.selected).is_some_and(|e| {
+                            !self.readonly(e)
+                                && !matches!(e.target, Target::AddRow(_) | Target::RemoveRow(_, _))
                         }) {
                             self.editing = true;
                             self.input.click(
@@ -316,32 +371,72 @@ impl Form {
         let parts = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(2),
+                Constraint::Length(if self.material.is_some() { 4 } else { 2 }),
                 Constraint::Min(0),
                 Constraint::Length(3),
                 Constraint::Length(1),
             ])
             .split(area);
-        f.render_widget(Paragraph::new(format!("{} {}\nEnter/Tab edits a field · Esc reverts current field / returns · blank values stay unknown",if self.preview.is_some(){"Review"}else{"Edit"},self.edit.description())),parts[0]);
-        let buttons = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
-            .split(parts[3]);
-        self.review_button = buttons[0];
-        self.discard_button = buttons[1];
-        f.render_widget(
-            Paragraph::new(if self.preview.is_some() {
-                "[Ctrl+S Save reviewed changes]"
-            } else {
-                "[Ctrl+S Review changes]"
-            })
-            .style(Style::default().fg(Color::Cyan)),
-            buttons[0],
-        );
-        f.render_widget(
-            Paragraph::new("[Ctrl+D Discard / close]").style(Style::default().fg(Color::Yellow)),
-            buttons[1],
-        );
+        if self.material.is_some() {
+            let header = format!(
+                "Material review · {}\nEnter edit · Tab finish\nA advanced · C correction · Esc back",
+                self.edit.review_metadata().unwrap()["target_id"]
+                    .as_str()
+                    .unwrap_or("?")
+            );
+            f.render_widget(
+                Paragraph::new(header).wrap(ratatui::widgets::Wrap { trim: false }),
+                parts[0],
+            );
+            let buttons = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(parts[3]);
+            self.review_button = buttons[0];
+            self.record_button = buttons[1];
+            self.discard_button = buttons[2];
+            let mode = self.edit.review_metadata().unwrap()["workflow_status"].as_str();
+            for (i, label) in [
+                if self.preview.is_some() && mode == Some("draft") {
+                    "^S Save draft"
+                } else {
+                    "^S Draft"
+                },
+                if self.preview.is_some() && mode == Some("recorded") {
+                    "^R Confirm"
+                } else {
+                    "^R Record"
+                },
+                "^D Discard",
+            ]
+            .iter()
+            .enumerate()
+            {
+                f.render_widget(
+                    Paragraph::new(*label).style(Style::default().fg(Color::Cyan)),
+                    buttons[i],
+                );
+            }
+        } else {
+            f.render_widget(Paragraph::new(format!("{} {}\nEnter/Tab edits a field · Esc reverts current field / returns · blank values stay unknown",if self.preview.is_some(){"Review"}else{"Edit"},self.edit.description())),parts[0]);
+            let buttons = Layout::default()
+                .direction(Direction::Horizontal)
+                .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+                .split(parts[3]);
+            self.review_button = buttons[0];
+            self.discard_button = buttons[1];
+            f.render_widget(
+                Paragraph::new(if self.preview.is_some() {
+                    "[Ctrl+S Save reviewed changes]"
+                } else {
+                    "[Ctrl+S Review changes]"
+                })
+                .style(Style::default().fg(Color::Cyan)),
+                buttons[0],
+            );
+            f.render_widget(
+                Paragraph::new("[Ctrl+D Discard / close]")
+                    .style(Style::default().fg(Color::Yellow)),
+                buttons[1],
+            );
+        }
         let message = if self.discard {
             "Discard unsaved changes? Y confirms · N / Esc keeps editing"
         } else {
@@ -361,7 +456,13 @@ impl Form {
             self.content_area = parts[1];
             let mut lines = vec![
                 Line::from(format!("Destination: {}", preview.path)),
-                Line::from("No data is written until Ctrl+S. Esc returns to the form."),
+                Line::from(match self.edit.review_metadata() {
+                    Some(m) if m["workflow_status"] == "recorded" => {
+                        "Record review? Ctrl+R confirms. Esc returns."
+                    }
+                    Some(_) => "Save draft? Ctrl+S confirms. Esc returns.",
+                    None => "No data is written until Ctrl+S. Esc returns to the form.",
+                }),
                 Line::default(),
             ];
             for warning in &preview.warnings {
@@ -381,7 +482,12 @@ impl Form {
                 }
                 lines.push(Line::default());
             }
-            for change in &preview.changes {
+            let shown = if self.material.is_some() {
+                std::slice::from_ref(&preview.content)
+            } else {
+                preview.changes.as_slice()
+            };
+            for change in shown {
                 for line in change.lines() {
                     lines.push(Line::styled(
                         line.to_string(),
@@ -410,15 +516,23 @@ impl Form {
             return;
         }
         let panes = Layout::default()
-            .direction(Direction::Horizontal)
+            .direction(if self.material.is_some() && area.width < 65 {
+                Direction::Vertical
+            } else {
+                Direction::Horizontal
+            })
             .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
             .split(parts[1]);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Fields / table rows");
+            .title(if self.material.is_some() {
+                "Material review"
+            } else {
+                "Fields / table rows"
+            });
         self.fields_area = block.inner(panes[0]);
         f.render_widget(block, panes[0]);
-        let entries = self.edit.entries();
+        let entries = self.entries();
         self.list.select(Some(self.selected));
         let items = entries
             .iter()
