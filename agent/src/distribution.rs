@@ -211,6 +211,7 @@ fn assemble(
     content.push((format!("framework/{marker}"), marker_bytes, 0o644));
     let metadata = serde_json::json!({"format":"pm-agent-package-v1", "version":VERSION, "target":target,
         "framework_revision":revision, "framework_version":starter::version(),
+        "framework_content_sha256": starter::Release::bundled().content_sha256,
         "binary_sha256":hash(binary), "scope":"binary-and-clean-starter-v1"});
     content.push((
         "package.json".into(),
@@ -297,6 +298,19 @@ pub fn create(root: &Path, binary: &Path, output: &Path) -> Result<Report> {
         version.status.success()
             && String::from_utf8(version.stdout)?.trim() == format!("pm-agent {VERSION}"),
         "Binary version does not match Cargo package version"
+    );
+    let history = Command::new(binary).args(["vault", "history"]).output()?;
+    ensure!(
+        history.status.success()
+            && serde_json::from_slice::<serde_json::Value>(&history.stdout)?
+                == crate::vault::run(
+                    &root,
+                    &crate::vault::Command::History {
+                        version: None,
+                        path: None
+                    }
+                )?,
+        "Binary starter baselines differ from package inputs"
     );
     assemble(&root, &bytes, &revision, &files, target, &output, || {
         ensure!(

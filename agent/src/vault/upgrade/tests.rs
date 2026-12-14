@@ -121,6 +121,7 @@ fn interrupted() -> (
         id: Uuid::new_v4(),
         plan_sha256: "review-fixture".into(),
         target_version: starter::version(),
+        target_content_sha256: Release::bundled().content_sha256,
         old_marker: None,
         files: vec![SavedFile {
             path: asset.path.into(),

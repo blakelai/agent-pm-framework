@@ -56,4 +56,26 @@ fn main() {
     assets.push_str("]\n");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(output.join("vault_starter.rs"), assets).unwrap();
+    let history = crate_root.join("framework/history");
+    println!("cargo:rerun-if-changed={}", history.display());
+    let mut blobs = String::from("&[\n");
+    let directory = history.join("blobs");
+    if directory.exists() {
+        let paths: BTreeSet<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        for path in paths {
+            assert!(fs::symlink_metadata(&path).unwrap().is_file());
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(
+                name,
+                format!("{:x}", Sha256::digest(fs::read(&path).unwrap())),
+                "History blob digest mismatch"
+            );
+            blobs.push_str(&format!("({name:?}, include_bytes!({path:?}) as &[u8]),\n"));
+        }
+    }
+    blobs.push_str("]\n");
+    fs::write(output.join("vault_history.rs"), blobs).unwrap();
 }
