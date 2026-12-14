@@ -15,7 +15,7 @@ Run `pm-agent --vault PATH vault init` to create a Vault in a missing or empty d
 
 Run `pm-agent --vault PATH vault upgrade` for a read-only preview. In a terminal, `vault upgrade --apply` shows a diff for each proposed change. Choose `y` to accept the displayed candidate, `n` or Return to keep local content, `e` to edit a temporary copy, or `q` to cancel. For overlapping edits, the editor shows local (ours), base (original), and upstream (theirs). Resolve the marked sections, review the new diff, and confirm the final plan with `yes`.
 
-For an exact-plan upgrade, use `vault upgrade --apply --expect PLAN_SHA256` with the SHA-256 from the preview. This mode never prompts. Repeat `--keep PATH` in both commands for conflicts whose local state you want to preserve. If the plan changes, review a fresh preview. After an interrupted upgrade, run `vault recover` with the executable that began it.
+To continue interactive editing, choose `e` again after saving a partial resolution. The same run retains your edits in memory until you finish, keep the local file, or quit. For an exact-plan upgrade, use `vault upgrade --apply --expect PLAN_SHA256` with the SHA-256 from the preview. This mode never prompts. Repeat `--keep PATH` in both commands for conflicts whose local state you want to preserve. If the plan changes, review a fresh preview. After an interrupted upgrade, run `vault recover` with the executable that began it.
 
 ## Agent source discovery
 

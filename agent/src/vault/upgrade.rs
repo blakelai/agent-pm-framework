@@ -806,16 +806,25 @@ fn ask_file_decisions(
         } else {
             ""
         };
+        let mut unresolved = false;
         loop {
             let question = match bundled_action {
                 Action::Add => "Add the reviewed candidate?",
                 Action::Remove => "Remove this file from the Vault?",
                 _ => "Accept the reviewed candidate?",
             };
-            if let Some(diff) = &entry.diff {
-                writeln!(output, "{diff}")?;
+            if unresolved {
+                write!(
+                    output,
+                    "{}: Unresolved merge markers remain; approval is unavailable. Edit again, keep the local file, or quit [e/N/q] ",
+                    entry.path
+                )?;
+            } else {
+                if let Some(diff) = &entry.diff {
+                    writeln!(output, "{diff}")?;
+                }
+                write!(output, "{}{label}: {question} [y/N/e/q] ", entry.path)?;
             }
-            write!(output, "{}{label}: {question} [y/N/e/q] ", entry.path)?;
             output.flush()?;
             answer.clear();
             ensure!(
@@ -824,13 +833,17 @@ fn ask_file_decisions(
             );
             match answer.trim().to_ascii_lowercase().as_str() {
                 "e" | "edit" => {
-                    content::edit(&plan.vault, entry)?;
+                    unresolved = matches!(
+                        content::edit(&plan.vault, entry)?,
+                        content::EditOutcome::Unresolved
+                    );
                     bundled_action = action(
                         entry.current_sha256.as_deref(),
                         entry.target_sha256.as_deref(),
                     );
                     continue;
                 }
+                "y" | "yes" if unresolved => continue,
                 "y" | "yes" => {
                     if entry.action == Action::Conflict && entry.staged.is_none() {
                         entry.reason = Some("operator_accept_bundled".into());

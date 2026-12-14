@@ -112,7 +112,12 @@ pub(super) fn conflict_draft(base: &[u8], local: &[u8], upstream: &[u8]) -> Resu
     Ok(ConflictDraft { bytes, token })
 }
 
-pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
+pub(super) enum EditOutcome {
+    Ready,
+    Unresolved,
+}
+
+pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<EditOutcome> {
     let tmp = std::env::temp_dir().canonicalize()?;
     ensure!(
         !tmp.starts_with(root.canonicalize()?),
@@ -178,19 +183,20 @@ pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
         bytes.len() <= MAX_ASSET as usize,
         "Edited file is too large"
     );
-    if let Some(draft) = &entry.conflict_draft {
-        ensure!(
-            !bytes
-                .windows(draft.token.len())
-                .any(|w| w == draft.token.as_bytes()),
-            "Unresolved merge markers in editor output; Vault unchanged"
-        );
+    if let Some(draft) = &mut entry.conflict_draft
+        && bytes
+            .windows(draft.token.len())
+            .any(|w| w == draft.token.as_bytes())
+    {
+        draft.bytes = bytes;
+        entry.staged = None;
+        return Ok(EditOutcome::Unresolved);
     }
     entry.target_sha256 = Some(hash(&bytes));
     entry.diff = Some(diff(local, Some(&bytes)));
     entry.reason = Some("operator_edit".into());
     entry.staged = Some(bytes);
-    Ok(())
+    Ok(EditOutcome::Ready)
 }
 
 #[cfg(test)]

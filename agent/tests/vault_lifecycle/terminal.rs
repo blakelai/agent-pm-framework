@@ -194,6 +194,8 @@ fn archived_hash_marker_merges_disjoint_edits_and_requires_clean_overlap_review(
         .map(|line| {
             if line.starts_with("Run `pm-agent --vault PATH vault upgrade`") {
                 "Local classroom upgrade policy."
+            } else if line.starts_with("For an exact-plan upgrade,") {
+                "Local exact-plan policy."
             } else {
                 line
             }
@@ -218,7 +220,7 @@ fn archived_hash_marker_merges_disjoint_edits_and_requires_clean_overlap_review(
         );
         fs::write(&editor, script).unwrap();
         fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
-        let (bad, log) = terminal(&vault, &[], b"e\ny\nyes\n", Some(&editor));
+        let (bad, log) = terminal(&vault, &[], b"e\ny\nq\n", Some(&editor));
         assert!(
             !bad.status.success() && log.contains("Unresolved merge markers"),
             "{log}"
@@ -227,21 +229,58 @@ fn archived_hash_marker_merges_disjoint_edits_and_requires_clean_overlap_review(
         assert_eq!(fs::read_to_string(&path).unwrap(), overlap);
         assert!(!vault.join(".pm-agent").exists());
     }
-    fs::write(
-        &editor,
-        format!("{inspect}sed '/^<<<<<<< ours/,/^>>>>>>> theirs/d' \"$1\" > resolved && mv resolved \"$1\"\nprintf '# Resolved classroom policy\\n' >> \"$1\"\n"),
-    )
-    .unwrap();
-    let (ok, log) = terminal(&vault, &[], b"e\ny\nyes\n", Some(&editor));
+    // The first editor visit resolves one hunk. The second verifies every partial byte.
+    let saved = root.join("partial");
+    let script = format!(
+        r##"#!/bin/sh
+set -eu
+if test -f '{saved}'; then
+    cmp '{saved}' "$1"
+    awk '/^<<<<<<< ours / {{ print "# Resolved second policy"; skip=1 }} !skip; /^>>>>>>> theirs / {{ skip=0 }}' "$1" > resolved
+else
+    test "$(grep -c '^<<<<<<< ours ' "$1")" -eq 2
+    awk '/^<<<<<<< ours / && !done {{ print "# Resolved first policy"; skip=1 }} !skip; /^>>>>>>> theirs / && skip {{ skip=0; done=1 }}' "$1" > resolved
+    cp resolved '{saved}'
+fi
+mv resolved "$1"
+"##,
+        saved = saved.display()
+    );
+    fs::write(&editor, script).unwrap();
+    for confirm in [false, true] {
+        let input = if confirm {
+            b"e\ny\ne\ny\nyes\n".as_slice()
+        } else {
+            b"e\ny\ne\ny\nno\n"
+        };
+        let (out, log) = terminal(&vault, &[], input, Some(&editor));
+        assert!(log.matches("approval is unavailable").count() >= 2, "{log}");
+        assert!(
+            log.contains("+# Resolved first policy") && log.contains("+# Resolved second policy"),
+            "{log}"
+        );
+        assert_eq!(out.status.success(), confirm, "{log}");
+        fs::remove_file(&saved).unwrap();
+        if !confirm {
+            assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+            assert_eq!(fs::read_to_string(&path).unwrap(), overlap);
+            assert!(!vault.join(".pm-agent").exists());
+        }
+    }
+    let installed = fs::read_to_string(&path).unwrap();
     assert!(
-        ok.status.success() && log.contains("+# Resolved classroom policy"),
+        installed.contains("# Resolved first policy")
+            && installed.contains("# Resolved second policy")
+    );
+    assert!(installed.contains(literal));
+    assert_ne!(old, upstream);
+
+    fs::write(&marker, &marker_bytes).unwrap();
+    fs::write(&path, &overlap).unwrap();
+    let (kept, log) = terminal(&vault, &[], b"e\nn\nyes\n", Some(&editor));
+    assert!(
+        kept.status.success() && log.contains("approval is unavailable"),
         "{log}"
     );
-    assert!(
-        fs::read_to_string(&path)
-            .unwrap()
-            .ends_with("# Resolved classroom policy\n")
-    );
-    assert!(fs::read_to_string(&path).unwrap().contains(literal));
-    assert_ne!(old, upstream);
+    assert_eq!(fs::read_to_string(&path).unwrap(), overlap);
 }
