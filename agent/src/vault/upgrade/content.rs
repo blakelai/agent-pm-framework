@@ -60,6 +60,54 @@ pub(super) fn diff(old: Option<&[u8]>, new: Option<&[u8]>) -> String {
     format!("{label}\n{rendered}")
 }
 
+#[derive(Debug)]
+pub(super) struct ConflictDraft {
+    bytes: Vec<u8>,
+    token: String,
+}
+
+/// Run the line merge with reversible framing so even literal diff3 markers
+/// and unterminated input lines are distinguishable from diffy's delimiters.
+pub(super) fn conflict_draft(base: &[u8], local: &[u8], upstream: &[u8]) -> Result<ConflictDraft> {
+    fn frame(input: &[u8]) -> Vec<u8> {
+        let mut output = Vec::new();
+        for line in input.split_inclusive(|&b| b == b'\n') {
+            output.push(0);
+            output.extend_from_slice(line);
+            if !line.ends_with(b"\n") {
+                output.extend_from_slice(b"\0\n");
+            }
+        }
+        output
+    }
+
+    let mut token = format!("[pm-agent-conflict:{}]", hash(base));
+    while [base, local, upstream]
+        .iter()
+        .any(|s| s.windows(token.len()).any(|w| w == token.as_bytes()))
+    {
+        token = format!("[pm-agent-conflict:{}]", hash(token.as_bytes()));
+    }
+    let merged = diffy::merge_bytes(&frame(base), &frame(local), &frame(upstream))
+        .err()
+        .context("Cannot reconstruct the conflict for editing")?;
+    let mut bytes = Vec::new();
+    for line in merged.split_inclusive(|&b| b == b'\n') {
+        if let Some(original) = line.strip_prefix(b"\0") {
+            bytes.extend_from_slice(original.strip_suffix(b"\0\n").unwrap_or(original));
+        } else {
+            let marker = line
+                .strip_suffix(b"\n")
+                .context("Incomplete merge delimiter")?;
+            bytes.extend_from_slice(marker);
+            bytes.push(b' ');
+            bytes.extend_from_slice(token.as_bytes());
+            bytes.push(b'\n');
+        }
+    }
+    Ok(ConflictDraft { bytes, token })
+}
+
 pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
     let tmp = std::env::temp_dir().canonicalize()?;
     ensure!(
@@ -92,7 +140,12 @@ pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
         entry
             .staged
             .as_deref()
-            .or(entry.conflict_draft.as_deref())
+            .or_else(|| {
+                entry
+                    .conflict_draft
+                    .as_ref()
+                    .map(|draft| draft.bytes.as_slice())
+            })
             .or(bundled)
             .or(local)
             .unwrap_or_default(),
@@ -121,19 +174,11 @@ pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
         bytes.len() <= MAX_ASSET as usize,
         "Edited file is too large"
     );
-    if entry.conflict_draft.is_some() {
+    if let Some(draft) = &entry.conflict_draft {
         ensure!(
-            !bytes.split(|&b| b == b'\n').any(|line| {
-                let line = line.strip_suffix(b"\r").unwrap_or(line);
-                [
-                    b"<<<<<<< ours".as_slice(),
-                    b"||||||| original",
-                    b"=======",
-                    b">>>>>>> theirs",
-                ]
-                .iter()
-                .any(|marker| line.ends_with(marker))
-            }),
+            !bytes
+                .windows(draft.token.len())
+                .any(|w| w == draft.token.as_bytes()),
             "Unresolved merge markers in editor output; Vault unchanged"
         );
     }
@@ -142,4 +187,26 @@ pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
     entry.reason = Some("operator_edit".into());
     entry.staged = Some(bytes);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflict_tokens_avoid_literal_input_and_preserve_unterminated_context() {
+        let base = b"shared\r\nold\r\n\r\ntail";
+        let literal = format!("[pm-agent-conflict:{}]", hash(base));
+        let local = format!("shared\r\n{literal}\r\n\r\ntail");
+        let upstream = b"shared\r\nnew\r\n\r\ntail";
+        let draft = conflict_draft(base, local.as_bytes(), upstream).unwrap();
+        assert_ne!(draft.token, literal);
+        assert!(draft.bytes.starts_with(b"shared\r\n<<<<<<< ours "));
+        assert!(draft.bytes.ends_with(b"\r\ntail"));
+        assert!(
+            String::from_utf8(draft.bytes)
+                .unwrap()
+                .contains(&format!("{literal}\r\n"))
+        );
+    }
 }

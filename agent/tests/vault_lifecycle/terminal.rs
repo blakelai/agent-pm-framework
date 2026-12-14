@@ -201,19 +201,32 @@ fn archived_hash_marker_merges_disjoint_edits_and_requires_clean_overlap_review(
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
+    let literal = "Classroom appendix\r\n=======\r\nExamples end in >>>>>>> theirs\r\n";
+    let overlap = overlap + literal;
     fs::write(&path, &overlap).unwrap();
     let editor = root.join("editor");
     let inspect = "#!/bin/sh\nset -eu\ngrep -q '^<<<<<<< ours' \"$1\"\ngrep -q '^Local classroom upgrade policy' \"$1\"\ngrep -q 'In a terminal,' \"$1\"\ngrep -q '^>>>>>>> theirs' \"$1\"\n";
-    fs::write(&editor, inspect).unwrap();
-    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
-    let (bad, log) = terminal(&vault, &[], b"e\ny\nyes\n", Some(&editor));
-    assert!(
-        !bad.status.success() && log.contains("Unresolved merge markers"),
-        "{log}"
-    );
-    assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
-    assert_eq!(fs::read_to_string(&path).unwrap(), overlap);
-    assert!(!vault.join(".pm-agent").exists());
+    for prefix in [
+        "<<<<<<< ours",
+        "||||||| original",
+        "=======",
+        ">>>>>>> theirs",
+    ] {
+        // Return just one generated delimiter. Every kind independently blocks approval.
+        let script = format!(
+            "{inspect}grep -F '{prefix} [pm-agent-conflict:' \"$1\" > leftover && mv leftover \"$1\"\n"
+        );
+        fs::write(&editor, script).unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+        let (bad, log) = terminal(&vault, &[], b"e\ny\nyes\n", Some(&editor));
+        assert!(
+            !bad.status.success() && log.contains("Unresolved merge markers"),
+            "{log}"
+        );
+        assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+        assert_eq!(fs::read_to_string(&path).unwrap(), overlap);
+        assert!(!vault.join(".pm-agent").exists());
+    }
     fs::write(
         &editor,
         format!("{inspect}sed '/^<<<<<<< ours/,/^>>>>>>> theirs/d' \"$1\" > resolved && mv resolved \"$1\"\nprintf '# Resolved classroom policy\\n' >> \"$1\"\n"),
@@ -229,5 +242,6 @@ fn archived_hash_marker_merges_disjoint_edits_and_requires_clean_overlap_review(
             .unwrap()
             .ends_with("# Resolved classroom policy\n")
     );
+    assert!(fs::read_to_string(&path).unwrap().contains(literal));
     assert_ne!(old, upstream);
 }

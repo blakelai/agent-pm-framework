@@ -48,7 +48,7 @@ impl Action {
 #[derive(Debug, Deserialize, Serialize)]
 struct Entry {
     #[serde(skip)]
-    conflict_draft: Option<Vec<u8>>,
+    conflict_draft: Option<content::ConflictDraft>,
     #[serde(skip)]
     staged: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -334,7 +334,7 @@ fn review_with_blobs(
                     reason = Some("three_way_merge");
                     staged = Some(bytes);
                 }
-                Err(bytes) => conflict_draft = Some(bytes),
+                Err(_) => conflict_draft = Some(content::conflict_draft(old, local, new)?),
                 _ => {}
             }
         }
