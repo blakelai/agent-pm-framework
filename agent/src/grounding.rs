@@ -505,6 +505,36 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     }
     Ok(review)
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewOutcome {
+    ProviderFailure,
+    InvalidResponse,
+    RevisionRequired,
+    HumanDecision,
+    Cancelled,
+    Supported,
+}
+impl ReviewOutcome {
+    pub fn guidance(self) -> &'static str {
+        match self {
+            Self::ProviderFailure => {
+                "Grounding provider failed. Check the profile and request budget before choosing to continue."
+            }
+            Self::InvalidResponse => {
+                "Invalid structured grounding review. Inspect the recorded response and review contract before choosing to continue."
+            }
+            Self::RevisionRequired => "Revise unsupported content using the pinned evidence.",
+            Self::HumanDecision => {
+                "Answer the scoped clarification before continuing the affected work."
+            }
+            Self::Cancelled => {
+                "Grounding review cancelled. Inspect the pending draft before continuing."
+            }
+            Self::Supported => "Grounding review completed. Normal draft checks still apply.",
+        }
+    }
+}
 /// Persisted with the session, before dispatch. No review receipt is a capability.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
@@ -517,6 +547,8 @@ pub struct Observation {
     pub sources: Vec<Value>,
     pub request_number: usize,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ReviewOutcome>,
     pub review: Option<Review>,
     #[serde(default)]
     pub response: Option<Value>,

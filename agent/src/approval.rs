@@ -170,6 +170,7 @@ pub fn discard_pending(
     session: &mut crate::runtime::Session,
 ) -> Result<()> {
     use crate::runtime::Status;
+    crate::runtime::protect_question_intent(store, session)?;
     let call = session
         .pending
         .first()
@@ -263,6 +264,7 @@ pub fn reconcile_before_discard(
     observed_result: &str,
 ) -> Result<()> {
     use crate::runtime::Status;
+    crate::runtime::protect_question_intent(store, session)?;
     let [call, tail @ ..] = session.pending.as_slice() else {
         anyhow::bail!("No pending tool to reconcile");
     };
@@ -306,7 +308,11 @@ pub fn reconcile_before_discard(
     )
 }
 
-fn append_pending_output(session: &mut crate::runtime::Session, call: &Call, result: &str) {
+pub(crate) fn append_pending_output(
+    session: &mut crate::runtime::Session,
+    call: &Call,
+    result: &str,
+) {
     let item = crate::provider::replay::tool_result(
         &session.history,
         &crate::config::Protocol::ChatCompletions,

@@ -464,7 +464,7 @@ impl Session {
                 "A draft preview needs a decision. Review the preview in Chat, then confirm it or press Esc to discard."
             }
             Status::NeedsReconciliation => {
-                "A dispatched tool has an unknown outcome. Inspect the result and record /reconcile ACTUAL_OUTCOME."
+                "A dispatched tool has an unknown outcome. Inspect the saved diagnostic. Use /recover-questions for a planned round or /reconcile ACTUAL_OUTCOME for an unknown external outcome."
             }
             _ if !self.pending.is_empty() => {
                 "Use /continue to handle the queued work, or review /discard-pending if it should be abandoned."
@@ -680,6 +680,219 @@ fn captured_user_prompt(item: &Value) -> Option<&str> {
             .next()
             .is_some_and(|line| line.ends_with(']')))
     .then_some(prompt)
+}
+
+#[derive(Serialize, Deserialize)]
+struct PlannedQuestion {
+    path: String,
+    question: String,
+    document: String,
+    sha256: String,
+    notice: String,
+}
+#[derive(Serialize, Deserialize)]
+struct QuestionIntent {
+    questions: Vec<PlannedQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grounding: Option<QuestionGrounding>,
+}
+#[derive(Serialize, Deserialize)]
+struct QuestionGrounding {
+    packet_sha256: String,
+    findings: Vec<grounding::Finding>,
+}
+
+impl Session {
+    fn pending_receipt(
+        &self,
+        store: &Store,
+        call: &Call,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let receipt = store.call_result_for(&self.id, call)?;
+        if call.name == "write_draft"
+            && let Some((state, result)) = &receipt
+        {
+            // Older grounding pauses could publish a question (or even its completion
+            // receipt) before registering the round. Never infer ownership from disk.
+            let detached_completion = state == "completed"
+                && result
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .is_some_and(|v| v["status"] == "blocked_by_grounding");
+            let unplanned_review = state == "started"
+                && result.is_none()
+                && self
+                    .draft_reviews
+                    .iter()
+                    .rev()
+                    .find(|r| r.call_id == call.id && r.execution_id == call.execution_id)
+                    .is_some_and(|r| {
+                        r.review.as_ref().is_some_and(|v| {
+                            matches!(v.decision, grounding::Decision::NeedsClarification)
+                        })
+                    });
+            ensure!(
+                !detached_completion && !unplanned_review,
+                "Interrupted legacy grounding round has no recoverable question plan. Preserve the Vault and database and restore a matching backup before continuing this session."
+            );
+        }
+        Ok(receipt)
+    }
+}
+
+impl QuestionIntent {
+    fn from_receipt(call: &Call, state: &str, raw: Option<&str>) -> Result<Option<Self>> {
+        if !matches!(call.name.as_str(), "write_draft" | "ask_clarification") || state != "started"
+        {
+            return Ok(None);
+        }
+        let Some(raw) = raw else { return Ok(None) };
+        let plan: Self = serde_json::from_str(raw)
+            .context("Unreadable saved question plan; inspect the private session database before continuing")?;
+        ensure!(
+            !plan.questions.is_empty() && (call.name == "write_draft") == plan.grounding.is_some(),
+            "Invalid saved question plan for this tool"
+        );
+        Ok(Some(plan))
+    }
+    fn pending(store: &Store, s: &Session) -> Result<Option<Self>> {
+        let Some(call) = s.pending.first() else {
+            return Ok(None);
+        };
+        let Some((state, result)) = s.pending_receipt(store, call)? else {
+            return Ok(None);
+        };
+        Self::from_receipt(call, &state, result.as_deref())
+    }
+    fn finish(
+        self,
+        workspace: &Workspace,
+        store: &Store,
+        s: &mut Session,
+        events: &UnboundedSender<Event>,
+        boundary: impl Fn(usize),
+    ) -> Result<()> {
+        let call = s
+            .pending
+            .first()
+            .context("No pending question operation")?
+            .clone();
+        let first = &self.questions[0].path;
+        let receipt = match &self.grounding {
+            Some(grounding) => json!({
+                "status": "blocked_by_grounding",
+                "question_path": first,
+                "findings": grounding.findings,
+                "packet_sha256": grounding.packet_sha256,
+            }),
+            None => json!({
+                "status": "waiting_for_user",
+                "question_path": first,
+                "question_paths": self.questions.iter().map(|q| &q.path).collect::<Vec<_>>(),
+            }),
+        }
+        .to_string();
+        let mut next = s.clone();
+        let mut updates = Vec::new();
+        if let Err(error) = self.publish(workspace, &mut next, &mut updates, boundary) {
+            let message = format!(
+                "Question publication interrupted: {error:#}. Retry the saved round with /recover-questions."
+            );
+            s.status = Status::NeedsReconciliation;
+            s.error = Some(message.clone());
+            store.save(&s.id, s)?;
+            let _ = events.send(Event::Notice(message));
+            return Ok(());
+        }
+        next.error = None;
+        next.discard_after_reconcile = None;
+        for (index, pending) in std::mem::take(&mut next.pending).into_iter().enumerate() {
+            let output = if index == 0 {
+                receipt.as_str()
+            } else {
+                r#"{"status":"blocked_by_clarification"}"#
+            };
+            crate::approval::append_pending_output(&mut next, &pending, output);
+            updates.push(Event::Tool {
+                call: pending,
+                state: ToolState::ResultRecorded,
+                result: Some(output.into()),
+            });
+        }
+        store.finish_call_with_session(&s.id, call.local_id(), "completed", &receipt, &next)?;
+        *s = next;
+        for event in updates {
+            let _ = events.send(event);
+        }
+        Ok(())
+    }
+    fn publish(
+        self,
+        workspace: &Workspace,
+        s: &mut Session,
+        updates: &mut Vec<Event>,
+        boundary: impl Fn(usize),
+    ) -> Result<()> {
+        for (index, q) in self.questions.iter().enumerate() {
+            boundary(index);
+            let path = workspace.path(&q.path)?;
+            ensure!(
+                hash(q.document.as_bytes()) == q.sha256,
+                "Invalid planned question hash for {}",
+                q.path
+            );
+            if !path.try_exists()?
+                && let Err(error) = crate::workspace::atomic_create(&path, q.document.as_bytes())
+                && !path.try_exists()?
+            {
+                return Err(error);
+            }
+            ensure!(
+                workspace.read(&q.path)?.as_bytes() == q.document.as_bytes(),
+                "Question content differs at {}. Preserve the edited file outside the Vault, then move it away from its planned path or restore its exact original bytes. Run /recover-questions to verify or recreate the planned note.",
+                q.path
+            );
+        }
+        boundary(self.questions.len());
+        s.round_answer_receipts.clear();
+        s.clarification_round.clear();
+        for PlannedQuestion {
+            path,
+            question,
+            notice,
+            ..
+        } in self.questions
+        {
+            s.clarification_round.push(path.clone());
+            s.questions.push(Question {
+                path,
+                question,
+                answer: None,
+                resolved: false,
+                withdrawn: false,
+            });
+            updates.push(Event::Notice(notice));
+        }
+        s.status = Status::WaitingClarification;
+        Ok(())
+    }
+}
+
+pub(crate) fn protect_question_intent(store: &Store, s: &Session) -> Result<()> {
+    ensure!(
+        QuestionIntent::pending(store, s)?.is_none(),
+        "This operation has a saved question plan. Preserve any conflicting edit and use /recover-questions."
+    );
+    Ok(())
+}
+pub fn recover_questions(
+    workspace: &Workspace,
+    store: &Store,
+    s: &mut Session,
+    events: &UnboundedSender<Event>,
+) -> Result<()> {
+    let plan = QuestionIntent::pending(store, s)?.context("No saved question plan to recover")?;
+    plan.finish(workspace, store, s, events, |_| {})
 }
 
 pub struct Runtime {
@@ -1057,6 +1270,7 @@ impl Runtime {
         Ok((decision != Decision::Deny).then(|| expected.local_id().to_owned()))
     }
     pub fn reconcile(&self, s: &mut Session, observed_result: &str) -> Result<()> {
+        protect_question_intent(&self.store, s)?;
         if s.discard_after_reconcile.is_some() {
             return crate::approval::reconcile_before_discard(
                 &self.workspace,
@@ -1320,7 +1534,7 @@ impl Runtime {
         let saved = s
             .pending
             .iter()
-            .map(|call| self.store.call_result_for(&s.id, call))
+            .map(|call| s.pending_receipt(&self.store, call))
             .collect::<Result<Vec<_>>>()?;
         if s.status == Status::NeedsReconciliation
             || saved
@@ -1497,13 +1711,19 @@ impl Runtime {
                     continue;
                 }
                 // A crash after dispatch never silently repeats a potentially completed operation.
-                if let Some((status, result)) = self.store.call_result_for(&s.id, &call)? {
+                if let Some((status, result)) = s.pending_receipt(&self.store, &call)? {
                     if matches!(status.as_str(), "completed" | "reconciled") {
                         record_tool(&mut s.history, &call, &result.unwrap_or_default());
                         s.pending.remove(0);
                         s.draft_preview = None;
                         self.save(s)?;
                         continue;
+                    }
+                    if let Some(plan) =
+                        QuestionIntent::from_receipt(&call, &status, result.as_deref())?
+                    {
+                        self.finish_questions(s, plan, events)?;
+                        return Ok(());
                     }
                     s.status = Status::NeedsReconciliation;
                     self.save(s)?;
@@ -1659,26 +1879,12 @@ impl Runtime {
                         continue;
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
-                        self.store.begin_call(
-                            &s.id,
-                            call.local_id(),
-                            &call.name,
-                            &call.arguments,
-                        )?;
-                        self.ask(s, &json!({"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}), events)?;
-                        let output = json!({"status":"blocked_by_grounding","question_path":s.questions.last().unwrap().path,"findings":review.findings,"packet_sha256":packet.fingerprint()?}).to_string();
-                        self.store
-                            .finish_call(&s.id, call.local_id(), "completed", &output)?;
-                        record_tool(&mut s.history, &call, &output);
-                        s.pending.remove(0);
-                        for later in s.pending.drain(..) {
-                            record_tool(
-                                &mut s.history,
-                                &later,
-                                "{\"status\":\"blocked_by_clarification\"}",
-                            );
-                        }
-                        self.save(s)?;
+                        let mut plan=self.plan_questions(s,&json!({"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}))?;
+                        plan.grounding = Some(QuestionGrounding {
+                            packet_sha256: packet.fingerprint()?,
+                            findings: review.findings,
+                        });
+                        self.start_questions(s, &call, plan, events)?;
                         return Ok(());
                     }
                     if self.preview_prd_drafts && parse_note(&packet.candidate)?.0["type"] == "prd"
@@ -1740,20 +1946,17 @@ impl Runtime {
                 }
                 approved = None;
                 if call.name == "ask_clarification" {
-                    let outcome = self.ask(s, &args, events);
-                    let waiting = outcome.is_ok();
-                    let receipt = match outcome {
+                    let receipt = match self.plan_questions(s, &args) {
+                        Ok(plan) => {
+                            self.start_questions(s, &call, plan, events)?;
+                            return Ok(());
+                        }
                         Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
                             let message = format!("{error:#}");
                             let _ = events.send(Event::Notice(message.clone()));
                             json!({"status":"invalid_question_scope","error":message})
                         }
                         Err(error) => return Err(error),
-                        Ok(()) => json!({
-                        "status":"waiting_for_user",
-                        "question_path":s.clarification_round[0],
-                        "question_paths":s.clarification_round
-                        }),
                     };
                     record_tool(&mut s.history, &call, &receipt.to_string());
                     s.pending.remove(0);
@@ -1765,14 +1968,7 @@ impl Runtime {
                             "{\"status\":\"blocked_by_clarification\"}",
                         );
                     }
-                    #[cfg(test)]
-                    if waiting {
-                        self.check_ask_interruption(s.clarification_round.len());
-                    }
                     self.save(s)?;
-                    if waiting {
-                        return Ok(());
-                    }
                     continue;
                 }
                 if call.name == "delegate_research" {
@@ -2152,6 +2348,7 @@ impl Runtime {
                 .collect(),
             request_number: ledger.requests.len(),
             state: "started".into(),
+            outcome: None,
             review: None,
             response: None,
             error: None,
@@ -2166,7 +2363,9 @@ impl Runtime {
             biased;
             _ = steering.cancelled() => {
                 s.request_ledger.as_mut().unwrap().finish(crate::budget::State::Cancelled, None);
-                s.draft_reviews.last_mut().unwrap().state = "superseded".into();
+                let observation=s.draft_reviews.last_mut().unwrap();
+                observation.state = "superseded".into();
+                observation.outcome=Some(grounding::ReviewOutcome::Cancelled);
                 self.save(s)?;
                 return Ok(None);
             }
@@ -2194,11 +2393,26 @@ impl Runtime {
             .as_ref()
             .ok()
             .map(|c| json!({"text":c.text,"calls":c.calls}));
-        let reviewed = result.and_then(|c| grounding::parse(packet, &c));
+        use grounding::ReviewOutcome;
+        let failure = if cancel.is_cancelled() {
+            ReviewOutcome::Cancelled
+        } else if result.is_err() {
+            ReviewOutcome::ProviderFailure
+        } else {
+            ReviewOutcome::InvalidResponse
+        };
+        let reviewed = result
+            .and_then(|c| grounding::parse(packet, &c))
+            .map_err(|error| anyhow::anyhow!("{} {error:#}", failure.guidance()));
         let observation = s.draft_reviews.last_mut().unwrap();
         match &reviewed {
             Ok(review) => {
                 observation.state = "completed".into();
+                observation.outcome = Some(match review.decision {
+                    grounding::Decision::Supported => ReviewOutcome::Supported,
+                    grounding::Decision::NeedsClarification => ReviewOutcome::HumanDecision,
+                    grounding::Decision::ReviseDraft => ReviewOutcome::RevisionRequired,
+                });
                 observation.review = Some(review.clone());
             }
             Err(error) => {
@@ -2208,6 +2422,7 @@ impl Runtime {
                     "failed"
                 }
                 .into();
+                observation.outcome = Some(failure);
                 observation.error = Some(error.to_string());
             }
         }
@@ -2226,7 +2441,7 @@ impl Runtime {
         }
         Ok(false)
     }
-    fn ask(&self, s: &mut Session, args: &Value, events: &UnboundedSender<Event>) -> Result<()> {
+    fn plan_questions(&self, s: &Session, args: &Value) -> Result<QuestionIntent> {
         let mut prepared = Vec::new();
         for item in std::iter::once(args).chain(args["related"].as_array().into_iter().flatten()) {
             let question = tools::string(item, "question")?;
@@ -2242,26 +2457,44 @@ impl Runtime {
                 .as_str()
                 .map(|v| format!("\nSuggested answer: {v}"))
                 .unwrap_or_default();
-            prepared.push((path, question, document, format!("Question: {id}\n{question}\n\n{body}{proposal}\n\nUse /answer {id} TEXT or defer with /continue-independent.")));
+            prepared.push(PlannedQuestion { path, question: question.into(), sha256: hash(document.as_bytes()), document, notice: format!("Question: {id}\n{question}\n\n{body}{proposal}\n\nUse /answer {id} TEXT or defer with /continue-independent.") });
         }
-        s.round_answer_receipts.clear();
-        s.clarification_round.clear();
-        for (path, question, document, notice) in prepared {
-            #[cfg(test)]
-            self.check_ask_interruption(s.clarification_round.len());
-            atomic_write(&self.workspace.path(&path)?, document.as_bytes())?;
-            s.clarification_round.push(path.clone());
-            s.questions.push(Question {
-                path,
-                question: question.into(),
-                answer: None,
-                resolved: false,
-                withdrawn: false,
-            });
-            let _ = events.send(Event::Notice(notice));
+        Ok(QuestionIntent {
+            questions: prepared,
+            grounding: None,
+        })
+    }
+    #[cfg(test)]
+    fn ask(&self, s: &mut Session, args: &Value, events: &UnboundedSender<Event>) -> Result<()> {
+        let mut updates = vec![];
+        self.plan_questions(s, args)?
+            .publish(&self.workspace, s, &mut updates, |_| {})?;
+        for update in updates {
+            let _ = events.send(update);
         }
-        s.status = Status::WaitingClarification;
         Ok(())
+    }
+    fn start_questions(
+        &self,
+        s: &mut Session,
+        call: &Call,
+        plan: QuestionIntent,
+        events: &UnboundedSender<Event>,
+    ) -> Result<()> {
+        self.store
+            .begin_question_round(&s.id, call, &serde_json::to_string(&plan)?)?;
+        self.finish_questions(s, plan, events)
+    }
+    fn finish_questions(
+        &self,
+        s: &mut Session,
+        plan: QuestionIntent,
+        events: &UnboundedSender<Event>,
+    ) -> Result<()> {
+        plan.finish(&self.workspace, &self.store, s, events, |_n| {
+            #[cfg(test)]
+            self.check_ask_interruption(_n);
+        })
     }
     fn resolve(&self, s: &mut Session, args: &Value) -> Result<Value> {
         let path = tools::string(args, "path")?;
@@ -2387,6 +2620,7 @@ impl Runtime {
                             grounding::Decision::ReviseDraft => "revision required",
                             grounding::Decision::NeedsClarification => "needs clarification",
                         })
+                        .or_else(|| review.outcome.map(|o| o.guidance()))
                         .unwrap_or("unavailable")
                 ));
             }

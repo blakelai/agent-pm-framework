@@ -4622,6 +4622,10 @@ async fn editorial_revision_replans_without_writing_or_asking_for_a_decision() {
         .await
         .unwrap();
     let saved: Session = rt.store.load(&session.id).unwrap();
+    assert_eq!(
+        saved.draft_reviews[0].outcome,
+        Some(pm_agent::grounding::ReviewOutcome::RevisionRequired)
+    );
     assert!(saved.questions.is_empty());
     assert!(
         serde_json::to_string(&saved.history)
@@ -4671,6 +4675,10 @@ async fn grounding_blocks_unsupported_baselines_dependencies_and_behaviors_with_
         assert_eq!(s.request_ledger.as_ref().unwrap().requests.len(), 2);
         assert_eq!(s.draft_reviews.len(), 1);
         let saved: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(
+            saved.draft_reviews[0].outcome,
+            Some(pm_agent::grounding::ReviewOutcome::HumanDecision)
+        );
         assert!(saved.draft_reviews[0].review.is_some());
         let calls = rt.store.calls(&s.id).unwrap();
         assert_eq!(calls.len(), 1);
@@ -4710,6 +4718,7 @@ async fn grounding_blocks_unsupported_baselines_dependencies_and_behaviors_with_
 #[tokio::test]
 async fn malformed_or_operational_reviewer_calls_never_write_or_execute_tools() {
     for result in [
+        "data: broken-provider-frame\n\n".into(),
         chat("I approve.", vec![]),
         chat(
             "",
@@ -4724,6 +4733,7 @@ async fn malformed_or_operational_reviewer_calls_never_write_or_execute_tools() 
     ] {
         let (_dir, w) = fixture();
         let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let provider_failure = result.contains("broken-provider-frame");
         let (url, _, requests, task) = server(vec![
             chat("", vec![call(0, "draft", "write_draft", args)]),
             result,
@@ -4740,6 +4750,15 @@ async fn malformed_or_operational_reviewer_calls_never_write_or_execute_tools() 
         assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
         assert_eq!(requests.lock().unwrap().len(), 2);
         assert!(rt.store.calls(&s.id).unwrap().is_empty());
+        use pm_agent::grounding::ReviewOutcome;
+        assert_eq!(
+            s.draft_reviews[0].outcome,
+            Some(if provider_failure {
+                ReviewOutcome::ProviderFailure
+            } else {
+                ReviewOutcome::InvalidResponse
+            })
+        );
         assert_eq!(s.draft_reviews[0].state, "failed");
         task.abort();
     }
@@ -4886,6 +4905,10 @@ async fn cancelling_read_only_grounding_preserves_pending_draft_without_uncertai
     });
     result.unwrap();
     assert_eq!(s.status, Status::Cancelled);
+    assert_eq!(
+        s.draft_reviews[0].outcome,
+        Some(pm_agent::grounding::ReviewOutcome::Cancelled)
+    );
     assert_eq!(s.draft_reviews[0].state, "cancelled");
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     assert!(rt.store.calls(&s.id).unwrap().is_empty());
