@@ -92,7 +92,7 @@ impl Loaded {
                 let release: Release = serde_json::from_slice(&marker.bytes)
                     .context("Invalid Vault version marker")?;
                 ensure!(
-                    release == target || starter::releases().contains(&release),
+                    release == target || starter::releases()?.contains(&release),
                     "Unsupported Vault Framework version {}; use a compatible pm-agent",
                     release.version
                 );
@@ -389,6 +389,8 @@ struct Journal {
     id: Uuid,
     plan_sha256: String,
     target_version: String,
+    #[serde(default)]
+    target_content_sha256: Option<String>,
     old_marker: Option<Snapshot>,
     files: Vec<SavedFile>,
     new_directories: BTreeSet<String>,
@@ -441,6 +443,7 @@ impl Journal {
             id: Uuid::new_v4(),
             plan_sha256: preview.plan_sha256.clone(),
             target_version: loaded.target.version,
+            target_content_sha256: loaded.target.content_sha256,
             old_marker: loaded.marker,
             files,
             new_directories,
@@ -464,11 +467,13 @@ impl Journal {
 
     fn check(&self, workspace: &Workspace, target: &Release) -> Result<()> {
         ensure!(
-            self.format == JOURNAL_FORMAT && self.target_version == target.version,
+            self.format == JOURNAL_FORMAT
+                && self.target_version == target.version
+                && self.target_content_sha256 == target.content_sha256,
             "Use the pm-agent binary that began this Vault upgrade"
         );
         let mut allowed = target.managed.clone();
-        for release in starter::releases().into_iter().chain(starter::legacy()) {
+        for release in starter::releases()?.into_iter().chain(starter::legacy()) {
             allowed.extend(release.managed);
         }
         let mut seen = BTreeSet::new();
@@ -498,7 +503,7 @@ impl Journal {
         if let Some(marker) = &self.old_marker {
             let release: Release = serde_json::from_slice(&marker.bytes)?;
             ensure!(
-                starter::releases().contains(&release),
+                starter::releases()?.contains(&release),
                 "Invalid previous version marker in Vault recovery journal"
             );
         }

@@ -1,6 +1,7 @@
 //! Offline, operator-invoked maintenance of the framework files in an Agent PM Vault.
 mod access;
 mod acl;
+mod history;
 pub(crate) mod starter;
 mod upgrade;
 
@@ -14,6 +15,14 @@ use std::path::Path;
 pub enum Command {
     /// Publish a clean starter to a missing or empty directory.
     Init,
+    /// List offline release baselines whose managed bytes are available.
+    History {
+        /// Read the exact bytes of a managed path from this release.
+        #[arg(long, requires = "path")]
+        version: Option<String>,
+        #[arg(long, requires = "version")]
+        path: Option<String>,
+    },
     /// Show the Vault version, bundled version, and upgrade readiness.
     Status,
     /// Preview an upgrade, or apply it with terminal prompts.
@@ -33,6 +42,9 @@ pub enum Command {
 }
 
 pub fn run(path: &Path, command: &Command) -> Result<Value> {
+    if let Command::History { version, path } = command {
+        return history::report(version.as_deref().zip(path.as_deref()));
+    }
     if let Command::Init = command {
         let target = starter::init(path)?;
         return Ok(json!({
@@ -43,7 +55,9 @@ pub fn run(path: &Path, command: &Command) -> Result<Value> {
     }
     let workspace = Workspace::open(path)?;
     match command {
-        Command::Init => unreachable!("Initialization precedes opening the Vault"),
+        Command::Init | Command::History { .. } => {
+            unreachable!("Initialization precedes opening the Vault")
+        }
         Command::Status => upgrade::status(&workspace),
         Command::Upgrade {
             apply,

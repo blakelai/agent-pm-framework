@@ -563,3 +563,79 @@ fn unsupported_version_metadata_is_reported_and_left_intact() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "vault_lifecycle/acl.rs"]
 mod acl_tests;
+
+#[test]
+fn offline_previous_baseline_upgrades_without_rewriting_unchanged_files() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let vault = root.join("project");
+    let history = result(cli(root, &vault, &["vault", "history"]));
+    assert!(!vault.exists());
+    let previous = &history["previous"].as_array().unwrap().last().unwrap()["release"];
+    let current = &history["current"];
+    assert_eq!(current["version"], env!("CARGO_PKG_VERSION"));
+    result(cli(root, &vault, &["vault", "init"]));
+    let installed: Value = serde_json::from_slice(&fs::read(vault.join(MARKER)).unwrap()).unwrap();
+    assert_eq!(installed, *current);
+    let version = previous["version"].as_str().unwrap();
+    let old = previous["managed"].as_object().unwrap();
+    let mut unchanged = Vec::new();
+    for (path, sha) in old {
+        let target = vault.join(path);
+        let file = result(cli(
+            root,
+            &vault,
+            &["vault", "history", "--version", version, "--path", path],
+        ));
+        let bytes = STANDARD.decode(file["base64"].as_str().unwrap()).unwrap();
+        assert_eq!(file["sha256"], *sha);
+        assert_eq!(pm_agent::workspace::hash(&bytes), sha.as_str().unwrap());
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, bytes).unwrap();
+        if current["managed"].get(path) == Some(sha) {
+            unchanged.push((
+                target.clone(),
+                fs::metadata(target).unwrap().modified().unwrap(),
+            ));
+        }
+    }
+    for path in current["managed"].as_object().unwrap().keys() {
+        if !old.contains_key(path) {
+            fs::remove_file(vault.join(path)).unwrap();
+        }
+    }
+    fs::write(vault.join(MARKER), serde_json::to_vec(previous).unwrap()).unwrap();
+    let plan = result(cli(root, &vault, &["vault", "upgrade"]));
+    result(cli(
+        root,
+        &vault,
+        &[
+            "vault",
+            "upgrade",
+            "--apply",
+            "--expect",
+            plan["plan_sha256"].as_str().unwrap(),
+        ],
+    ));
+    for (path, mtime) in unchanged {
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), mtime);
+    }
+    let installed: Value = serde_json::from_slice(&fs::read(vault.join(MARKER)).unwrap()).unwrap();
+    assert_eq!(installed, *current);
+    rejected(
+        cli(
+            root,
+            &vault,
+            &[
+                "vault",
+                "history",
+                "--version",
+                version,
+                "--path",
+                "../private",
+            ],
+        ),
+        "outside this baseline",
+    );
+}

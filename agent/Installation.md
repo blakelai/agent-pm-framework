@@ -62,7 +62,7 @@ The starter contains tracked framework documents, native Skills, locale catalogs
 
 ## Upgrade a Vault
 
-Install the executable that provides the desired Framework version. Vault version IDs are derived from the bundled managed paths and file hashes, independently of the executable's version. The upgrade source is the Framework built into the running executable.
+Install the executable that provides the desired Framework version. The binary, package and bundled starter use the Cargo package version. Format-2 Vault markers also pin the managed inventory with an independent SHA-256. Format-1 markers retain their original hash identity. The upgrade source is the Framework built into the running executable.
 
 ```sh
 pm-agent --vault "$project" vault status
@@ -105,4 +105,12 @@ A maintainer-created `pm-agent-vVERSION` tag triggers the same two builds; the t
 
 `agent/framework/starter.tsv` is the explicit inventory shared by the executable and package. Mark reusable upgradeable content as `managed`. Mark initialization-only files as `seed` and pin their reviewed default SHA-256. Keep project data paths out of the managed inventory.
 
-Before changing the managed inventory or its contents for a later release, initialize a temporary Vault with the prior published binary and add its `00_Governance/Framework-Version.json` object to `agent/framework/releases.json`. Retain the earlier manifests for supported upgrade paths and allow removal only for paths with exact known upstream bytes. `agent/framework/legacy.tsv` records supported starters from before Vault version markers were introduced.
+For **every PR merged into main**, including tests and documentation:
+
+1. Fetch `origin/main` and update the branch with the current target. Choose a stable Cargo version above main (at least the next patch, or a new minor or major). Update the pm-agent entry in `agent/Cargo.lock` in the same PR.
+2. Run `python3 agent/framework/release_history.py capture --base origin/main` from the repository root (Python 3.11+ and full Git history). Review and commit the generated index and historical blobs. Run the same command with `verify` before merging. A competing merge requires updating the branch, reallocating the version if needed, and recapturing the new target.
+3. Require **Release version and offline history** in main's branch protection or ruleset, require branches to be up to date before merging, and disallow bypass/direct pushes. With a merge queue, require the same check on the merge group and use one PR per group. CI checks the candidate against fetched main at execution time. The merge-time protection closes the race between a successful check and the next merge. Repository administrators configure these settings. No version bump is made after merge.
+
+`pm-agent vault history` works offline even outside a Vault. It lists the current manifest and up to ten previous main baselines in chronological order. Each history entry records its source commit, Cargo version, managed paths and digests. `pm-agent vault history --version VERSION --path MANAGED_PATH` returns the exact bytes as Base64 plus their SHA-256. Future diff tools can use this read-only interface. Two releases may have the same managed-content digest. A version-only upgrade records the reviewed marker and leaves managed file bytes and local edits in place.
+
+Capture reconstructs each retained manifest from its committed starter inventory and actual Git bytes. Current managed assets supply matching historical blobs. Other required blobs are stored once by SHA-256 in `agent/framework/history/blobs/`; capture prunes unreferenced blobs. The initial 0.1.0 baseline identifies the exact pre-transition main checkout. Earlier 0.1.0 builds did not identify their managed content by package version alone. Historical hash-only markers in `agent/framework/releases.json` still support upgrade recognition; they are not advertised as recoverable versioned source bytes. `agent/framework/legacy.tsv` continues to recognize unmarked starters. Complete a pending upgrade using its originating binary before changing versions.

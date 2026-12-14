@@ -21,30 +21,31 @@ pub(crate) const ASSETS: &[Asset] = include!(concat!(env!("OUT_DIR"), "/vault_st
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Release {
-    format: u32,
+pub(crate) struct Release {
+    pub(super) format: u32,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
     pub managed: BTreeMap<String, String>,
 }
 
 impl Release {
     pub fn bundled() -> Self {
-        Self::from_managed(
-            ASSETS
-                .iter()
-                .filter(|asset| asset.managed)
-                .map(|asset| (asset.path.into(), hash(asset.bytes)))
-                .collect(),
-        )
-    }
-
-    pub fn from_managed(managed: BTreeMap<String, String>) -> Self {
-        let digest = hash(&serde_json::to_vec(&managed).expect("serialize managed inventory"));
+        let managed = ASSETS
+            .iter()
+            .filter(|asset| asset.managed)
+            .map(|asset| (asset.path.into(), hash(asset.bytes)))
+            .collect();
         Self {
-            format: 1,
-            version: format!("sha256:{digest}"),
+            format: 2,
+            version: env!("CARGO_PKG_VERSION").into(),
+            content_sha256: Some(Self::digest(&managed)),
             managed,
         }
+    }
+
+    pub(super) fn digest(managed: &BTreeMap<String, String>) -> String {
+        hash(&serde_json::to_vec(managed).expect("serialize managed inventory"))
     }
 
     pub fn bytes(&self) -> Result<Vec<u8>> {
@@ -54,15 +55,26 @@ impl Release {
     }
 }
 
-pub(super) fn releases() -> Vec<Release> {
+pub(super) fn releases() -> Result<Vec<Release>> {
     let history: Vec<Release> = serde_json::from_str(include_str!("../../framework/releases.json"))
         .expect("valid embedded release history");
     for release in &history {
-        assert_eq!(*release, Release::from_managed(release.managed.clone()));
+        ensure!(
+            release.format == 1
+                && release.content_sha256.is_none()
+                && release.version == format!("sha256:{}", Release::digest(&release.managed)),
+            "Invalid hash-only marker inventory"
+        );
         // Historical manifests keep their original hashes for version recognition.
         assert!(!release.managed.contains_key(MARKER));
     }
-    history
+    let mut all = history;
+    all.extend(
+        super::history::verified()?
+            .into_iter()
+            .map(|entry| entry.release),
+    );
+    Ok(all)
 }
 
 pub(super) fn legacy() -> Vec<Release> {
@@ -76,6 +88,7 @@ pub(super) fn legacy() -> Vec<Release> {
         .skip(1)
         .map(|version| Release {
             format: 0,
+            content_sha256: None,
             version: version.into(),
             managed: BTreeMap::new(),
         })
@@ -110,7 +123,7 @@ pub(crate) fn marker() -> Result<(&'static str, Vec<u8>)> {
 }
 
 pub(crate) fn version() -> String {
-    Release::bundled().version
+    env!("CARGO_PKG_VERSION").into()
 }
 
 fn destination(path: &Path) -> Result<(PathBuf, Option<Access>)> {
