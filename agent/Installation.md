@@ -64,6 +64,8 @@ The starter contains tracked framework documents, native Skills, locale catalogs
 
 Install the executable that provides the desired Framework version. The binary, package and bundled starter use the Cargo package version. Format-2 Vault markers also pin the managed inventory with an independent SHA-256. Format-1 markers retain their original hash identity. The upgrade source is the Framework built into the running executable.
 
+**Before applying a Vault upgrade from 0.1.0 to 0.1.1**, close other writers, pause edits, and create and check a pre-upgrade project backup outside the Vault. Keep it if you may need 0.1.0 again. Applying the upgrade writes a format-2 marker even when every managed file stays unchanged. With that marker, 0.1.0 reports `version_unavailable` from `vault status` (exit 0) and rejects `vault upgrade`. See the rollback steps below. [Backup and restore](Backup-and-Restore.md)
+
 ```sh
 pm-agent --vault "$project" vault status
 pm-agent --vault "$project" vault upgrade
@@ -82,7 +84,7 @@ If an upgrade is interrupted, use the same executable to run `pm-agent --vault "
 
 To update the executable, verify the new archive and run its installer with the same prefix. Use [Vault upgrade](#upgrade-a-vault) separately to update a working project's Framework files.
 
-To return to a retained binary, run that release's own `install.sh --prefix SAME_PREFIX`. It verifies the retained bytes and switches the active symlink. This changes the executable only; it does not reverse schema adoption or restore documents. Check [storage compatibility](Storage-Migrations.md) before opening saved data with another version. Recover a supported backup into a separate Vault when required.
+To return to a retained binary, run that release's own `install.sh --prefix SAME_PREFIX`. It verifies the retained bytes and switches the active symlink. This changes the executable only; it does not reverse schema adoption or restore documents. Check [storage compatibility](Storage-Migrations.md) before opening saved data with another version. For 0.1.0 lifecycle commands, restore your **pre-upgrade** backup with `pm-agent backup restore /backups/before-upgrade.pmbak --parent /existing/restore-parent`. Choose a parent outside all Vaults. Use the restored directory printed by the command and run the retained 0.1.0 binary's `--vault RESTORED_PATH vault status` before resuming work. The restored copy reflects the backup date. Keep the upgraded Vault separately for later changes. If you have no pre-upgrade copy, continue using the compatible newer binary on the upgraded Vault. Hand-editing or deleting its marker is unsupported.
 
 To remove the command, inspect `PREFIX/bin/pm-agent` and remove it only if it points into this installer-managed release directory. Retained releases can then be removed explicitly when no process uses them. Project Vaults and private runtime data remain separate. Automatic release cleanup and automatic updates are not implemented.
 
