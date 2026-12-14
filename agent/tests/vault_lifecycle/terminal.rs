@@ -119,3 +119,115 @@ fn edited_candidate_is_reviewed_before_install_and_cancel_keeps_mode_and_content
     let applied = result(ok);
     assert!(vault.join(applied["backup"].as_str().unwrap()).is_file());
 }
+
+#[test]
+fn archived_hash_marker_merges_disjoint_edits_and_requires_clean_overlap_review() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let vault = root.join("classroom");
+    result(cli(root, &vault, &["vault", "init"]));
+    let key = "tools/README.md";
+    let path = vault.join(key);
+    let upstream = fs::read_to_string(&path).unwrap();
+    let markers: Vec<Value> =
+        serde_json::from_str(include_str!("../../framework/releases.json")).unwrap();
+    let legacy = markers
+        .iter()
+        .find(|r| {
+            r["version"]
+                == "sha256:df0aaa6e82e69ea2eebba7bd9fcca59f333b61774781db5e46971e3f883ca961"
+        })
+        .unwrap();
+    let history = result(cli(root, &vault, &["vault", "history"]));
+    let Some(archived) = history["previous"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["release"])
+        .find(|r| r["managed"] == legacy["managed"])
+    else {
+        // This migration case applies while its original baseline is retained.
+        return;
+    };
+    let data = result(cli(
+        root,
+        &vault,
+        &[
+            "vault",
+            "history",
+            "--version",
+            archived["version"].as_str().unwrap(),
+            "--path",
+            key,
+        ],
+    ));
+    let old =
+        String::from_utf8(STANDARD.decode(data["base64"].as_str().unwrap()).unwrap()).unwrap();
+    let local = format!("{old}\nLocal classroom appendix.\n");
+    fs::write(&path, &local).unwrap();
+    let marker = vault.join(MARKER);
+    let unarchived = markers
+        .iter()
+        .find(|r| {
+            r["managed"][key] == legacy["managed"][key]
+                && r["managed"] != legacy["managed"]
+                && !history["previous"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["release"]["managed"] == r["managed"])
+        })
+        .unwrap();
+    fs::write(&marker, serde_json::to_vec(unarchived).unwrap()).unwrap();
+    let preview = result(cli(root, &vault, &["vault", "upgrade"]));
+    assert_eq!(action(&preview, key), "conflict");
+    let marker_bytes = serde_json::to_vec(legacy).unwrap();
+    fs::write(&marker, &marker_bytes).unwrap();
+    let preview = result(cli(root, &vault, &["vault", "upgrade"]));
+    assert_eq!(
+        planned_file(&preview, key).unwrap()["reason"],
+        "three_way_merge"
+    );
+    let overlap = old
+        .lines()
+        .map(|line| {
+            if line.starts_with("Run `pm-agent --vault PATH vault upgrade`") {
+                "Local classroom upgrade policy."
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&path, &overlap).unwrap();
+    let editor = root.join("editor");
+    let inspect = "#!/bin/sh\nset -eu\ngrep -q '^<<<<<<< ours' \"$1\"\ngrep -q '^Local classroom upgrade policy' \"$1\"\ngrep -q 'In a terminal,' \"$1\"\ngrep -q '^>>>>>>> theirs' \"$1\"\n";
+    fs::write(&editor, inspect).unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o700)).unwrap();
+    let (bad, log) = terminal(&vault, &[], b"e\ny\nyes\n", Some(&editor));
+    assert!(
+        !bad.status.success() && log.contains("Unresolved merge markers"),
+        "{log}"
+    );
+    assert_eq!(fs::read(&marker).unwrap(), marker_bytes);
+    assert_eq!(fs::read_to_string(&path).unwrap(), overlap);
+    assert!(!vault.join(".pm-agent").exists());
+    fs::write(
+        &editor,
+        format!("{inspect}sed '/^<<<<<<< ours/,/^>>>>>>> theirs/d' \"$1\" > resolved && mv resolved \"$1\"\nprintf '# Resolved classroom policy\\n' >> \"$1\"\n"),
+    )
+    .unwrap();
+    let (ok, log) = terminal(&vault, &[], b"e\ny\nyes\n", Some(&editor));
+    assert!(
+        ok.status.success() && log.contains("+# Resolved classroom policy"),
+        "{log}"
+    );
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .ends_with("# Resolved classroom policy\n")
+    );
+    assert_ne!(old, upstream);
+}

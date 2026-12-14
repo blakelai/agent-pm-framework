@@ -92,6 +92,7 @@ pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
         entry
             .staged
             .as_deref()
+            .or(entry.conflict_draft.as_deref())
             .or(bundled)
             .or(local)
             .unwrap_or_default(),
@@ -120,6 +121,22 @@ pub(super) fn edit(root: &Path, entry: &mut Entry) -> Result<()> {
         bytes.len() <= MAX_ASSET as usize,
         "Edited file is too large"
     );
+    if entry.conflict_draft.is_some() {
+        ensure!(
+            !bytes.split(|&b| b == b'\n').any(|line| {
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                [
+                    b"<<<<<<< ours".as_slice(),
+                    b"||||||| original",
+                    b"=======",
+                    b">>>>>>> theirs",
+                ]
+                .iter()
+                .any(|marker| line.ends_with(marker))
+            }),
+            "Unresolved merge markers in editor output; Vault unchanged"
+        );
+    }
     entry.target_sha256 = Some(hash(&bytes));
     entry.diff = Some(diff(local, Some(&bytes)));
     entry.reason = Some("operator_edit".into());

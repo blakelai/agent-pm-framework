@@ -48,6 +48,8 @@ impl Action {
 #[derive(Debug, Deserialize, Serialize)]
 struct Entry {
     #[serde(skip)]
+    conflict_draft: Option<Vec<u8>>,
+    #[serde(skip)]
     staged: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diff: Option<String>,
@@ -231,6 +233,13 @@ fn review_with_blobs(
     keep: &[String],
     blobs: &BTreeMap<String, &[u8]>,
 ) -> Result<Preview> {
+    let verified_base = match loaded.base.as_ref() {
+        Some(base) if base.format == 1 => super::history::verified()?
+            .iter()
+            .any(|entry| entry.release.managed == base.managed),
+        Some(base) => base.format == 2,
+        None => false,
+    };
     let mut kept: BTreeSet<_> = keep.iter().map(String::as_str).collect();
     ensure!(kept.len() == keep.len(), "Specify each --keep path once");
     let mut legacy_candidates: BTreeSet<_> = loaded
@@ -299,6 +308,7 @@ fn review_with_blobs(
             reason = Some("unverified_removed_path");
         }
         let mut staged = None;
+        let mut conflict_draft = None;
         if loaded.reset_managed {
             disposition = if current.as_ref() == target {
                 Action::Unchanged
@@ -307,22 +317,26 @@ fn review_with_blobs(
             };
             reason = Some("explicit_managed_reset");
         } else if disposition == Action::Conflict
-            && loaded.base.as_ref().is_some_and(|r| r.format == 2)
+            && verified_base
             && let (Some(old), Some(local), Some(new)) =
                 (base.flatten().and_then(|h| blobs.get(h)), local, upstream)
             && [*old, local, new]
                 .iter()
                 .all(|b| !b.contains(&0) && std::str::from_utf8(b).is_ok())
-            && let Ok(bytes) = diffy::merge_bytes(old, local, new)
-            && bytes.len() <= MAX_ASSET as usize
         {
-            disposition = if bytes == local {
-                Action::Preserve
-            } else {
-                Action::Update
-            };
-            reason = Some("three_way_merge");
-            staged = Some(bytes);
+            match diffy::merge_bytes(old, local, new) {
+                Ok(bytes) if bytes.len() <= MAX_ASSET as usize => {
+                    disposition = if bytes == local {
+                        Action::Preserve
+                    } else {
+                        Action::Update
+                    };
+                    reason = Some("three_way_merge");
+                    staged = Some(bytes);
+                }
+                Err(bytes) => conflict_draft = Some(bytes),
+                _ => {}
+            }
         }
         let candidate = staged.as_deref().or(upstream);
 
@@ -342,6 +356,7 @@ fn review_with_blobs(
             candidate.map(hash)
         };
         files.push(Entry {
+            conflict_draft,
             path: path.into(),
             action: disposition,
             current_sha256: current,
