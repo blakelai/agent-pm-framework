@@ -152,13 +152,28 @@ async fn exercise_reopen(stop: Option<usize>, alter: bool) {
             assert_eq!(w.read(path).unwrap(), changed);
             assert_eq!(saved.pending.len(), 1);
             assert_eq!(requests.load(Ordering::SeqCst), 1);
-            server.abort();
-            return;
+            assert!(
+                rt.reconcile(&mut saved, "all done")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("/recover-questions")
+            );
+            assert!(crate::approval::discard_pending(&w, &rt.store, &mut saved).is_err());
+            let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let mut reopened: Session = store.load(&id).unwrap();
+            recover_questions(&w, &store, &mut reopened, &events).unwrap();
+            assert_eq!(reopened.status, Status::NeedsReconciliation);
+            assert_eq!(w.read(path).unwrap(), changed);
+            std::fs::write(w.path(path).unwrap(), &before[path]).unwrap();
+            recover_questions(&w, &store, &mut reopened, &events).unwrap();
+            assert_eq!(reopened.status, Status::WaitingClarification);
+            assert!(recover_questions(&w, &store, &mut reopened, &events).is_err());
+        } else {
+            saved.request_continue();
+            rt.run(&mut saved, None, &events, &CancellationToken::new())
+                .await
+                .unwrap();
         }
-        saved.request_continue();
-        rt.run(&mut saved, None, &events, &CancellationToken::new())
-            .await
-            .unwrap();
     }
     let after = notes(&w, &id);
     if stop.is_some() {
@@ -236,4 +251,139 @@ async fn completed_round_reopened_without_replay() {
 #[tokio::test]
 async fn manually_edited_partial_round_requires_reconciliation() {
     exercise_reopen(Some(1), true).await;
+}
+
+#[tokio::test]
+async fn grounding_question_reopens_at_each_publication_boundary_without_review_replay() {
+    for (written, conflict, legacy) in [
+        (0, false, None),
+        (1, false, None),
+        (1, true, None),
+        (1, false, Some("started")),
+        (1, false, Some("completed")),
+    ] {
+        let (_dir, w) = fixture();
+        let source = "01_Sources/Assets/interview.txt";
+        atomic_write(&w.path(source).unwrap(), b"Deposit unknown.").unwrap();
+        let target = "04_Requirements/PRD-BOOKING.md";
+        let claim = "Deposit is 30%.";
+        let content=note(json!({"id":"PRD-BOOKING","type":"prd","title":"Booking","doc_status":"draft","language":w.language().unwrap()}),&format!("# Booking\n\n{claim}")).unwrap();
+        let args = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(b"Deposit unknown.")}]});
+        let review = json!({"decision":"needs_clarification","checked_sources":[source],
+            "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"No decision","evidence":[]}],
+            "findings":[{"claim":claim,"reason":"Unknown amount"}],"question":QUESTIONS[0].0,"body":QUESTIONS[0].1});
+        let tool = |i, id, name, args: Value| json!({"index":i,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+        let fixtures = [
+            vec![
+                tool(0, "draft", "write_draft", args),
+                tool(1, "later", "pm", json!({"command":"coverage","args":[]})),
+            ],
+            vec![tool(0, "review", "submit_grounding_review", review)],
+        ];
+        let requests = Arc::new(AtomicUsize::new(0));
+        let seen = requests.clone();
+        let router=Router::new().route("/v1/chat/completions",post(move ||{
+            let calls=&fixtures[seen.fetch_add(1,Ordering::SeqCst)];
+            let response=json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
+            async move {([("content-type","text/event-stream")],format!("data: {response}\n\ndata: [DONE]\n\n"))}
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = config(
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "prd").unwrap();
+        rt.input(&mut s, "Draft classroom policy.").unwrap();
+        let id = s.id.clone();
+        rt.interrupt_ask_after_files = Some(written);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = tx.clone();
+        let crash = tokio::spawn(async move {
+            rt.run(&mut s, None, &events, &CancellationToken::new())
+                .await
+                .unwrap()
+        })
+        .await
+        .unwrap_err()
+        .into_panic();
+        assert_eq!(
+            crash.downcast_ref::<Interrupted>(),
+            Some(&Interrupted(written))
+        );
+        let rt = Runtime::open_chat(Workspace::open(&w.root).unwrap(), cfg)
+            .await
+            .unwrap();
+        let mut s: Session = rt.store.load(&id).unwrap();
+        let plan = QuestionIntent::pending(&rt.store, &s).unwrap().unwrap();
+        let packet = plan.grounding.unwrap().packet_sha256;
+        assert_eq!(packet, s.draft_reviews[0].packet_sha256);
+        let q = &plan.questions[0];
+        assert_eq!(notes(&w, &id).len(), written);
+        if let Some(old_state) = legacy {
+            // Model the two persisted layouts from before grounding intents.
+            let result=(old_state=="completed").then(||json!({"status":"blocked_by_grounding","question_path":q.path,"packet_sha256":packet}).to_string());
+            rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                .unwrap()
+                .execute(
+                    "UPDATE ledger SET status=?1,result=?2 WHERE session=?3 AND call_id=?4",
+                    rusqlite::params![old_state, result, id, s.pending[0].local_id()],
+                )
+                .unwrap();
+            s.request_continue();
+            rt.run(&mut s, None, &tx, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(s.error.as_deref().unwrap().contains("matching backup"));
+            assert!(s.questions.is_empty() && s.pending.len() == 2);
+            assert!(crate::approval::discard_pending(&w, &rt.store, &mut s).is_err());
+            assert!(rt.reconcile(&mut s, "inspected").is_err());
+            assert!(recover_questions(&w, &rt.store, &mut s, &tx).is_err());
+            assert_eq!(w.read(&q.path).unwrap(), q.document);
+            assert!(!w.path(target).unwrap().exists());
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+            server.abort();
+            continue;
+        }
+        if conflict {
+            std::fs::write(w.path(&q.path).unwrap(), "Manual edit").unwrap();
+        }
+        s.request_continue();
+        rt.run(&mut s, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        if conflict {
+            assert_eq!(s.status, Status::NeedsReconciliation);
+            assert_eq!(w.read(&q.path).unwrap(), "Manual edit");
+            assert!(rt.reconcile(&mut s, "finished").is_err());
+            assert!(crate::approval::discard_pending(&w, &rt.store, &mut s).is_err());
+            std::fs::rename(w.path(&q.path).unwrap(), _dir.path().join("saved-edit.txt")).unwrap();
+            s = rt.store.load(&id).unwrap();
+            recover_questions(&w, &rt.store, &mut s, &tx).unwrap();
+        }
+        let mut saved: Session = rt.store.load(&id).unwrap();
+        assert_eq!(saved.status, Status::WaitingClarification);
+        assert_eq!(saved.clarification_round, vec![q.path.clone()]);
+        assert_eq!(notes(&w, &id)[&q.path], q.document);
+        assert_eq!(saved.questions.len(), 1);
+        assert!(saved.pending.is_empty());
+        assert!(recover_questions(&w, &rt.store, &mut saved, &tx).is_err());
+        let calls = rt.store.calls(&id).unwrap();
+        assert_eq!(calls.len(), 1);
+        let result: Value = serde_json::from_str(calls[0].result.as_ref().unwrap()).unwrap();
+        assert_eq!(result["status"], "blocked_by_grounding");
+        assert_eq!(result["packet_sha256"], packet);
+        assert_eq!(result["question_path"], q.path);
+        assert!(saved.history.iter().any(|m| {
+            m["tool_call_id"] == "later"
+                && m["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("blocked_by_clarification")
+        }));
+        assert!(!w.path(target).unwrap().exists());
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        server.abort();
+    }
 }

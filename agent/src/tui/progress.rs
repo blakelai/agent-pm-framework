@@ -53,7 +53,7 @@ impl Progress {
             Status::WaitingClarification => "Waiting for clarification",
             Status::WaitingApproval => "Waiting for approval · choose an option below",
             Status::WaitingDraftReview => "Waiting for draft review · review the proposed changes",
-            Status::NeedsReconciliation => "Outcome unconfirmed · inspect before /reconcile",
+            Status::NeedsReconciliation => "Outcome unconfirmed · inspect the saved diagnostic",
             Status::Failed => "Failed · expand the error for details",
             Status::Cancelled => "Cancelled",
             Status::LimitReached => "Session limit reached · review /budget",

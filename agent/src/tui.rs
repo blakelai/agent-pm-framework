@@ -1236,6 +1236,23 @@ fn dispatch(
         app.confirm_force_withdrawal(review);
         return Ok(None);
     }
+    if input == "/recover-questions" {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        let id = &app
+            .session
+            .as_ref()
+            .context("Resume the saved Chat first")?
+            .id;
+        let mut session: Session = store.load(id)?;
+        crate::runtime::recover_questions(workspace, store, &mut session, tx)?;
+        let message = session
+            .error
+            .clone()
+            .unwrap_or_else(|| "Question round recovered. Open F12 to review it.".into());
+        app.finish_session(session);
+        app.notice(&message);
+        return Ok(None);
+    }
     if input == "/discard-pending" {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let id = &app.session.as_ref().context("No saved session")?.id;

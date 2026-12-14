@@ -43,6 +43,9 @@ pub struct ChatArgs {
     /// Discard undispatched tools and previews so the session can plan again.
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "apply_draft", "deny", "reconcile", "independent", "answer", "skills", "steer_stdin"])]
     discard_pending: bool,
+    /// Verify and restore the original pending clarification round without model requests.
+    #[arg(long, requires="session", conflicts_with_all=["prompt","images","approve","apply_draft","deny","discard_pending","reconcile","independent","answer","skills","steer_stdin","confirm_provider"])]
+    recover_questions: bool,
     #[arg(long)]
     reconcile: Option<String>,
     /// Continue evidence-backed independent work without answering open questions.
@@ -86,7 +89,7 @@ async fn run_chat(
     let config = config.unwrap_or(&default_config);
     let _lock = WorkspaceLock::acquire(&workspace)?;
 
-    if args.deny || args.discard_pending {
+    if args.deny || args.discard_pending || args.recover_questions {
         let id = args
             .session
             .as_deref()
@@ -96,7 +99,14 @@ async fn run_chat(
         if let Some(stream) = json {
             stream.start(&session)?;
         }
-        let message = if args.discard_pending {
+        let message = if args.recover_questions {
+            let (events, _) = tokio::sync::mpsc::unbounded_channel();
+            pm_agent::runtime::recover_questions(&workspace, &store, &mut session, &events)?;
+            session
+                .error
+                .as_deref()
+                .unwrap_or("Question round recovered. Resume this Chat and open F12.")
+        } else if args.discard_pending {
             pm_agent::approval::discard_pending(&workspace, &store, &mut session)?;
             if session.status == Status::NeedsReconciliation {
                 "Record the interrupted tool's actual outcome with --reconcile before continuing."

@@ -464,7 +464,7 @@ impl Session {
                 "A draft preview needs a decision. Review the preview in Chat, then confirm it or press Esc to discard."
             }
             Status::NeedsReconciliation => {
-                "A dispatched tool has an unknown outcome. Inspect the result and record /reconcile ACTUAL_OUTCOME."
+                "A dispatched tool has an unknown outcome. Inspect the saved diagnostic. Use /recover-questions for a planned round or /reconcile ACTUAL_OUTCOME for an unknown external outcome."
             }
             _ if !self.pending.is_empty() => {
                 "Use /continue to handle the queued work, or review /discard-pending if it should be abandoned."
@@ -693,6 +693,206 @@ struct PlannedQuestion {
 #[derive(Serialize, Deserialize)]
 struct QuestionIntent {
     questions: Vec<PlannedQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grounding: Option<QuestionGrounding>,
+}
+#[derive(Serialize, Deserialize)]
+struct QuestionGrounding {
+    packet_sha256: String,
+    findings: Vec<grounding::Finding>,
+}
+
+impl Session {
+    fn pending_receipt(
+        &self,
+        store: &Store,
+        call: &Call,
+    ) -> Result<Option<(String, Option<String>)>> {
+        let receipt = store.call_result_for(&self.id, call)?;
+        if call.name == "write_draft"
+            && let Some((state, result)) = &receipt
+        {
+            // Older grounding pauses could publish a question (or even its completion
+            // receipt) before registering the round. Never infer ownership from disk.
+            let detached_completion = state == "completed"
+                && result
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .is_some_and(|v| v["status"] == "blocked_by_grounding");
+            let unplanned_review = state == "started"
+                && result.is_none()
+                && self
+                    .draft_reviews
+                    .iter()
+                    .rev()
+                    .find(|r| r.call_id == call.id && r.execution_id == call.execution_id)
+                    .is_some_and(|r| {
+                        r.review.as_ref().is_some_and(|v| {
+                            matches!(v.decision, grounding::Decision::NeedsClarification)
+                        })
+                    });
+            ensure!(
+                !detached_completion && !unplanned_review,
+                "Interrupted legacy grounding round has no recoverable question plan. Preserve the Vault and database and restore a matching backup before continuing this session."
+            );
+        }
+        Ok(receipt)
+    }
+}
+
+impl QuestionIntent {
+    fn from_receipt(call: &Call, state: &str, raw: Option<&str>) -> Result<Option<Self>> {
+        if !matches!(call.name.as_str(), "write_draft" | "ask_clarification") || state != "started"
+        {
+            return Ok(None);
+        }
+        let Some(raw) = raw else { return Ok(None) };
+        let plan: Self = serde_json::from_str(raw)
+            .context("Unreadable saved question plan; inspect the private session database before continuing")?;
+        ensure!(
+            !plan.questions.is_empty() && (call.name == "write_draft") == plan.grounding.is_some(),
+            "Invalid saved question plan for this tool"
+        );
+        Ok(Some(plan))
+    }
+    fn pending(store: &Store, s: &Session) -> Result<Option<Self>> {
+        let Some(call) = s.pending.first() else {
+            return Ok(None);
+        };
+        let Some((state, result)) = s.pending_receipt(store, call)? else {
+            return Ok(None);
+        };
+        Self::from_receipt(call, &state, result.as_deref())
+    }
+    fn finish(
+        self,
+        workspace: &Workspace,
+        store: &Store,
+        s: &mut Session,
+        events: &UnboundedSender<Event>,
+        boundary: impl Fn(usize),
+    ) -> Result<()> {
+        let call = s
+            .pending
+            .first()
+            .context("No pending question operation")?
+            .clone();
+        let first = &self.questions[0].path;
+        let receipt = match &self.grounding {
+            Some(grounding) => json!({
+                "status": "blocked_by_grounding",
+                "question_path": first,
+                "findings": grounding.findings,
+                "packet_sha256": grounding.packet_sha256,
+            }),
+            None => json!({
+                "status": "waiting_for_user",
+                "question_path": first,
+                "question_paths": self.questions.iter().map(|q| &q.path).collect::<Vec<_>>(),
+            }),
+        }
+        .to_string();
+        let mut next = s.clone();
+        let mut updates = Vec::new();
+        if let Err(error) = self.publish(workspace, &mut next, &mut updates, boundary) {
+            let message = format!(
+                "Question publication interrupted: {error:#}. Retry the saved round with /recover-questions."
+            );
+            s.status = Status::NeedsReconciliation;
+            s.error = Some(message.clone());
+            store.save(&s.id, s)?;
+            let _ = events.send(Event::Notice(message));
+            return Ok(());
+        }
+        next.error = None;
+        next.discard_after_reconcile = None;
+        for (index, pending) in std::mem::take(&mut next.pending).into_iter().enumerate() {
+            let output = if index == 0 {
+                receipt.as_str()
+            } else {
+                r#"{"status":"blocked_by_clarification"}"#
+            };
+            crate::approval::append_pending_output(&mut next, &pending, output);
+            updates.push(Event::Tool {
+                call: pending,
+                state: ToolState::ResultRecorded,
+                result: Some(output.into()),
+            });
+        }
+        store.finish_call_with_session(&s.id, call.local_id(), "completed", &receipt, &next)?;
+        *s = next;
+        for event in updates {
+            let _ = events.send(event);
+        }
+        Ok(())
+    }
+    fn publish(
+        self,
+        workspace: &Workspace,
+        s: &mut Session,
+        updates: &mut Vec<Event>,
+        boundary: impl Fn(usize),
+    ) -> Result<()> {
+        for (index, q) in self.questions.iter().enumerate() {
+            boundary(index);
+            let path = workspace.path(&q.path)?;
+            ensure!(
+                hash(q.document.as_bytes()) == q.sha256,
+                "Invalid planned question hash for {}",
+                q.path
+            );
+            if !path.try_exists()?
+                && let Err(error) = crate::workspace::atomic_create(&path, q.document.as_bytes())
+                && !path.try_exists()?
+            {
+                return Err(error);
+            }
+            ensure!(
+                workspace.read(&q.path)?.as_bytes() == q.document.as_bytes(),
+                "Question content differs at {}. Preserve the edited file outside the Vault, then move it away from its planned path or restore its exact original bytes. Run /recover-questions to verify or recreate the planned note.",
+                q.path
+            );
+        }
+        boundary(self.questions.len());
+        s.round_answer_receipts.clear();
+        s.clarification_round.clear();
+        for PlannedQuestion {
+            path,
+            question,
+            notice,
+            ..
+        } in self.questions
+        {
+            s.clarification_round.push(path.clone());
+            s.questions.push(Question {
+                path,
+                question,
+                answer: None,
+                resolved: false,
+                withdrawn: false,
+            });
+            updates.push(Event::Notice(notice));
+        }
+        s.status = Status::WaitingClarification;
+        Ok(())
+    }
+}
+
+pub(crate) fn protect_question_intent(store: &Store, s: &Session) -> Result<()> {
+    ensure!(
+        QuestionIntent::pending(store, s)?.is_none(),
+        "This operation has a saved question plan. Preserve any conflicting edit and use /recover-questions."
+    );
+    Ok(())
+}
+pub fn recover_questions(
+    workspace: &Workspace,
+    store: &Store,
+    s: &mut Session,
+    events: &UnboundedSender<Event>,
+) -> Result<()> {
+    let plan = QuestionIntent::pending(store, s)?.context("No saved question plan to recover")?;
+    plan.finish(workspace, store, s, events, |_| {})
 }
 
 pub struct Runtime {
@@ -1070,6 +1270,7 @@ impl Runtime {
         Ok((decision != Decision::Deny).then(|| expected.local_id().to_owned()))
     }
     pub fn reconcile(&self, s: &mut Session, observed_result: &str) -> Result<()> {
+        protect_question_intent(&self.store, s)?;
         if s.discard_after_reconcile.is_some() {
             return crate::approval::reconcile_before_discard(
                 &self.workspace,
@@ -1333,7 +1534,7 @@ impl Runtime {
         let saved = s
             .pending
             .iter()
-            .map(|call| self.store.call_result_for(&s.id, call))
+            .map(|call| s.pending_receipt(&self.store, call))
             .collect::<Result<Vec<_>>>()?;
         if s.status == Status::NeedsReconciliation
             || saved
@@ -1510,8 +1711,7 @@ impl Runtime {
                     continue;
                 }
                 // A crash after dispatch never silently repeats a potentially completed operation.
-                let mut question_intent = None;
-                if let Some((status, result)) = self.store.call_result_for(&s.id, &call)? {
+                if let Some((status, result)) = s.pending_receipt(&self.store, &call)? {
                     if matches!(status.as_str(), "completed" | "reconciled") {
                         record_tool(&mut s.history, &call, &result.unwrap_or_default());
                         s.pending.remove(0);
@@ -1519,21 +1719,19 @@ impl Runtime {
                         self.save(s)?;
                         continue;
                     }
-                    if call.name == "ask_clarification" && status == "started" {
-                        question_intent = result
-                            .as_deref()
-                            .and_then(|raw| serde_json::from_str::<QuestionIntent>(raw).ok())
-                            .filter(|plan| !plan.questions.is_empty());
+                    if let Some(plan) =
+                        QuestionIntent::from_receipt(&call, &status, result.as_deref())?
+                    {
+                        self.finish_questions(s, plan, events)?;
+                        return Ok(());
                     }
-                    if question_intent.is_none() {
-                        s.status = Status::NeedsReconciliation;
-                        self.save(s)?;
-                        let _ = events.send(Event::Notice(format!(
+                    s.status = Status::NeedsReconciliation;
+                    self.save(s)?;
+                    let _ = events.send(Event::Notice(format!(
                         "Reconcile interrupted call {} before continuing; it will not be retried",
                         call.name
                     )));
-                        return Ok(());
-                    }
+                    return Ok(());
                 }
                 let mut gate = None;
                 if call.name == "write_draft" {
@@ -1681,26 +1879,12 @@ impl Runtime {
                         continue;
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
-                        self.store.begin_call(
-                            &s.id,
-                            call.local_id(),
-                            &call.name,
-                            &call.arguments,
-                        )?;
-                        self.ask(s, &json!({"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}), events)?;
-                        let output = json!({"status":"blocked_by_grounding","question_path":s.questions.last().unwrap().path,"findings":review.findings,"packet_sha256":packet.fingerprint()?}).to_string();
-                        self.store
-                            .finish_call(&s.id, call.local_id(), "completed", &output)?;
-                        record_tool(&mut s.history, &call, &output);
-                        s.pending.remove(0);
-                        for later in s.pending.drain(..) {
-                            record_tool(
-                                &mut s.history,
-                                &later,
-                                "{\"status\":\"blocked_by_clarification\"}",
-                            );
-                        }
-                        self.save(s)?;
+                        let mut plan=self.plan_questions(s,&json!({"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}))?;
+                        plan.grounding = Some(QuestionGrounding {
+                            packet_sha256: packet.fingerprint()?,
+                            findings: review.findings,
+                        });
+                        self.start_questions(s, &call, plan, events)?;
                         return Ok(());
                     }
                     if self.preview_prd_drafts && parse_note(&packet.candidate)?.0["type"] == "prd"
@@ -1762,46 +1946,17 @@ impl Runtime {
                 }
                 approved = None;
                 if call.name == "ask_clarification" {
-                    let plan = match question_intent {
-                        Some(plan) => Ok(plan),
-                        None => self.plan_questions(s, &args).and_then(|plan| {
-                            self.store.begin_question_round(
-                                &s.id,
-                                &call,
-                                &serde_json::to_string(&plan)?,
-                            )?;
-                            Ok(plan)
-                        }),
-                    };
-                    let outcome = match plan {
+                    let receipt = match self.plan_questions(s, &args) {
                         Ok(plan) => {
-                            if let Err(error) = self.publish_questions(s, plan, events) {
-                                s.status = Status::NeedsReconciliation;
-                                let message = format!(
-                                    "Question publication interrupted: {error:#}. Inspect planned question files before /reconcile ACTUAL_OUTCOME."
-                                );
-                                s.error = Some(message.clone());
-                                self.save(s)?;
-                                let _ = events.send(Event::Notice(message));
-                                return Ok(());
-                            }
-                            Ok(())
+                            self.start_questions(s, &call, plan, events)?;
+                            return Ok(());
                         }
-                        Err(error) => Err(error),
-                    };
-                    let waiting = outcome.is_ok();
-                    let receipt = match outcome {
                         Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
                             let message = format!("{error:#}");
                             let _ = events.send(Event::Notice(message.clone()));
                             json!({"status":"invalid_question_scope","error":message})
                         }
                         Err(error) => return Err(error),
-                        Ok(()) => json!({
-                        "status":"waiting_for_user",
-                        "question_path":s.clarification_round[0],
-                        "question_paths":s.clarification_round
-                        }),
                     };
                     record_tool(&mut s.history, &call, &receipt.to_string());
                     s.pending.remove(0);
@@ -1812,20 +1967,6 @@ impl Runtime {
                             &later,
                             "{\"status\":\"blocked_by_clarification\"}",
                         );
-                    }
-                    #[cfg(test)]
-                    if waiting {
-                        self.check_ask_interruption(s.clarification_round.len());
-                    }
-                    if waiting {
-                        self.store.finish_call_with_session(
-                            &s.id,
-                            call.local_id(),
-                            "completed",
-                            &receipt.to_string(),
-                            s,
-                        )?;
-                        return Ok(());
                     }
                     self.save(s)?;
                     continue;
@@ -2320,61 +2461,40 @@ impl Runtime {
         }
         Ok(QuestionIntent {
             questions: prepared,
+            grounding: None,
         })
     }
+    #[cfg(test)]
     fn ask(&self, s: &mut Session, args: &Value, events: &UnboundedSender<Event>) -> Result<()> {
-        let plan = self.plan_questions(s, args)?;
-        self.publish_questions(s, plan, events)
+        let mut updates = vec![];
+        self.plan_questions(s, args)?
+            .publish(&self.workspace, s, &mut updates, |_| {})?;
+        for update in updates {
+            let _ = events.send(update);
+        }
+        Ok(())
     }
-    fn publish_questions(
+    fn start_questions(
+        &self,
+        s: &mut Session,
+        call: &Call,
+        plan: QuestionIntent,
+        events: &UnboundedSender<Event>,
+    ) -> Result<()> {
+        self.store
+            .begin_question_round(&s.id, call, &serde_json::to_string(&plan)?)?;
+        self.finish_questions(s, plan, events)
+    }
+    fn finish_questions(
         &self,
         s: &mut Session,
         plan: QuestionIntent,
         events: &UnboundedSender<Event>,
     ) -> Result<()> {
-        for (index, q) in plan.questions.iter().enumerate() {
+        plan.finish(&self.workspace, &self.store, s, events, |_n| {
             #[cfg(test)]
-            self.check_ask_interruption(index);
-            let _ = index;
-            let path = self.workspace.path(&q.path)?;
-            ensure!(
-                hash(q.document.as_bytes()) == q.sha256,
-                "Invalid planned question hash for {}",
-                q.path
-            );
-            if !path.try_exists()?
-                && let Err(error) = crate::workspace::atomic_create(&path, q.document.as_bytes())
-                && !path.try_exists()?
-            {
-                return Err(error);
-            }
-            ensure!(
-                self.workspace.read(&q.path)?.as_bytes() == q.document.as_bytes(),
-                "Question content differs at {}. Inspect this file and record the actual outcome with /reconcile ACTUAL_OUTCOME.",
-                q.path
-            );
-        }
-        s.round_answer_receipts.clear();
-        s.clarification_round.clear();
-        for PlannedQuestion {
-            path,
-            question,
-            notice,
-            ..
-        } in plan.questions
-        {
-            s.clarification_round.push(path.clone());
-            s.questions.push(Question {
-                path,
-                question,
-                answer: None,
-                resolved: false,
-                withdrawn: false,
-            });
-            let _ = events.send(Event::Notice(notice));
-        }
-        s.status = Status::WaitingClarification;
-        Ok(())
+            self.check_ask_interruption(_n);
+        })
     }
     fn resolve(&self, s: &mut Session, args: &Value) -> Result<Value> {
         let path = tools::string(args, "path")?;

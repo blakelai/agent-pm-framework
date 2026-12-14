@@ -61,6 +61,10 @@ pub(super) fn known(input: &str) -> Option<(&'static Spec, &str)> {
         .map(|spec| (spec, args.trim()))
 }
 pub const COMMANDS: &[(&str, &str)] = &[
+    (
+        "/recover-questions",
+        "Resume the exact saved question plan after repairing a conflict",
+    ),
     ("/help", "Show controls and commands"),
     ("/attach", "Attach a PNG or JPEG from a local path"),
     ("/cancel-answer", "Discard the pending answer correction"),
