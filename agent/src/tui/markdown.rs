@@ -248,6 +248,7 @@ pub fn render(source: &str, width: usize) -> Rendered {
     let mut code_start = None;
     let mut code_blocks = vec![];
     let mut headings = vec![];
+    let mut heading_title = None;
     let mut links = vec![];
     let mut link_stack = vec![];
     let mut quote = 0;
@@ -263,11 +264,15 @@ pub fn render(source: &str, width: usize) -> Rendered {
         &source,
         Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH,
     ) {
+        if let Some(title) = &mut heading_title {
+            crate::markdown::append_heading_text(title, &event);
+        }
         match event {
             Event::Start(tag) => {
                 stack.push(style);
                 match tag {
                     Tag::Heading { .. } => {
+                        heading_title = Some(String::new());
                         flush(&mut current, &mut lines);
                         style = style.fg(Color::Cyan).add_modifier(Modifier::BOLD);
                     }
@@ -340,15 +345,8 @@ pub fn render(source: &str, width: usize) -> Rendered {
             Event::End(tag) => {
                 match tag {
                     TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => {
-                        if matches!(tag, TagEnd::Heading(_)) && !current.0.is_empty() {
-                            headings.push((
-                                lines.len(),
-                                current
-                                    .0
-                                    .iter()
-                                    .map(|(span, _)| span.content.as_ref())
-                                    .collect(),
-                            ));
+                        if let Some(title) = heading_title.take() {
+                            headings.push((lines.len(), title));
                         }
                         flush(&mut current, &mut lines);
                         if tag == TagEnd::CodeBlock
@@ -567,6 +565,27 @@ mod tests {
 #[cfg(test)]
 mod heading_navigation {
     use super::*;
+    #[test]
+    fn linked_headings_use_authored_labels_and_keep_visible_link_numbers() {
+        let source = format!(
+            "{}\n\n## [**Rules**](Other.md)\n\n## [[政策|Rules]]\n\n## [規則](Other.md) `草案` [7]\n",
+            "wrapped text ".repeat(20)
+        );
+        let mut previous_row = 0;
+        for width in [64, 18] {
+            let view = render(&source, width);
+            let first = view.headings["rules"];
+            let second = view.headings["rules-1"];
+            assert!(first > previous_row && second > first);
+            assert_eq!(view.lines[first].to_string(), "Rules [1]");
+            assert_eq!(view.lines[second].to_string(), "Rules [2]");
+            assert!(view.headings["規則-草案-7"] > second);
+            assert!(!view.headings.contains_key("rules-2"));
+            assert!(!view.headings.contains_key("missing"));
+            previous_row = first;
+        }
+    }
+
     #[test]
     fn duplicate_cjk_heading_offsets_follow_terminal_wrap() {
         let source = "# Intro\n\nlong words ".to_string()

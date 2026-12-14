@@ -43,6 +43,14 @@ pub(crate) struct Heading {
     pub(crate) content_end: usize,
 }
 
+pub(crate) fn append_heading_text(title: &mut String, event: &Event<'_>) {
+    match event {
+        Event::Text(text) | Event::Code(text) | Event::InlineMath(text) => title.push_str(text),
+        Event::SoftBreak | Event::HardBreak => title.push(' '),
+        _ => (),
+    }
+}
+
 pub(crate) fn heading_label(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -167,13 +175,7 @@ impl<'a> Prose<'a> {
                 event => {
                     if let Some((_, title, end)) = &mut current {
                         *end = (*end).max(span.end);
-                        match event {
-                            Event::Text(text) | Event::Code(text) | Event::InlineMath(text) => {
-                                title.push_str(&text);
-                            }
-                            Event::SoftBreak | Event::HardBreak => title.push(' '),
-                            _ => (),
-                        }
+                        append_heading_text(title, &event);
                     }
                 }
             }
