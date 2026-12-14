@@ -282,7 +282,7 @@ async fn grounding_question_reopens_at_each_publication_boundary_without_review_
         ];
         let requests = Arc::new(AtomicUsize::new(0));
         let seen = requests.clone();
-        let router=Router::new().route("/v1/chat/completions",post(move ||{
+        let router=Router::new().route("/v1/chat/completions",post(move |_: axum::body::Bytes|{
             let calls=&fixtures[seen.fetch_add(1,Ordering::SeqCst)];
             let response=json!({"choices":[{"delta":{"tool_calls":calls},"finish_reason":"tool_calls"}]});
             async move {([("content-type","text/event-stream")],format!("data: {response}\n\ndata: [DONE]\n\n"))}
