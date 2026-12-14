@@ -33,9 +33,12 @@ pub enum Command {
         /// Apply this exact preview without prompting. Required outside an interactive terminal.
         #[arg(long, requires = "apply")]
         expect: Option<String>,
-        /// Keep the current contents or absence of a conflicting file. Repeat per path.
+        /// Keep the current contents or absence of a proposed or conflicting file. Repeat per path.
         #[arg(long, value_name = "PATH")]
         keep: Vec<String>,
+        /// Explicitly reset only the current managed inventory when no verified base exists.
+        #[arg(long)]
+        reset_managed: bool,
     },
     /// Roll back an interrupted upgrade or acknowledge its completed commit.
     Recover,
@@ -63,9 +66,16 @@ pub fn run(path: &Path, command: &Command) -> Result<Value> {
             apply,
             expect,
             keep,
+            reset_managed,
         } => match (apply, expect) {
-            (true, expected) => upgrade::apply(&workspace, keep, expected.as_deref()),
-            (false, None) => Ok(serde_json::to_value(upgrade::preview(&workspace, keep)?)?),
+            (true, expected) => {
+                upgrade::apply(&workspace, keep, expected.as_deref(), *reset_managed)
+            }
+            (false, None) => Ok(serde_json::to_value(upgrade::preview_mode(
+                &workspace,
+                keep,
+                *reset_managed,
+            )?)?),
             _ => bail!("Use --apply with --expect"),
         },
         Command::Recover => upgrade::recover(&workspace),

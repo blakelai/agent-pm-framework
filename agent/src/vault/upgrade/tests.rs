@@ -58,7 +58,7 @@ fn terminal_review_collects_overwrite_restore_and_keep_decisions() {
     let mut prompts = Vec::new();
     ask_file_decisions(&mut plan, &mut &b"yes\ninvalid\ny\n\n"[..], &mut prompts).unwrap();
     let text = String::from_utf8(prompts).unwrap();
-    assert!(text.contains("Restore from the bundled Framework?"));
+    assert!(text.contains("Add the reviewed candidate?"));
     assert_eq!(text.matches("80_Templates/PBI.md").count(), 2);
     let resolved = preview_plan(&workspace, plan).unwrap();
     assert!(resolved.can_apply);
@@ -124,6 +124,7 @@ fn interrupted() -> (
         target_content_sha256: Release::bundled().content_sha256,
         old_marker: None,
         files: vec![SavedFile {
+            staged: None,
             path: asset.path.into(),
             original: Some(Snapshot {
                 bytes: b"old template bytes".to_vec(),
@@ -201,5 +202,80 @@ fn rollback_recreates_a_removed_framework_file_with_its_original_access() {
 
     assert_eq!(fs::read(&path).unwrap(), b"old template bytes");
     assert_eq!(fs::metadata(&path).unwrap().mode() & 0o7777, 0o664);
+    assert!(read(&workspace, asset.path, MAX_ASSET).unwrap() == journal.files[0].original);
+}
+
+#[test]
+fn successive_verified_bases_merge_only_each_releases_delta() {
+    const PATH: &str = "80_Templates/PBI.md";
+    let scratch = tempfile::tempdir().unwrap();
+    let vault = starter::init(&scratch.path().join("classroom")).unwrap();
+    let w = Workspace::open(&vault).unwrap();
+    let versions: [&[u8]; 3] = [
+        b"heading\nA1\n\nB1\n\nlocal\n",
+        b"heading\nA2\n\nB1\n\nlocal\n",
+        b"heading\nA2\n\nB3\n\nlocal\n",
+    ];
+    let blobs = versions.iter().map(|bytes| (hash(bytes), *bytes)).collect();
+    let release = |index: usize| {
+        let managed = BTreeMap::from([(PATH.to_owned(), hash(versions[index]))]);
+        Release {
+            format: 2,
+            version: format!("1.0.{index}"),
+            content_sha256: Some(Release::digest(&managed)),
+            managed,
+        }
+    };
+    fs::write(vault.join(PATH), b"heading\nA1\n\nB1\n\nclassroom\n").unwrap();
+    for (i, expected) in [
+        b"heading\nA2\n\nB1\n\nclassroom\n",
+        b"heading\nA2\n\nB3\n\nclassroom\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let loaded = Loaded {
+            base: Some(release(i)),
+            target: release(i + 1),
+            legacy: vec![],
+            marker: None,
+            reset_managed: false,
+        };
+        let p = review_with_blobs(&w, &loaded, &[], &blobs).unwrap();
+        let e = &p.plan.files[0];
+        assert!(p.can_apply);
+        assert_eq!(e.reason.as_deref(), Some("three_way_merge"));
+        assert_eq!(e.staged.as_deref(), Some(expected.as_slice()));
+        assert_eq!(e.target_sha256, Some(hash(expected)));
+        fs::write(vault.join(PATH), expected).unwrap();
+    }
+    fs::write(vault.join(PATH), b"heading\nA2\n\nB-local\n\nlocal\n").unwrap();
+    let loaded = Loaded {
+        base: Some(release(1)),
+        target: release(2),
+        legacy: vec![],
+        marker: None,
+        reset_managed: false,
+    };
+    let blocked = review_with_blobs(&w, &loaded, &[], &blobs).unwrap();
+    assert!(!blocked.can_apply);
+    assert_eq!(blocked.plan.files[0].action, Action::Conflict);
+    let kept = review_with_blobs(&w, &loaded, &[PATH.into()], &blobs).unwrap();
+    assert!(kept.can_apply);
+    assert_eq!(kept.plan.files[0].action, Action::Preserve);
+}
+
+#[test]
+fn recovery_recognizes_only_the_reviewed_edited_bytes() {
+    let (_temp, workspace, mut journal, asset) = interrupted();
+    let edited = b"reviewed classroom fixture".to_vec();
+    let file = &mut journal.files[0];
+    file.staged = Some(edited.clone());
+    file.target_sha256 = Some(hash(&edited));
+    journal.check(&workspace, &Release::bundled()).unwrap();
+    fs::write(workspace.path(asset.path).unwrap(), b"external edit").unwrap();
+    assert!(rollback(&workspace, &journal).is_err());
+    fs::write(workspace.path(asset.path).unwrap(), edited).unwrap();
+    rollback(&workspace, &journal).unwrap();
     assert!(read(&workspace, asset.path, MAX_ASSET).unwrap() == journal.files[0].original);
 }

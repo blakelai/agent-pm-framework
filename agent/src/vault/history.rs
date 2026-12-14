@@ -36,7 +36,7 @@ fn verify(entries: &[Baseline], blobs: &BTreeMap<String, &[u8]>) -> Result<()> {
     Ok(())
 }
 
-fn blobs() -> Result<BTreeMap<String, &'static [u8]>> {
+pub(super) fn blobs() -> Result<BTreeMap<String, &'static [u8]>> {
     let mut blobs: BTreeMap<_, _> = ASSETS
         .iter()
         .filter(|a| a.managed)

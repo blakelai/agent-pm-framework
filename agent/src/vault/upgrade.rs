@@ -1,3 +1,4 @@
+mod content;
 use super::{
     access::Access,
     acl,
@@ -17,7 +18,7 @@ use uuid::Uuid;
 
 const PENDING: &str = ".pm-agent/vault-upgrade.json";
 const MAX_JOURNAL: u64 = 64 * 1024 * 1024;
-const JOURNAL_FORMAT: u32 = 2;
+const JOURNAL_FORMAT: u32 = 3;
 
 pub(crate) fn require_no_pending(workspace: &Workspace) -> Result<()> {
     ensure!(
@@ -46,10 +47,17 @@ impl Action {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Entry {
+    #[serde(skip)]
+    conflict_draft: Option<content::ConflictDraft>,
+    #[serde(skip)]
+    staged: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<String>,
     path: String,
     action: Action,
     current_sha256: Option<String>,
     current_access: Option<Access>,
+    upstream_sha256: Option<String>,
     target_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
@@ -57,6 +65,7 @@ struct Entry {
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Plan {
+    reset_managed: bool,
     vault: std::path::PathBuf,
     source_version: Option<String>,
     target_version: String,
@@ -77,6 +86,7 @@ pub(super) struct Preview {
 }
 
 struct Loaded {
+    reset_managed: bool,
     target: Release,
     marker: Option<Snapshot>,
     base: Option<Release>,
@@ -85,22 +95,30 @@ struct Loaded {
 
 impl Loaded {
     fn from_vault(workspace: &Workspace) -> Result<Self> {
+        Self::load(workspace, false)
+    }
+    fn load(workspace: &Workspace, reset_managed: bool) -> Result<Self> {
         let target = Release::bundled();
         let marker = read(workspace, MARKER, MAX_ASSET)?;
         let (base, legacy) = match &marker {
             Some(marker) => {
                 let release: Release = serde_json::from_slice(&marker.bytes)
                     .context("Invalid Vault version marker")?;
-                ensure!(
-                    release == target || starter::releases()?.contains(&release),
-                    "Unsupported Vault Framework version {}; use a compatible pm-agent",
-                    release.version
-                );
+                if reset_managed {
+                    content::reset_source(&release, &target)?;
+                } else {
+                    ensure!(
+                        release == target || starter::releases()?.contains(&release),
+                        "Unsupported Vault Framework version {}; inspect vault history or preview --reset-managed for an older intact marker",
+                        release.version
+                    );
+                }
                 (Some(release), Vec::new())
             }
             None => (None, starter::legacy()),
         };
         Ok(Self {
+            reset_managed,
             target,
             marker,
             base,
@@ -109,6 +127,9 @@ impl Loaded {
     }
 
     fn tracked_paths(&self) -> BTreeSet<&str> {
+        if self.reset_managed {
+            return self.target.managed.keys().map(String::as_str).collect();
+        }
         self.target
             .managed
             .keys()
@@ -203,6 +224,22 @@ fn classify(
 }
 
 fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Preview> {
+    review_with_blobs(workspace, loaded, keep, &super::history::blobs()?)
+}
+
+fn review_with_blobs(
+    workspace: &Workspace,
+    loaded: &Loaded,
+    keep: &[String],
+    blobs: &BTreeMap<String, &[u8]>,
+) -> Result<Preview> {
+    let verified_base = match loaded.base.as_ref() {
+        Some(base) if base.format == 1 => super::history::verified()?
+            .iter()
+            .any(|entry| entry.release.managed == base.managed),
+        Some(base) => base.format == 2,
+        None => false,
+    };
     let mut kept: BTreeSet<_> = keep.iter().map(String::as_str).collect();
     ensure!(kept.len() == keep.len(), "Specify each --keep path once");
     let mut legacy_candidates: BTreeSet<_> = loaded
@@ -246,31 +283,94 @@ fn review(workspace: &Workspace, loaded: &Loaded, keep: &[String]) -> Result<Pre
             })
             .map(|release| release.managed.get(path).map(String::as_str))
             .collect();
-        let (mut action, mut reason) = classify(
+        let (mut disposition, mut reason) = classify(
             current.as_deref(),
             target.map(String::as_str),
             base,
             &legacy,
         );
+        let snapshot = if current.as_ref() != target && current.is_some() {
+            let snapshot = read(workspace, path, MAX_ASSET)?;
+            ensure!(
+                matches(snapshot.as_ref(), current.as_deref(), current_access),
+                "File changed during review: {path}"
+            );
+            snapshot
+        } else {
+            None
+        };
+        let local = snapshot.as_ref().map(|s| s.bytes.as_slice());
+        let upstream = target
+            .map(|sha| blobs.get(sha).copied().context("Missing upstream bytes"))
+            .transpose()?;
+        if base.is_none() && target.is_none() && !legacy.contains(&current.as_deref()) {
+            disposition = Action::Preserve;
+            reason = Some("unverified_removed_path");
+        }
+        let mut staged = None;
+        let mut conflict_draft = None;
+        if loaded.reset_managed {
+            disposition = if current.as_ref() == target {
+                Action::Unchanged
+            } else {
+                action(current.as_deref(), target.map(String::as_str))
+            };
+            reason = Some("explicit_managed_reset");
+        } else if disposition == Action::Conflict
+            && verified_base
+            && let (Some(old), Some(local), Some(new)) =
+                (base.flatten().and_then(|h| blobs.get(h)), local, upstream)
+            && [*old, local, new]
+                .iter()
+                .all(|b| !b.contains(&0) && std::str::from_utf8(b).is_ok())
+        {
+            match diffy::merge_bytes(old, local, new) {
+                Ok(bytes) if bytes.len() <= MAX_ASSET as usize => {
+                    disposition = if bytes == local {
+                        Action::Preserve
+                    } else {
+                        Action::Update
+                    };
+                    reason = Some("three_way_merge");
+                    staged = Some(bytes);
+                }
+                Err(_) => conflict_draft = Some(content::conflict_draft(old, local, new)?),
+                _ => {}
+            }
+        }
+        let candidate = staged.as_deref().or(upstream);
+
         if kept.remove(path) {
             ensure!(
-                action == Action::Conflict,
-                "--keep requires a conflicting path: {path}"
+                disposition == Action::Conflict || disposition.writes(),
+                "--keep requires a proposed change: {path}"
             );
-            action = Action::Preserve;
+            disposition = Action::Preserve;
             reason = Some("operator_keep");
         }
+        let diff = (disposition.writes() || disposition == Action::Conflict)
+            .then(|| content::diff(local, candidate));
+        let target_sha256 = if disposition == Action::Preserve {
+            current.clone()
+        } else {
+            candidate.map(hash)
+        };
         files.push(Entry {
+            conflict_draft,
             path: path.into(),
-            action,
+            action: disposition,
             current_sha256: current,
             current_access,
-            target_sha256: target.cloned(),
+            staged,
+            upstream_sha256: target.cloned(),
+            diff,
+            target_sha256,
             reason: reason.map(str::to_owned),
         });
     }
     ensure!(kept.is_empty(), "Unknown --keep paths: {kept:?}");
     let plan = Plan {
+        reset_managed: loaded.reset_managed,
         vault: workspace.root.clone(),
         source_version: loaded.base.as_ref().map(|release| release.version.clone()),
         target_version: loaded.target.version.clone(),
@@ -310,11 +410,13 @@ fn preview_plan(workspace: &Workspace, mut plan: Plan) -> Result<Preview> {
                 .insert(".pm-agent".into(), format!("{error:#}"));
         }
     }
-    let can_apply = plan.acl_blockers.is_empty()
-        && plan
-            .files
-            .iter()
-            .all(|file| file.action != Action::Conflict);
+    let can_apply =
+        (plan.reset_managed || plan.source_version.is_some() || plan.matching_legacy_files > 0)
+            && plan.acl_blockers.is_empty()
+            && plan
+                .files
+                .iter()
+                .all(|file| file.action != Action::Conflict);
     Ok(Preview {
         plan_sha256: hash(&serde_json::to_vec(&plan)?),
         plan,
@@ -322,9 +424,13 @@ fn preview_plan(workspace: &Workspace, mut plan: Plan) -> Result<Preview> {
     })
 }
 
+#[cfg(test)]
 pub(super) fn preview(workspace: &Workspace, keep: &[String]) -> Result<Preview> {
+    preview_mode(workspace, keep, false)
+}
+pub(super) fn preview_mode(workspace: &Workspace, keep: &[String], reset: bool) -> Result<Preview> {
     require_no_pending(workspace)?;
-    review(workspace, &Loaded::from_vault(workspace)?, keep)
+    review(workspace, &Loaded::load(workspace, reset)?, keep)
 }
 
 pub(super) fn status(workspace: &Workspace) -> Result<Value> {
@@ -370,12 +476,23 @@ pub(super) fn status(workspace: &Workspace) -> Result<Value> {
 
 #[derive(Deserialize, Serialize)]
 struct SavedFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged: Option<Vec<u8>>,
     path: String,
     original: Option<Snapshot>,
     target_sha256: Option<String>,
 }
 
 impl SavedFile {
+    fn candidate(&self) -> Option<&[u8]> {
+        self.staged.as_deref().or_else(|| {
+            ASSETS
+                .iter()
+                .find(|a| a.managed && a.path == self.path)
+                .map(|a| a.bytes)
+        })
+    }
+
     fn installed_access(&self) -> Option<Access> {
         self.target_sha256
             .as_ref()
@@ -432,11 +549,18 @@ impl Journal {
                     new_directories.insert(parent.to_owned());
                 }
             }
-            files.push(SavedFile {
+            let file = SavedFile {
+                staged: entry.staged.clone(),
                 path: entry.path.clone(),
                 original,
                 target_sha256: entry.target_sha256.clone(),
-            });
+            };
+            ensure!(
+                file.candidate().map(hash) == file.target_sha256,
+                "Reviewed candidate bytes changed: {}",
+                file.path
+            );
+            files.push(file);
         }
         Ok(Self {
             format: JOURNAL_FORMAT,
@@ -467,14 +591,24 @@ impl Journal {
 
     fn check(&self, workspace: &Workspace, target: &Release) -> Result<()> {
         ensure!(
-            self.format == JOURNAL_FORMAT
+            (self.format == JOURNAL_FORMAT
+                || (self.format == 2 && self.files.iter().all(|f| f.staged.is_none())))
                 && self.target_version == target.version
                 && self.target_content_sha256 == target.content_sha256,
             "Use the pm-agent binary that began this Vault upgrade"
         );
         let mut allowed = target.managed.clone();
-        for release in starter::releases()?.into_iter().chain(starter::legacy()) {
-            allowed.extend(release.managed);
+        if let Some(marker) = &self.old_marker {
+            let release: Release = serde_json::from_slice(&marker.bytes)?;
+            if starter::releases()?.contains(&release) {
+                allowed.extend(release.managed);
+            } else {
+                content::reset_source(&release, target)?;
+            }
+        } else {
+            for release in starter::legacy() {
+                allowed.extend(release.managed);
+            }
         }
         let mut seen = BTreeSet::new();
         for file in &self.files {
@@ -484,7 +618,12 @@ impl Journal {
                         .iter()
                         .any(|asset| asset.path == file.path && !asset.managed)
                     && seen.insert(file.path.as_str())
-                    && file.target_sha256.as_ref() == target.managed.get(&file.path),
+                    && match &file.staged {
+                        Some(bytes) =>
+                            bytes.len() <= MAX_ASSET as usize
+                                && file.target_sha256 == Some(hash(bytes)),
+                        None => file.target_sha256.as_ref() == target.managed.get(&file.path),
+                    },
                 "Invalid recovery entry: {}",
                 file.path
             );
@@ -499,13 +638,6 @@ impl Journal {
                 "Invalid recovery directory: {directory}"
             );
             workspace.path(directory)?;
-        }
-        if let Some(marker) = &self.old_marker {
-            let release: Release = serde_json::from_slice(&marker.bytes)?;
-            ensure!(
-                starter::releases()?.contains(&release),
-                "Invalid previous version marker in Vault recovery journal"
-            );
         }
         Ok(())
     }
@@ -661,26 +793,38 @@ fn ask_file_decisions(
     for entry in &mut plan.files {
         if !matches!(
             entry.action,
-            Action::Update | Action::Remove | Action::Conflict
+            Action::Add | Action::Update | Action::Remove | Action::Conflict
         ) {
             continue;
         }
-        let bundled_action = action(
+        let mut bundled_action = action(
             entry.current_sha256.as_deref(),
             entry.target_sha256.as_deref(),
         );
-        let question = match bundled_action {
-            Action::Add => "Restore from the bundled Framework?",
-            Action::Remove => "Remove this file from the Vault?",
-            _ => "Overwrite with the bundled Framework file?",
-        };
         let label = if entry.action == Action::Conflict {
             " (conflict)"
         } else {
             ""
         };
+        let mut unresolved = false;
         loop {
-            write!(output, "{}{label}: {question} [y/N/q] ", entry.path)?;
+            let question = match bundled_action {
+                Action::Add => "Add the reviewed candidate?",
+                Action::Remove => "Remove this file from the Vault?",
+                _ => "Accept the reviewed candidate?",
+            };
+            if unresolved {
+                write!(
+                    output,
+                    "{}: Unresolved merge markers remain; approval is unavailable. Edit again, keep the local file, or quit [e/N/q] ",
+                    entry.path
+                )?;
+            } else {
+                if let Some(diff) = &entry.diff {
+                    writeln!(output, "{diff}")?;
+                }
+                write!(output, "{}{label}: {question} [y/N/e/q] ", entry.path)?;
+            }
             output.flush()?;
             answer.clear();
             ensure!(
@@ -688,14 +832,29 @@ fn ask_file_decisions(
                 "Vault upgrade cancelled"
             );
             match answer.trim().to_ascii_lowercase().as_str() {
+                "e" | "edit" => {
+                    unresolved = matches!(
+                        content::edit(&plan.vault, entry)?,
+                        content::EditOutcome::Unresolved
+                    );
+                    bundled_action = action(
+                        entry.current_sha256.as_deref(),
+                        entry.target_sha256.as_deref(),
+                    );
+                    continue;
+                }
+                "y" | "yes" if unresolved => continue,
                 "y" | "yes" => {
-                    if entry.action == Action::Conflict {
+                    if entry.action == Action::Conflict && entry.staged.is_none() {
                         entry.reason = Some("operator_accept_bundled".into());
                     }
                     entry.action = bundled_action;
                 }
                 "" | "n" | "no" => {
                     entry.action = Action::Preserve;
+                    entry.target_sha256.clone_from(&entry.current_sha256);
+                    entry.staged = None;
+                    entry.diff = None;
                     entry.reason = Some("operator_keep".into());
                 }
                 "q" | "quit" => bail!("Vault upgrade cancelled"),
@@ -711,6 +870,7 @@ pub(super) fn apply(
     workspace: &Workspace,
     keep: &[String],
     expected: Option<&str>,
+    reset: bool,
 ) -> Result<Value> {
     let stdin = io::stdin();
     let stderr = io::stderr();
@@ -720,7 +880,7 @@ pub(super) fn apply(
         "Use --apply with --expect outside an interactive terminal"
     );
     require_no_pending(workspace)?;
-    let mut preview = preview(workspace, keep)?;
+    let mut preview = preview_mode(workspace, keep, reset)?;
     if let Some(expected) = expected {
         ensure_no_acl_blockers(&preview)?;
         ensure!(
@@ -731,11 +891,33 @@ pub(super) fn apply(
     if preview.plan.source_version.as_ref() == Some(&preview.plan.target_version) {
         return Ok(json!({"status": "current", "framework_version": preview.plan.target_version}));
     }
+    ensure!(
+        reset || preview.plan.source_version.is_some() || preview.plan.matching_legacy_files > 0,
+        "No verified base; preview an explicit --reset-managed"
+    );
     let reviewed_hash = preview.plan_sha256.clone();
     if interactive {
         ask_file_decisions(&mut preview.plan, &mut stdin.lock(), &mut stderr.lock())?;
         preview = preview_plan(workspace, preview.plan)?;
         ensure_no_acl_blockers(&preview)?;
+        for entry in &preview.plan.files {
+            if entry.action.writes() || entry.reason.as_deref() == Some("operator_keep") {
+                eprintln!(
+                    "{:?} {} {:?}",
+                    entry.action,
+                    entry.path,
+                    if entry.action.writes() {
+                        &entry.target_sha256
+                    } else {
+                        &entry.current_sha256
+                    }
+                );
+            }
+        }
+        eprintln!("Apply reviewed plan {}? [yes/no]", preview.plan_sha256);
+        let mut answer = String::new();
+        stdin.read_line(&mut answer)?;
+        ensure!(answer.trim() == "yes", "Vault upgrade cancelled");
     }
     ensure!(
         preview.can_apply,
@@ -743,10 +925,17 @@ pub(super) fn apply(
     );
     let _lock = WorkspaceLock::acquire(workspace)?;
     crate::scenarios::require_no_pending_apply(workspace)?;
-    let loaded = Loaded::from_vault(workspace)?;
+    require_no_pending(workspace)?;
+    let loaded = Loaded::load(workspace, reset)?;
     ensure!(
         review(workspace, &loaded, keep)?.plan_sha256 == reviewed_hash,
         "Vault upgrade plan changed; preview again"
+    );
+    let approved = preview.plan_sha256;
+    preview = preview_plan(workspace, preview.plan)?;
+    ensure!(
+        preview.can_apply && preview.plan_sha256 == approved,
+        "Reviewed plan changed under lock"
     );
     let marker = loaded.target.bytes()?;
     let before_errors = error_findings(workspace)?;
@@ -755,15 +944,12 @@ pub(super) fn apply(
     let install = || -> Result<String> {
         let backup = save_backup(workspace, &journal)?;
         for file in &journal.files {
-            let asset = ASSETS
-                .iter()
-                .find(|asset| asset.managed && asset.path == file.path);
             change(
                 workspace,
                 &file.path,
                 digest(file.original.as_ref()).as_deref(),
                 access(file.original.as_ref()),
-                asset.map(|asset| (asset.bytes, file.installed_access())),
+                file.candidate().map(|b| (b, file.installed_access())),
             )?;
         }
         for directory in journal.new_directories.iter().rev() {

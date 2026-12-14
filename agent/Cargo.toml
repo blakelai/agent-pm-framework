@@ -1,6 +1,6 @@
 [package]
 name = "pm-agent"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.96"
 description = "Local project management agent for Obsidian-compatible workspaces"
@@ -16,6 +16,7 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = { version = "0.28", features = ["event-stream"] }
+diffy = "0.4"
 futures-util = "0.3"
 jsonschema = { version = "0.33", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
@@ -30,6 +31,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 rmcp = { version = "3.5", features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 roxmltree = "0.21.1"
 rusqlite = { version = "0.39", features = ["bundled", "backup"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 serde_yaml = "0.9"
