@@ -47,6 +47,19 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
             if fragment in "\n".join(screen.display):
                 return
         raise AssertionError(fragment + "\n" + "\n".join(screen.display))
+    def wait_for(predicate):
+        deadline = time.monotonic() + 5
+        while not predicate() and time.monotonic() < deadline:
+            pump()
+        assert predicate(), "\n".join(screen.display)
+    def point(label):
+        for y, line in enumerate(screen.display):
+            if label in line:
+                return (line.index(label) + 1, y + 1)
+        raise AssertionError(label + "\n" + "\n".join(screen.display))
+    def click(pos):
+        x, y = pos
+        key(f"\033[<0;{x};{y}M\033[<0;{x};{y}m")
     down = "\033[B"
     def fill(value):
         key("\r")
@@ -72,13 +85,16 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
                       "Inspect remaining material", "Fixture operator", "2026-01-01T01:00:00Z"]:
             key(down)
             fill(value)
-        key("\x12")
-        see("Ctrl+R confirms")
-        assert not notes()
-        key("\x13")
-        see("Ctrl+S confirms")
-        key("\x13")
-        assert len(notes()) == 1, "\n".join(screen.display)
+        for label, prompt in [("^R Record", "Record review?"), ("^S Draft", "Save draft?")]:
+            location = point(label)
+            click(location)
+            see(prompt)
+            click(location)
+            see(prompt)
+            assert not notes(), "Second mouse-down saved a material review"
+        see("Save draft?")
+        click(point("Confirm draft"))
+        wait_for(lambda: len(notes()) == 1)
         draft = notes()[0]
         assert 'workflow_status: "draft"' in draft.read_text()
         assert "    The literal *not emphasis* matched." in draft.read_text()
@@ -93,9 +109,9 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
         key("a")
         see("Advanced · Title")
         key("\x12")
-        see("Ctrl+R confirms")
-        key("\x12")
-        assert 'workflow_status: "recorded"' in draft.read_text()
+        see("Record review?")
+        key("\r")
+        wait_for(lambda: 'workflow_status: "recorded"' in draft.read_text())
         assert "# Original manual body" in draft.read_text()
         open_form("1")
         key("c")
@@ -110,12 +126,28 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
                       "Complete fixture matched.", "verified", "Fixture operator", "2026-01-02T01:00:00Z"]:
             key(down)
             fill(value)
+        # The list is scrolled on this narrow terminal. Commit the active
+        # outcome via mouse-down on a row below the conditional Follow-up.
+        for choice, clicked, expected in [
+            ("follow_up", "Who · Reviewer", "Fixture operator"),
+            ("verified", "When · Actual time", "2026-01-02T01:00:00Z"),
+        ]:
+            if clicked == "When · Actual time":
+                key(down)  # Bring Actual time into the scrolled viewport.
+            click(point("Result · Outcome"))
+            key("\x03")
+            key("\033[200~" + choice + "\033[201~")
+            click(point(clicked))
+            # Selected field help is separate from the list row.
+            see(clicked + " — ")
+            assert expected in "\n".join(screen.display)
+            key("\t")
         key("c")
         fill("[[01_Sources/Reviews/"+draft.stem+"]]")
         key("\x12")
-        see("Ctrl+R confirms")
-        key("\x12")
-        assert len(notes()) == 2, "\n".join(screen.display)
+        see("Record review?")
+        key("\r")
+        wait_for(lambda: len(notes()) == 2)
         successor = next(p for p in notes() if p != draft).read_text()
         assert 'coverage: "full"' in successor and draft.stem in successor
         open_form("3")
@@ -124,12 +156,12 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
         key("\r")
         see("Locator pinned")
         key("\x13")
-        see("Ctrl+S confirms")
+        see("Save draft?")
         original = asset.read_bytes()
         asset.write_bytes(original+b" changed")
-        key("\x13")
+        key("\r")
         see("Original hash mismatch")
         assert len(notes()) == 2
-        print("F10 narrow terminal: draft, recorded partial, literal findings, legacy manual body, correction cancel, fixed claim locator, stale refusal passed")
+        print("F10 narrow terminal: repeated clicks, deliberate mouse/Enter confirmation, conditional row insertion/removal, draft, recorded partial, literal findings, legacy manual body, correction cancel, fixed claim locator, stale refusal passed")
     finally:
         child.close(force=True)

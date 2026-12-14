@@ -87,7 +87,7 @@ impl FieldType {
         })
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Property(String),
     Body,

@@ -23,6 +23,8 @@ pub struct Form {
     pub message: String,
     material: Option<material::Controls>,
     record_button: Rect,
+    confirm_button: Rect,
+    visible_targets: Vec<Target>,
     selected: usize,
     input: Editor,
     editing: bool,
@@ -52,6 +54,8 @@ impl Form {
             edit,
             material,
             record_button: Rect::default(),
+            confirm_button: Rect::default(),
+            visible_targets: Vec::new(),
             preview: None,
             message: String::new(),
             selected: 0,
@@ -144,7 +148,11 @@ impl Form {
                 .review_metadata()
                 .is_none_or(|m| m["workflow_status"] == status)
         {
-            return Action::Save;
+            return if self.material.is_some() {
+                Action::None
+            } else {
+                Action::Save
+            };
         }
         if self.apply() {
             self.preview = None;
@@ -204,6 +212,9 @@ impl Form {
                 }
                 if self.preview.is_some() {
                     match k.code {
+                        KeyCode::Enter if self.material.is_some() && k.modifiers.is_empty() => {
+                            return Action::Save;
+                        }
                         KeyCode::Esc => {
                             self.preview = None;
                             self.message.clear();
@@ -308,6 +319,11 @@ impl Form {
                 let p = Position::new(m.column, m.row);
                 match m.kind {
                     MouseEventKind::Down(MouseButton::Left)
+                        if self.preview.is_some() && self.confirm_button.contains(p) =>
+                    {
+                        return Action::Save;
+                    }
+                    MouseEventKind::Down(MouseButton::Left)
                         if self.material.is_some() && self.record_button.contains(p) =>
                     {
                         return self.review(true);
@@ -330,9 +346,25 @@ impl Form {
                     MouseEventKind::Down(MouseButton::Left)
                         if self.preview.is_none() && self.fields_area.contains(p) =>
                     {
-                        self.select(
-                            self.list.offset() + m.row.saturating_sub(self.fields_area.y) as usize,
-                        );
+                        let row = usize::from(m.row - self.fields_area.y);
+                        if self.material.is_some() {
+                            let Some(target) = self.visible_targets.get(row).cloned() else {
+                                return Action::None;
+                            };
+                            if !self.apply() {
+                                return Action::None;
+                            }
+                            let Some(index) =
+                                self.entries().iter().position(|e| e.target == target)
+                            else {
+                                self.load();
+                                return Action::None;
+                            };
+                            self.selected = index;
+                            self.load();
+                        } else {
+                            self.select(self.list.offset() + row);
+                        }
                         self.activate();
                     }
                     MouseEventKind::Down(MouseButton::Left)
@@ -386,29 +418,37 @@ impl Form {
             );
             f.render_widget(
                 Paragraph::new(header).wrap(ratatui::widgets::Wrap { trim: false }),
-                parts[0],
+                Rect {
+                    height: parts[0]
+                        .height
+                        .saturating_sub(u16::from(self.preview.is_some())),
+                    ..parts[0]
+                },
             );
             let buttons = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(parts[3]);
             self.review_button = buttons[0];
             self.record_button = buttons[1];
             self.discard_button = buttons[2];
             let mode = self.edit.review_metadata().unwrap()["workflow_status"].as_str();
-            for (i, label) in [
-                if self.preview.is_some() && mode == Some("draft") {
-                    "^S Save draft"
-                } else {
-                    "^S Draft"
-                },
-                if self.preview.is_some() && mode == Some("recorded") {
-                    "^R Confirm"
-                } else {
-                    "^R Record"
-                },
-                "^D Discard",
-            ]
-            .iter()
-            .enumerate()
+            self.confirm_button = Rect::default();
+            if self.preview.is_some()
+                && let Some(line) = parts[0].rows().next_back()
             {
+                let label = if mode == Some("draft") {
+                    "Confirm draft [Enter]"
+                } else {
+                    "Confirm record [Enter]"
+                };
+                self.confirm_button = Rect {
+                    width: line.width.min(label.len() as u16),
+                    ..line
+                };
+                f.render_widget(
+                    Paragraph::new(label).style(Style::default().fg(Color::Cyan)),
+                    self.confirm_button,
+                );
+            }
+            for (i, label) in ["^S Draft", "^R Record", "^D Discard"].iter().enumerate() {
                 f.render_widget(
                     Paragraph::new(*label).style(Style::default().fg(Color::Cyan)),
                     buttons[i],
@@ -458,9 +498,9 @@ impl Form {
                 Line::from(format!("Destination: {}", preview.path)),
                 Line::from(match self.edit.review_metadata() {
                     Some(m) if m["workflow_status"] == "recorded" => {
-                        "Record review? Ctrl+R confirms. Esc returns."
+                        "Record review? Enter confirms. Esc returns."
                     }
-                    Some(_) => "Save draft? Ctrl+S confirms. Esc returns.",
+                    Some(_) => "Save draft? Enter confirms. Esc returns.",
                     None => "No data is written until Ctrl+S. Esc returns to the form.",
                 }),
                 Line::default(),
@@ -549,6 +589,14 @@ impl Form {
             self.fields_area,
             &mut self.list,
         );
+        if self.material.is_some() {
+            self.visible_targets = entries
+                .iter()
+                .skip(self.list.offset())
+                .take(usize::from(self.fields_area.height))
+                .map(|e| e.target.clone())
+                .collect();
+        }
         let selected = entries.get(self.selected);
         let hint = selected
             .map(|e| format!("{} — {}", e.label, e.kind.hint()))
