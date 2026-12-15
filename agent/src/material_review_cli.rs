@@ -3,7 +3,6 @@ use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use pm_agent::{
     editing::{Edit, Preview, Target},
-    records::Records,
     workspace::{Workspace, WorkspaceLock, hash},
 };
 use serde::Deserialize;
@@ -50,6 +49,9 @@ enum Action {
 #[serde(deny_unknown_fields)]
 struct Proposal {
     target_id: String,
+    observed_target_sha256: String,
+    observed_original_sha256: String,
+    observed_extraction_sha256: Option<String>,
     id: String,
     title: String,
     body: String,
@@ -83,9 +85,17 @@ fn prepare(w: &Workspace, path: &Path) -> Result<Prepared> {
     input.take(131073).read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= 131072, "Proposal exceeds 128 KiB");
     let p: Proposal = serde_json::from_slice(&bytes).context("Invalid material review proposal")?;
-    let records = Records::load(w)?;
-    let target = records.by_id(&p.target_id)?;
-    let mut edit = Edit::material_review(w, &p.target_id, &target.hash)?;
+    ensure!(
+        (p.review_basis == "original_and_extraction") == p.observed_extraction_sha256.is_some(),
+        "Supply observed_extraction_sha256 exactly when reviewing original_and_extraction"
+    );
+    let mut edit = Edit::material_review_from_observation(
+        w,
+        &p.target_id,
+        &p.observed_target_sha256,
+        &p.observed_original_sha256,
+        p.observed_extraction_sha256.as_deref(),
+    )?;
     for (key, value) in [
         ("id", &p.id),
         ("title", &p.title),

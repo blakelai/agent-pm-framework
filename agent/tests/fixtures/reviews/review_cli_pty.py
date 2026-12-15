@@ -76,8 +76,30 @@ with tempfile.TemporaryDirectory() as folder:
     path = Path(folder) / "proposal.json"
     def write():
         path.write_text(json.dumps(proposal))
+    inspection = json.loads(subprocess.check_output([binary, "--vault", vault, "pm", "materials", source]))
+    assert inspection["asset_matches"]
+    observed_claim = next(c for c in inspection["claims"] if c["id"] == "EVD-ONE")["note_sha256"]
+    proposal.update(observed_target_sha256=observed_claim,
+                    observed_original_sha256=inspection["asset_sha256"],
+                    observed_extraction_sha256=inspection["extracted"]["sha256"])
     write()
     before = snapshot()
+    for inspected in (extract, claim):
+        saved = inspected.read_bytes()
+        inspected.write_bytes(saved + b"\nNew valid material before first preview.\n")
+        mutated = snapshot()
+        run("preview", "--proposal", str(path), success=False)
+        assert snapshot() == mutated
+        inspected.write_bytes(saved)
+    for field in ("observed_target_sha256", "observed_original_sha256", "observed_extraction_sha256"):
+        saved_pin = proposal.pop(field)
+        write()
+        run("preview", "--proposal", str(path), success=False)
+        proposal[field] = "0"*64
+        write()
+        run("preview", "--proposal", str(path), success=False)
+        proposal[field] = saved_pin
+    write()
     digest = preview()
     assert digest.encode() in run("preview", "--proposal", "-",
                                   data=path.read_bytes())
@@ -92,8 +114,15 @@ with tempfile.TemporaryDirectory() as folder:
     assert snapshot() == before
     proposal.update(target_id=source, id="REVIEW-PART", coverage="partial",
                     follow_up="Inspect remaining lines", review_basis="original")
+    proposal["observed_target_sha256"] = inspection["source"]["note_sha256"]
     write()
+    run("preview", "--proposal", str(path), success=False)  # Unused extraction pin.
+    proposal.pop("observed_extraction_sha256")
+    write()
+    old_extraction = extract.read_bytes()
+    extract.write_bytes(b"Changed extraction not used for these observations.")
     terminal(preview(), outcome=b"follow_up")
+    extract.write_bytes(old_extraction)
     partial = (root/"01_Sources/Reviews/REVIEW-PART.md").read_text()
     assert 'outcome: "follow_up"' in partial
     def validation():
@@ -111,6 +140,8 @@ with tempfile.TemporaryDirectory() as folder:
     assert any(code in validation() for code in (b"EVIDENCE_REVIEW", b"VISUAL_REVIEW_REQUIRED"))
     proposal.update(id="REVIEW-CLAIM",target_id="EVD-ONE", previous_records=[],
                     review_basis="original_and_extraction")
+    proposal.update(observed_target_sha256=observed_claim,
+                    observed_extraction_sha256=inspection["extracted"]["sha256"])
     write()
     before = snapshot()
     digest = preview()

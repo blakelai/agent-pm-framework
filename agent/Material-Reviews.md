@@ -33,7 +33,9 @@ An unavailable outcome records content that could not be understood despite inta
 
 ## Prepare in a shell and record as an operator
 
-A coding agent can prepare a JSON file and run `pm review preview` against a read-only Vault. For example, save the following as `classroom-review.json` **outside the Vault**. Replace the sample target ID and observations with the actual material. For a claim, select its evidence ID and copy its exact locator.
+A coding agent can prepare a JSON file and run `pm review preview` against a read-only Vault. At inspection time, capture the JSON returned by `pm-agent --vault "$project" pm materials "$source_id" > inspected.json` outside the Vault. Inspect the target note and the original asset at the paths in that report. If reading files separately, verify their raw SHA-256 against the saved report before deriving observations. For extracted text, the report includes a bounded preview and the full file hash; inspect the full file when the selected scope extends beyond the preview. Keep this inspection snapshot with your observations.
+
+For example, save these proposed observations as `observations.json` **outside the Vault**. Replace the sample target ID and observations with the actual material. For a claim, select its evidence ID and copy its exact locator.
 
 ```json
 {
@@ -53,12 +55,22 @@ A coding agent can prepare a JSON file and run `pm review preview` against a rea
 ```
 
 ```sh
+jq --slurpfile inspection inspected.json '
+  $inspection[0] as $i | .target_id as $id |
+  if $i.asset_matches != true then error("Original unavailable or changed") else . end |
+  .observed_original_sha256 = $i.asset_sha256 |
+  .observed_target_sha256 = (if $id == $i.source.id then $i.source.note_sha256
+    else (first($i.claims[] | select(.id == $id) | .note_sha256) // error("Claim absent")) end) |
+  if .review_basis == "original_and_extraction" then
+    .observed_extraction_sha256 = ($i.extracted.sha256 // error("Extraction absent"))
+  else . end' observations.json > classroom-review.json
+
 pm-agent --vault "$project" pm review preview --proposal classroom-review.json
 pm-agent --vault "$project" pm review preview --json --proposal - < classroom-review.json
 pm-agent --vault "$project" pm review record --proposal classroom-review.json --expect "$proposal_sha256"
 ```
 
-Use the digest printed by preview for `proposal_sha256`. Preview writes no review or audit. The digest covers the exact proposal bytes, generated draft, original and note pins, and the project document snapshot used by the shared editor. A changed input requires a new preview. To link a correction, supply `previous_records` as a JSON array of wiki links. Select `original_and_extraction` when the review used the extracted text. Keep unrelated private content out of the proposal and its output.
+Use the digest printed by preview for `proposal_sha256`. Preview writes no review or audit. The digest covers the exact proposal bytes, generated draft, original and note pins, and the project document snapshot used by the shared editor. If an observed pin differs, inspect the changed material and reassess the findings before preparing a new proposal. Refreshing hashes alone would lose the connection to what was inspected. To link a correction, supply `previous_records` as a JSON array of wiki links. Select `original_and_extraction` when the review used the extracted text. Keep unrelated private content out of the proposal and its output.
 
 Run the last command yourself in a controlling terminal after inspecting the selected material. Enter your identity, actual review time with timezone, and actual outcome. Check the final destination, pins, scope, coverage, method and findings, then type `RECORD` to confirm them together. Any other final answer cancels. If a proposed observation or its coverage needs correcting, cancel, edit the proposal and preview again. A partial result requires follow-up and leaves the target pending. Source and claim reviews are independent.
 

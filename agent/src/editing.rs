@@ -352,6 +352,30 @@ impl Edit {
             tables: vec![],
         })
     }
+    /// Compare the inspection pins with the exact metadata retained by this edit.
+    pub fn material_review_from_observation(
+        w: &Workspace,
+        id: &str,
+        target_hash: &str,
+        original_hash: &str,
+        extraction_hash: Option<&str>,
+    ) -> Result<Self> {
+        let mut edit = Self::material_review(w, id, target_hash)?;
+        ensure!(
+            edit.metadata["source_sha256"].as_str() == Some(original_hash),
+            "Observed original differs from the captured material; inspect it again"
+        );
+        if let Some(expected) = extraction_hash {
+            ensure!(
+                edit.metadata["extraction_sha256"].as_str() == Some(expected),
+                "Observed extraction differs from the captured material; inspect it again"
+            );
+        } else {
+            edit.metadata["extraction_sha256"] = Value::Null;
+        }
+        Ok(edit)
+    }
+
     pub(crate) fn review_metadata(&self) -> Option<&Value> {
         (self.metadata["type"] == crate::reviews::KIND).then_some(&self.metadata)
     }
