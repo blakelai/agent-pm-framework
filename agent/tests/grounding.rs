@@ -14,6 +14,7 @@ fn fixture() -> (Packet, Value) {
     .unwrap();
     let content = "The process uses email. No evidence about automated validation is supplied.";
     let packet = Packet {
+        delivery_focused: false,
         document_language: "en".into(),
         path: "04_Requirements/BRD-TEST.md".into(),
         candidate_sha256: hash(candidate.as_bytes()),
@@ -165,4 +166,22 @@ fn historical_reviews_remain_readable_but_cannot_satisfy_current_review_contract
         packet.fingerprint().unwrap()
     );
     assert!(parse(&old_packet, fixture().1).is_err());
+}
+
+#[test]
+fn focus_change_invalidates_prior_review_and_never_accepts_unsupported_claims() {
+    let (mut packet, mut review) = fixture();
+    let full = packet.fingerprint().unwrap();
+    packet.delivery_focused = true;
+    assert_ne!(full, packet.fingerprint().unwrap());
+    assert!(parse(&packet, review.clone()).is_err());
+    review["decision_impact"] = json!("decision");
+    assert!(matches!(
+        parse(&packet, review.clone()).unwrap().decision,
+        grounding::Decision::NeedsClarification
+    ));
+    review["decision_impact"] = json!("incidental_management");
+    let result = parse(&packet, review).unwrap();
+    assert!(matches!(result.decision, grounding::Decision::ReviseDraft));
+    assert!(!result.findings.is_empty() && result.question.is_empty());
 }

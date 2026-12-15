@@ -312,6 +312,7 @@ impl Session {
                         true
                     } else {
                         clarification::cleared(&records, &d)
+                            || clarification::optional_context(&records, &d)
                     }
                 });
                 !cleared
@@ -328,7 +329,7 @@ impl Session {
             && self.pending_round_answer.is_none()
             && self.pending.is_empty()
             && self.blocked_questions.is_empty()
-            && !self.questions.iter().any(Question::is_pending)
+            && !self.has_pending_decision(w)?
         {
             self.status = Status::Ready;
             self.error = None;
@@ -336,6 +337,21 @@ impl Session {
         Ok(())
     }
 
+    fn has_pending_decision(&self, w: &Workspace) -> Result<bool> {
+        if !self.questions.iter().any(Question::is_pending) {
+            return Ok(false);
+        }
+        if !w.delivery_focused()? {
+            return Ok(true);
+        }
+        let records = crate::records::Records::for_edit(w)?;
+        for q in self.questions.iter().filter(|q| q.is_pending()) {
+            if !clarification::optional_context(&records, &crate::records::read(w, &q.path)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
     pub(crate) fn round_questions(&self) -> impl Iterator<Item = &Question> {
         self.questions
             .iter()
@@ -1318,6 +1334,10 @@ impl Runtime {
         prompt.push_str("Keep ordinary conversation in the session. Before creating a project record, check existing records and evidence, reuse or update the relevant record, and create a new one only when it fills a specific project gap. Archive actual clarification replies through their question records. Use workspace-relative Markdown links to cite project files in replies.\n");
         prompt.push_str("For a Vault-wide requirement or source question use query_context. Follow recorded relationships and use include_code only for an explicit implementation search. For a Vault-wide current-system question use system_context. Read captured documents and reusable Evidence. For each remaining gap, list captured paths, then use delegate_research with the document query, objective, steps and exact snapshot scope. Resume from its Evidence ID. For source-restricted research, analyze the permitted files directly. Use list_source_files with the authorized source or repository ID and read authorized paths at their hashes. Start with the permitted Wiki, then read permitted implementation files for remaining gaps. For individual-file scope use known paths and hashes directly. This route uses no Vault-wide context search or delegation. Cite snapshot, path, hash and lines and report gaps. The context and repo filters do not enforce source permissions.\n");
         prompt.push_str("Before asking for a missing business rule, inspect the supplied upstream record first. Within the authorized source scope, use the known ID/path or query_documents_v2 with current scope, an exact type (brd, prd or requirement), the task term, and limit 5. Inspect relevant matches with read_document at their returned SHA256. Follow their recorded parents and original evidence when needed. Cite the inspected paths and hashes in write_draft. Ask a scoped question only for a premise still missing or conflicting after that inspection. A record requested as output is not missing input: design a new test case from existing requirements and acceptance criteria, without referencing a future test case or implying execution.\n");
+        if self.workspace.delivery_focused()? {
+            prompt.push_str(clarification::DELIVERY_POLICY);
+            prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Do not propose incidental_management questions.\n");
+        }
         if self.preview_prd_drafts {
             prompt.push_str("Chat pauses a supported PRD write_draft call for user review. Use one PRD candidate per call. Only the application records confirmation after showing the exact proposal. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
         }
@@ -1767,7 +1787,7 @@ impl Runtime {
                     }
                 }
                 if call.name.starts_with("mcp_")
-                    && (s.questions.iter().any(Question::is_pending)
+                    && (s.has_pending_decision(&self.workspace)?
                         || clarification::has_open(&self.workspace)?)
                 {
                     for entry in clarification::Snapshot::load(&self.workspace).entries {
@@ -1879,7 +1899,7 @@ impl Runtime {
                         continue;
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
-                        let mut plan=self.plan_questions(s,&json!({"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}))?;
+                        let mut plan=self.plan_questions(s,&json!({"decision_impact":review.decision_impact.as_deref().unwrap_or("decision"),"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}))?;
                         plan.grounding = Some(QuestionGrounding {
                             packet_sha256: packet.fingerprint()?,
                             findings: review.findings,
@@ -1947,6 +1967,13 @@ impl Runtime {
                 approved = None;
                 if call.name == "ask_clarification" {
                     let receipt = match self.plan_questions(s, &args) {
+                        Ok(plan) if plan.questions.is_empty() => {
+                            let receipt = json!({"status":"no_material_question","instruction":"Leave incidental management details unknown and continue supported work."});
+                            record_tool(&mut s.history, &call, &receipt.to_string());
+                            s.pending.remove(0);
+                            self.save(s)?;
+                            continue;
+                        }
                         Ok(plan) => {
                             self.start_questions(s, &call, plan, events)?;
                             return Ok(());
@@ -2186,7 +2213,7 @@ impl Runtime {
             }
             if s.pending.is_empty() {
                 self.refresh_questions(s)?;
-                s.status = if s.questions.iter().any(Question::is_pending)
+                s.status = if s.has_pending_decision(&self.workspace)?
                     || !s.blocked_questions.is_empty()
                 {
                     Status::WaitingClarification
@@ -2358,7 +2385,8 @@ impl Runtime {
         // Review text is private audit data, never streamed into the user's answer.
         let history = vec![json!({"role":"user","content":serde_json::to_string(packet)?})];
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let specs = [grounding::spec()];
+        let specs = [packet.spec()];
+        let policy = packet.policy();
         let result = tokio::select! {
             biased;
             _ = steering.cancelled() => {
@@ -2369,7 +2397,7 @@ impl Runtime {
                 self.save(s)?;
                 return Ok(None);
             }
-            result = self.provider.complete(grounding::POLICY, &history, &specs, &tx, cancel) => result,
+            result = self.provider.complete(&policy, &history, &specs, &tx, cancel) => result,
         };
         drop(tx);
         while let Ok(event) = rx.try_recv() {
@@ -2442,8 +2470,23 @@ impl Runtime {
         Ok(false)
     }
     fn plan_questions(&self, s: &Session, args: &Value) -> Result<QuestionIntent> {
+        let focused = self.workspace.delivery_focused()?;
         let mut prepared = Vec::new();
         for item in std::iter::once(args).chain(args["related"].as_array().into_iter().flatten()) {
+            if focused {
+                if item["decision_impact"] == "operator_requested" {
+                    let quote = item["request_quote"].as_str().unwrap_or("").trim();
+                    let request = (0..s.history.len()).rev().find_map(|i| s.rewind_prompt(i));
+                    if quote.is_empty() || !request.is_some_and(|text| text.contains(quote)) {
+                        return Err(anyhow::anyhow!("Quote the explicit management request from the current operator input in request_quote").context(clarification::InvalidQuestionScope));
+                    }
+                }
+                match item["decision_impact"].as_str() {
+                    Some("incidental_management") => continue,
+                    Some("decision" | "operator_requested") if item["blocking_scope"].is_string() => {}
+                    _ => return Err(anyhow::anyhow!("Delivery-focused questions need decision_impact, explicit scope and an explanation of what depends on the answer").context(clarification::InvalidQuestionScope)),
+                }
+            }
             let question = tools::string(item, "question")?;
             let body = tools::string(item, "body")?;
             let id = format!("QUESTION-{}", uuid::Uuid::new_v4());

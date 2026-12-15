@@ -53,6 +53,8 @@ pub struct Source {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Packet {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delivery_focused: bool,
     pub document_language: String,
     pub path: String,
     pub candidate_sha256: String,
@@ -285,6 +287,7 @@ impl Packet {
         check_upstream_pins(w, &meta, &sources)?;
         check_question_links(w, path, &body, &sources)?;
         Ok(Self {
+            delivery_focused: w.delivery_focused()?,
             document_language: w.language()?,
             path: path.into(),
             candidate_sha256: hash(candidate.as_bytes()),
@@ -293,10 +296,33 @@ impl Packet {
             sources: sources.into_values().collect(),
         })
     }
+    pub fn policy(&self) -> String {
+        if self.delivery_focused {
+            format!(
+                "{POLICY}\n{} For needs_clarification classify decision_impact. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
+                crate::clarification::DELIVERY_POLICY
+            )
+        } else {
+            POLICY.into()
+        }
+    }
+    pub fn spec(&self) -> ToolSpec {
+        let mut schema = spec();
+        if self.delivery_focused {
+            schema.parameters["properties"]["decision_impact"] =
+                crate::clarification::impact_schema();
+            // The isolated reviewer has evidence but no operator conversation.
+            schema.parameters["properties"]["decision_impact"]["enum"] =
+                json!(["decision", "incidental_management"]);
+        }
+        schema
+    }
     pub fn fingerprint(&self) -> Result<String> {
         Ok(hash(
-            serde_json::to_vec(&json!({"policy":POLICY,"packet":self,"schema":spec().parameters}))?
-                .as_slice(),
+            serde_json::to_vec(
+                &json!({"policy":self.policy(),"packet":self,"schema":self.spec().parameters}),
+            )?
+            .as_slice(),
         ))
     }
     pub fn ensure_current(&self, w: &Workspace, args: &Value) -> Result<()> {
@@ -345,6 +371,8 @@ pub struct Assessment {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Review {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_impact: Option<String>,
     pub decision: Decision,
     pub checked_sources: Vec<String>,
     #[serde(default)]
@@ -402,7 +430,7 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
     let value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
-    tools::validate_arguments(&spec().parameters, &value)?;
+    tools::validate_arguments(&packet.spec().parameters, &value)?;
     let mut review: Review = serde_json::from_value(value)?;
     ensure!(
         review.checked_sources.iter().collect::<BTreeSet<_>>()
@@ -501,6 +529,17 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                     "Grounding finding must quote an unsupported candidate unit and explain the missing support"
                 );
             }
+        }
+    }
+    if packet.delivery_focused && matches!(review.decision, Decision::NeedsClarification) {
+        match review.decision_impact.as_deref() {
+            Some("decision") => {}
+            Some("incidental_management") => {
+                review.decision = Decision::ReviseDraft;
+                review.question.clear();
+                review.body.clear();
+            }
+            _ => anyhow::bail!("Delivery-focused clarification needs decision_impact"),
         }
     }
     Ok(review)

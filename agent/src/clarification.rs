@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROFILE: &str = "clarification-v1";
+pub const DELIVERY_POLICY: &str = "In delivery-focused mode, ask only when the missing premise changes the requested requirements, system analysis, acceptance/evidence, or an actual delivery decision. Name the affected decision and scope; keep supported independent work moving. Use supplied management facts and honor explicit operator requests. Leave incidental internal assignments, KPI, benefits and tracking ownership unknown without asking or blocking. An actual refund authorization or required release sign-off is material even when it names a person. Without effort and capacity evidence, offer a clearly labeled draft of dependencies and milestones. Label scenario assumptions separately; never infer committed dates, capacity, approval or a formal forecast.";
+pub(crate) fn impact_schema() -> Value {
+    json!({"type":"string","enum":["decision","operator_requested","incidental_management"],"description":"Classify by actual effect on the requested outcome, not words in the title. Explain the specific consequence or explicit operator request in the body."})
+}
 const RESPONSE_FIELDS: &[&str] = &[
     "workflow_status",
     "previous_answers",
@@ -70,7 +74,7 @@ impl Snapshot {
                 let result = if legacy {
                     Ok(BTreeMap::new())
                 } else {
-                    affected(records, d)
+                    effective_affected(records, d)
                 };
                 let (blocked, mut problem) = match result {
                     Ok(v) => (v.into_keys().collect(), None),
@@ -177,10 +181,20 @@ impl std::fmt::Display for InvalidQuestionScope {
     }
 }
 pub fn ask_metadata(w: &Workspace, args: &Value, id: &str, session: &str) -> Result<Value> {
-    let meta = json!({"type":"question","id":id,"title":crate::tools::string(args,"question")?,"language":w.language()?,
+    let mut meta = json!({"type":"question","id":id,"title":crate::tools::string(args,"question")?,"language":w.language()?,
         "clarification_schema":PROFILE,"workflow_status":"open","blocking_scope":args["blocking_scope"].as_str().unwrap_or("project"),
         "affected_ids":args.get("affected_ids").cloned().unwrap_or(json!([])),"affected_paths":args.get("affected_paths").cloned().unwrap_or(json!([])),
         "owner":null,"due_date":null,"asked_at":records::timestamp(),"session_id":session});
+    if let Some(impact) = args.get("decision_impact") {
+        ensure!(
+            matches!(
+                impact.as_str(),
+                Some("decision" | "operator_requested" | "incidental_management")
+            ),
+            "Unknown decision impact"
+        );
+        meta["decision_impact"] = impact.clone();
+    }
     scope(&Records::load(w)?, &meta).context(InvalidQuestionScope)?;
     Ok(meta)
 }
@@ -468,6 +482,26 @@ pub(crate) fn cleared(records: &Records, d: &Document) -> bool {
             && check(records, d).is_ok()
 }
 
+pub(crate) fn optional_context(records: &Records, d: &Document) -> bool {
+    d.metadata["decision_impact"] == "incidental_management"
+        && d.metadata["workflow_status"] == "open"
+        && effective_affected(records, d).is_ok_and(|paths| paths.is_empty())
+}
+
+// Evaluate the original question contract even for optional management context.
+fn effective_affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
+    let paths = affected(records, d)?;
+    if d.metadata["workflow_status"] == "open"
+        && d.metadata["decision_impact"] == "incidental_management"
+        && records.workspace.delivery_focused()?
+    {
+        records.by_id(d.id.as_deref().context("Open question needs an ID")?)?;
+        Ok(BTreeMap::new())
+    } else {
+        Ok(paths)
+    }
+}
+
 fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     if d.metadata["workflow_status"] == "withdrawn" {
         ensure!(
@@ -551,13 +585,18 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
             q.id.as_deref().unwrap_or(&q.path),
             q.title
         ));
-        match affected(&records, q) {
+        match effective_affected(&records, q) {
             Ok(paths) if !paths.is_empty() && !paths.contains_key("*") => {
                 lines.extend(
                     paths
                         .into_iter()
                         .map(|(path, reason)| format!("  {path}: {reason}")),
                 );
+            }
+            Ok(paths)
+                if paths.is_empty() && q.metadata["decision_impact"] == "incidental_management" =>
+            {
+                lines.push("  Open management context; no delivery decision depends on it.".into());
             }
             Ok(_) => {
                 scoped = false;
@@ -680,7 +719,7 @@ fn blockers_in(
     let targets = candidate_scope(records, path, content, citations);
     let mut found = vec![];
     for q in questions {
-        let reason = match affected(records, q) {
+        let reason = match effective_affected(records, q) {
             Err(e) => Some(format!("Question contract unavailable: {e:#}")),
             Ok(paths) if paths.is_empty() => None,
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),
@@ -724,7 +763,7 @@ pub fn has_open(w: &Workspace) -> Result<bool> {
         .iter()
         .filter(|d| d.kind == "question" && d.metadata.get("clarification_schema").is_some())
     {
-        if !affected(&r, d)?.is_empty() {
+        if !effective_affected(&r, d)?.is_empty() {
             return Ok(true);
         }
     }

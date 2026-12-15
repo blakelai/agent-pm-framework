@@ -13,6 +13,6 @@ PBI estimates, current as_of, People allocations and dependencies.
 
 **Outputs**
 
-A localized delivery forecast, assumptions and resource options.
+A localized delivery forecast, assumptions and resource options. In delivery-focused projects, a sequencing request can produce a clearly labeled dependency/milestone draft while formal forecast inputs remain unknown.
 
 Follow the Vault’s [project authoring contract](../../../AGENTS.md#project-authoring). Apply the [Playbook](../../../90_Agent/Playbooks/07-Estimate.md).

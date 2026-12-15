@@ -3145,7 +3145,95 @@ async fn invalid_question_scope_replans_before_dispatching_parallel_writes() {
 
 #[tokio::test]
 async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
+    classroom_booking(false).await;
+}
+
+#[tokio::test]
+async fn delivery_focused_classroom_suppresses_management_and_keeps_deposit_open() {
+    classroom_booking(true).await;
+}
+
+fn delivery_focus(w: &Workspace) {
+    let settings = "00_Governance/Settings.md";
+    let (mut meta, body) = workspace::parse_note(&w.read(settings).unwrap()).unwrap();
+    meta["clarification_mode"] = json!("delivery-focused");
+    atomic_write(
+        &w.path(settings).unwrap(),
+        note(meta, &body).unwrap().as_bytes(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn focused_public_chat_only_asks_requested_management_work() {
     let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let mut args = json!({"question":"Who will track the KPI?","body":"Assign the tracking owner for the management report.","blocking_scope":"records","affected_paths":["04_Requirements/BRD-METRICS.md"]});
+    let request = "Please identify who will track the KPI for the management report.";
+    args["decision_impact"] = json!("incidental_management");
+    let mut forged = args.clone();
+    forged["decision_impact"] = json!("operator_requested");
+    forged["request_quote"] = json!("invented operator request");
+    let mut asked = forged.clone();
+    asked["request_quote"] = json!(request);
+    let (url, _, requests, server) = server(vec![
+        chat("", vec![call(0, "incidental", "ask_clarification", args)]),
+        chat(
+            "",
+            vec![call(0, "unrequested", "ask_clarification", forged)],
+        ),
+        chat("", vec![call(0, "requested", "ask_clarification", asked)]),
+    ])
+    .await;
+    let config_path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &config_path,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(config_path)
+        .args(["chat", request])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = pm_agent::records::Records::load(&w).unwrap();
+    let questions: Vec<_> = records
+        .active
+        .iter()
+        .filter(|d| d.kind == "question")
+        .collect();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        questions[0].metadata["decision_impact"],
+        "operator_requested"
+    );
+    let calls = requests.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[1].to_string().contains("no_material_question"));
+    assert!(
+        calls[2]
+            .to_string()
+            .contains("Quote the explicit management request")
+    );
+    server.abort();
+}
+
+async fn classroom_booking(focused: bool) {
+    let (_dir, w) = fixture();
+    if focused {
+        delivery_focus(&w);
+    }
     let rule = "A small classroom booking requires a time slot.";
     let brd = "04_Requirements/BRD-BOOK.md";
     let prd = "04_Requirements/PRD-BOOK.md";
@@ -3161,7 +3249,7 @@ async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
     let (url, queue, _, server) = server(vec![
         chat("",vec![call(0,"discover","query_documents_v2",json!({"type":"brd","query":"Classroom","limit":5}))]),
         chat("",vec![call(0,"inspect","read_document",json!({"path":brd,"expected_sha256":hash(brd_note.as_bytes())}))]),
-        chat("",vec![call(0,"ask-deposit","ask_clarification",json!({"question":"Which deposit rule applies to the large classroom?","body":"The booking BRD records a disputed large-room policy.","blocking_scope":"records","affected_paths":[large]}))]),
+        chat("",vec![call(0,"ask-deposit","ask_clarification",json!({"question":"Which deposit rule applies to the large classroom?","body":"The booking BRD records a disputed large-room policy.","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":if focused {json!([{"question":"Who tracks the internal KPI?","body":"Administrative follow-up only.","decision_impact":"incidental_management"}])} else {json!([])}}))]),
     ]).await;
     let cfg = config(url, Protocol::ChatCompletions);
     let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
@@ -5573,4 +5661,41 @@ async fn delegated_research_publishes_before_parent_resumes_and_fresh_cli_reuses
     assert_eq!(historical["source"]["state"], "changed_or_missing");
     assert_eq!(historical["source"]["changed_files"], json!(["src/lib.rs"]));
     assert_eq!(historical["source"]["pinned_snapshot"], *snapshot);
+}
+
+#[tokio::test]
+async fn focused_reopened_chat_keeps_an_optional_question_without_waiting_for_it() {
+    let (_dir, w) = fixture();
+    let (url, queue, _, server) = server(vec![chat("",vec![call(0,"tracking","ask_clarification",json!({"question":"Who tracks KPI reporting?","body":"Only for the internal reporting table.","decision_impact":"incidental_management","blocking_scope":"project"}))])]).await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "workflow").unwrap();
+    rt.input(&mut session, "Review the classroom booking project.")
+        .unwrap();
+    rt.run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::WaitingClarification);
+    let path = session.questions[0].path.clone();
+    let original = w.read(&path).unwrap();
+    drop(rt);
+    delivery_focus(&w);
+    let rt = Runtime::open_chat(w.clone(), cfg).await.unwrap();
+    let mut reopened: Session = rt.store.load(&session.id).unwrap();
+    queue
+        .lock()
+        .unwrap()
+        .push_back(chat("Independent analysis complete.", vec![]));
+    rt.input(
+        &mut reopened,
+        "Continue the independent small-room analysis.",
+    )
+    .unwrap();
+    rt.run(&mut reopened, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, Status::Completed);
+    assert!(reopened.questions[0].answer.is_none() && !reopened.questions[0].resolved);
+    assert_eq!(w.read(&path).unwrap(), original);
+    server.abort();
 }

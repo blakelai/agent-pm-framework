@@ -18,6 +18,8 @@ title: "Business requirements"
 
 ## Outcomes, baseline and measurement
 
+In delivery-focused mode, leave incidental benefits and tracking ownership unknown unless supplied or explicitly requested. Identify any missing premise that changes the requested decision.
+
 Give each measured goal a distinct heading. Link it to the corresponding Benefit draft when measurement tracking starts.
 
 ## Priority and decision basis

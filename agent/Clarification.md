@@ -88,3 +88,11 @@ F9 or Questions in a document context menu opens a read-only view of scopes, aff
 See [schema](../00_Governance/Schema.md), [question template](../80_Templates/Question.md) and [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md).
 
 For a bounded decision before its first draft exists, use record scope with the exact planned managed Markdown path. Project scope takes no target list. Chat returns an invalid question scope for correction before saving any question in the round and closes other tool calls from that response.
+
+## Delivery-focused projects
+
+Edit `clarification_mode` in `00_Governance/Settings.md` and check the effective value with `pm-agent --vault VAULT pm settings`. The starter and projects without the property use `full`. With `delivery-focused`, a classroom deposit rule can hold the large-room requirement while small-room requirements and tests proceed on their own evidence. A missing KPI tracker can remain unknown. A refund approver who determines a system permission still affects the design.
+
+Direct questions declare their decision impact and scope. Explicitly requested management work can proceed; a question using that exception quotes the operator’s request. Use the smallest evidenced scope. Existing notes explicitly classified as incidental management stay open and answerable; switching back to full restores their ordinary scope. Older questions without an impact classification retain their recorded gates. Inspect their affected records and use **Continue independent work** when appropriate. A new mode does not cancel an already-started durable question operation or supply answers.
+
+Without effort or capacity, a planning draft may show, for example, requirements confirmation → booking implementation → acceptance testing. Label it a **dependency/milestone draft**, leave dates open and record any supplied scenario assumptions separately. Formal scheduling still uses the normal evidence and capacity checks.
