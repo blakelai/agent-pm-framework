@@ -77,3 +77,52 @@ class ReleaseHistory(unittest.TestCase):
         self.write(2)
         (self.root / "agent/Cargo.lock").write_text('package = []')
         self.guard("capture", valid=False)
+
+    def test_integrated_version_tags_on_bare_remote(self):
+        with tempfile.TemporaryDirectory() as remote:
+            self.git("init", "--bare", "-q", remote)
+            self.git("remote", "add", "origin", remote)
+            base = self.git("rev-parse", "HEAD")
+            self.write(1)
+            self.guard("capture")
+            one = self.commit()
+            self.write(2)
+            self.guard("capture")
+            two = self.commit()
+            self.git("push", "origin", f"{two}:refs/heads/main")
+
+            def tag(previous, integrated, valid=True):
+                result = subprocess.run(
+                    ["python3", "-B", SCRIPT.with_name("tag_version.py"), previous, integrated],
+                    cwd=self.root, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                return result.stderr
+
+            first = "refs/tags/pm-agent-v0.1.1"
+            second = "refs/tags/pm-agent-v0.1.2"
+            self.git("checkout", "-q", one)
+            tag(base, one)
+            tag(base, one)
+            self.assertEqual(self.git("ls-remote", "origin", first).split()[0], one)
+            self.git("checkout", "-q", two)
+            self.git("tag", "-a", "-m", "existing annotated tag", "pm-agent-v0.1.2", two)
+            self.git("push", "origin", second)
+            tag(one, two)
+            self.assertEqual(self.git("ls-remote", "origin", second + "^{}").split()[0], two)
+
+            self.write(3)
+            self.guard("capture")
+            three = self.commit()
+            third = "refs/tags/pm-agent-v0.1.3"
+            self.git("push", "origin", f"{one}:{third}")
+            error = tag(two, three, valid=False)
+            self.assertIn(one, error)
+            self.assertIn(three, error)
+            self.assertEqual(self.git("ls-remote", "origin", third).split()[0], one)
+
+            self.write(4)
+            self.guard("capture")
+            (self.root / "agent/Cargo.lock").write_text("package = []")
+            four = self.commit()
+            self.assertIn("Cargo.lock", tag(three, four, valid=False))
+            self.assertFalse(self.git("ls-remote", "origin", "refs/tags/pm-agent-v0.1.4"))

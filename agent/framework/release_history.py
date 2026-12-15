@@ -105,6 +105,7 @@ def run(base, capture):
         existing[name].read_bytes() != data for name, data in expected.items()
     ):
         raise ValueError("History differs from target main; rerun capture and review the diff")
+    return version
 
 
 if __name__ == "__main__":
