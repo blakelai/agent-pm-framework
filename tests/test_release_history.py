@@ -98,14 +98,14 @@ class ReleaseHistory(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, valid, result.stderr)
                 return result.stderr
 
-            first = "refs/tags/pm-agent-v0.1.1"
-            second = "refs/tags/pm-agent-v0.1.2"
+            first = "refs/tags/v0.1.1"
+            second = "refs/tags/v0.1.2"
             self.git("checkout", "-q", one)
             tag(base, one)
             tag(base, one)
             self.assertEqual(self.git("ls-remote", "origin", first).split()[0], one)
             self.git("checkout", "-q", two)
-            self.git("tag", "-a", "-m", "existing annotated tag", "pm-agent-v0.1.2", two)
+            self.git("tag", "-a", "-m", "existing annotated tag", "v0.1.2", two)
             self.git("push", "origin", second)
             tag(one, two)
             self.assertEqual(self.git("ls-remote", "origin", second + "^{}").split()[0], two)
@@ -113,7 +113,7 @@ class ReleaseHistory(unittest.TestCase):
             self.write(3)
             self.guard("capture")
             three = self.commit()
-            third = "refs/tags/pm-agent-v0.1.3"
+            third = "refs/tags/v0.1.3"
             self.git("push", "origin", f"{one}:{third}")
             error = tag(two, three, valid=False)
             self.assertIn(one, error)
@@ -125,4 +125,5 @@ class ReleaseHistory(unittest.TestCase):
             (self.root / "agent/Cargo.lock").write_text("package = []")
             four = self.commit()
             self.assertIn("Cargo.lock", tag(three, four, valid=False))
-            self.assertFalse(self.git("ls-remote", "origin", "refs/tags/pm-agent-v0.1.4"))
+            self.assertFalse(self.git("ls-remote", "origin", "refs/tags/v0.1.4"))
+            self.assertFalse(self.git("ls-remote", "origin", "refs/tags/pm-agent-v*"))

@@ -24,7 +24,7 @@ def tag(before, after):
     if git("status", "--porcelain", "--untracked-files=normal"):
         raise ValueError("Version tagging requires a clean event checkout")
     version = release_history.run(before, capture=False)
-    ref = f"refs/tags/pm-agent-v{version}"
+    ref = f"refs/tags/v{version}"
     actual = remote_target(ref)
     if actual is None:
         # A concurrent rerun can create the tag between the lookup and push.
