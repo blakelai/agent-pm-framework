@@ -185,3 +185,52 @@ fn focus_change_invalidates_prior_review_and_never_accepts_unsupported_claims() 
     assert!(matches!(result.decision, grounding::Decision::ReviseDraft));
     assert!(!result.findings.is_empty() && result.question.is_empty());
 }
+
+#[test]
+fn mixed_focused_findings_preserve_refund_decision_in_either_order() {
+    let (mut packet, mut review) = fixture();
+    packet.delivery_focused = true;
+    packet.candidate = note(
+        json!({"type":"brd"}),
+        "# Fixture\nKPI owner is Pat.\nStaff can authorize refunds.",
+    )
+    .unwrap();
+    packet.units = grounding::review_units(&packet.candidate).unwrap();
+    packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+    review["assessments"][1]["classification"] = json!("needs_clarification");
+    review["findings"] = json!([
+        {"claim":"KPI owner is Pat.","reason":"No evidence of ownership.","decision_impact":"incidental_management"},
+        {"claim":"Staff can authorize refunds.","reason":"The authorization rule affects the system.","decision_impact":"decision","question":"Who may authorize a refund?"}
+    ]);
+    review["decision_impact"] = json!("incidental_management");
+    review["question"] = json!("Who owns the KPI?");
+    let mut incomplete = review.clone();
+    incomplete["findings"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("decision_impact");
+    assert!(parse(&packet, incomplete).is_err());
+    let mut incidental = review.clone();
+    incidental["findings"][1]["decision_impact"] = json!("incidental_management");
+    incidental["findings"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("question");
+    let revision = parse(&packet, incidental).unwrap();
+    assert!(matches!(
+        revision.decision,
+        grounding::Decision::ReviseDraft
+    ));
+    assert!(revision.question.is_empty());
+    for _ in 0..2 {
+        let parsed = parse(&packet, review.clone()).unwrap();
+        assert!(matches!(
+            parsed.decision,
+            grounding::Decision::NeedsClarification
+        ));
+        assert_eq!(parsed.question, "Who may authorize a refund?");
+        assert_eq!(parsed.decision_impact.as_deref(), Some("decision"));
+        assert_eq!(parsed.findings.len(), 2);
+        review["findings"].as_array_mut().unwrap().reverse();
+    }
+}

@@ -5699,3 +5699,122 @@ async fn focused_reopened_chat_keeps_an_optional_question_without_waiting_for_it
     assert_eq!(w.read(&path).unwrap(), original);
     server.abort();
 }
+
+#[tokio::test]
+async fn management_followup_uses_active_task_after_answer_but_new_task_resets_it() {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let task = "Prepare a benefits measurement plan.";
+    let ask = |id: &str, question: &str| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "ask_clarification",
+                json!({"question":question,"body":"Required for the requested plan.","decision_impact":"operator_requested","request_quote":task,"blocking_scope":"records","affected_paths":["04_Requirements/BRD-METRICS.md"]}),
+            )],
+        )
+    };
+    let (url, _, requests, server) = server(vec![
+        ask("date", "What date?"),
+        ask("source", "Which evidence source?"),
+        chat("Recorded.", vec![]),
+        ask("stale", "Which owner?"),
+        chat("No additional questions.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open_chat(w, cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "brd").unwrap();
+    rt.input(&mut s, task).unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    let first = s.questions[0].path.clone();
+    rt.answer(&mut s, &first, "May 1").unwrap();
+    let mut s: Session = rt.store.load(&s.id).unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.questions.len(), 2);
+    let second = s.questions[1].path.clone();
+    rt.answer(&mut s, &second, "Survey").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    rt.continue_independent(&mut s).unwrap();
+    rt.input(&mut s, "Start a room booking requirement.")
+        .unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.questions.len(), 2);
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("invalid_question_scope")
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn public_chat_mixed_grounding_opens_only_refund_question() {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let args = grounding_args(&w, "Pat owns the KPI.\nStaff can authorize refunds.");
+    let review = json!({
+        "decision":"needs_clarification","decision_impact":"incidental_management","checked_sources":["01_Sources/Assets/grounding.txt"],
+        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Title.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsupported assignment.","evidence":[]},{"unit_id":3,"classification":"needs_clarification","rationale":"Unsupported authority.","evidence":[]}],
+        "findings":[{"claim":"Pat owns the KPI.","reason":"Missing owner.","decision_impact":"incidental_management"},{"claim":"Staff can authorize refunds.","reason":"Authorization determines refund access.","decision_impact":"decision","question":"Who may authorize a refund?"}],
+        "question":"Who owns the KPI?","body":"Name the reporting owner."
+    });
+    let (url, _, _, server) = server(vec![
+        chat("", vec![call(0, "draft", "write_draft", args)]),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+    ])
+    .await;
+    let config_path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &config_path,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(config_path)
+        .args(["chat", "Prepare a refund requirements draft."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = pm_agent::records::Records::load(&w).unwrap();
+    let questions: Vec<_> = records
+        .active
+        .iter()
+        .filter(|d| d.kind == "question")
+        .collect();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        questions[0].metadata["title"],
+        "Who may authorize a refund?"
+    );
+    assert_eq!(questions[0].metadata["decision_impact"], "decision");
+    assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+    server.abort();
+}

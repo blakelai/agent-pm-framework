@@ -76,6 +76,9 @@ impl std::error::Error for ProviderTransfer {}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RewindContext {
+    // None on older sessions, which encoded answer targets in the capture locator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clarification_answer: Option<bool>,
     skills: Vec<String>,
     goal: Option<crate::goals::Criteria>,
 }
@@ -83,6 +86,7 @@ struct RewindContext {
 impl RewindContext {
     fn capture(session: &Session) -> Self {
         Self {
+            clarification_answer: Some(false),
             skills: session.selected_skills.clone(),
             goal: session
                 .goal
@@ -555,6 +559,24 @@ impl Session {
             .map(String::as_str)
     }
 
+    fn active_task_prompt(&self) -> Option<&str> {
+        (0..self.history.len()).rev().find_map(|index| {
+            let item = &self.history[index];
+            let answer = self
+                .rewind_contexts
+                .get(&index)
+                .and_then(|context| context.clarification_answer)
+                .unwrap_or_else(|| {
+                    captured_input(item).is_some_and(|(_, target)| target != "none")
+                });
+            if answer {
+                None
+            } else {
+                self.rewind_prompt(index)
+            }
+        })
+    }
+
     pub(crate) fn rewind_prompt(&self, index: usize) -> Option<&str> {
         let item = self.history.get(index)?;
         let prompt = captured_user_prompt(item).or_else(|| {
@@ -686,16 +708,16 @@ fn user_text(item: &Value) -> Option<&str> {
 }
 
 fn captured_user_prompt(item: &Value) -> Option<&str> {
+    captured_input(item).map(|(prompt, _)| prompt)
+}
+
+fn captured_input(item: &Value) -> Option<(&str, &str)> {
     let content = user_text(item)?;
     let (prompt, locator) = content.rsplit_once("\n\n[Application source locator: ")?;
     let (path, details) = locator.split_once("; SHA256: ")?;
     let (_, target) = details.split_once("; answer target: ")?;
-    (clarification::is_captured_input(path)
-        && target
-            .lines()
-            .next()
-            .is_some_and(|line| line.ends_with(']')))
-    .then_some(prompt)
+    let target = target.lines().next()?.strip_suffix(']')?;
+    clarification::is_captured_input(path).then_some((prompt, target))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1137,7 +1159,8 @@ impl Runtime {
             ),
             "Handle the pending tool before sending a message"
         );
-        let rewind_context = RewindContext::capture(s);
+        let mut rewind_context = RewindContext::capture(s);
+        rewind_context.clarification_answer = Some(target.is_some());
         let requested = if target.is_none() {
             skills::requested(input)?
         } else {
@@ -2476,9 +2499,9 @@ impl Runtime {
             if focused {
                 if item["decision_impact"] == "operator_requested" {
                     let quote = item["request_quote"].as_str().unwrap_or("").trim();
-                    let request = (0..s.history.len()).rev().find_map(|i| s.rewind_prompt(i));
+                    let request = s.active_task_prompt();
                     if quote.is_empty() || !request.is_some_and(|text| text.contains(quote)) {
-                        return Err(anyhow::anyhow!("Quote the explicit management request from the current operator input in request_quote").context(clarification::InvalidQuestionScope));
+                        return Err(anyhow::anyhow!("Quote the explicit management request from the active operator task in request_quote").context(clarification::InvalidQuestionScope));
                     }
                 }
                 match item["decision_impact"].as_str() {

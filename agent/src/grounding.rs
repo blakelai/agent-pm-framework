@@ -299,7 +299,7 @@ impl Packet {
     pub fn policy(&self) -> String {
         if self.delivery_focused {
             format!(
-                "{POLICY}\n{} For needs_clarification classify decision_impact. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
+                "{POLICY}\n{} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and include its concrete question for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
                 crate::clarification::DELIVERY_POLICY
             )
         } else {
@@ -314,6 +314,10 @@ impl Packet {
             // The isolated reviewer has evidence but no operator conversation.
             schema.parameters["properties"]["decision_impact"]["enum"] =
                 json!(["decision", "incidental_management"]);
+            let impact = schema.parameters["properties"]["decision_impact"].clone();
+            let finding = &mut schema.parameters["properties"]["findings"]["items"]["properties"];
+            finding["decision_impact"] = impact;
+            finding["question"] = json!({"type":"string","minLength":1,"maxLength":3000});
         }
         schema
     }
@@ -343,6 +347,10 @@ pub enum Decision {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_impact: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
     pub claim: String,
     pub reason: String,
 }
@@ -532,6 +540,34 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         }
     }
     if packet.delivery_focused && matches!(review.decision, Decision::NeedsClarification) {
+        if review.findings.len() > 1 {
+            for finding in &review.findings {
+                match finding.decision_impact.as_deref() {
+                    Some("incidental_management") => {}
+                    Some("decision") => ensure!(
+                        finding
+                            .question
+                            .as_deref()
+                            .is_some_and(|q| !q.trim().is_empty()),
+                        "Each material grounding finding needs a concrete question"
+                    ),
+                    _ => {
+                        anyhow::bail!("Classify each grounding finding before selecting a question")
+                    }
+                }
+            }
+            if let Some(material) = review
+                .findings
+                .iter()
+                .find(|f| f.decision_impact.as_deref() == Some("decision"))
+            {
+                review.decision_impact = material.decision_impact.clone();
+                review.question = material.question.clone().unwrap();
+                review.body = format!("{}\n\n{}", material.claim, material.reason);
+            } else {
+                review.decision_impact = Some("incidental_management".into());
+            }
+        }
         match review.decision_impact.as_deref() {
             Some("decision") => {}
             Some("incidental_management") => {
