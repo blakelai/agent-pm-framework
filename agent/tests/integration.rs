@@ -3246,21 +3246,95 @@ async fn classroom_booking(focused: bool) {
     atomic_write(&w.path(brd).unwrap(), brd_note.as_bytes()).unwrap();
     let prd_note = note(json!({"type":"prd","id":"PRD-BOOK","title":"Booking","language":"en","parents":["[[BRD-BOOK]]"],"sources":[{"resource":brd,"sha256":hash(brd_note.as_bytes())}]}), &format!("# Requirements\n\n{rule}")).unwrap();
     atomic_write(&w.path(prd).unwrap(), prd_note.as_bytes()).unwrap();
-    let (url, queue, _, server) = server(vec![
-        chat("",vec![call(0,"discover","query_documents_v2",json!({"type":"brd","query":"Classroom","limit":5}))]),
-        chat("",vec![call(0,"inspect","read_document",json!({"path":brd,"expected_sha256":hash(brd_note.as_bytes())}))]),
-        chat("",vec![call(0,"ask-deposit","ask_clarification",json!({"question":"Which deposit rule applies to the large classroom?","body":"The booking BRD records a disputed large-room policy.","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":if focused {json!([{"question":"Who tracks the internal KPI?","body":"Administrative follow-up only.","decision_impact":"incidental_management"}])} else {json!([])}}))]),
-    ]).await;
+    let asset = "01_Sources/Assets/classroom.md";
+    atomic_write(&w.path(asset).unwrap(), b"# Classroom brief").unwrap();
+    let mut round = json!({"question":"Which deposit rule applies to the large classroom?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":[{"question":"Who authorizes the large-room refund?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]});
+    if focused {
+        round["related"].as_array_mut().unwrap().push(json!({"question":"Who tracks the internal KPI?","body":"Administrative follow-up only.","decision_impact":"incidental_management"}));
+    }
+    let mut malformed = round.clone();
+    let broken = if focused {
+        &mut malformed["related"][0]
+    } else {
+        &mut malformed
+    };
+    broken["body"] = json!("See [brief](01_Sources/Assets/classroom.md).");
+    let (url, queue, requests, server) = server(vec![
+        chat(
+            "",
+            vec![call(
+                0,
+                "discover",
+                "query_documents_v2",
+                json!({"type":"brd","query":"Classroom","limit":5}),
+            )],
+        ),
+        chat(
+            "",
+            vec![call(
+                0,
+                "inspect",
+                "read_document",
+                json!({"path":brd,"expected_sha256":hash(brd_note.as_bytes())}),
+            )],
+        ),
+        chat(
+            "",
+            vec![call(0, "bad-round", "ask_clarification", malformed)],
+        ),
+        chat(
+            "",
+            vec![call(0, "corrected-round", "ask_clarification", round)],
+        ),
+    ])
+    .await;
     let cfg = config(url, Protocol::ChatCompletions);
-    let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
-    let mut session = Session::new(&cfg, "workflow").unwrap();
-    rt.input(&mut session,"Use the classroom booking brief to draft the supported requirements, backlog and test design.").unwrap();
-    let (tx, _) = events();
-    rt.run(&mut session, None, &tx, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(session.status, Status::WaitingClarification);
-    assert_eq!(session.questions.len(), 1);
+    let config_path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(&config_path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    let chat_command = || {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&config_path)
+            .arg("chat");
+        cmd
+    };
+    let result=chat_command().arg("Use the classroom booking brief to draft the supported requirements, backlog and test design.").output().await.unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let store =
+        pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let (id, _) = store.sessions().unwrap().pop().unwrap();
+    let session: Session = store.load(&id).unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    let correction = requests.lock().unwrap()[3].to_string();
+    assert!(
+        correction.contains("invalid_question_scope")
+            && correction.contains("../01_Sources/Assets/classroom.md")
+    );
+    assert_eq!(
+        store
+            .calls(&id)
+            .unwrap()
+            .iter()
+            .filter(|r| r.name == "ask_clarification")
+            .count(),
+        1
+    );
+    assert_eq!(
+        pm_agent::records::Records::load(&w)
+            .unwrap()
+            .active
+            .iter()
+            .filter(|d| d.kind == "question")
+            .count(),
+        2
+    );
+    assert_eq!(session.questions.len(), 2);
     let question = session.questions[0].path.clone();
     let before = w.read(&question).unwrap();
     let args = |path: &str, mut meta: Value, citations: Value| {
@@ -3319,17 +3393,24 @@ async fn classroom_booking(focused: bool) {
         vec![],
     ));
     queue.lock().unwrap().extend(script);
-    rt.continue_independent(&mut session).unwrap();
-    rt.run(&mut session, None, &tx, &CancellationToken::new())
+    let result = chat_command()
+        .args(["--session", &id, "--independent"])
+        .output()
         .await
         .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let session: Session = store.load(&id).unwrap();
     assert_eq!(
         session.status,
         Status::WaitingClarification,
         "{:?}",
         session.error
     );
-    assert_eq!(session.questions.len(), 1);
+    assert_eq!(session.questions.len(), 2);
     assert_eq!(w.read(&question).unwrap(), before);
     assert!(!w.path(large).unwrap().exists());
     for path in [req, pbi, tc] {
@@ -5833,4 +5914,25 @@ async fn check_mixed_grounding(decision: &str) {
     assert_eq!(questions[0].metadata["decision_impact"], "decision");
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     server.abort();
+}
+
+#[test]
+fn bare_parent_id_requires_canonical_path_when_filename_differs() {
+    let (_dir, w) = fixture();
+    let path = "04_Requirements/booking-policy.md";
+    let content=note(json!({"type":"brd","id":"BRD-CLASS-01","title":"Booking policy","language":"en","doc_status":"draft"}),"# Classroom policy").unwrap();
+    atomic_write(&w.path(path).unwrap(), content.as_bytes()).unwrap();
+    let mut args = grounding_args(&w, "Booking policy.");
+    let (mut meta, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+    meta["parents"] = json!(["BRD-CLASS-01"]);
+    args["content"] = json!(note(meta.clone(), &body).unwrap());
+    args["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":path,"sha256":hash(content.as_bytes())}));
+    let error = pm_agent::grounding::Packet::prepare(&w, &args).unwrap_err();
+    assert!(format!("{error:#}").contains(path), "{error:#}");
+    meta["parents"] = json!([path]);
+    args["content"] = json!(note(meta, &body).unwrap());
+    pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
 }

@@ -425,7 +425,17 @@ impl Records {
             .iter()
             .map(|r| {
                 let reference = r.as_str().context("Reference must be a string")?;
-                let d = self.resolve(reference)?;
+                let d = self.resolve(reference).map_err(|error| {
+                    if let Ok(record) = self.by_id(reference)
+                        && (expected.is_empty() || expected.contains(&record.kind.as_str()))
+                    {
+                        return anyhow::anyhow!(
+                            "{error:#}. Use the canonical Vault path {} for record ID {reference}.",
+                            record.path
+                        );
+                    }
+                    error
+                })?;
                 ensure!(
                     d.id.as_ref().is_some_and(|s| !s.is_empty())
                         && (expected.is_empty() || expected.contains(&d.kind.as_str())),

@@ -228,7 +228,12 @@ fn has_block_anchor(body: &str, anchor: &str) -> bool {
     Prose::new(body).block_anchors().any(|(_, id)| id == anchor)
 }
 
-fn linked_paths(records: &Records, d: &Document, findings: &mut Findings) -> BTreeSet<String> {
+fn linked_paths(
+    records: &Records,
+    d: &Document,
+    findings: &mut Findings,
+    planned_question: bool,
+) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
     let mut properties = vec![];
     property_wiki_refs(&d.metadata, &mut properties);
@@ -255,6 +260,10 @@ fn linked_paths(records: &Records, d: &Document, findings: &mut Findings) -> BTr
                 } else {
                     records.resolve_path(reference)?
                 };
+                ensure!(
+                    !planned_question || crate::vault_paths::readable_knowledge(&path),
+                    "Question link must refer to project knowledge: {reference}"
+                );
                 let (target, _) = records::split_wiki_alias(reference);
                 paths.insert(path.clone());
                 if let Some((_, anchor)) = target.split_once("#^") {
@@ -295,7 +304,7 @@ fn linked_paths(records: &Records, d: &Document, findings: &mut Findings) -> BTr
         }
         let raw = dest_url.split(['?', '#']).next().unwrap_or_default();
         let file = crate::okf::decode(raw);
-        if !file.ends_with(".md") {
+        if file.is_empty() || (!planned_question && !file.ends_with(".md")) {
             continue;
         }
         let reference = if file.starts_with('/') {
@@ -303,18 +312,44 @@ fn linked_paths(records: &Records, d: &Document, findings: &mut Findings) -> BTr
         } else {
             format!("./{file}")
         };
-        if let Some(path) = findings.check(
-            "LINK",
-            &d.path,
-            records.resolve_body_link(&d.path, &reference),
-        ) {
+        let resolved = records.resolve_body_link(&d.path, &reference);
+        let resolved = if planned_question {
+            resolved.and_then(|target| {
+                ensure!(crate::vault_paths::readable_knowledge(&target), "Question link must refer to project knowledge");
+                Ok(target)
+            }).with_context(|| {
+                let relative = format!("../{file}");
+                if crate::vault_paths::readable_knowledge(&file) && records.workspace.path(&file).is_ok_and(|p| p.is_file())
+                    && records.resolve_body_link(&d.path, &relative).as_deref().ok() == Some(file.as_str()) {
+                    format!("Invalid Markdown destination {dest_url} in {}. Verified source-relative destination: ../{dest_url}", d.path)
+                } else {
+                    format!("Invalid Markdown destination {dest_url} in {}. Inspect the source and supply its exact path relative to 07_Decisions/.", d.path)
+                }
+            })
+        } else {
+            resolved
+        };
+        if let Some(path) = findings.check("LINK", &d.path, resolved) {
             paths.insert(path);
         }
     }
     paths
 }
+/// Validate the emitted Markdown at its final Question location before journaling the round.
+pub(crate) fn check_planned_question_links(records: &Records, d: &Document) -> Result<()> {
+    let mut checks = Findings::default();
+    linked_paths(records, d, &mut checks, true);
+    if let Some(finding) = checks.0.first() {
+        anyhow::bail!(
+            "{}: {}. Correct the question links and resubmit the round.",
+            d.path,
+            finding.message
+        );
+    }
+    Ok(())
+}
 fn check_links(records: &Records, d: &Document, findings: &mut Findings) {
-    linked_paths(records, d, findings);
+    linked_paths(records, d, findings, false);
 }
 fn agent_document(path: &str) -> bool {
     path.starts_with("90_Agent/")
@@ -1098,7 +1133,7 @@ fn change_references(
     document: &Document,
     checks: &mut Findings,
 ) -> BTreeSet<String> {
-    let mut paths = linked_paths(records, document, checks);
+    let mut paths = linked_paths(records, document, checks, false);
     let meta = &document.metadata;
     paths.extend(
         meta["evidence_paths"]

@@ -1689,6 +1689,22 @@ impl Runtime {
                 result: Some(result.into()),
             });
         };
+        let reject_question_round =
+            |s: &mut Session, call: &Call, error: &anyhow::Error| -> Result<()> {
+                let message = format!("{error:#}");
+                let _ = events.send(Event::Notice(message.clone()));
+                let receipt = json!({"status":"invalid_question_scope","error":message});
+                record_tool(&mut s.history, call, &receipt.to_string());
+                s.pending.remove(0);
+                for later in s.pending.drain(..) {
+                    record_tool(
+                        &mut s.history,
+                        &later,
+                        r#"{"status":"blocked_by_clarification"}"#,
+                    );
+                }
+                self.save(s)
+            };
         let _ = events.send(Event::Progress {
             phase: Phase::PreparingConversation,
             message: "Preparing conversation and active Skills".into(),
@@ -1922,7 +1938,14 @@ impl Runtime {
                         continue;
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
-                        let mut plan=self.plan_questions(s,&json!({"decision_impact":review.decision_impact.as_deref().unwrap_or("decision"),"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]}))?;
+                        let mut plan = match self.plan_questions(s,&json!({"decision_impact":review.decision_impact.as_deref().unwrap_or("decision"),"question":review.question,"body":review.body,"blocking_scope":"records","affected_paths":[packet.path]})) {
+                            Ok(plan) => plan,
+                            Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
+                                reject_question_round(s, &call, &error)?;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
                         plan.grounding = Some(QuestionGrounding {
                             packet_sha256: packet.fingerprint()?,
                             findings: review.findings,
@@ -1989,7 +2012,7 @@ impl Runtime {
                 }
                 approved = None;
                 if call.name == "ask_clarification" {
-                    let receipt = match self.plan_questions(s, &args) {
+                    match self.plan_questions(s, &args) {
                         Ok(plan) if plan.questions.is_empty() => {
                             let receipt = json!({"status":"no_material_question","instruction":"Leave incidental management details unknown and continue supported work."});
                             record_tool(&mut s.history, &call, &receipt.to_string());
@@ -2002,23 +2025,10 @@ impl Runtime {
                             return Ok(());
                         }
                         Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
-                            let message = format!("{error:#}");
-                            let _ = events.send(Event::Notice(message.clone()));
-                            json!({"status":"invalid_question_scope","error":message})
+                            reject_question_round(s, &call, &error)?;
                         }
                         Err(error) => return Err(error),
-                    };
-                    record_tool(&mut s.history, &call, &receipt.to_string());
-                    s.pending.remove(0);
-                    // Even noncompliant parallel tool calls cannot bypass a missing-information pause.
-                    for later in s.pending.drain(..) {
-                        record_tool(
-                            &mut s.history,
-                            &later,
-                            "{\"status\":\"blocked_by_clarification\"}",
-                        );
                     }
-                    self.save(s)?;
                     continue;
                 }
                 if call.name == "delegate_research" {
@@ -2524,6 +2534,14 @@ impl Runtime {
                 .map(|v| format!("\nSuggested answer: {v}"))
                 .unwrap_or_default();
             prepared.push(PlannedQuestion { path, question: question.into(), sha256: hash(document.as_bytes()), document, notice: format!("Question: {id}\n{question}\n\n{body}{proposal}\n\nUse /answer {id} TEXT or defer with /continue-independent.") });
+        }
+        if !prepared.is_empty() {
+            let records = crate::records::Records::for_edit(&self.workspace)?;
+            for question in &prepared {
+                let document = crate::records::parse_document(&question.path, &question.document)?;
+                crate::validation::check_planned_question_links(&records, &document)
+                    .context(clarification::InvalidQuestionScope)?;
+            }
         }
         Ok(QuestionIntent {
             questions: prepared,
