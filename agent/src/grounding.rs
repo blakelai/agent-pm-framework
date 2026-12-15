@@ -539,8 +539,15 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             }
         }
     }
-    if packet.delivery_focused && matches!(review.decision, Decision::NeedsClarification) {
-        if review.findings.len() > 1 {
+    if packet.delivery_focused {
+        let material = review
+            .findings
+            .iter()
+            .find(|finding| finding.decision_impact.as_deref() == Some("decision"));
+        if material.is_some()
+            || (matches!(review.decision, Decision::NeedsClarification)
+                && review.findings.len() > 1)
+        {
             for finding in &review.findings {
                 match finding.decision_impact.as_deref() {
                     Some("incidental_management") => {}
@@ -556,11 +563,8 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                     }
                 }
             }
-            if let Some(material) = review
-                .findings
-                .iter()
-                .find(|f| f.decision_impact.as_deref() == Some("decision"))
-            {
+            if let Some(material) = material {
+                review.decision = Decision::NeedsClarification;
                 review.decision_impact = material.decision_impact.clone();
                 review.question = material.question.clone().unwrap();
                 review.body = format!("{}\n\n{}", material.claim, material.reason);
@@ -568,6 +572,8 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 review.decision_impact = Some("incidental_management".into());
             }
         }
+    }
+    if packet.delivery_focused && matches!(review.decision, Decision::NeedsClarification) {
         match review.decision_impact.as_deref() {
             Some("decision") => {}
             Some("incidental_management") => {

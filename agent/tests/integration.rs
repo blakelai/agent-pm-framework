@@ -5764,21 +5764,37 @@ async fn management_followup_uses_active_task_after_answer_but_new_task_resets_i
 
 #[tokio::test]
 async fn public_chat_mixed_grounding_opens_only_refund_question() {
+    check_mixed_grounding("needs_clarification").await;
+}
+
+#[tokio::test]
+async fn public_chat_revision_with_material_finding_opens_refund_question() {
+    check_mixed_grounding("revise_draft").await;
+}
+
+async fn check_mixed_grounding(decision: &str) {
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let args = grounding_args(&w, "Pat owns the KPI.\nStaff can authorize refunds.");
-    let review = json!({
+    let mut review = json!({
         "decision":"needs_clarification","decision_impact":"incidental_management","checked_sources":["01_Sources/Assets/grounding.txt"],
         "assessments":[{"unit_id":1,"classification":"structural","rationale":"Title.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsupported assignment.","evidence":[]},{"unit_id":3,"classification":"needs_clarification","rationale":"Unsupported authority.","evidence":[]}],
         "findings":[{"claim":"Pat owns the KPI.","reason":"Missing owner.","decision_impact":"incidental_management"},{"claim":"Staff can authorize refunds.","reason":"Authorization determines refund access.","decision_impact":"decision","question":"Who may authorize a refund?"}],
         "question":"Who owns the KPI?","body":"Name the reporting owner."
     });
+    if decision == "revise_draft" {
+        review["decision"] = json!(decision);
+        review["question"] = json!("");
+        review["body"] = json!("");
+        review.as_object_mut().unwrap().remove("decision_impact");
+    }
     let (url, _, _, server) = server(vec![
         chat("", vec![call(0, "draft", "write_draft", args)]),
         chat(
             "",
             vec![call(0, "review", "submit_grounding_review", review)],
         ),
+        chat("Revision requested.", vec![]),
     ])
     .await;
     let config_path = w.path(".pm-agent/config.toml").unwrap();
