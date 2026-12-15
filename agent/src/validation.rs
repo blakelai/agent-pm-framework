@@ -785,8 +785,30 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
         );
     }
 }
+/// Only the document's administrative owner can be deferred. A recorded
+/// assignment, readiness or baseline keeps the ordinary ownership requirement.
+fn provisional_ownership_draft(d: &Document) -> bool {
+    let m = &d.metadata;
+    if !m["sprint"].is_null()
+        || !m["workflow_status"].is_null()
+        || ["baseline_id", "ready_at", "ready_by", "readiness_evidence"]
+            .iter()
+            .any(|key| truth(&m[*key]))
+    {
+        return false;
+    }
+    if d.kind == "pbi" {
+        m["delivery_status"] == "proposed"
+            && (m["doc_status"].is_null() || m["doc_status"] == "draft")
+    } else {
+        matches!(d.kind.as_str(), "brd" | "prd" | "requirement")
+            && m["doc_status"] == "draft"
+            && records::positive_version(m).is_ok()
+    }
+}
 fn inspect_record(
     records: &Records,
+    delivery_focused: bool,
     d: &Document,
     language: Option<&str>,
     contexts: &BTreeMap<String, Glossary<'_>>,
@@ -903,7 +925,27 @@ fn inspect_record(
         }
     }
     if ["brd", "prd", "requirement", "pbi"].contains(&kind) {
-        if !truth(&m["owner"]) || !truth(&m["contexts"]) {
+        if delivery_focused {
+            if m["owner"]
+                .as_str()
+                .is_none_or(|owner| owner.trim().is_empty())
+            {
+                if provisional_ownership_draft(d)
+                    && (m["owner"].is_null() || m["owner"].is_string())
+                {
+                    findings.warn("DRAFT_OWNER_UNKNOWN", &d.path, "Draft owner is unspecified. Record the actual owner before review, sprint assignment or readiness.");
+                } else {
+                    findings.error("OWNERSHIP", &d.path, "Specify the actual owner");
+                }
+            }
+            if !truth(&m["contexts"]) {
+                findings.error(
+                    "CONTEXT",
+                    &d.path,
+                    "Specify the applicable domain contexts using actual project glossary records",
+                );
+            }
+        } else if !truth(&m["owner"]) || !truth(&m["contexts"]) {
             findings.error("OWNERSHIP", &d.path, "Specify owner and contexts");
         }
         let evidence = m["evidence"].as_array().cloned().unwrap_or_default();
@@ -1071,11 +1113,14 @@ pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
         check_links(&records, d, &mut findings);
     }
     let contexts = glossaries(&records);
+    let focused = language
+        .as_ref()
+        .is_some_and(|settings| settings["clarification_mode"] == "delivery-focused");
     let language = language
         .as_ref()
         .and_then(|m| m["document_language"].as_str());
     for d in &records.active {
-        inspect_record(&records, d, language, &contexts, &mut findings);
+        inspect_record(&records, focused, d, language, &contexts, &mut findings);
     }
     let profile = profile::inspect_paths(workspace, &paths)?;
     for message in profile.errors {
@@ -1095,7 +1140,14 @@ pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
     );
     let mut findings = Findings::default();
     check_links(records, item, &mut findings);
-    inspect_record(records, item, None, &glossaries(records), &mut findings);
+    inspect_record(
+        records,
+        false,
+        item,
+        None,
+        &glossaries(records),
+        &mut findings,
+    );
     for f in findings.0 {
         ensure!(
             f.level != "ERROR",
@@ -1239,6 +1291,9 @@ fn inspect_change(
     candidate: &Document,
     readiness: bool,
 ) -> Result<Vec<Finding>> {
+    // A formal edit must also retain ownership checks on the records it depends on.
+    let focused = records.workspace.delivery_focused()?
+        && (!readiness || provisional_ownership_draft(candidate));
     records.require_usable(&candidate.path)?;
     let language = crate::locale::language_tag(&records.workspace.language()?)?;
     if let Some(id) = &candidate.id {
@@ -1284,7 +1339,14 @@ fn inspect_change(
         }
         property_types(d, &mut checks);
         if readiness || impacted.contains(&d.path) {
-            inspect_record(records, d, Some(&language), &before_contexts, &mut checks);
+            inspect_record(
+                records,
+                focused,
+                d,
+                Some(&language),
+                &before_contexts,
+                &mut checks,
+            );
         }
         for f in checks.0.into_iter().filter(|f| f.level == "ERROR") {
             *prior.entry((f.file, f.code, f.message)).or_insert(0usize) += 1;
@@ -1307,7 +1369,14 @@ fn inspect_change(
     property_types(candidate, &mut checks);
     let contexts = glossaries(records);
     if readiness {
-        inspect_record(records, candidate, Some(&language), &contexts, &mut checks);
+        inspect_record(
+            records,
+            focused,
+            candidate,
+            Some(&language),
+            &contexts,
+            &mut checks,
+        );
     }
     let mut findings = checks.0;
     for d in records.active.iter().filter(|d| d.path != candidate.path) {
@@ -1317,7 +1386,7 @@ fn inspect_change(
         let related = inbound || impacted.contains(&d.path);
         let structural = checks.0.len();
         if readiness || related {
-            inspect_record(records, d, Some(&language), &contexts, &mut checks);
+            inspect_record(records, focused, d, Some(&language), &contexts, &mut checks);
         }
         if related && let Some(id) = &d.id {
             records.by_id(id)?;
@@ -1364,7 +1433,14 @@ pub(crate) fn candidate_findings(
     let mut findings = Findings::default();
     check_links(records, candidate, &mut findings);
     let contexts = glossaries(records);
-    inspect_record(records, candidate, Some(language), &contexts, &mut findings);
+    inspect_record(
+        records,
+        false,
+        candidate,
+        Some(language),
+        &contexts,
+        &mut findings,
+    );
     findings.0
 }
 pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {

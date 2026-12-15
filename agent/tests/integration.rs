@@ -3416,6 +3416,25 @@ async fn classroom_booking(focused: bool) {
     for path in [req, pbi, tc] {
         assert!(w.path(path).unwrap().is_file(), "{path}");
     }
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["pm", "validate"])
+        .output()
+        .await
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    let has = |code: &str, level: &str| {
+        findings
+            .iter()
+            .any(|f| f["file"] == req && f["code"] == code && f["level"] == level)
+    };
+    assert_eq!(has("DRAFT_OWNER_UNKNOWN", "WARN"), focused);
+    assert_eq!(has("OWNERSHIP", "ERROR"), !focused);
+    if focused {
+        assert!(has("CONTEXT", "ERROR"));
+    }
     let records = pm_agent::records::Records::load(&w).unwrap();
     let coverage =
         pm_agent::traceability::evidence_for(&records, records.by_id("REQ-SMALL").unwrap())
