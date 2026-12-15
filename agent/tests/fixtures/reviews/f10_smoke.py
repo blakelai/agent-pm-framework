@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
         time.sleep(.06)
         pump()
     def see(fragment):
-        for _ in range(30):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
             pump()
             if fragment in "\n".join(screen.display):
                 return
@@ -66,17 +67,22 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
         key("\x03")
         key("\033[200~" + value + "\033[201~")
         key("\t")
+    def inspect_material():
+        see("Materials · ")
+        key("r")
+        see("Checked ")
+    def after_save():
+        # Save refreshes Materials immediately; the knowledge monitor then
+        # observes the changed note and invalidates any open preview.
+        see("Materials · ")
+        see("Metadata refreshed; Enter or R rechecks current files.")
     def open_form(tab):
-        for _ in range(8):
-            key("r")
-            time.sleep(.35)
-            key(tab)
-            key("v")
-            if "Where · Coverage" in "\n".join(screen.display):
-                return
+        inspect_material()
+        key(tab)
+        key("v")
         see("Where · Coverage")
     try:
-        time.sleep(.6)
+        see("Ready — browsing is local")
         key("\033[21~")
         open_form("1")
         fill("partial")
@@ -99,10 +105,13 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
         assert 'workflow_status: "draft"' in draft.read_text()
         assert "    The literal *not emphasis* matched." in draft.read_text()
         # Simulate a pre-existing manual body and verify reopening preserves it.
+        after_save()
+        inspect_material()
         head = draft.read_text().split("\n---\n", 1)[0]
         draft.write_text(head+"\n---\n\n# Original manual body\n\nClassroom.\n")
-        key("r")
-        time.sleep(.35)
+        # Await the observed invalidation of the checked report for this edit.
+        see("Metadata refreshed; Enter or R rechecks current files.")
+        inspect_material()
         key("4")
         key("e")
         see("Where · Coverage")
@@ -113,6 +122,7 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
         key("\r")
         wait_for(lambda: 'workflow_status: "recorded"' in draft.read_text())
         assert "# Original manual body" in draft.read_text()
+        after_save()
         open_form("1")
         key("c")
         see("Previous review links")
@@ -150,6 +160,7 @@ with tempfile.TemporaryDirectory(prefix="material-f10-") as tmp:
         wait_for(lambda: len(notes()) == 2)
         successor = next(p for p in notes() if p != draft).read_text()
         assert 'coverage: "full"' in successor and draft.stem in successor
+        after_save()
         open_form("3")
         key(down)
         see("Locator (fixed)")
