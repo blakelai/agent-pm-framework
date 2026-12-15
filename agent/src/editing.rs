@@ -87,7 +87,7 @@ impl FieldType {
         })
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Property(String),
     Body,
@@ -126,6 +126,19 @@ pub struct Preview {
     context: String,
     before: Option<String>,
 }
+impl Preview {
+    /// Fingerprint the displayed candidate and the same project guard used at save.
+    pub fn fingerprint(&self) -> Result<String> {
+        Ok(workspace::hash(&serde_json::to_vec(&(
+            &self.path,
+            &self.content,
+            &self.context,
+            &self.warnings,
+            &self.planning_changes,
+        ))?))
+    }
+}
+
 pub struct Saved {
     pub path: String,
     pub audit_path: Option<String>,
@@ -339,6 +352,71 @@ impl Edit {
             tables: vec![],
         })
     }
+    /// Compare the inspection pins with the exact metadata retained by this edit.
+    pub fn material_review_from_observation(
+        w: &Workspace,
+        id: &str,
+        target_hash: &str,
+        original_hash: &str,
+        extraction_hash: Option<&str>,
+    ) -> Result<Self> {
+        let mut edit = Self::material_review(w, id, target_hash)?;
+        ensure!(
+            edit.metadata["source_sha256"].as_str() == Some(original_hash),
+            "Observed original differs from the captured material; inspect it again"
+        );
+        if let Some(expected) = extraction_hash {
+            ensure!(
+                edit.metadata["extraction_sha256"].as_str() == Some(expected),
+                "Observed extraction differs from the captured material; inspect it again"
+            );
+        } else {
+            edit.metadata["extraction_sha256"] = Value::Null;
+        }
+        Ok(edit)
+    }
+
+    pub(crate) fn review_metadata(&self) -> Option<&Value> {
+        (self.metadata["type"] == crate::reviews::KIND).then_some(&self.metadata)
+    }
+
+    pub(crate) fn initialize_review_form(&mut self) -> bool {
+        if self.review_metadata().is_none() || self.original.is_some() {
+            return false;
+        }
+        let label = if self.metadata["language"] == "zh-TW" {
+            "材料審閱"
+        } else {
+            "Material review"
+        };
+        self.metadata["id"] = json!(format!("REVIEW-{}", uuid::Uuid::new_v4()));
+        self.metadata["title"] = json!(format!(
+            "{label} · {}",
+            self.metadata["target_id"].as_str().unwrap_or_default()
+        ));
+        self.generate_review_body();
+        true
+    }
+
+    pub(crate) fn generate_review_body(&mut self) {
+        let heading = if self.metadata["language"] == "zh-TW" {
+            "審閱觀察"
+        } else {
+            "Review observations"
+        };
+        // Indented Markdown code keeps supplied observations literal, including wiki syntax.
+        self.body = format!("# {heading}\n\n");
+        for line in self.metadata["findings"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+        {
+            self.body.push_str("    ");
+            self.body.push_str(line);
+            self.body.push('\n');
+        }
+    }
+
     pub fn description(&self) -> String {
         if self.metadata["type"] == crate::reviews::KIND {
             format!(
@@ -776,10 +854,15 @@ impl Edit {
             "Project inputs changed after preview; review the updated changes before saving"
         );
         unchanged(w, &current.path, current.before.as_deref())?;
-        workspace::atomic_write(&w.path(&current.path)?, current.content.as_bytes())?;
+        let destination = w.path(&current.path)?;
+        if self.original.is_none() && self.metadata["type"] == crate::reviews::KIND {
+            workspace::atomic_create(&destination, current.content.as_bytes())?;
+        } else {
+            workspace::atomic_write(&destination, current.content.as_bytes())?;
+        }
         let audit_path = format!("90_Agent/Runs/EDIT-{}.md", uuid::Uuid::new_v4());
         let body = format!(
-            "# Project edit record\n\n- Initiated through the local TUI; no user identity is inferred.\n- Project language: {}\n- Agent record language: en\n- Recorded at: {}\n- Document: [[{}]]\n- Before SHA256: {}\n- After SHA256: {}\n\n## Reviewed changes\n\n{}\n\n## Validation notes\n\n{}\n\nStructural checks do not establish business approval, semantic correctness or actual test execution. Forecast reports remain historical until recalculated.\n",
+            "# Project edit record\n\n- Initiated through the local operator editor; no user identity is inferred.\n- Project language: {}\n- Agent record language: en\n- Recorded at: {}\n- Document: [[{}]]\n- Before SHA256: {}\n- After SHA256: {}\n\n## Reviewed changes\n\n{}\n\n## Validation notes\n\n{}\n\nStructural checks do not establish business approval, semantic correctness or actual test execution. Forecast reports remain historical until recalculated.\n",
             w.language()?,
             records::timestamp(),
             current.path,
