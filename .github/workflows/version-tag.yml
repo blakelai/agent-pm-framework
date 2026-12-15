@@ -1,0 +1,25 @@
+name: Tag integrated version
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main' && !github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.after }}
+          fetch-depth: 0
+      - name: Verify integrated version and create its tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: python3 -B agent/framework/tag_version.py "$BEFORE" "$AFTER"
