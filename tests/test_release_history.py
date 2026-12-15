@@ -127,3 +127,52 @@ class ReleaseHistory(unittest.TestCase):
             self.assertIn("Cargo.lock", tag(three, four, valid=False))
             self.assertFalse(self.git("ls-remote", "origin", "refs/tags/v0.1.4"))
             self.assertFalse(self.git("ls-remote", "origin", "refs/tags/pm-agent-v*"))
+
+    def test_multi_commit_rebase_requires_matching_merged_pr(self):
+        import os
+        with tempfile.TemporaryDirectory() as temp:
+            remote = Path(temp) / "origin.git"
+            self.git("init", "--bare", "-q", str(remote))
+            self.git("remote", "add", "origin", str(remote))
+            before = self.git("rev-parse", "HEAD")
+            (self.root / "feature").touch()
+            intermediate = self.commit()
+            self.write(1)
+            self.guard("capture", before)
+            after = self.commit()
+            self.git("push", "origin", f"{after}:refs/heads/main")
+            repo = "fixture/project"
+            stub = Path(temp) / "gh"
+            stub.write_text("""#!/bin/sh
+case "$*" in
+  "api --paginate --jq .[] | @json repos/$GITHUB_REPOSITORY/commits/$AFTER/pulls") printf '%s' "$ROWS";;
+  "api repos/$GITHUB_REPOSITORY/pulls/30") echo "$PR";;
+  *) exit 1;;
+esac
+""")
+            stub.chmod(0o755)
+            base = {"ref": "main", "repo": {"full_name": repo}}
+            summary = dict(number=30, merged_at="2026-01-01T00:00:00Z",
+                           merge_commit_sha=after, base=base)
+            detail = dict(merged=True, merge_commit_sha=after, commits=2, base=base)
+
+            def invoke(pages, pr):
+                return subprocess.run(
+                    ["python3", "-B", SCRIPT.with_name("tag_version.py"), before, after],
+                    cwd=self.root, capture_output=True,
+                    env=dict(os.environ, PATH=temp + os.pathsep + os.environ["PATH"],
+                             GITHUB_REPOSITORY=repo, AFTER=after, ROWS="\n".join(json.dumps(p) for page in pages for p in page),
+                             PR=json.dumps(pr))).returncode
+
+            for pages, pr in [
+                ([], detail), ([[summary, summary]], detail), ([[{}]], detail),
+                ([[summary]], dict(detail, merged=False)),
+                ([[summary]], dict(detail, merge_commit_sha=intermediate)),
+                ([[summary]], dict(detail, base=dict(base, ref="next"))),
+                ([[summary]], dict(detail, commits=1)),  # Previous independent integration in push.
+                ([[summary]], dict(detail, commits=3)),  # Only a suffix of this PR.
+            ]:
+                self.assertNotEqual(invoke(pages, pr), 0)
+                self.assertFalse(self.git("ls-remote", "--tags", "origin"))
+            self.assertEqual(invoke([[summary]], detail), 0)
+            self.assertEqual(self.git("ls-remote", "origin", "refs/tags/v0.1.1").split()[0], after)
