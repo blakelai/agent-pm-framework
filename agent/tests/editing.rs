@@ -765,3 +765,29 @@ fn local_properties_failure_blocks_references_but_not_independent_writes() {
     workspace::atomic_write(&w.path(bad).unwrap(), b"---\nid: [\n---\n# Opaque").unwrap();
     assert!(edit.preview(&w).is_err());
 }
+
+#[test]
+fn focused_editor_can_save_unassigned_proposal_but_cannot_mark_it_ready() {
+    let (_dir, w) = fixture();
+    let path = "05_Backlog/PBI-1.md";
+    let mut e = Edit::load(&w, path).unwrap();
+    set(&mut e, "owner", "");
+    assert!(e.preview(&w).unwrap_err().to_string().contains("OWNERSHIP"));
+    let (mut settings, body) =
+        workspace::parse_note(&w.read("00_Governance/Settings.md").unwrap()).unwrap();
+    settings["clarification_mode"] = json!("delivery-focused");
+    put(&w, "00_Governance/Settings.md", settings, &body);
+    let preview = e.preview(&w).unwrap();
+    assert!(
+        preview
+            .warnings
+            .iter()
+            .any(|w| w.contains("DRAFT_OWNER_UNKNOWN"))
+    );
+    e.save(&w, &preview).unwrap();
+    let before = w.read(path).unwrap();
+    let mut e = Edit::load(&w, path).unwrap();
+    set(&mut e, "delivery_status", "ready");
+    assert!(e.preview(&w).unwrap_err().to_string().contains("OWNERSHIP"));
+    assert_eq!(w.read(path).unwrap(), before);
+}

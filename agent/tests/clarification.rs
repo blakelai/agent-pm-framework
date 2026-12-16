@@ -801,3 +801,29 @@ fn open_scope_with_unrelated_invalid_and_duplicate_records() {
     );
     assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), saved);
 }
+
+#[test]
+fn open_management_context_survives_mode_switch_without_blocking_independent_work() {
+    let (_dir, w) = fixture();
+    let path = ask(
+        &w,
+        json!({"decision_impact":"incidental_management","blocking_scope":"project"}),
+    );
+    let original = w.read(&path).unwrap();
+    let target = "04_Requirements/REQ-FREE.md";
+    assert_eq!(c::blockers(&w, target, None, &[]).unwrap().len(), 1);
+    let settings = "00_Governance/Settings.md";
+    let old = w.read(settings).unwrap();
+    let (mut meta, body) = workspace::parse_note(&old).unwrap();
+    meta["clarification_mode"] = json!("delivery-focused");
+    put(&w, settings, meta, &body);
+    let reopened = Workspace::open(&w.root).unwrap();
+    assert!(
+        c::blockers(&reopened, target, None, &[])
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(w.read(&path).unwrap(), original);
+    workspace::atomic_write(&w.path(settings).unwrap(), old.as_bytes()).unwrap();
+    assert_eq!(c::blockers(&w, target, None, &[]).unwrap().len(), 1);
+}

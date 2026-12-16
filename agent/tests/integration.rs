@@ -3145,7 +3145,95 @@ async fn invalid_question_scope_replans_before_dispatching_parallel_writes() {
 
 #[tokio::test]
 async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
+    classroom_booking(false).await;
+}
+
+#[tokio::test]
+async fn delivery_focused_classroom_suppresses_management_and_keeps_deposit_open() {
+    classroom_booking(true).await;
+}
+
+fn delivery_focus(w: &Workspace) {
+    let settings = "00_Governance/Settings.md";
+    let (mut meta, body) = workspace::parse_note(&w.read(settings).unwrap()).unwrap();
+    meta["clarification_mode"] = json!("delivery-focused");
+    atomic_write(
+        &w.path(settings).unwrap(),
+        note(meta, &body).unwrap().as_bytes(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn focused_public_chat_only_asks_requested_management_work() {
     let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let mut args = json!({"question":"Who will track the KPI?","body":"Assign the tracking owner for the management report.","blocking_scope":"records","affected_paths":["04_Requirements/BRD-METRICS.md"]});
+    let request = "Please identify who will track the KPI for the management report.";
+    args["decision_impact"] = json!("incidental_management");
+    let mut forged = args.clone();
+    forged["decision_impact"] = json!("operator_requested");
+    forged["request_quote"] = json!("invented operator request");
+    let mut asked = forged.clone();
+    asked["request_quote"] = json!(request);
+    let (url, _, requests, server) = server(vec![
+        chat("", vec![call(0, "incidental", "ask_clarification", args)]),
+        chat(
+            "",
+            vec![call(0, "unrequested", "ask_clarification", forged)],
+        ),
+        chat("", vec![call(0, "requested", "ask_clarification", asked)]),
+    ])
+    .await;
+    let config_path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &config_path,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(config_path)
+        .args(["chat", request])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = pm_agent::records::Records::load(&w).unwrap();
+    let questions: Vec<_> = records
+        .active
+        .iter()
+        .filter(|d| d.kind == "question")
+        .collect();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        questions[0].metadata["decision_impact"],
+        "operator_requested"
+    );
+    let calls = requests.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[1].to_string().contains("no_material_question"));
+    assert!(
+        calls[2]
+            .to_string()
+            .contains("Quote the explicit management request")
+    );
+    server.abort();
+}
+
+async fn classroom_booking(focused: bool) {
+    let (_dir, w) = fixture();
+    if focused {
+        delivery_focus(&w);
+    }
     let rule = "A small classroom booking requires a time slot.";
     let brd = "04_Requirements/BRD-BOOK.md";
     let prd = "04_Requirements/PRD-BOOK.md";
@@ -3158,21 +3246,95 @@ async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
     atomic_write(&w.path(brd).unwrap(), brd_note.as_bytes()).unwrap();
     let prd_note = note(json!({"type":"prd","id":"PRD-BOOK","title":"Booking","language":"en","parents":["[[BRD-BOOK]]"],"sources":[{"resource":brd,"sha256":hash(brd_note.as_bytes())}]}), &format!("# Requirements\n\n{rule}")).unwrap();
     atomic_write(&w.path(prd).unwrap(), prd_note.as_bytes()).unwrap();
-    let (url, queue, _, server) = server(vec![
-        chat("",vec![call(0,"discover","query_documents_v2",json!({"type":"brd","query":"Classroom","limit":5}))]),
-        chat("",vec![call(0,"inspect","read_document",json!({"path":brd,"expected_sha256":hash(brd_note.as_bytes())}))]),
-        chat("",vec![call(0,"ask-deposit","ask_clarification",json!({"question":"Which deposit rule applies to the large classroom?","body":"The booking BRD records a disputed large-room policy.","blocking_scope":"records","affected_paths":[large]}))]),
-    ]).await;
+    let asset = "01_Sources/Assets/classroom.md";
+    atomic_write(&w.path(asset).unwrap(), b"# Classroom brief").unwrap();
+    let mut round = json!({"question":"Which deposit rule applies to the large classroom?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":[{"question":"Who authorizes the large-room refund?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]});
+    if focused {
+        round["related"].as_array_mut().unwrap().push(json!({"question":"Who tracks the internal KPI?","body":"Administrative follow-up only.","decision_impact":"incidental_management"}));
+    }
+    let mut malformed = round.clone();
+    let broken = if focused {
+        &mut malformed["related"][0]
+    } else {
+        &mut malformed
+    };
+    broken["body"] = json!("See [brief](01_Sources/Assets/classroom.md).");
+    let (url, queue, requests, server) = server(vec![
+        chat(
+            "",
+            vec![call(
+                0,
+                "discover",
+                "query_documents_v2",
+                json!({"type":"brd","query":"Classroom","limit":5}),
+            )],
+        ),
+        chat(
+            "",
+            vec![call(
+                0,
+                "inspect",
+                "read_document",
+                json!({"path":brd,"expected_sha256":hash(brd_note.as_bytes())}),
+            )],
+        ),
+        chat(
+            "",
+            vec![call(0, "bad-round", "ask_clarification", malformed)],
+        ),
+        chat(
+            "",
+            vec![call(0, "corrected-round", "ask_clarification", round)],
+        ),
+    ])
+    .await;
     let cfg = config(url, Protocol::ChatCompletions);
-    let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
-    let mut session = Session::new(&cfg, "workflow").unwrap();
-    rt.input(&mut session,"Use the classroom booking brief to draft the supported requirements, backlog and test design.").unwrap();
-    let (tx, _) = events();
-    rt.run(&mut session, None, &tx, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(session.status, Status::WaitingClarification);
-    assert_eq!(session.questions.len(), 1);
+    let config_path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(&config_path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    let chat_command = || {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&config_path)
+            .arg("chat");
+        cmd
+    };
+    let result=chat_command().arg("Use the classroom booking brief to draft the supported requirements, backlog and test design.").output().await.unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let store =
+        pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let (id, _) = store.sessions().unwrap().pop().unwrap();
+    let session: Session = store.load(&id).unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    let correction = requests.lock().unwrap()[3].to_string();
+    assert!(
+        correction.contains("invalid_question_scope")
+            && correction.contains("../01_Sources/Assets/classroom.md")
+    );
+    assert_eq!(
+        store
+            .calls(&id)
+            .unwrap()
+            .iter()
+            .filter(|r| r.name == "ask_clarification")
+            .count(),
+        1
+    );
+    assert_eq!(
+        pm_agent::records::Records::load(&w)
+            .unwrap()
+            .active
+            .iter()
+            .filter(|d| d.kind == "question")
+            .count(),
+        2
+    );
+    assert_eq!(session.questions.len(), 2);
     let question = session.questions[0].path.clone();
     let before = w.read(&question).unwrap();
     let args = |path: &str, mut meta: Value, citations: Value| {
@@ -3231,21 +3393,47 @@ async fn classroom_booking_continues_in_one_chat_with_real_upstream_pins() {
         vec![],
     ));
     queue.lock().unwrap().extend(script);
-    rt.continue_independent(&mut session).unwrap();
-    rt.run(&mut session, None, &tx, &CancellationToken::new())
+    let result = chat_command()
+        .args(["--session", &id, "--independent"])
+        .output()
         .await
         .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let session: Session = store.load(&id).unwrap();
     assert_eq!(
         session.status,
         Status::WaitingClarification,
         "{:?}",
         session.error
     );
-    assert_eq!(session.questions.len(), 1);
+    assert_eq!(session.questions.len(), 2);
     assert_eq!(w.read(&question).unwrap(), before);
     assert!(!w.path(large).unwrap().exists());
     for path in [req, pbi, tc] {
         assert!(w.path(path).unwrap().is_file(), "{path}");
+    }
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["pm", "validate"])
+        .output()
+        .await
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let findings = report["findings"].as_array().unwrap();
+    let has = |code: &str, level: &str| {
+        findings
+            .iter()
+            .any(|f| f["file"] == req && f["code"] == code && f["level"] == level)
+    };
+    assert_eq!(has("DRAFT_OWNER_UNKNOWN", "WARN"), focused);
+    assert_eq!(has("OWNERSHIP", "ERROR"), !focused);
+    if focused {
+        assert!(has("CONTEXT", "ERROR"));
     }
     let records = pm_agent::records::Records::load(&w).unwrap();
     let coverage =
@@ -5573,4 +5761,197 @@ async fn delegated_research_publishes_before_parent_resumes_and_fresh_cli_reuses
     assert_eq!(historical["source"]["state"], "changed_or_missing");
     assert_eq!(historical["source"]["changed_files"], json!(["src/lib.rs"]));
     assert_eq!(historical["source"]["pinned_snapshot"], *snapshot);
+}
+
+#[tokio::test]
+async fn focused_reopened_chat_keeps_an_optional_question_without_waiting_for_it() {
+    let (_dir, w) = fixture();
+    let (url, queue, _, server) = server(vec![chat("",vec![call(0,"tracking","ask_clarification",json!({"question":"Who tracks KPI reporting?","body":"Only for the internal reporting table.","decision_impact":"incidental_management","blocking_scope":"project"}))])]).await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "workflow").unwrap();
+    rt.input(&mut session, "Review the classroom booking project.")
+        .unwrap();
+    rt.run(&mut session, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.status, Status::WaitingClarification);
+    let path = session.questions[0].path.clone();
+    let original = w.read(&path).unwrap();
+    drop(rt);
+    delivery_focus(&w);
+    let rt = Runtime::open_chat(w.clone(), cfg).await.unwrap();
+    let mut reopened: Session = rt.store.load(&session.id).unwrap();
+    queue
+        .lock()
+        .unwrap()
+        .push_back(chat("Independent analysis complete.", vec![]));
+    rt.input(
+        &mut reopened,
+        "Continue the independent small-room analysis.",
+    )
+    .unwrap();
+    rt.run(&mut reopened, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, Status::Completed);
+    assert!(reopened.questions[0].answer.is_none() && !reopened.questions[0].resolved);
+    assert_eq!(w.read(&path).unwrap(), original);
+    server.abort();
+}
+
+#[tokio::test]
+async fn management_followup_uses_active_task_after_answer_but_new_task_resets_it() {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let task = "Prepare a benefits measurement plan.";
+    let ask = |id: &str, question: &str| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "ask_clarification",
+                json!({"question":question,"body":"Required for the requested plan.","decision_impact":"operator_requested","request_quote":task,"blocking_scope":"records","affected_paths":["04_Requirements/BRD-METRICS.md"]}),
+            )],
+        )
+    };
+    let (url, _, requests, server) = server(vec![
+        ask("date", "What date?"),
+        ask("source", "Which evidence source?"),
+        chat("Recorded.", vec![]),
+        ask("stale", "Which owner?"),
+        chat("No additional questions.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open_chat(w, cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "brd").unwrap();
+    rt.input(&mut s, task).unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    let first = s.questions[0].path.clone();
+    rt.answer(&mut s, &first, "May 1").unwrap();
+    let mut s: Session = rt.store.load(&s.id).unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.questions.len(), 2);
+    let second = s.questions[1].path.clone();
+    rt.answer(&mut s, &second, "Survey").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    rt.continue_independent(&mut s).unwrap();
+    rt.input(&mut s, "Start a room booking requirement.")
+        .unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.questions.len(), 2);
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("invalid_question_scope")
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn public_chat_mixed_grounding_opens_only_refund_question() {
+    check_mixed_grounding("needs_clarification").await;
+}
+
+#[tokio::test]
+async fn public_chat_revision_with_material_finding_opens_refund_question() {
+    check_mixed_grounding("revise_draft").await;
+}
+
+async fn check_mixed_grounding(decision: &str) {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let args = grounding_args(&w, "Pat owns the KPI.\nStaff can authorize refunds.");
+    let mut review = json!({
+        "decision":"needs_clarification","decision_impact":"incidental_management","checked_sources":["01_Sources/Assets/grounding.txt"],
+        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Title.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsupported assignment.","evidence":[]},{"unit_id":3,"classification":"needs_clarification","rationale":"Unsupported authority.","evidence":[]}],
+        "findings":[{"claim":"Pat owns the KPI.","reason":"Missing owner.","decision_impact":"incidental_management"},{"claim":"Staff can authorize refunds.","reason":"Authorization determines refund access.","decision_impact":"decision","question":"Who may authorize a refund?"}],
+        "question":"Who owns the KPI?","body":"Name the reporting owner."
+    });
+    if decision == "revise_draft" {
+        review["decision"] = json!(decision);
+        review["question"] = json!("");
+        review["body"] = json!("");
+        review.as_object_mut().unwrap().remove("decision_impact");
+    }
+    let (url, _, _, server) = server(vec![
+        chat("", vec![call(0, "draft", "write_draft", args)]),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Revision requested.", vec![]),
+    ])
+    .await;
+    let config_path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &config_path,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(config_path)
+        .args(["chat", "Prepare a refund requirements draft."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = pm_agent::records::Records::load(&w).unwrap();
+    let questions: Vec<_> = records
+        .active
+        .iter()
+        .filter(|d| d.kind == "question")
+        .collect();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(
+        questions[0].metadata["title"],
+        "Who may authorize a refund?"
+    );
+    assert_eq!(questions[0].metadata["decision_impact"], "decision");
+    assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+    server.abort();
+}
+
+#[test]
+fn bare_parent_id_requires_canonical_path_when_filename_differs() {
+    let (_dir, w) = fixture();
+    let path = "04_Requirements/booking-policy.md";
+    let content=note(json!({"type":"brd","id":"BRD-CLASS-01","title":"Booking policy","language":"en","doc_status":"draft"}),"# Classroom policy").unwrap();
+    atomic_write(&w.path(path).unwrap(), content.as_bytes()).unwrap();
+    let mut args = grounding_args(&w, "Booking policy.");
+    let (mut meta, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+    meta["parents"] = json!(["BRD-CLASS-01"]);
+    args["content"] = json!(note(meta.clone(), &body).unwrap());
+    args["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":path,"sha256":hash(content.as_bytes())}));
+    let error = pm_agent::grounding::Packet::prepare(&w, &args).unwrap_err();
+    assert!(format!("{error:#}").contains(path), "{error:#}");
+    meta["parents"] = json!([path]);
+    args["content"] = json!(note(meta, &body).unwrap());
+    pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
 }

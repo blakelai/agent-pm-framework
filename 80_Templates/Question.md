@@ -5,6 +5,7 @@ title: "Open question"
 id: "QUESTION-NEW"
 workflow_status: "open"
 clarification_schema: "clarification-v1"
+decision_impact: null
 blocking_scope: "project"
 affected_ids: []
 affected_paths: []
@@ -15,6 +16,8 @@ due_date: null
 # Open question
 
 ## Question and decision needed
+
+Use decision_impact to distinguish a material decision (`decision`), explicitly requested management work (`operator_requested`), and purely incidental management context (`incidental_management`). Leave uncertain historical classifications unset. In delivery-focused mode, omit incidental questions.
 
 State the exact ambiguity, missing information or contradiction. Write the question that must be presented to the user.
 

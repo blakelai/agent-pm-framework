@@ -39,6 +39,20 @@ async fn native_forecasts_match_existing_python_contract_and_run_without_python(
         // A nonexistent interpreter proves that the production tool dispatch is native.
         let result = tools::run_pm(&workspace, "plan", &[]).await.unwrap();
         assert_eq!(result["engine"], "rust", "{name}");
+        if matches!(name, "missing_capacity" | "scheduled_unknown") {
+            let path = "00_Governance/Settings.md";
+            let (mut settings, body) = parse_note(&workspace.read(path).unwrap()).unwrap();
+            settings["clarification_mode"] = json!("delivery-focused");
+            fs::write(
+                workspace.path(path).unwrap(),
+                note(settings, &body).unwrap(),
+            )
+            .unwrap();
+            let focused = tools::run_pm(&workspace, "plan", &[]).await.unwrap();
+            assert_eq!(focused["forecast"], result["forecast"], "{name}");
+            assert_eq!(focused["successful"], result["successful"], "{name}");
+            assert_eq!(focused["stderr"], result["stderr"], "{name}");
+        }
         let report = workspace.read("06_Delivery/Plan-Report.md").unwrap();
         let (meta, body) = parse_note(&report).unwrap();
         if case.get("error").is_some() {

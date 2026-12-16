@@ -510,3 +510,81 @@ fn application_instruction_exception_is_exact_and_bundle_checks_warn_about_untyp
             .any(|e| e.starts_with("agent/AGENTS.md:"))
     );
 }
+
+#[test]
+fn public_validate_distinguishes_draft_owner_from_context_and_formal_state() {
+    let dir = fixtures(true);
+    let w = Workspace::open(&dir.path().join("base")).unwrap();
+    let update = |path: &str, changes: Value| {
+        let (mut meta, body) = parse_note(&w.read(path).unwrap()).unwrap();
+        for (k, v) in changes.as_object().unwrap() {
+            meta[k] = v.clone();
+        }
+        fs::write(w.path(path).unwrap(), note(meta, &body).unwrap()).unwrap();
+    };
+    let inspect = |expected_exit: i32| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["pm", "validate"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(expected_exit),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        value["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}|{}|{}",
+                    f["file"].as_str().unwrap(),
+                    f["level"].as_str().unwrap(),
+                    f["code"].as_str().unwrap()
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let brd = "04_Requirements/BRD/BRD-001.md";
+    let pbi = "05_Backlog/PBI-001.md";
+    update(brd, json!({"owner":null}));
+    update(pbi, json!({"owner":null,"sprint":null}));
+    let full = inspect(1);
+    for path in [brd, pbi] {
+        assert!(
+            full.contains(&format!("{path}|ERROR|OWNERSHIP")),
+            "{full:?}"
+        );
+    }
+    update(
+        "00_Governance/Settings.md",
+        json!({"clarification_mode":"delivery-focused"}),
+    );
+    let focused = inspect(0);
+    for path in [brd, pbi] {
+        assert!(focused.contains(&format!("{path}|WARN|DRAFT_OWNER_UNKNOWN")));
+        assert!(
+            !focused
+                .iter()
+                .any(|f| f.starts_with(&format!("{path}|ERROR|"))),
+            "{focused:?}"
+        );
+    }
+    update(brd, json!({"contexts":[]}));
+    update(pbi, json!({"sprint":1}));
+    let findings = inspect(1);
+    assert!(findings.contains(&format!("{brd}|ERROR|CONTEXT")));
+    assert!(findings.contains(&format!("{pbi}|ERROR|OWNERSHIP")));
+    update(brd, json!({"doc_status":"in_review","contexts":["alpha"]}));
+    update(pbi, json!({"sprint":null,"delivery_status":"ready"}));
+    let formal = inspect(1);
+    for path in [brd, pbi] {
+        assert!(formal.contains(&format!("{path}|ERROR|OWNERSHIP")));
+    }
+    assert!(formal.contains(&format!("{pbi}|ERROR|READINESS_RECORD")));
+}

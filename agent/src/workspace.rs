@@ -346,6 +346,15 @@ impl Workspace {
             path: relative,
         })
     }
+    pub fn delivery_focused(&self) -> Result<bool> {
+        let (meta, _) = parse_settings(&self.read(SETTINGS)?)?;
+        match meta.get("clarification_mode") {
+            None => Ok(false),
+            Some(v) if v == "full" => Ok(false),
+            Some(v) if v == "delivery-focused" => Ok(true),
+            _ => anyhow::bail!("Settings clarification_mode must be full or delivery-focused"),
+        }
+    }
     pub fn language(&self) -> Result<String> {
         let path = SETTINGS;
         let (m, _) = parse_settings(&self.read(path)?).with_context(|| {
