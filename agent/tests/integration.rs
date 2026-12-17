@@ -3468,7 +3468,8 @@ async fn classroom_booking(focused: bool) {
             json!({
                 "question":child, "body":"The operator has now selected the weekend rooms.",
                 "decision_impact":"decision", "blocking_scope":"records",
-                "affected_paths":["04_Requirements/REQ-WEEKEND.md"]
+                "affected_paths":["04_Requirements/REQ-WEEKEND.md"],
+                "related":[{"question":session.questions[0].question,"body":"Still pending.","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]
             }),
         )],
     ));
@@ -3489,6 +3490,8 @@ async fn classroom_booking(focused: bool) {
         String::from_utf8_lossy(&result.stderr)
     );
     let after: Session = store.load(&id).unwrap();
+    assert_eq!(after.questions.len(), 5);
+    assert_eq!(w.read(&question).unwrap(), before);
     assert!(after.questions.iter().any(|q| q.question == child));
     assert!(pm_agent::records::read(&w, &parent.path).unwrap().metadata["answer_path"].is_string());
     for sibling in &session.questions[..3] {
@@ -3496,6 +3499,34 @@ async fn classroom_booking(focused: bool) {
             pm_agent::records::read(&w, &sibling.path).unwrap().metadata["answer_path"].is_null()
         );
     }
+    let open = &session.questions[0];
+    queue.lock().unwrap().push_back(chat("",vec![call(0,"repeat-only","ask_clarification",json!({
+        "question":open.question,"body":"Still pending.","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]
+    }))]));
+    let child_path = &after
+        .questions
+        .iter()
+        .find(|q| q.question == child)
+        .unwrap()
+        .path;
+    let output = chat_command()
+        .args(["--session", &id, "--answer", child_path, "Morning only."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let repeated: Session = store.load(&id).unwrap();
+    assert_eq!(repeated.questions.len(), 5);
+    assert_eq!(w.read(&question).unwrap(), before);
+    let calls = store.calls(&id).unwrap();
+    let receipt: Value =
+        serde_json::from_str(calls.last().unwrap().result.as_deref().unwrap()).unwrap();
+    assert_eq!(receipt["status"], "already_open");
+    assert_eq!(receipt["already_open"], json!([open.path]));
     server.abort();
 }
 
@@ -5918,15 +5949,22 @@ async fn management_followup_uses_active_task_after_answer_but_new_task_resets_i
 
 #[tokio::test]
 async fn public_chat_mixed_grounding_opens_only_refund_question() {
-    check_mixed_grounding("needs_clarification").await;
+    check_mixed_grounding("needs_clarification", None).await;
 }
 
 #[tokio::test]
 async fn public_chat_revision_with_material_finding_opens_refund_question() {
-    check_mixed_grounding("revise_draft").await;
+    check_mixed_grounding("revise_draft", None).await;
 }
 
-async fn check_mixed_grounding(decision: &str) {
+#[tokio::test]
+async fn public_chat_invalid_grounding_prerequisites_leave_draft_unwritten() {
+    for prerequisite in ["  ", "Missing decision?", "Other deferred decision?"] {
+        check_mixed_grounding("needs_clarification", Some(prerequisite)).await;
+    }
+}
+
+async fn check_mixed_grounding(decision: &str, invalid: Option<&str>) {
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let args = grounding_args(&w, "Pat owns the KPI.\nStaff can authorize refunds.");
@@ -5951,8 +5989,14 @@ async fn check_mixed_grounding(decision: &str) {
     }
     review["findings"].as_array_mut().unwrap().push(json!({
         "claim":"Staff can authorize refunds.","reason":"Delegation depends on the authorized role.",
-        "decision_impact":"decision","deferred_until":"The refund authorizer has been selected."
+        "decision_impact":"decision","deferred_until":invalid.unwrap_or("Who may authorize a refund?")
     }));
+    if invalid == Some("Other deferred decision?") {
+        review["findings"].as_array_mut().unwrap().push(json!({
+            "claim":"Staff can authorize refunds.","reason":"Other deferred decision?",
+            "decision_impact":"decision","deferred_until":"Delegation depends on the authorized role."
+        }));
+    }
     if decision == "revise_draft" {
         review["decision"] = json!(decision);
         review["question"] = json!("");
@@ -5985,6 +6029,26 @@ async fn check_mixed_grounding(decision: &str) {
         .output()
         .await
         .unwrap();
+    if invalid.is_some() {
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let session: Session = store.load(&store.sessions().unwrap()[0].0).unwrap();
+        let audit = session.draft_reviews.last().unwrap();
+        assert!(
+            audit
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("deferred_until must match")
+        );
+        assert!(
+            serde_json::to_string(&audit.response)
+                .unwrap()
+                .contains("Which payment methods support refunds?")
+        );
+        assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+        server.abort();
+        return;
+    }
     assert!(
         output.status.success(),
         "{}",

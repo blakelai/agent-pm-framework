@@ -22,7 +22,7 @@ or explicit premises and reasoning. Unknowns honestly left pending are acceptabl
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
 If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. For those return needs_clarification with the exact
 candidate quotation, explanation and specific questions/material requests. The question and body must use
-the packet's document_language. List distinct decisions in impact order with stable ties. For each finding, give its ready question, or name the unresolved prerequisite in deferred_until. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
+the packet's document_language. List distinct decisions in impact order with stable ties. For each finding, give its ready question, or set deferred_until to the exact text of a ready material question in this review. For an already-open prerequisite, restate it as a ready question with the same scope. Deferred findings cannot serve as prerequisites. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
 In the body, name what the inspected source establishes, the precise missing premise and the affected work.
 Keep dependent findings for reassessment after actual answers. Include independent ready decisions now. Offer an optional suggestion only with a source-backed rationale in the reason. Invite a free-form answer or pending confirmation.
 Do not answer the questions or invent owners/dates. If all assertions are supported or explicitly unknown,
@@ -632,6 +632,17 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         }
     }
     if matches!(review.decision, Decision::NeedsClarification) {
+        let ready_questions: std::collections::BTreeSet<_> = review
+            .findings
+            .iter()
+            .filter(|f| {
+                f.deferred_until.is_none()
+                    && !(packet.delivery_focused
+                        && f.decision_impact.as_deref() == Some("incidental_management"))
+            })
+            .map(|f| f.question.as_deref().unwrap_or(&review.question).trim())
+            .filter(|q| !q.is_empty())
+            .collect();
         let mut ready = 0;
         for finding in &review.findings {
             if packet.delivery_focused
@@ -639,7 +650,11 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             {
                 continue;
             }
-            if finding.deferred_until.is_some() {
+            if let Some(prerequisite) = &finding.deferred_until {
+                ensure!(
+                    ready_questions.contains(prerequisite.trim()),
+                    "deferred_until must match the exact text of a ready material question in this review. Restate an open prerequisite in the same scope, keep the independent questions, and resubmit the corrected review."
+                );
                 ensure!(
                     finding.question.is_none(),
                     "A dependent finding must name its prerequisite instead of a ready question"

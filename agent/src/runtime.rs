@@ -729,6 +729,8 @@ struct PlannedQuestion {
 }
 #[derive(Serialize, Deserialize)]
 struct QuestionIntent {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    already_open: Vec<String>,
     questions: Vec<PlannedQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grounding: Option<QuestionGrounding>,
@@ -787,7 +789,8 @@ impl QuestionIntent {
         let plan: Self = serde_json::from_str(raw)
             .context("Unreadable saved question plan; inspect the private session database before continuing")?;
         ensure!(
-            !plan.questions.is_empty() && (call.name == "write_draft") == plan.grounding.is_some(),
+            (!plan.questions.is_empty() || !plan.already_open.is_empty())
+                && (call.name == "write_draft") == plan.grounding.is_some(),
             "Invalid saved question plan for this tool"
         );
         Ok(Some(plan))
@@ -814,19 +817,25 @@ impl QuestionIntent {
             .first()
             .context("No pending question operation")?
             .clone();
-        let first = &self.questions[0].path;
+        let paths = self
+            .questions
+            .iter()
+            .map(|q| &q.path)
+            .chain(&self.already_open)
+            .collect::<Vec<_>>();
+        let first = paths.first().context("No questions in the saved plan")?;
         let receipt = match &self.grounding {
             Some(grounding) => json!({
                 "status": "blocked_by_grounding",
                 "question_path": first,
-                "question_paths": self.questions.iter().map(|q| &q.path).collect::<Vec<_>>(),
+                "question_paths": paths, "already_open": self.already_open,
                 "findings": grounding.findings,
                 "packet_sha256": grounding.packet_sha256,
             }),
             None => json!({
-                "status": "waiting_for_user",
+                "status": if self.questions.is_empty() {"already_open"} else {"waiting_for_user"},
                 "question_path": first,
-                "question_paths": self.questions.iter().map(|q| &q.path).collect::<Vec<_>>(),
+                "question_paths": paths, "already_open": self.already_open,
             }),
         }
         .to_string();
@@ -892,8 +901,23 @@ impl QuestionIntent {
             );
         }
         boundary(self.questions.len());
-        s.round_answer_receipts.clear();
-        s.clarification_round.clear();
+        if self.questions.is_empty() {
+            updates.push(Event::Notice(format!(
+                "Already open: {}. No new question created.",
+                self.already_open.join(", ")
+            )));
+            if !s.clarification_round.is_empty() {
+                for path in self.already_open {
+                    if !s.clarification_round.contains(&path) {
+                        s.clarification_round.push(path);
+                    }
+                }
+            }
+        } else {
+            s.round_answer_receipts
+                .retain(|r| self.already_open.contains(&r.path));
+            s.clarification_round = self.already_open;
+        }
         for PlannedQuestion {
             path,
             question,
@@ -2016,7 +2040,7 @@ impl Runtime {
                 approved = None;
                 if call.name == "ask_clarification" {
                     match self.plan_questions(s, &args) {
-                        Ok(plan) if plan.questions.is_empty() => {
+                        Ok(plan) if plan.questions.is_empty() && plan.already_open.is_empty() => {
                             let receipt = json!({"status":"no_material_question","instruction":"Leave incidental management details unknown and continue supported work."});
                             record_tool(&mut s.history, &call, &receipt.to_string());
                             s.pending.remove(0);
@@ -2508,8 +2532,11 @@ impl Runtime {
     fn plan_questions(&self, s: &Session, args: &Value) -> Result<QuestionIntent> {
         let focused = self.workspace.delivery_focused()?;
         let mut prepared = Vec::new();
+        let mut already_open = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for item in std::iter::once(args).chain(args["related"].as_array().into_iter().flatten()) {
+        'items: for item in
+            std::iter::once(args).chain(args["related"].as_array().into_iter().flatten())
+        {
             if focused {
                 if item["decision_impact"] == "operator_requested" {
                     let quote = item["request_quote"].as_str().unwrap_or("").trim();
@@ -2525,12 +2552,6 @@ impl Runtime {
                 }
             }
             let question = tools::string(item, "question")?;
-            if !seen.insert(question.trim()) {
-                return Err(anyhow::anyhow!(
-                    "Combine duplicate questions and their affected scope in one item"
-                )
-                .context(clarification::InvalidQuestionScope));
-            }
             let body = tools::string(item, "body")?;
             let id = format!("QUESTION-{}", uuid::Uuid::new_v4());
             let mut meta = clarification::ask_metadata(&self.workspace, item, &id, &s.id)?;
@@ -2540,12 +2561,31 @@ impl Runtime {
                 .filter(|q| q.is_pending() && q.question.trim() == question.trim())
             {
                 let existing = crate::records::read(&self.workspace, &prior.path)?;
-                if ["blocking_scope", "affected_ids", "affected_paths"]
+                if existing.metadata["workflow_status"] == "open"
+                    && existing.metadata["title"]
+                        .as_str()
+                        .is_some_and(|q| q.trim() == question.trim())
+                    && [
+                        "session_id",
+                        "decision_impact",
+                        "blocking_scope",
+                        "affected_ids",
+                        "affected_paths",
+                    ]
                     .iter()
                     .all(|key| existing.metadata[*key] == meta[*key])
                 {
-                    return Err(anyhow::anyhow!("This question is already open at {}. Keep its scope pending and submit only new ready decisions.", prior.path).context(clarification::InvalidQuestionScope));
+                    if !already_open.contains(&prior.path) {
+                        already_open.push(prior.path.clone());
+                    }
+                    continue 'items;
                 }
+            }
+            if !seen.insert(question.trim()) {
+                return Err(anyhow::anyhow!(
+                    "Combine duplicate questions and their affected scope in one item"
+                )
+                .context(clarification::InvalidQuestionScope));
             }
             if let Some(proposal) = item["suggestion"].as_str() {
                 meta["suggestion"] = json!(proposal);
@@ -2567,6 +2607,7 @@ impl Runtime {
             }
         }
         Ok(QuestionIntent {
+            already_open,
             questions: prepared,
             grounding: None,
         })
