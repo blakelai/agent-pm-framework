@@ -7,7 +7,7 @@ generated: {"by": "agent:codex", "at": "2026-12-09T10:06:16+08:00"}
 
 # Change and delivery review
 
-Follow the [Vault authoring contract](../../AGENTS.md#project-authoring). Choose the review that answers the request. Report any decision needed, its owner, the needed date when known and the delivery impact of waiting.
+Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the resulting records. Choose the review that answers the request. Report any decision needed, its owner, the needed date when known and the delivery impact of waiting.
 
 | Trigger | Inspect and act | Finish when |
 |---|---|---|
@@ -16,6 +16,6 @@ Follow the [Vault authoring contract](../../AGENTS.md#project-authoring). Choose
 | Business acceptance or a deployment decision is due | Use `delivery` and the [acceptance procedure](../../08_Verification/Acceptance-and-Release.md). Check the selected scope, pinned tests, UAT, cutover, rollback and handover against the requested gate. | The business owner can decide acceptance or the release owner can decide deployment. Identify missing evidence and record each actual event separately. |
 | An outcome measurement is due | Compare the BRD target and measurement plan with release scope, observations, costs and external influences using the [benefits procedure](../../09_Operations/Benefits-and-Costs.md). | The business owner has the measured variance or a specific missing input, and can decide the follow-up action or backlog priority. |
 
-Sprint example. If verification of an approval route remains open, keep the PBI unfinished and link the failing case to its AC. Record the team’s remaining estimate at the forecast date. Link the blocker to an existing Action or create one for the agreed follow-up. Capture its owner and due date when supplied. At the next inspection, check that action and the new execution against the same PBI before reporting completion.
+For a carryover with a failing test, keep the PBI unfinished. Link the case to its AC and the blocker to the agreed Action. Record supplied owner, due date and remaining estimate at the forecast date. At the next inspection, check the Action and new execution against that PBI.
 
 For a status request, present decisions due first. When coverage lists a draft REQ as unreleased, record it as later work during requirements review. For a release request, assess UAT and release evidence against the pinned scope. Keep external communication within the user's authorization.
