@@ -3273,8 +3273,12 @@ async fn classroom_booking(focused: bool) {
     let prd_note = note(json!({"type":"prd","id":"PRD-BOOK","title":"Booking","language":"en","parents":["[[BRD-BOOK]]"],"sources":[{"resource":brd,"sha256":hash(brd_note.as_bytes())}]}), &format!("# Requirements\n\n{rule}")).unwrap();
     atomic_write(&w.path(prd).unwrap(), prd_note.as_bytes()).unwrap();
     let asset = "01_Sources/Assets/classroom.md";
-    atomic_write(&w.path(asset).unwrap(), b"# Classroom brief").unwrap();
-    let mut round = json!({"question":"Which deposit rule applies to the large classroom?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":[{"question":"Who authorizes the large-room refund?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]});
+    atomic_write(
+        &w.path(asset).unwrap(),
+        b"# Classroom brief\n\n## Deposit terms",
+    )
+    .unwrap();
+    let mut round = json!({"question":"Which deposit rule applies to the large classroom?","body":"See [brief](../01_Sources/Assets/classroom.md#Deposit%20terms).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":[{"question":"Who authorizes the large-room refund?","body":"See [brief](../01_Sources/Assets/classroom.md#Deposit%20terms).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]});
     for (question, path) in [
         ("Who may cancel a booking?", "04_Requirements/REQ-CANCEL.md"),
         (
@@ -3557,6 +3561,26 @@ async fn classroom_booking(focused: bool) {
     assert!(!preview.contains("Only the small classroom."));
     let token = preview.split_whitespace().last().unwrap();
     assert_eq!(assets(), before_answers);
+    let original = w.read(asset).unwrap();
+    let citation = format!(
+        "[Source](</{asset}#Deposit%20terms>) ({})",
+        hash(original.as_bytes())
+    );
+    assert!(preview.contains(&citation), "Missing citation: {citation}");
+    atomic_write(&w.path(asset).unwrap(), b"Replaced brief").unwrap();
+    let stale = chat_command()
+        .args(["--session", &id, "--finish-grilling", token])
+        .output()
+        .await
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("Preview changed"));
+    assert_eq!(assets(), before_answers);
+    assert_eq!(
+        pm_agent::records::read(&w, &parent.path).unwrap().metadata["workflow_status"],
+        "open"
+    );
+    atomic_write(&w.path(asset).unwrap(), original.as_bytes()).unwrap();
     for _ in 0..2 {
         let applied = chat_command()
             .args(["--session", &id, "--finish-grilling", token])
@@ -3571,6 +3595,11 @@ async fn classroom_booking(focused: bool) {
         assert_eq!(assets().difference(&before_answers).count(), 1);
     }
     let published = pm_agent::records::read(&w, &parent.path).unwrap();
+    assert!(
+        w.read(published.metadata["answer_path"].as_str().unwrap())
+            .unwrap()
+            .contains(&citation)
+    );
     assert_eq!(
         pm_agent::clarification::answer(&w, &published).unwrap(),
         "Weekend bookings cover the small classroom."

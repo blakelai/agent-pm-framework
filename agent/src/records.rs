@@ -367,30 +367,36 @@ impl Records {
         if path.is_empty() && target.starts_with('#') {
             return Ok(source.into());
         }
+        if path.starts_with('/') || path.starts_with("./") || path.starts_with("../") {
+            return self.resolve_document_file(source, path);
+        }
+        self.resolve_path(reference)
+    }
+
+    /// Markdown paths are exact and relative to the containing note unless rooted.
+    pub(crate) fn resolve_document_file(&self, source: &str, path: &str) -> Result<String> {
         if let Some(rooted) = path.strip_prefix('/') {
             return resolve_file_in(
                 &self.workspace,
                 rooted,
-                reference,
+                path,
                 std::iter::empty(),
                 self.candidate_path.as_deref(),
             );
         }
-        if path.starts_with("./") || path.starts_with("../") {
-            let parent = Path::new(source)
-                .parent()
-                .context("Link source needs a parent")?;
-            let path = crate::okf::normalized(&parent.join(path))
-                .with_context(|| format!("Invalid relative link: {reference}"))?;
-            return resolve_file_in(
-                &self.workspace,
-                &path.to_string_lossy(),
-                reference,
-                std::iter::empty(),
-                self.candidate_path.as_deref(),
-            );
-        }
-        self.resolve_path(reference)
+
+        let parent = Path::new(source)
+            .parent()
+            .context("Link source needs a parent")?;
+        let normalized = crate::okf::normalized(&parent.join(path))
+            .with_context(|| format!("Invalid relative link: {path}"))?;
+        resolve_file_in(
+            &self.workspace,
+            &normalized.to_string_lossy(),
+            path,
+            std::iter::empty(),
+            self.candidate_path.as_deref(),
+        )
     }
     /// Use the same relative spelling as the index after ordinary Vault path checks.
     pub(crate) fn scope_path(&self, path: &str) -> Result<String> {

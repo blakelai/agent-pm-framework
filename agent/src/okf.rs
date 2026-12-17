@@ -74,7 +74,7 @@ fn destination(workspace: &Workspace, raw: &str) -> Result<PathBuf> {
     );
     Ok(output)
 }
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"/._-~".contains(&byte) {

@@ -288,32 +288,17 @@ fn linked_paths(
     // Markdown file links are relative to the containing note. External URLs
     // and anchors without a file do not introduce a Vault document dependency.
     for event in prose.parser() {
-        use pulldown_cmark::{Event, LinkType, Tag};
-        let Event::Start(Tag::Link {
-            dest_url,
-            link_type,
-            ..
-        }) = event
-        else {
+        use pulldown_cmark::{Event, Tag};
+        let Event::Start(Tag::Link { dest_url, .. }) = &event else {
             continue;
         };
-        if matches!(link_type, LinkType::WikiLink { .. })
-            || dest_url.starts_with("//")
-            || reqwest::Url::parse(&dest_url).is_ok()
-        {
+        let Some((file, _)) = crate::markdown::local_document_link(&event) else {
             continue;
-        }
-        let raw = dest_url.split(['?', '#']).next().unwrap_or_default();
-        let file = crate::okf::decode(raw);
-        if file.is_empty() || (!planned_question && !file.ends_with(".md")) {
-            continue;
-        }
-        let reference = if file.starts_with('/') {
-            file.to_owned()
-        } else {
-            format!("./{file}")
         };
-        let resolved = records.resolve_body_link(&d.path, &reference);
+        if !planned_question && !file.ends_with(".md") {
+            continue;
+        }
+        let resolved = records.resolve_document_file(&d.path, &file);
         let resolved = if planned_question {
             resolved.and_then(|target| {
                 ensure!(crate::vault_paths::readable_knowledge(&target), "Question link must refer to project knowledge");

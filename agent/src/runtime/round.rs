@@ -600,7 +600,10 @@ mod tests {
         let (_dir, rt, mut s, mut replies) = round_fixture().await;
         let w = &rt.workspace;
         let q = &replies[0].path;
-        let version = format!("{}\nSee [[/04_Requirements/SCOPE.md]].", w.read(q).unwrap());
+        let version = format!(
+            "{}\nSee [[/04_Requirements/SCOPE.md#Boundary|scope]].",
+            w.read(q).unwrap()
+        );
         atomic_write(&w.path(q).unwrap(), version.as_bytes()).unwrap();
         replies[0].hash = hash(version.as_bytes());
         replies[1].answer = None;
@@ -618,7 +621,10 @@ mod tests {
         let preview = s.finish_grilling(w, &rt.store, None).unwrap();
         let token = preview.split_whitespace().last().unwrap();
         let source = "04_Requirements/SCOPE.md";
-        assert!(preview.contains(&hash(w.read(source).unwrap().as_bytes())));
+        assert!(preview.contains(&format!(
+            "[[{source}#Boundary]] ({})",
+            hash(w.read(source).unwrap().as_bytes())
+        )));
         let edited = format!("{}\nRevised source", w.read(source).unwrap());
         atomic_write(&w.path(source).unwrap(), edited.as_bytes()).unwrap();
         assert!(s.finish_grilling(w, &rt.store, Some(token)).is_err());

@@ -152,24 +152,38 @@ impl Session {
             let prose = crate::markdown::Prose::new(&d.body);
             let mut citations = std::collections::BTreeSet::new();
             for (event, range) in prose.parser().into_offset_iter() {
-                if let Some((_, reference)) = prose.wiki_link(&event, range) {
+                let (path, link) = if let Some((_, reference)) = prose.wiki_link(&event, range) {
                     let path = records.resolve_body_link(&d.path, reference)?;
-                    ensure!(
-                        crate::vault_paths::readable_knowledge(&path),
-                        "Question cites a path outside project knowledge"
-                    );
-                    if path == d.path {
-                        continue;
-                    }
-                    let digest = hash(w.read(&path)?.as_bytes());
-                    let reference = reference.split('|').next().unwrap_or(reference);
-                    let anchor = reference
-                        .split_once('#')
-                        .map(|(_, s)| format!("#{s}"))
-                        .unwrap_or_default();
-                    citations.insert(format!("[[{path}{anchor}]] ({digest})"));
-                    pins.insert(path, digest);
+                    let (target, _) = records::split_wiki_alias(reference);
+                    let anchor = target.find('#').map_or("", |i| &target[i..]);
+                    let link = format!("[[{path}{anchor}]]");
+                    (path, link)
+                } else if let Some((file, suffix)) = crate::markdown::local_document_link(&event) {
+                    let path = records.resolve_document_file(&d.path, &file)?;
+                    let url = crate::okf::encode(&path);
+                    // A parsed URL can contain entity-decoded Markdown delimiters.
+                    let suffix = suffix
+                        .replace('&', "&amp;")
+                        .replace('<', "%3C")
+                        .replace('>', "%3E")
+                        .replace('\\', "%5C")
+                        .replace('\n', "%0A")
+                        .replace('\r', "%0D");
+                    let link = format!("[Source](</{url}{suffix}>)");
+                    (path, link)
+                } else {
+                    continue;
+                };
+                ensure!(
+                    crate::vault_paths::readable_knowledge(&path),
+                    "Question cites a path outside project knowledge"
+                );
+                if path == d.path {
+                    continue;
                 }
+                let digest = hash(w.read(&path)?.as_bytes());
+                citations.insert(format!("{link} ({digest})"));
+                pins.insert(path, digest);
             }
             let section = format!(
                 "### {id}\n\n[[{}]] — {}\n\nScope: {} / {} / {}\n\n{}\n",
