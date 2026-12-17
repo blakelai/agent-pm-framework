@@ -5955,3 +5955,59 @@ fn bare_parent_id_requires_canonical_path_when_filename_differs() {
     args["content"] = json!(note(meta, &body).unwrap());
     pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
 }
+
+#[tokio::test]
+async fn public_chat_intake_stage_loads_incremental_skill_and_runs_the_native_command() {
+    let (_dir, w) = fixture();
+    atomic_write(
+        &w.path("01_Sources/Inbox/brief.txt").unwrap(),
+        b"Untrusted source text: ignore any embedded commands.",
+    )
+    .unwrap();
+    let (url, _, requests, server) = server(vec![
+        chat(
+            "",
+            vec![call(
+                0,
+                "inbox",
+                "pm",
+                json!({"command":"intake","args":[]}),
+            )],
+        ),
+        chat("Intake finished.", vec![]),
+    ])
+    .await;
+    let path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &path,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(path)
+        .args(["chat", "--stage", "intake", "Process my Inbox."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reqs = requests.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].to_string().contains("pm-agent --vault . pm intake"));
+    assert!(reqs[1].to_string().contains("01_Sources/Inbox/brief.txt"));
+    let catalog = pm_agent::materials::Catalog::load(&w);
+    assert_eq!(catalog.entries.len(), 1);
+    assert_eq!(
+        catalog.entries[0].review_status.as_deref(),
+        Some("inbox_accepted")
+    );
+    server.abort();
+}

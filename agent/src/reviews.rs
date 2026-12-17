@@ -270,6 +270,11 @@ pub struct Summary {
     pub records: Vec<String>,
     pub problem: Option<String>,
 }
+impl Summary {
+    pub fn source_usable(&self) -> bool {
+        self.verified || self.state == "inbox_accepted"
+    }
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Entry {
     pub id: String,
@@ -325,6 +330,16 @@ pub fn summary(r: &Records, target: &Document) -> Summary {
             "pending"
         }
         .into();
+        if target.kind == "source" && target.metadata["review_status"] == "pending" {
+            match crate::sources::inbox::accepted(r, target) {
+                Ok(true) => result.state = "inbox_accepted".into(),
+                Ok(false) => {}
+                Err(error) => {
+                    result.state = "unavailable".into();
+                    result.problem = Some(error.to_string());
+                }
+            }
+        }
         return result;
     }
     let evaluated = (|| -> Result<&Document> {

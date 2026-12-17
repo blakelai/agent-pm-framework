@@ -254,6 +254,9 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
         );
     }
     settings(workspace, None)?;
+    if matches!(command, Command::Intake) {
+        return crate::sources::inbox::run(workspace);
+    }
     if let Command::Ingest { file } = &command {
         return crate::sources::ingest(workspace, file);
     }
@@ -291,7 +294,8 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
                 end,
             },
         ),
-        Command::Ingest { .. }
+        Command::Intake
+        | Command::Ingest { .. }
         | Command::RepoAdd { .. }
         | Command::OkfExport { .. }
         | Command::OkfCheck { .. } => unreachable!(),

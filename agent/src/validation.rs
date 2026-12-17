@@ -65,6 +65,7 @@ fn managed(path: &str) -> bool {
     records::MANAGED
         .iter()
         .any(|p| path.starts_with(&format!("{p}/")))
+        && !path.starts_with("01_Sources/Inbox/")
         && !Path::new(path).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE)
         && !path.split('/').any(|p| p == "Baselines")
 }
@@ -687,7 +688,10 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
             findings.error("SOURCE_CHANGED", &d.path, "Archived source hash mismatch");
         }
         let review = crate::reviews::summary(records, d);
-        if !review.verified {
+        if review.state == "inbox_accepted" && m["extraction_status"] == "visual_review_required" {
+            findings.warn("VISUAL_REVIEW_REQUIRED", &d.path, "Inbox placement recorded. Inspect the original before relying on visual or layout-dependent claims.");
+        }
+        if !review.source_usable() {
             findings.warn(
                 "SOURCE_REVIEW",
                 &d.path,
@@ -769,7 +773,12 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
                     "Source version differs from evidence",
                 );
             }
-            if verified && !crate::reviews::summary(records, source).verified {
+            let review = crate::reviews::summary(records, source);
+            if verified
+                && !(review.verified
+                    || review.source_usable()
+                        && source.metadata["extraction_status"] == "text_extracted")
+            {
                 findings.error(
                     "VISUAL_REVIEW_REQUIRED",
                     &d.path,

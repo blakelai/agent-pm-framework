@@ -24,7 +24,7 @@ pub struct Entry {
     pub review_status: Option<String>,
 }
 impl Entry {
-    fn from(d: &Document) -> Self {
+    fn from(d: &Document, state: Option<&str>) -> Self {
         let field = |key| d.metadata[key].as_str().map(String::from);
         Self {
             id: d.id.clone().unwrap(),
@@ -35,7 +35,11 @@ impl Entry {
             source_sha256: field("sha256"),
             asset_representation: field("asset_representation"),
             extraction_status: field("extraction_status"),
-            review_status: field("review_status"),
+            review_status: if state == Some("inbox_accepted") {
+                Some("inbox_accepted".into())
+            } else {
+                field("review_status")
+            },
         }
     }
 }
@@ -63,7 +67,7 @@ impl Catalog {
                 .active
                 .iter()
                 .filter(|d| d.kind == "source")
-                .map(Entry::from)
+                .map(|d| Entry::from(d, Some(&crate::reviews::summary(r, d).state)))
                 .collect(),
             problem: None,
         }
@@ -156,7 +160,8 @@ pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
         d.kind == "source",
         "Materials inspection requires a source ID"
     );
-    let source = Entry::from(d);
+    let review = crate::reviews::summary(r, d);
+    let source = Entry::from(d, Some(&review.state));
     records::identifier(&source.id)?;
     let mut result = Inspection {
         checked_at: records::timestamp(),
@@ -168,7 +173,7 @@ pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
         claims: vec![],
         total_claims: 0,
         problems: vec![],
-        review: crate::reviews::summary(r, d),
+        review,
         reviews: crate::reviews::entries(r, id),
         total_reviews: r
             .active
@@ -213,7 +218,7 @@ pub(crate) fn inspect_records(r: &Records, id: &str) -> Result<Inspection> {
             .problems
             .push("Extracted preview withheld until asset integrity can be checked.".into());
     }
-    if !result.review.verified {
+    if !result.review.source_usable() {
         result.problems.push("Recorded source review is pending or unspecified; inspect the stored asset and record actual scope, reviewer, date and method.".into());
     }
     if result.source.extraction_status.as_deref() != Some("text_extracted") {
@@ -320,7 +325,7 @@ pub fn open_original(w: &Workspace, id: &str, note_hash: &str, expected: &str) -
         d.kind == "source" && d.hash == note_hash,
         "Source record changed; recheck before opening"
     );
-    let entry = Entry::from(d);
+    let entry = Entry::from(d, None);
     ensure!(
         entry.source_sha256.as_deref() == Some(expected),
         "Source hash changed; recheck"
