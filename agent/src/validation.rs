@@ -65,6 +65,7 @@ fn managed(path: &str) -> bool {
     records::MANAGED
         .iter()
         .any(|p| path.starts_with(&format!("{p}/")))
+        && !path.starts_with("01_Sources/Inbox/")
         && !Path::new(path).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE)
         && !path.split('/').any(|p| p == "Baselines")
 }
@@ -287,32 +288,17 @@ fn linked_paths(
     // Markdown file links are relative to the containing note. External URLs
     // and anchors without a file do not introduce a Vault document dependency.
     for event in prose.parser() {
-        use pulldown_cmark::{Event, LinkType, Tag};
-        let Event::Start(Tag::Link {
-            dest_url,
-            link_type,
-            ..
-        }) = event
-        else {
+        use pulldown_cmark::{Event, Tag};
+        let Event::Start(Tag::Link { dest_url, .. }) = &event else {
             continue;
         };
-        if matches!(link_type, LinkType::WikiLink { .. })
-            || dest_url.starts_with("//")
-            || reqwest::Url::parse(&dest_url).is_ok()
-        {
+        let Some((file, _)) = crate::markdown::local_document_link(&event) else {
             continue;
-        }
-        let raw = dest_url.split(['?', '#']).next().unwrap_or_default();
-        let file = crate::okf::decode(raw);
-        if file.is_empty() || (!planned_question && !file.ends_with(".md")) {
-            continue;
-        }
-        let reference = if file.starts_with('/') {
-            file.to_owned()
-        } else {
-            format!("./{file}")
         };
-        let resolved = records.resolve_body_link(&d.path, &reference);
+        if !planned_question && !file.ends_with(".md") {
+            continue;
+        }
+        let resolved = records.resolve_document_file(&d.path, &file);
         let resolved = if planned_question {
             resolved.and_then(|target| {
                 ensure!(crate::vault_paths::readable_knowledge(&target), "Question link must refer to project knowledge");
@@ -687,7 +673,10 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
             findings.error("SOURCE_CHANGED", &d.path, "Archived source hash mismatch");
         }
         let review = crate::reviews::summary(records, d);
-        if !review.verified {
+        if review.state == "inbox_accepted" && m["extraction_status"] == "visual_review_required" {
+            findings.warn("VISUAL_REVIEW_REQUIRED", &d.path, "Inbox placement recorded. Inspect the original before relying on visual or layout-dependent claims.");
+        }
+        if !review.source_usable() {
             findings.warn(
                 "SOURCE_REVIEW",
                 &d.path,
@@ -769,7 +758,12 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
                     "Source version differs from evidence",
                 );
             }
-            if verified && !crate::reviews::summary(records, source).verified {
+            let review = crate::reviews::summary(records, source);
+            if verified
+                && !(review.verified
+                    || review.source_usable()
+                        && source.metadata["extraction_status"] == "text_extracted")
+            {
                 findings.error(
                     "VISUAL_REVIEW_REQUIRED",
                     &d.path,

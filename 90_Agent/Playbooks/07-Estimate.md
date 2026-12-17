@@ -7,7 +7,7 @@ generated: {"by": "agent:codex", "at": "2026-12-09T20:32:32+08:00"}
 
 # Effort and delivery forecasting
 
-Follow the [Vault authoring contract](../../AGENTS.md#project-authoring).
+Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the resulting records.
 
 1. Use the [forecast rules](../../06_Delivery/Planning.md) to check estimate basis, capacity and the common `as_of` date. Ask for missing inputs or external commitments and keep the affected forecast pending.
    In delivery-focused mode, when the request is for sequencing, draft the dependencies and milestones from supplied evidence even if a dated forecast is unavailable. Label scenarios and leave unestablished dates and assignments open. Ask for missing estimates or capacity when the requested delivery decision depends on them.
@@ -15,4 +15,4 @@ Follow the [Vault authoring contract](../../AGENTS.md#project-authoring).
 
 When grouping PBIs for release, check [Planning a release scope](../../agent/Delivery-Workflows.md#planning-a-release-scope) before committing to the grouping.
 
-Check that scheduled estimates have supplied inputs or an explicit evidence-based method, and that remaining effort and availability share a time basis. Record the forecast basis for team review.
+For every scheduled item, show the supplied estimate or evidence-based calculation. Check remaining effort against availability at the same forecast date. Hand off the basis, conditional options and unscheduled work for team review.

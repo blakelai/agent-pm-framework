@@ -1,18 +1,10 @@
 ---
 name: "pm-intake"
-description: "Import source materials and review provenance when new text, images, PDFs or Office files arrive."
+description: "Register new or changed Inbox material, inspect an extraction gap or locate a source claim."
 ---
 
 # Material intake and evidence
 
-Use the complete Vault three levels above this file.
+From the Vault root run `pm-agent --vault . pm intake`; in native Chat call `pm` with command `intake` and empty args. Inspect each file result within the authorized scope. Read the [stage procedure](../../../90_Agent/Playbooks/01-Intake.md) and apply the [project authoring checks](../../../AGENTS.md#project-authoring).
 
-**Inputs**
-
-Raw materials and their permitted analysis scope.
-
-**Outputs**
-
-Source notes, EVD claims, extraction/review gaps.
-
-Follow the Vault’s [project authoring contract](../../../AGENTS.md#project-authoring). Apply the [Playbook](../../../90_Agent/Playbooks/01-Intake.md).
+Hand off source IDs, located claims and extraction or review gaps. Placement records source intake; claims need independent review.

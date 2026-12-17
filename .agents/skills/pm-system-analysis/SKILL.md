@@ -1,18 +1,10 @@
 ---
 name: "pm-system-analysis"
-description: "Analyze current systems and cross-repository integration using OpenWiki, code and contracts."
+description: "Establish current system behavior or trace a cross-system interface from authorized sources."
 ---
 
 # System and integration analysis
 
-Use the complete Vault three levels above this file.
+Identify the permitted repositories or files, snapshots and specific system question. Read the [stage procedure](../../../90_Agent/Playbooks/02-System-Analysis.md) and apply the [project authoring checks](../../../AGENTS.md#project-authoring).
 
-**Inputs**
-
-Repository scopes, snapshots, relevant questions and evidence.
-
-**Outputs**
-
-SYS analysis, pinned claims and integration gaps.
-
-Follow the Vault’s [project authoring contract](../../../AGENTS.md#project-authoring). Apply the [Playbook](../../../90_Agent/Playbooks/02-System-Analysis.md).
+Hand off a SYS finding with pinned evidence or a bounded integration gap.

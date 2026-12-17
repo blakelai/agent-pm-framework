@@ -22,6 +22,7 @@ const PRIVATE: &[&str] = &[
     ".venv",
 ];
 const RAW: &[&str] = &[
+    "01_Sources/Inbox/",
     "01_Sources/Assets/",
     "01_Sources/Extracted/",
     "03_Systems/Snapshots/",

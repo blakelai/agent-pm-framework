@@ -7,14 +7,16 @@ generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
 
 # Evidence and clarification policy
 
-Use this policy at every project stage, including direct Skill or Playbook use. Ask the user about every unresolved gap in the task after consulting authorized sources. Keep dependent conclusions and actions pending until evidence resolves the gap.
+Read the [project clarification mode](#project-clarification-mode) before deciding which gaps matter, including in directly invoked Skills.
 
 ## Resolve an information gap
 
-1. **Check.** Inspect supplied and authorized sources for an answer. Cite exact locators, retain conflicting accounts and reuse recorded answers only within their scope and version.
-2. **Ask and record.** For unclear, missing, conflicting, unreadable or unsupported inputs, ask a specific question or request the exact material. Explain the gap, why it matters and what depends on it. Ask the smallest round that unblocks the next decision, usually one question and at most three closely related questions. Keep other gaps recorded for later and reassess them after each round. For each question, name the source or record inspected, what it establishes, the exact missing detail and the decision it affects. Where helpful, offer a clearly labeled proposal with its rationale, invite a different answer and always offer “pending confirmation”. Record only an explicit user response as evidence. Deferring keeps the gap open. In plain chat, number the current questions so the user can answer or defer them together. Use the [Question template](../80_Templates/Question.md) to record the inspected sources and affected records in the project language. Request an owner or response date when needed and leave fields null until supplied. External contact requires user authorization.
-3. **Pause dependencies.** Keep unsupported values pending and continue supported independent work. Keep the Run blocked while an unanswered question affects the requested outcome. Silence, elapsed time, defaults, typical values, model confidence and agent assumptions leave the gap open.
-4. **Assess the answer.** Record its source, date, scope and resolution. Resume only when the answer supplies the missing premise. Update affected drafts, repeat relevant checks and follow [baseline rules](../00_Governance/Baselines-and-Changes.md) for approved content.
+1. Inspect authorized sources. Cite the passage, version and scope. Keep conflicting accounts visible; reuse prior answers only for the premise they establish.
+2. Ask every in-scope decision whose prerequisites are settled in one round, including independent decisions. Order by impact with stable ties. For each, state the evidence, precise gap, affected work and exact material needed. Offer a labeled suggestion and rationale only when supported. Allow another answer or pending confirmation.
+3. In plain chat, number the questions. Use the [Question template](../80_Templates/Question.md) in the project language. Record actual replies and their source, date and scope. Request an owner or date only when needed; leave unknown fields null. Obtain authorization before contacting anyone externally.
+4. Accept partial replies and deferral. Reassess after each actual answer; keep unanswered questions open without repeating them. Ask a dependent question when its prerequisite is answered. Continue supported independent work and keep the Run blocked while the requested outcome depends on a missing decision. Silence, elapsed time and model confidence supply no evidence.
+5. In native Chat, stage replies in the originating session without creating individual answer assets. When the operator ends the phase, preview one conclusion with question IDs, evidence locators, affected scope and unresolved gaps. Publish only after explicit confirmation of the reviewed digest. See the [native clarification procedure](../agent/Clarification.md). Other hosts use their available recording workflow.
+6. Resolve a question only when its answer supplies the missing premise. Update affected drafts, repeat relevant checks and apply [baseline rules](../00_Governance/Baselines-and-Changes.md) to approved content.
 
 ## Evidence and reasoning
 

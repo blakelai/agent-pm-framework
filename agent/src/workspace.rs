@@ -286,6 +286,10 @@ impl Workspace {
             .into_iter()
             .filter_entry(|e| {
                 let relative = e.path().strip_prefix(&self.root).unwrap();
+                // Inbox originals are untrusted intake inputs, never active project records.
+                if relative == Path::new("01_Sources/Inbox") && e.file_type().is_dir() {
+                    return false;
+                }
                 vault_paths::visits_document_entry(relative, e.file_type().is_file())
                     || (check_links(relative) && e.file_name() != "Baselines")
             })

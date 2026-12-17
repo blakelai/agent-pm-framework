@@ -1131,6 +1131,20 @@ fn dispatch(
     {
         app.user_message(&input);
     }
+    if input == "/finish-grilling" || input.starts_with("/finish-grilling ") {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        let session = app
+            .session
+            .as_mut()
+            .context("Resume the originating session")?;
+        let result = session.finish_grilling(
+            workspace,
+            store,
+            input.strip_prefix("/finish-grilling ").map(str::trim),
+        )?;
+        app.notice(&result);
+        return Ok(None);
+    }
     if input == "/cancel-answer" {
         app.answer_correction = None;
         app.notice("Answer correction cancelled.");
@@ -1935,10 +1949,18 @@ mod tests {
         let token = preview.token().unwrap();
         preview.apply(&w, s, &store, &token).unwrap();
         assert!(preview.apply(&w, s, &store, &token).is_err());
+        assert_eq!(
+            records::read(&w, &a).unwrap().metadata["answer_path"],
+            first
+        );
+        s.stage_decision(&w, &a, "Deposit is 30").unwrap();
+        let preview = s.finish_grilling(&w, &store, None).unwrap();
+        s.finish_grilling(&w, &store, preview.split_whitespace().last())
+            .unwrap();
         let current = records::read(&w, &a).unwrap();
         assert_eq!(current.metadata["previous_answers"][0]["path"], first);
         assert_eq!(w.read(&first).unwrap(), "Deposit is 20");
-        assert_eq!(current.metadata["workflow_status"], "open");
+        assert_eq!(current.metadata["workflow_status"], "resolved");
         assert_eq!(
             clarification::answer(&w, &current).unwrap(),
             "Deposit is 30"
@@ -1954,10 +1976,8 @@ mod tests {
         );
         let mut restored: Session = store.load(&s.id).unwrap();
         restored.refresh_questions(&w).unwrap();
-        assert_eq!(
-            restored.questions[0].answer.as_deref(),
-            Some("Deposit is 30")
-        );
+        assert!(restored.questions[0].resolved);
+        assert!(restored.questions[0].answer.is_none());
     }
 
     #[test]
@@ -2068,7 +2088,13 @@ mod tests {
         let session: Session = store.load(&app.session.as_ref().unwrap().id).unwrap();
         assert_eq!(session.status, Status::Ready);
         let record = records::read(&workspace, question_path).unwrap();
-        assert_eq!(clarification::answer(&workspace, &record).unwrap(), answer);
+        assert!(clarification::answer(&workspace, &record).is_err());
+        assert!(
+            session
+                .history
+                .iter()
+                .any(|v| v["content"].as_str().is_some_and(|s| s.contains(answer)))
+        );
         assert!(
             session
                 .questions
@@ -3183,6 +3209,29 @@ mod tests {
             .push(json!({"role":"assistant","content":"Superseded answer"}));
         parent.selected_skills.push("later-only-skill".into());
         parent.status = Status::Completed;
+        // A failed intake may already have published a source. Rewind forks
+        // the conversation and must leave that output attributed to its parent.
+        let original = b"Invalid synthetic PDF";
+        crate::workspace::atomic_write(&w.path("01_Sources/Inbox/failed.pdf").unwrap(), original)
+            .unwrap();
+        let args = json!({"command":"intake","args":[]});
+        let result = crate::tools::execute(&w, "pm", &args).await.unwrap();
+        assert_eq!(result["failed"], 1);
+        assert_eq!(result["imported"], 0);
+        runtime
+            .store
+            .begin_call(&parent.id, "failed-intake", "pm", &args.to_string())
+            .unwrap();
+        runtime
+            .store
+            .finish_call(
+                &parent.id,
+                "failed-intake",
+                "completed",
+                &result.to_string(),
+            )
+            .unwrap();
+        assert!(runtime.store.has_project_output(&parent.id).unwrap());
         runtime.save(&parent).unwrap();
         let store = &runtime.store;
         let mut app = App::new(vec![]);
@@ -3218,6 +3267,10 @@ mod tests {
         assert_eq!(branch.status, Status::Completed, "{:?}", branch.error);
         assert!(branch.selected_skills.is_empty());
         assert_eq!(app.session.as_ref().unwrap().id, branch.id);
+        assert!(store.has_project_output(&parent.id).unwrap());
+        assert!(!store.has_project_output(&branch.id).unwrap());
+        let asset = format!("01_Sources/Assets/{}.pdf", crate::workspace::hash(original));
+        assert_eq!(std::fs::read(w.path(&asset).unwrap()).unwrap(), original);
         assert_ne!(branch.id, parent.id);
         assert_eq!(branch.rewound_from.as_ref().unwrap().session_id, parent.id);
         assert_eq!(&branch.history[..2], &parent.history[..2]);

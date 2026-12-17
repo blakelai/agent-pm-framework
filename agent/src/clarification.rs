@@ -198,7 +198,7 @@ pub fn ask_metadata(w: &Workspace, args: &Value, id: &str, session: &str) -> Res
     scope(&Records::load(w)?, &meta).context(InvalidQuestionScope)?;
     Ok(meta)
 }
-fn basis(d: &Document) -> Result<String> {
+pub(crate) fn basis(d: &Document) -> Result<String> {
     let mut meta = d.metadata.clone();
     for key in RESPONSE_FIELDS {
         meta.as_object_mut()
@@ -223,8 +223,12 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
         "Answer does not match the current question/scope; request a new response"
     );
     let path = records::string(&d.metadata, "answer_path")?;
+    let summary = path
+        .strip_prefix("01_Sources/Assets/CLARIFICATION-")
+        .and_then(|s| s.strip_suffix(".md"))
+        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
     ensure!(
-        is_captured_input(&path),
+        is_captured_input(&path) || summary,
         "Answer must cite the captured local user input"
     );
     let text = w.read(&path)?;
@@ -241,6 +245,24 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
         "Answer session provenance does not match"
     );
     chrono::DateTime::parse_from_rfc3339(&records::string(&d.metadata, "answer_received_at")?)?;
+    if summary {
+        let id = records::string(&d.metadata, "id")?;
+        ensure!(
+            d.metadata["resolution"] == format!("{path}#{id}"),
+            "Missing reviewed conclusion locator"
+        );
+        let start = format!("<!-- decision:{id} -->\n");
+        let end = format!("\n<!-- end:{id} -->");
+        ensure!(
+            text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
+            "Ambiguous or missing conclusion section"
+        );
+        let (_, tail) = text.split_once(&start).context("Missing decision start")?;
+        let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
+        ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
+        let decision = decision.to_owned();
+        return Ok(decision);
+    }
     Ok(text)
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
@@ -257,6 +279,7 @@ pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> 
     write_answer(w, d, session, source, &w.read(source)?)
 }
 
+#[cfg(test)]
 pub(crate) fn capture_answer(
     w: &Workspace,
     d: &Document,

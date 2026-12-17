@@ -12,3 +12,5 @@ Start from the requested decision or deliverable. Use the [charter](../../../00_
 - **Change to an approved requirement.** Start with review of the affected baseline and evidence. For an impact assessment, finish with affected IDs, execution pins, options and the decision owner. For a requested revision, follow the [baseline and change procedure](../../../00_Governance/Baselines-and-Changes.md).
 
 For other outcomes, select the relevant row in the [Skills index](../../../90_Agent/Skills-Index.md). Load the selected Skill and Playbook plus the evidence needed for the current decision. At handoff, identify the checked result, relevant versions and unresolved dependencies. Apply [authoring checks and Run rules](../../../AGENTS.md#project-authoring) to project work. Use the [lifecycle](../../../00_Governance/Workflow.md) when decision ownership or exit evidence is unclear.
+
+When evidence leaves a decision open, use the [clarification round procedure](../../../90_Agent/Evidence-and-Clarification-Policy.md#resolve-an-information-gap).

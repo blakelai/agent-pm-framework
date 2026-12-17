@@ -1,18 +1,10 @@
 ---
 name: "pm-backlog"
-description: "Split requirements or technical work into typed PBIs with acceptance criteria and dependencies."
+description: "Split a requirement or technical gap into PBIs, acceptance criteria and dependencies."
 ---
 
 # Backlog and acceptance
 
-Use the complete Vault three levels above this file.
+Use the REQ, PRD and applicable baseline or technical question. Read the [stage procedure](../../../90_Agent/Playbooks/06-Backlog.md) and apply the [project authoring checks](../../../AGENTS.md#project-authoring).
 
-**Inputs**
-
-REQs, PRD, baseline information and technical questions.
-
-**Outputs**
-
-PBIs, acceptance mappings, dependencies and readiness gaps.
-
-Follow the Vault’s [project authoring contract](../../../AGENTS.md#project-authoring). Apply the [Playbook](../../../90_Agent/Playbooks/06-Backlog.md).
+Hand off typed PBIs with AC mappings, dependencies and explicit readiness gaps.

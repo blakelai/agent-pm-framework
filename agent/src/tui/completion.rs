@@ -103,6 +103,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/work-scope",
         "Inspect what awaits clarification and what can continue",
     ),
+    (
+        "/finish-grilling",
+        "Preview the whole clarification phase; confirm its displayed digest to save",
+    ),
     ("/answer", "Answer a recorded question: ID TEXT"),
     (
         "/questionnaire export",

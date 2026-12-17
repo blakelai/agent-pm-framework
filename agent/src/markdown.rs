@@ -8,6 +8,26 @@ const OPTIONS: Options = Options::ENABLE_WIKILINKS
     .union(Options::ENABLE_FOOTNOTES)
     .union(Options::ENABLE_MATH);
 
+/// Local document destination, with a decoded file path and the original URL suffix.
+pub(crate) fn local_document_link<'a>(event: &'a Event<'_>) -> Option<(String, &'a str)> {
+    let Event::Start(Tag::Link {
+        dest_url,
+        link_type,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if matches!(link_type, LinkType::WikiLink { .. })
+        || dest_url.starts_with("//")
+        || reqwest::Url::parse(dest_url).is_ok()
+    {
+        return None;
+    }
+    let end = dest_url.find(['?', '#']).unwrap_or(dest_url.len());
+    (end > 0).then(|| (crate::okf::decode(&dest_url[..end]), &dest_url[end..]))
+}
+
 pub(crate) fn literal_ranges(body: &str) -> impl Iterator<Item = Range<usize>> {
     Parser::new_ext(body, OPTIONS)
         .into_offset_iter()

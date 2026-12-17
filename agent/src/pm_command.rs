@@ -126,6 +126,7 @@ pm_commands! {
         #[arg(long)]
         document_language: Option<String>,
     });
+    "intake", "Import new and changed Inbox materials", None => Governance(Intake);
     "ingest", "Import source material", reviewed(
         1,
         "This operation imports material from outside registered workspace assets.",

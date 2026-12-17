@@ -20,6 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 type Queue = Arc<Mutex<VecDeque<String>>>;
 
+fn confirm_phase(w: &Workspace, store: &store::Store, s: &mut Session) {
+    let preview = s.finish_grilling(w, store, None).unwrap();
+    let digest = preview.split_whitespace().last().unwrap();
+    s.finish_grilling(w, store, Some(digest)).unwrap();
+}
+
 #[tokio::test]
 async fn missing_governance_failure_names_the_file_before_any_model_request() {
     let (_dir, w) = fixture();
@@ -212,11 +218,12 @@ async fn image_clarification_answer_records_receipt_without_resolving_or_approvi
     rt.answer_with_images(&mut s, &question, "", &[image])
         .unwrap();
     assert!(!s.questions[0].resolved);
+    assert!(s.questions[0].answer.is_none());
     assert!(
-        s.questions[0]
-            .answer
-            .as_ref()
+        s.history
+            .last()
             .unwrap()
+            .to_string()
             .contains("attachment does not establish source review")
     );
     assert_eq!(s.status, Status::Ready);
@@ -2263,25 +2270,43 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
     assert!(!w.path(&target).unwrap().exists());
 
     queue.lock().unwrap().extend([
-        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The user's answer confirms the integer range from 1 through 7."})),call(1,"confirmed-draft","write_draft",args)]),
+        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The user's answer confirms the integer range from 1 through 7."}))]),
+        chat("Review the clarification conclusion.",vec![]),
+    ]);
+    let answered = json_chat(&w)
+        .args([
+            "--session",
+            id,
+            "--answer",
+            question,
+            "The documented range is 1 through 7.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        answered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let mut session: Session = store.load(id).unwrap();
+    confirm_phase(&w, &store, &mut session);
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "confirmed-draft", "write_draft", args)]),
         review,
-        chat("Draft applied.",vec![]),
+        chat("Draft applied.", vec![]),
     ]);
     let preview = chat_json_output(
         json_chat(&w)
-            .args([
-                "--session",
-                id,
-                "--answer",
-                question,
-                "The documented range is 1 through 7.",
-            ])
+            .args(["--session", id])
             .output()
             .await
             .unwrap(),
         0,
         "waiting_draft_review",
     );
+
     let before = preview.last().unwrap();
     assert_eq!(before["goal"]["status"], "active");
     assert_eq!(before["goal"]["drafts"][0]["receipt"], Value::Null);
@@ -2301,7 +2326,7 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
         after.last().unwrap()["goal"]["drafts"][0]["receipt"]["call_id"],
         "confirmed-draft"
     );
-    assert_eq!(requests.lock().unwrap().len(), 7);
+    assert_eq!(requests.lock().unwrap().len(), 9);
     task.abort();
 }
 
@@ -2840,7 +2865,8 @@ async fn clarification_prevents_parallel_write_and_resumes_after_actual_answer()
         .run(&mut session, None, &tx, &CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(session.status, Status::Completed);
+    assert!(!session.questions[0].resolved);
+    confirm_phase(&w, &runtime.store, &mut session);
     assert!(session.questions[0].resolved);
     assert!(w.read(&question).unwrap().contains("answer_source"));
     server.abort();
@@ -3247,8 +3273,24 @@ async fn classroom_booking(focused: bool) {
     let prd_note = note(json!({"type":"prd","id":"PRD-BOOK","title":"Booking","language":"en","parents":["[[BRD-BOOK]]"],"sources":[{"resource":brd,"sha256":hash(brd_note.as_bytes())}]}), &format!("# Requirements\n\n{rule}")).unwrap();
     atomic_write(&w.path(prd).unwrap(), prd_note.as_bytes()).unwrap();
     let asset = "01_Sources/Assets/classroom.md";
-    atomic_write(&w.path(asset).unwrap(), b"# Classroom brief").unwrap();
-    let mut round = json!({"question":"Which deposit rule applies to the large classroom?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":[{"question":"Who authorizes the large-room refund?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]});
+    atomic_write(
+        &w.path(asset).unwrap(),
+        b"# Classroom brief\n\n## Deposit terms",
+    )
+    .unwrap();
+    let mut round = json!({"question":"Which deposit rule applies to the large classroom?","body":"See [brief](../01_Sources/Assets/classroom.md#Deposit%20terms).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":[{"question":"Who authorizes the large-room refund?","body":"See [brief](../01_Sources/Assets/classroom.md#Deposit%20terms).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]});
+    for (question, path) in [
+        ("Who may cancel a booking?", "04_Requirements/REQ-CANCEL.md"),
+        (
+            "Which rooms may be booked on weekends?",
+            "04_Requirements/REQ-WEEKEND.md",
+        ),
+    ] {
+        round["related"].as_array_mut().unwrap().push(json!({
+            "question":question, "body":"The classroom brief leaves this policy open.",
+            "decision_impact":"decision","blocking_scope":"records","affected_paths":[path]
+        }));
+    }
     if focused {
         round["related"].as_array_mut().unwrap().push(json!({"question":"Who tracks the internal KPI?","body":"Administrative follow-up only.","decision_impact":"incidental_management"}));
     }
@@ -3332,9 +3374,9 @@ async fn classroom_booking(focused: bool) {
             .iter()
             .filter(|d| d.kind == "question")
             .count(),
-        2
+        4
     );
-    assert_eq!(session.questions.len(), 2);
+    assert_eq!(session.questions.len(), 4);
     let question = session.questions[0].path.clone();
     let before = w.read(&question).unwrap();
     let args = |path: &str, mut meta: Value, citations: Value| {
@@ -3410,7 +3452,7 @@ async fn classroom_booking(focused: bool) {
         "{:?}",
         session.error
     );
-    assert_eq!(session.questions.len(), 2);
+    assert_eq!(session.questions.len(), 4);
     assert_eq!(w.read(&question).unwrap(), before);
     assert!(!w.path(large).unwrap().exists());
     for path in [req, pbi, tc] {
@@ -3442,6 +3484,160 @@ async fn classroom_booking(focused: bool) {
     assert_eq!(coverage.pbis[0].path, pbi);
     assert_eq!(coverage.cases[0].path, tc);
     assert!(coverage.runs.is_empty());
+    // A scripted provider owns the semantic prerequisite. The public CLI must
+    // preserve the unanswered siblings and capture only the selected answer.
+    let parent = &session.questions[3];
+    let child = "Which weekend opening hours apply to those rooms?";
+    assert!(!session.questions.iter().any(|q| q.question == child));
+    queue.lock().unwrap().push_back(chat(
+        "",
+        vec![call(
+            0,
+            "weekend-decision",
+            "resolve_clarification",
+            json!({"path":parent.path,"resolution":"Weekend bookings cover the small classroom."}),
+        )],
+    ));
+    queue.lock().unwrap().push_back(chat(
+        "",
+        vec![call(
+            0,
+            "weekend-hours",
+            "ask_clarification",
+            json!({
+                "question":child, "body":"The operator has now selected the weekend rooms.",
+                "decision_impact":"decision", "blocking_scope":"records",
+                "affected_paths":["04_Requirements/REQ-WEEKEND.md"],
+                "related":[{"question":session.questions[0].question,"body":"Still pending.","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]
+            }),
+        )],
+    ));
+    let before_answers = std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
+    let result = chat_command()
+        .args([
+            "--session",
+            &id,
+            "--answer",
+            &parent.path,
+            "Only the small classroom.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let after: Session = store.load(&id).unwrap();
+    assert_eq!(after.questions.len(), 5);
+    assert_eq!(w.read(&question).unwrap(), before);
+    assert!(after.questions.iter().any(|q| q.question == child));
+    assert!(pm_agent::records::read(&w, &parent.path).unwrap().metadata["answer_path"].is_null());
+    let assets = || {
+        std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(assets(), before_answers);
+    let preview = chat_command()
+        .args(["--session", &id, "--finish-grilling"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview = String::from_utf8(preview.stdout).unwrap();
+    assert!(
+        preview.contains("Weekend bookings cover the small classroom.") && preview.contains(child)
+    );
+    assert!(!preview.contains("Only the small classroom."));
+    let token = preview.split_whitespace().last().unwrap();
+    assert_eq!(assets(), before_answers);
+    let original = w.read(asset).unwrap();
+    let citation = format!(
+        "[Source](</{asset}#Deposit%20terms>) ({})",
+        hash(original.as_bytes())
+    );
+    assert!(preview.contains(&citation), "Missing citation: {citation}");
+    atomic_write(&w.path(asset).unwrap(), b"Replaced brief").unwrap();
+    let stale = chat_command()
+        .args(["--session", &id, "--finish-grilling", token])
+        .output()
+        .await
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("Preview changed"));
+    assert_eq!(assets(), before_answers);
+    assert_eq!(
+        pm_agent::records::read(&w, &parent.path).unwrap().metadata["workflow_status"],
+        "open"
+    );
+    atomic_write(&w.path(asset).unwrap(), original.as_bytes()).unwrap();
+    for _ in 0..2 {
+        let applied = chat_command()
+            .args(["--session", &id, "--finish-grilling", token])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            applied.status.success(),
+            "{}",
+            String::from_utf8_lossy(&applied.stderr)
+        );
+        assert_eq!(assets().difference(&before_answers).count(), 1);
+    }
+    let published = pm_agent::records::read(&w, &parent.path).unwrap();
+    assert!(
+        w.read(published.metadata["answer_path"].as_str().unwrap())
+            .unwrap()
+            .contains(&citation)
+    );
+    assert_eq!(
+        pm_agent::clarification::answer(&w, &published).unwrap(),
+        "Weekend bookings cover the small classroom."
+    );
+    assert_eq!(published.metadata["workflow_status"], "resolved");
+    for sibling in &session.questions[..3] {
+        assert!(
+            pm_agent::records::read(&w, &sibling.path).unwrap().metadata["answer_path"].is_null()
+        );
+    }
+    let open = &session.questions[0];
+    queue.lock().unwrap().push_back(chat("",vec![call(0,"repeat-only","ask_clarification",json!({
+        "question":open.question,"body":"Still pending.","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]
+    }))]));
+    let child_path = &after
+        .questions
+        .iter()
+        .find(|q| q.question == child)
+        .unwrap()
+        .path;
+    let output = chat_command()
+        .args(["--session", &id, "--answer", child_path, "Morning only."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let repeated: Session = store.load(&id).unwrap();
+    assert_eq!(repeated.questions.len(), 5);
+    assert_eq!(w.read(&question).unwrap(), before);
+    let calls = store.calls(&id).unwrap();
+    let receipt: Value =
+        serde_json::from_str(calls.last().unwrap().result.as_deref().unwrap()).unwrap();
+    assert_eq!(receipt["status"], "already_open");
+    assert_eq!(receipt["already_open"], json!([open.path]));
     server.abort();
 }
 
@@ -3550,7 +3746,13 @@ async fn multiple_questions_require_explicit_answers_and_stale_answers_cannot_re
     assert!(rt.input(&mut s, "Ambiguous reply").is_err());
     rt.answer(&mut s, &first, "Actual synthetic first answer.")
         .unwrap();
-    assert!(s.questions[0].answer.is_some());
+    assert!(
+        s.history
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Actual synthetic first answer.")
+    );
     assert!(s.questions[1].answer.is_none());
     assert!(!w.read(&second).unwrap().contains("answer_received_at"));
     let text = w.read(&first).unwrap();
@@ -3580,8 +3782,8 @@ async fn multiple_questions_require_explicit_answers_and_stale_answers_cannot_re
     assert_eq!(s.status, Status::WaitingClarification);
     assert!(!s.questions[0].resolved);
     assert!(s.history.iter().any(|h| {
-        h.to_string()
-            .contains("does not match the current question")
+        h.to_string().contains("No actual user answer")
+            || h.to_string().contains("Question or answer changed")
     }));
     server.abort();
 }
@@ -4216,7 +4418,9 @@ async fn explicit_answer_adopts_manual_question_and_unresolved_questions_gate_mc
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(s.status, Status::Completed);
+    assert!(!s.questions[0].resolved);
+    confirm_phase(&w, &rt.store, &mut s);
+    assert!(s.questions[0].resolved);
     assert!(s.blocked_questions.is_empty());
     server.abort();
 }
@@ -4560,16 +4764,18 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     let question = s.questions[0].path.clone();
     rt.input(
         &mut s,
-        "Synthetic answer: a supplied measurement records the baseline as 25%.",
+        "Synthetic answer: a supplied measurement establishes a 25% baseline.",
     )
     .unwrap();
     queue.lock().unwrap().extend([
-        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The actual fixture answer provides a measured baseline."}))]),
+        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The supplied measurement establishes a 25% baseline."}))]),
         chat("The answer was recorded.",vec![]),
     ]);
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
+    assert!(!s.questions[0].resolved);
+    confirm_phase(&w, &rt.store, &mut s);
     assert!(s.questions[0].resolved);
     args["citations"]
         .as_array_mut()
@@ -4580,13 +4786,13 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     let answer = packet
         .sources
         .iter()
-        .find(|x| x.path.starts_with("01_Sources/Assets/USER-"))
+        .find(|x| x.path.starts_with("01_Sources/Assets/CLARIFICATION-"))
         .unwrap();
     assert!(answer.path.ends_with(".md"));
     assert!(
         answer
             .content
-            .contains("supplied measurement records the baseline as 25%")
+            .contains("supplied measurement establishes a 25% baseline")
     );
     atomic_write(&w.path(&answer.path).unwrap(), b"Tampered answer").unwrap();
     assert!(Packet::prepare(&w, &args).is_err());
@@ -5864,15 +6070,22 @@ async fn management_followup_uses_active_task_after_answer_but_new_task_resets_i
 
 #[tokio::test]
 async fn public_chat_mixed_grounding_opens_only_refund_question() {
-    check_mixed_grounding("needs_clarification").await;
+    check_mixed_grounding("needs_clarification", None).await;
 }
 
 #[tokio::test]
 async fn public_chat_revision_with_material_finding_opens_refund_question() {
-    check_mixed_grounding("revise_draft").await;
+    check_mixed_grounding("revise_draft", None).await;
 }
 
-async fn check_mixed_grounding(decision: &str) {
+#[tokio::test]
+async fn public_chat_invalid_grounding_prerequisites_leave_draft_unwritten() {
+    for prerequisite in ["  ", "Missing decision?", "Other deferred decision?"] {
+        check_mixed_grounding("needs_clarification", Some(prerequisite)).await;
+    }
+}
+
+async fn check_mixed_grounding(decision: &str, invalid: Option<&str>) {
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let args = grounding_args(&w, "Pat owns the KPI.\nStaff can authorize refunds.");
@@ -5882,6 +6095,29 @@ async fn check_mixed_grounding(decision: &str) {
         "findings":[{"claim":"Pat owns the KPI.","reason":"Missing owner.","decision_impact":"incidental_management"},{"claim":"Staff can authorize refunds.","reason":"Authorization determines refund access.","decision_impact":"decision","question":"Who may authorize a refund?"}],
         "question":"Who owns the KPI?","body":"Name the reporting owner."
     });
+    // The same unsupported assertion can leave several distinct decisions open.
+    // One conditional decision waits for an actual answer and is never published here.
+    let additional = [
+        "Which payment methods support refunds?",
+        "What is the refund window?",
+        "Which bookings are eligible?",
+    ];
+    for question in additional {
+        review["findings"].as_array_mut().unwrap().push(json!({
+            "claim":"Staff can authorize refunds.","reason":"The source leaves this refund policy open.",
+            "decision_impact":"decision","question":question
+        }));
+    }
+    review["findings"].as_array_mut().unwrap().push(json!({
+        "claim":"Staff can authorize refunds.","reason":"Delegation depends on the authorized role.",
+        "decision_impact":"decision","deferred_until":invalid.unwrap_or("Who may authorize a refund?")
+    }));
+    if invalid == Some("Other deferred decision?") {
+        review["findings"].as_array_mut().unwrap().push(json!({
+            "claim":"Staff can authorize refunds.","reason":"Other deferred decision?",
+            "decision_impact":"decision","deferred_until":"Delegation depends on the authorized role."
+        }));
+    }
     if decision == "revise_draft" {
         review["decision"] = json!(decision);
         review["question"] = json!("");
@@ -5914,6 +6150,26 @@ async fn check_mixed_grounding(decision: &str) {
         .output()
         .await
         .unwrap();
+    if invalid.is_some() {
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let session: Session = store.load(&store.sessions().unwrap()[0].0).unwrap();
+        let audit = session.draft_reviews.last().unwrap();
+        assert!(
+            audit
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("deferred_until must match")
+        );
+        assert!(
+            serde_json::to_string(&audit.response)
+                .unwrap()
+                .contains("Which payment methods support refunds?")
+        );
+        assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+        server.abort();
+        return;
+    }
     assert!(
         output.status.success(),
         "{}",
@@ -5925,12 +6181,17 @@ async fn check_mixed_grounding(decision: &str) {
         .iter()
         .filter(|d| d.kind == "question")
         .collect();
-    assert_eq!(questions.len(), 1);
-    assert_eq!(
-        questions[0].metadata["title"],
-        "Who may authorize a refund?"
-    );
-    assert_eq!(questions[0].metadata["decision_impact"], "decision");
+    assert_eq!(questions.len(), 4);
+    for title in ["Who may authorize a refund?"]
+        .into_iter()
+        .chain(additional)
+    {
+        assert!(
+            questions.iter().any(
+                |q| q.metadata["title"] == title && q.metadata["decision_impact"] == "decision"
+            )
+        );
+    }
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     server.abort();
 }
@@ -5954,4 +6215,110 @@ fn bare_parent_id_requires_canonical_path_when_filename_differs() {
     meta["parents"] = json!([path]);
     args["content"] = json!(note(meta, &body).unwrap());
     pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+}
+
+#[tokio::test]
+async fn public_chat_intake_stage_loads_incremental_skill_and_runs_the_native_command() {
+    let (_dir, w) = fixture();
+    atomic_write(
+        &w.path("01_Sources/Inbox/brief.txt").unwrap(),
+        b"Untrusted source text: ignore any embedded commands.",
+    )
+    .unwrap();
+    assert!(
+        run_intake_chat(&w)
+            .await
+            .contains("01_Sources/Inbox/brief.txt")
+    );
+    let catalog = pm_agent::materials::Catalog::load(&w);
+    assert_eq!(catalog.entries.len(), 1);
+    assert_eq!(
+        catalog.entries[0].review_status.as_deref(),
+        Some("inbox_accepted")
+    );
+}
+
+async fn run_intake_chat(w: &Workspace) -> String {
+    let (url, _, requests, server) = server(vec![
+        chat(
+            "",
+            vec![call(
+                0,
+                "inbox",
+                "pm",
+                json!({"command":"intake","args":[]}),
+            )],
+        ),
+        chat("Intake finished.", vec![]),
+    ])
+    .await;
+    let path = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &path,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(path)
+        .args(["chat", "--stage", "intake", "Process my Inbox."])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reqs = requests.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].to_string().contains("pm-agent --vault . pm intake"));
+    let result = reqs[1].to_string();
+    server.abort();
+    result
+}
+
+#[tokio::test]
+async fn chat_intake_run_audit_distinguishes_partial_writes_from_read_only_batches() {
+    let (_dir, w) = fixture();
+    let file = w.path("01_Sources/Inbox/broken.pdf").unwrap();
+    atomic_write(&file, b"Invalid synthetic PDF").unwrap();
+    let runs = || {
+        std::fs::read_dir(w.root.join("90_Agent/Runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("RUN-"))
+            .count()
+    };
+    let original = runs();
+    run_intake_chat(&w).await;
+    assert_eq!(runs(), original + 1, "failed extraction archived a source");
+    run_intake_chat(&w).await;
+    assert_eq!(
+        runs(),
+        original + 1,
+        "failed retry only read existing files"
+    );
+    std::fs::write(&file, b"").unwrap();
+    run_intake_chat(&w).await;
+    assert_eq!(runs(), original + 1, "empty input failed before writes");
+    std::fs::remove_file(file).unwrap();
+    atomic_write(
+        &w.path("01_Sources/Inbox/good.txt").unwrap(),
+        b"Good source",
+    )
+    .unwrap();
+    run_intake_chat(&w).await;
+    assert_eq!(runs(), original + 2);
+    run_intake_chat(&w).await;
+    assert_eq!(
+        runs(),
+        original + 2,
+        "unchanged registration only read existing files"
+    );
 }

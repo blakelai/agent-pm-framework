@@ -1,18 +1,10 @@
 ---
 name: "pm-prd"
-description: "Translate BRD needs into verifiable product behavior and atomic requirements, or analyze a PRD change."
+description: "Draft a PRD and atomic requirements from business needs, or assess a PRD revision."
 ---
 
 # Product requirements
 
-Use the complete Vault three levels above this file.
+Read the applicable BRD version, SYS/EVD, glossary and decisions. Read the [stage procedure](../../../90_Agent/Playbooks/05-PRD.md) and apply the [project authoring checks](../../../AGENTS.md#project-authoring).
 
-**Inputs**
-
-BRD versions, SYS/EVD, context glossaries and decisions.
-
-**Outputs**
-
-PRD, REQ notes, traceability and unresolved constraints.
-
-Follow the Vault’s [project authoring contract](../../../AGENTS.md#project-authoring). Apply the [Playbook](../../../90_Agent/Playbooks/05-PRD.md).
+Hand off a linked PRD and verifiable REQs with unresolved constraints.

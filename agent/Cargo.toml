@@ -1,6 +1,6 @@
 [package]
 name = "pm-agent"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 rust-version = "1.96"
 description = "Local project management agent for Obsidian-compatible workspaces"
@@ -56,3 +56,6 @@ axum = "0.8"
 [[bin]]
 name = "pm-agent"
 path = "src/main.rs"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

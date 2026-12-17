@@ -2,38 +2,38 @@
 
 ## Development Scope
 
-`pm-agent` is an application developed separately from the project-management Vault it operates on. Work in this directory follows this contributor guide. Parent Vault governance—including its `AGENTS.md`, language settings, OKF profile, approval workflows, and Run records—does not apply to application development. Consult Vault contracts when implementing compatibility with project data.
+This file governs contributors working on the pm-agent application. Vault initialization excludes it. Use synthetic projects to test compatibility with Vault governance, settings, approvals and Run records.
 
 ## Project Structure & Module Organization
 
-`src/main.rs` defines the CLI; `src/lib.rs` exposes application modules. Terminal UI code lives in `src/tui/`; evaluation code lives in `src/evaluation/`. `tests/` contains Rust integration tests and Python fixtures. `examples/package.rs` and `distribution/` support native packaging. Markdown guides and `config.example.toml` document application behavior.
+Start at `src/main.rs` for CLI wiring, `src/tui/` for terminal interactions and `src/evaluation/` for evaluation. Integration fixtures live in `tests/`. For packaging see `examples/package.rs` and `distribution/`.
 
 ## Build, Test, and Development Commands
 
-Use Rust 1.96+ and a C toolchain. Run these commands from `agent/`:
+From `agent/`, use Rust 1.96+ and a C toolchain:
 
 ```sh
-cargo build --locked                 # Build the application
-cargo fmt --check                    # Check Rust formatting
+cargo build --locked
+cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked                  # Run Rust tests and protocol fixtures
+cargo test --locked
 target/debug/pm-agent --vault /path/to/test-vault tui
 ```
 
-For framework compatibility checks, run from the repository root: install dependencies with `python3 -m pip install -r tests/requirements.txt`, then execute `python3 -m unittest discover -s tests -v`.
+For framework compatibility, run `python3 -m pip install -r tests/requirements.txt` and `python3 -m unittest discover -s tests -v` from the repository root.
 
 ## Coding Style & Naming Conventions
 
-Use rustfmt formatting with four-space indentation. Follow existing Rust conventions: `snake_case` modules/functions, `PascalCase` types, and `SCREAMING_SNAKE_CASE` constants. Keep modules focused on their existing responsibilities. Update application guides and configuration examples when behavior changes.
+Follow rustfmt and existing module boundaries. Update the relevant application guide or configuration example when its documented behavior changes.
 
 ## Testing Guidelines
 
-Use Rust's `#[test]` and `#[tokio::test]` patterns, with descriptive behavior names and integration files grouped by feature. Add regression coverage for changed behavior. Use temporary Vaults and synthetic fixtures. Protocol tests need loopback listening sockets; ordinary fixture tests do not call paid providers. CI runs Rust checks on Linux/macOS and Python unittest checks. Clipboard tests require an isolated display; follow the CI workflow for opt-in execution.
+Add regressions at the changed entry point. Use disposable Vaults, synthetic responses and loopback sockets for protocol tests. Follow CI for clipboard tests requiring an isolated display. Record Linux and macOS results separately when platform behavior matters.
 
 ## Commit & Pull Request Guidelines
 
-Recent commits use concise imperative subjects, such as `Add configurable default Chat response language`. Follow that style. Describe the problem, resulting behavior, and actual validation results in PRs; link relevant issues and include terminal captures for visible UI changes.
+Use an imperative subject. Describe the problem, change and observed checks. Link the issue and include a terminal capture for a visible UI change.
 
 ## Configuration & Test Data
 
-Keep credentials in environment variables; exclude private `.pm-agent/` state and build output from commits. Use dedicated test Vaults for manual checks that write project data. Development tasks do not require project-management Run records or Vault validation unless the change specifically concerns those features.
+Supply credentials through the environment. Keep private `.pm-agent/` state, build output and real project data outside commits.

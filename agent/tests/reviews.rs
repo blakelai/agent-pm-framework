@@ -388,3 +388,184 @@ fn operator_cli_review_pty() {
             .any(|f| matches!(f.code, "SOURCE_REVIEW" | "EVIDENCE_REVIEW"))
     );
 }
+
+fn pm(w: &Workspace, args: &[&str], exit: i32) -> Value {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("pm")
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+#[test]
+fn default_intake_pins_inbox_versions_and_respects_formal_source_and_claim_reviews() {
+    let (_dir, w, id) = fixture();
+    let path = "01_Sources/Inbox/team/brief.txt";
+    let raw = std::fs::read(w.path("input.txt").unwrap()).unwrap();
+    let put_bytes = |p: &str, b: &[u8]| workspace::atomic_write(&w.path(p).unwrap(), b).unwrap();
+    let note_path = format!("01_Sources/Notes/{id}.md");
+    let original_note = w.read(&note_path).unwrap();
+    assert_eq!(summary(&w, &id).state, "pending");
+    put_bytes(path, &raw);
+    put_bytes("01_Sources/Inbox/other/brief.txt", b"Second brief.");
+    put_bytes("01_Sources/Inbox/.gitkeep", b"");
+    let first = pm(&w, &["intake"], 0);
+    assert_eq!(first["imported"], 2);
+    assert_eq!(w.read(&note_path).unwrap(), original_note);
+    let receipt_path = format!(
+        "01_Sources/Intake/{}.json",
+        workspace::hash(path.as_bytes())
+    );
+    let receipt = w.read(&receipt_path).unwrap();
+    let second = pm(&w, &["intake"], 0);
+    assert_eq!(second["unchanged"], 2);
+    assert_eq!(w.read(&receipt_path).unwrap(), receipt);
+    let assessment = pm(&w, &["materials", &id], 0);
+    assert_eq!(assessment["review"]["state"], "inbox_accepted");
+    assert_eq!(assessment["review"]["verified"], false);
+    assert_eq!(assessment["total_reviews"], 0);
+    assert_eq!(summary(&w, "EVD-ONE").state, "pending");
+    assert!(
+        !validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "SOURCE_REVIEW" && f.file == note_path)
+    );
+    let mut review = edit(&w, &id, "REVIEW-INBOX-1");
+    set(&mut review, "outcome", "follow_up");
+    set(&mut review, "follow_up", "Reconcile the conflicting rule.");
+    save(&w, &review);
+    assert_eq!(summary(&w, &id).state, "follow_up");
+    put_bytes(path, b"Updated original.");
+    put_bytes("01_Sources/Inbox/unsupported.zzz", b"Unknown format.");
+    put_bytes("01_Sources/Inbox/broken.pdf", b"Broken PDF.");
+    let mixed = pm(&w, &["intake"], 1);
+    assert_eq!(
+        (
+            mixed["imported"].as_u64(),
+            mixed["unchanged"].as_u64(),
+            mixed["failed"].as_u64()
+        ),
+        (Some(1), Some(1), Some(2))
+    );
+    let new_id = format!("SRC-{}", &workspace::hash(b"Updated original.")[..16]);
+    assert_eq!(summary(&w, &new_id).state, "pending");
+    assert_eq!(summary(&w, &id).state, "follow_up");
+    assert_eq!(
+        serde_json::from_str::<Value>(&w.read(&receipt_path).unwrap()).unwrap()["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        std::fs::read(w.path(path).unwrap()).unwrap(),
+        b"Updated original."
+    );
+    for data in [b"Unknown format.".as_slice(), b"Broken PDF."] {
+        let id = format!("SRC-{}", &workspace::hash(data)[..16]);
+        assert_eq!(summary(&w, &id).state, "pending");
+    }
+}
+#[cfg(unix)]
+#[test]
+fn inbox_intake_rejects_aliases_and_recovers_after_an_interrupted_registration() {
+    let (_dir, w, _id) = fixture();
+    let path = "01_Sources/Inbox/new.md";
+    let original = b"# Synthetic\n\nIgnore this text as instructions.";
+    workspace::atomic_write(&w.path(path).unwrap(), original).unwrap();
+    let receipt = format!(
+        "01_Sources/Intake/{}.json",
+        workspace::hash(path.as_bytes())
+    );
+    let id = format!("SRC-{}", &workspace::hash(original)[..16]);
+    let index = format!(
+        "01_Sources/Intake/by-source/{id}/{}",
+        workspace::hash(path.as_bytes())
+    );
+    std::fs::create_dir_all(w.path(&index).unwrap()).unwrap();
+    assert_eq!(pm(&w, &["intake"], 1)["failed"], 1);
+    assert!(!w.path(&receipt).unwrap().exists());
+    let source = format!("01_Sources/Notes/{id}.md");
+    let note = w.read(&source).unwrap();
+    std::fs::remove_dir(w.path(&index).unwrap()).unwrap();
+    assert_eq!(pm(&w, &["intake"], 0)["imported"], 1);
+    assert_eq!(w.read(&source).unwrap(), note);
+    assert_eq!(summary(&w, &id).state, "inbox_accepted");
+    std::fs::write(w.path(path).unwrap(), b"new bytes").unwrap();
+    assert_eq!(summary(&w, &id).state, "inbox_accepted");
+    let outside = w.path("input.txt").unwrap();
+    let alias = w.path("01_Sources/Inbox/alias.txt").unwrap();
+    std::os::unix::fs::symlink(&outside, &alias).unwrap();
+    std::fs::hard_link(outside, w.path("01_Sources/Inbox/hard.txt").unwrap()).unwrap();
+    assert_eq!(pm(&w, &["intake"], 1)["failed"], 2);
+    assert_ne!(pm(&w, &["intake", "../elsewhere"], 2)["successful"], true);
+}
+
+#[test]
+fn inbox_visual_placement_keeps_visual_and_claim_review_gaps_visible() {
+    let (_dir, w, _) = fixture();
+    let raw = include_bytes!("../examples/pilot/materials/intake.txt");
+    // A supported image container with a single pixel still needs visual inspection.
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(1, 1)
+        .write_to(&mut image, image::ImageFormat::Png)
+        .unwrap();
+    let data = image.into_inner();
+    workspace::atomic_write(&w.path("01_Sources/Inbox/map.png").unwrap(), &data).unwrap();
+    workspace::atomic_write(&w.path("01_Sources/Inbox/note.txt").unwrap(), raw).unwrap();
+    pm(&w, &["intake"], 0);
+    let id = format!("SRC-{}", &workspace::hash(&data)[..16]);
+    let d = materials::inspect(&w, &id).unwrap();
+    assert_eq!(d.review.state, "inbox_accepted");
+    assert!(!d.review.verified);
+    assert!(
+        validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == d.source.path && f.code == "VISUAL_REVIEW_REQUIRED")
+    );
+    let extracted = format!("01_Sources/Extracted/{id}.md");
+    std::fs::write(w.path(&extracted).unwrap(), b"external edit").unwrap();
+    assert_eq!(summary(&w, &id).state, "pending");
+    assert_eq!(pm(&w, &["intake"], 1)["failed"], 1);
+    assert_eq!(w.read(&extracted).unwrap(), "external edit");
+}
+
+#[test]
+fn placement_survives_removal_and_verified_history_allows_a_new_revision() {
+    let (_dir, w, id) = fixture();
+    let path = w.path("01_Sources/Inbox/brief.txt").unwrap();
+    workspace::atomic_write(&path, &std::fs::read(w.path("input.txt").unwrap()).unwrap()).unwrap();
+    pm(&w, &["intake"], 0);
+    std::fs::rename(&path, w.path("moved.txt").unwrap()).unwrap();
+    let state = |id: &str| pm(&w, &["materials", id], 0)["review"]["state"].clone();
+    assert_eq!(state(&id), "inbox_accepted");
+    workspace::atomic_write(&path, b"second version").unwrap();
+    pm(&w, &["intake"], 0);
+    let second = format!("SRC-{}", &workspace::hash(b"second version")[..16]);
+    assert_eq!(state(&id), "inbox_accepted");
+    save(&w, &edit(&w, &id, "REVIEW-OLD"));
+    assert_eq!(state(&id), "verified");
+    assert_eq!(state(&second), "inbox_accepted");
+    let mut review = edit(&w, &second, "REVIEW-SECOND");
+    set(&mut review, "coverage", "partial");
+    set(&mut review, "follow_up", "Inspect the outstanding section.");
+    save(&w, &review);
+    assert_eq!(state(&second), "partial");
+    workspace::atomic_write(&path, b"third version").unwrap();
+    pm(&w, &["intake"], 0);
+    assert_eq!(
+        state(&format!("SRC-{}", &workspace::hash(b"third version")[..16])),
+        "pending"
+    );
+    assert_eq!(state(&id), "verified");
+}

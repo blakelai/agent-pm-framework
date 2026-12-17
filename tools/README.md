@@ -127,6 +127,7 @@ Pass the operation name as `command` and its arguments separately in `args`. For
 ```sh
 pm-agent --vault . pm settings
 pm-agent --vault . pm settings --document-language en
+pm-agent --vault . pm intake
 pm-agent --vault . pm ingest /path/to/interview.pdf
 pm-agent --vault . pm repo-add --id billing --path /path/to/billing --wiki openwiki --code-root src --code-root tests
 pm-agent --vault . pm sync --repo billing
@@ -156,6 +157,7 @@ Commands containing paths and IDs are interface examples; replace them with actu
 
 | Command | Result and boundary |
 |---|---|
+| intake | Scan non-hidden files recursively in `01_Sources/Inbox/`. Import changed bytes, retain prior SRC versions and record per-path placement receipts in `01_Sources/Intake/`. Rerun after correcting per-file failures. A receipt stays bound to the archived version after Inbox cleanup. Imported counts describe successful registrations; check the source assessment with `pm materials SRC-ID`. Formal reviews take precedence and visual or claim review gaps stay visible. |
 | ingest | Exact source asset plus localized draft note and extraction status; repeated import preserves edits and verifies attachment hash |
 | repo-add / sync | Explicit read scope and immutable snapshot; SHA256/revision/dirty state pinned, Claims validation not performed |
 | evidence | Draft material locator or line excerpt from verified snapshot bytes; never business approval |

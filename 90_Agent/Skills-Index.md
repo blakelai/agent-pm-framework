@@ -7,7 +7,7 @@ generated: {"by": "agent:codex", "at": "2026-12-09T07:30:12+08:00"}
 
 # Skills and Playbooks
 
-Choose the row for the requested outcome. Use the [charter](../00_Governance/Project.md) to identify the actual decision-maker when a decision is due.
+Select the row whose handoff answers the request. Stop there unless another deliverable was requested. Use the [charter](../00_Governance/Project.md) to identify the actual decision-maker when a decision is due.
 
 | When to use | Skill and method | Minimum handoff | Who acts next |
 |---|---|---|---|

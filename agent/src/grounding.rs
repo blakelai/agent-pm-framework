@@ -22,9 +22,9 @@ or explicit premises and reasoning. Unknowns honestly left pending are acceptabl
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
 If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. For those return needs_clarification with the exact
 candidate quotation, explanation and specific questions/material requests. The question and body must use
-the packet's document_language. For the user-facing question, select the first decision that blocks progress.
+the packet's document_language. List distinct decisions in impact order with stable ties. For each finding, give its ready question, or set deferred_until to the exact text of a ready material question in this review. For an already-open prerequisite, restate it as a ready question with the same scope. Deferred findings cannot serve as prerequisites. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
 In the body, name what the inspected source establishes, the precise missing premise and the affected work.
-Keep other gaps in findings for later rounds. Invite a free-form answer or pending confirmation.
+Keep dependent findings for reassessment after actual answers. Include independent ready decisions now. Offer an optional suggestion only with a source-backed rationale in the reason. Invite a free-form answer or pending confirmation.
 Do not answer the questions or invent owners/dates. If all assertions are supported or explicitly unknown,
 return supported with no findings and empty question/body. Report exactly once with submit_grounding_review.
 Assess EVERY packet.units entry exactly once. Each entry is one nonempty body line, not necessarily
@@ -299,7 +299,7 @@ impl Packet {
     pub fn policy(&self) -> String {
         if self.delivery_focused {
             format!(
-                "{POLICY}\n{} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and include its concrete question for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
+                "{POLICY}\n{} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and identify the ready question or unresolved prerequisite for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
                 crate::clarification::DELIVERY_POLICY
             )
         } else {
@@ -317,7 +317,6 @@ impl Packet {
             let impact = schema.parameters["properties"]["decision_impact"].clone();
             let finding = &mut schema.parameters["properties"]["findings"]["items"]["properties"];
             finding["decision_impact"] = impact;
-            finding["question"] = json!({"type":"string","minLength":1,"maxLength":3000});
         }
         schema
     }
@@ -351,6 +350,10 @@ pub struct Finding {
     pub decision_impact: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
     pub claim: String,
     pub reason: String,
 }
@@ -389,6 +392,42 @@ pub struct Review {
     pub question: String,
     pub body: String,
 }
+impl Review {
+    /// One draft path is the only scope the isolated reviewer knows.
+    pub(crate) fn question_round(&self, path: &str, focused: bool) -> Value {
+        let mut items: Vec<Value> = Vec::new();
+        for finding in &self.findings {
+            if finding.deferred_until.is_some()
+                || (focused && finding.decision_impact.as_deref() == Some("incidental_management"))
+            {
+                continue;
+            }
+            let question = finding.question.as_deref().unwrap_or(&self.question).trim();
+            let body = if self.findings.len() == 1 && finding.question.is_none() {
+                self.body.clone()
+            } else {
+                format!("{}\n\n{}", finding.claim, finding.reason)
+            };
+            if let Some(existing) = items.iter_mut().find(|item| item["question"] == question) {
+                existing["body"] =
+                    json!(format!("{}\n\n{body}", existing["body"].as_str().unwrap()));
+                continue;
+            }
+            let mut item = json!({"question":question,"body":body,"decision_impact":"decision","blocking_scope":"records","affected_paths":[path]});
+            if let Some(suggestion) = &finding.suggestion {
+                item["suggestion"] = json!(suggestion);
+            }
+            items.push(item);
+        }
+        let mut ready = items.into_iter();
+        let mut first = ready
+            .next()
+            .expect("validated clarification has a ready question");
+        first["related"] = Value::Array(ready.collect());
+        first
+    }
+}
+
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "submit_grounding_review".into(),
@@ -407,7 +446,7 @@ pub fn spec() -> ToolSpec {
                     "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["path","quote"],"properties":{"path":{"type":"string","minLength":1},"quote":{"type":"string","minLength":1,"maxLength":16000}}}}
                 }
             }},
-            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["claim","reason"],"properties":{"claim":{"type":"string","minLength":1,"maxLength":3000},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
+            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["claim","reason"],"properties":{"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"claim":{"type":"string","minLength":1,"maxLength":3000},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
             "question":{"type":"string","maxLength":3000},
             "body":{"type":"string","maxLength":16000}
         }}),
@@ -540,10 +579,10 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         }
     }
     if packet.delivery_focused {
-        let material = review
-            .findings
-            .iter()
-            .find(|finding| finding.decision_impact.as_deref() == Some("decision"));
+        let material = review.findings.iter().find(|finding| {
+            finding.decision_impact.as_deref() == Some("decision")
+                && finding.deferred_until.is_none()
+        });
         if material.is_some()
             || (matches!(review.decision, Decision::NeedsClarification)
                 && review.findings.len() > 1)
@@ -552,10 +591,11 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 match finding.decision_impact.as_deref() {
                     Some("incidental_management") => {}
                     Some("decision") => ensure!(
-                        finding
-                            .question
-                            .as_deref()
-                            .is_some_and(|q| !q.trim().is_empty()),
+                        finding.deferred_until.is_some()
+                            || finding
+                                .question
+                                .as_deref()
+                                .is_some_and(|q| !q.trim().is_empty()),
                         "Each material grounding finding needs a concrete question"
                     ),
                     _ => {
@@ -569,6 +609,13 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 review.question = material.question.clone().unwrap();
                 review.body = format!("{}\n\n{}", material.claim, material.reason);
             } else {
+                ensure!(
+                    !review
+                        .findings
+                        .iter()
+                        .any(|f| f.decision_impact.as_deref() == Some("decision")),
+                    "Identify the unresolved prerequisite that can be asked now"
+                );
                 review.decision_impact = Some("incidental_management".into());
             }
         }
@@ -583,6 +630,51 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             }
             _ => anyhow::bail!("Delivery-focused clarification needs decision_impact"),
         }
+    }
+    if matches!(review.decision, Decision::NeedsClarification) {
+        let ready_questions: std::collections::BTreeSet<_> = review
+            .findings
+            .iter()
+            .filter(|f| {
+                f.deferred_until.is_none()
+                    && !(packet.delivery_focused
+                        && f.decision_impact.as_deref() == Some("incidental_management"))
+            })
+            .map(|f| f.question.as_deref().unwrap_or(&review.question).trim())
+            .filter(|q| !q.is_empty())
+            .collect();
+        let mut ready = 0;
+        for finding in &review.findings {
+            if packet.delivery_focused
+                && finding.decision_impact.as_deref() == Some("incidental_management")
+            {
+                continue;
+            }
+            if let Some(prerequisite) = &finding.deferred_until {
+                ensure!(
+                    ready_questions.contains(prerequisite.trim()),
+                    "deferred_until must match the exact text of a ready material question in this review. Restate an open prerequisite in the same scope, keep the independent questions, and resubmit the corrected review."
+                );
+                ensure!(
+                    finding.question.is_none(),
+                    "A dependent finding must name its prerequisite instead of a ready question"
+                );
+            } else {
+                ensure!(
+                    review.findings.len() == 1
+                        || finding
+                            .question
+                            .as_deref()
+                            .is_some_and(|q| !q.trim().is_empty()),
+                    "Identify the ready question or prerequisite for every finding"
+                );
+                ready += 1;
+            }
+        }
+        ensure!(
+            ready > 0,
+            "Identify the unresolved prerequisite that can be asked now"
+        );
     }
     Ok(review)
 }
