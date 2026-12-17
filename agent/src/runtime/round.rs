@@ -237,6 +237,10 @@ impl Session {
         w: &Workspace,
         store: &Store,
     ) -> Result<()> {
+        ensure!(
+            !self.phase.publishing(),
+            "Finish the interrupted clarification publication first"
+        );
         self.reconcile_answer(w, store, true).map(|_| ())
     }
 
@@ -333,6 +337,10 @@ impl Session {
 
 impl Session {
     pub(crate) fn require_withdrawal_recovery(&self) -> Result<()> {
+        ensure!(
+            !self.phase.publishing(),
+            "Recover the reviewed conclusion with /finish-grilling before continuing"
+        );
         match self.pending_withdrawal.as_ref().map(|batch| &batch.kind) {
             Some(Kind::Round { .. }) => {
                 bail!("A clarification withdrawal is pending. Open F12 to recover it.")
@@ -510,77 +518,39 @@ impl Session {
         plan: Vec<(&RoundReply, Document)>,
         deferred: &[String],
     ) -> Result<()> {
-        let mut answers = plan
-            .into_iter()
-            .filter_map(|(r, d)| r.answer.as_ref().map(|a| (a, d)))
-            .peekable();
-        if answers.peek().is_none() && self.status != Status::Ready {
-            let mut next = self.clone();
-            finish_round(w, &mut next, deferred)?;
-            store.save(&next.id, &next)?;
-            *self = next;
-        }
-        while let Some((answer, d)) = answers.next() {
-            let path = d.path.clone();
-            let prior = if self.round_answer_receipts.is_empty() {
-                "none".to_owned()
-            } else {
-                self.round_answer_receipts
-                    .iter()
-                    .map(|r| r.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            let existing = clarification::existing_answer_source(w, &d, &self.id, answer);
-            let (source, note) = if let Some(source) = existing {
-                (source, None)
-            } else {
-                let source = format!("01_Sources/Assets/USER-{}.md", uuid::Uuid::new_v4());
-                let note = clarification::prepare_answer_note(w, &d, &self.id, &source, answer)
-                    .with_context(|| {
-                        format!("Could not prepare {path}. Answers already saved: {prior}.")
-                    })?;
-                (source, Some(note))
-            };
-            self.pending_round_answer = Some(PendingAnswer {
-                receipt: AnswerReceipt {
-                    published_hash: Some(
-                        note.as_ref()
-                            .map_or_else(|| d.hash.clone(), |note| hash(note.as_bytes())),
-                    ),
-                    path: path.clone(),
-                    source: source.clone(),
-                    answer_hash: hash(answer.as_bytes()),
-                },
-                reuses_source: note.is_none(),
-                finish: answers.peek().is_none().then(|| deferred.to_vec()),
-            });
-            store.save(&self.id, self).with_context(|| {
-                format!("Could not start recording {path}. Answers already saved: {prior}.")
-            })?;
-            let write: Result<()> = (|| {
-                if let Some(note) = note {
-                    crate::workspace::atomic_create(&w.path(&source)?, answer.as_bytes())?;
-                    clarification::write_version(w, &d, &note)?;
-                }
-                Ok(())
-            })();
-            let recorded = self.reconcile_round_answer(w, store)
-                .with_context(|| {
-                    let state = if write.is_ok() { "Question receipt written" } else { "Write interrupted" };
-                    format!("{state} for {path}. Earlier answers saved: {prior}. Press F12 to reconcile the receipt.")
-                })?;
-            write.with_context(||format!("Could not save {path}. Answers already saved: {prior}. Press F12 to review remaining questions."))?;
+        let mut next = self.clone();
+        for (r, d) in plan {
+            if r.withdraw {
+                continue;
+            }
             ensure!(
-                recorded,
-                "Receipt for {path} changed during submission. Earlier answers saved: {prior}. Press F12 to review remaining questions."
+                records::read(w, &d.path)?.hash == r.hash,
+                "Question changed: {}. Reopen the form.",
+                d.path
             );
+            if let Some(text) = &r.answer {
+                if d.metadata["answer_path"].is_string() && clarification::answer(w, &d).is_ok() {
+                    ensure!(
+                        clarification::existing_answer_source(w, &d, &self.id, text).is_some(),
+                        "Review this correction in Chat first"
+                    );
+                }
+                let content = format!(
+                    "{text}\n\n[Clarification reply for {}. Session context only. Stage a supported conclusion with resolve_clarification.]",
+                    d.path
+                );
+                next.remember_reply(w, &d, crate::chat_images::message(content, &[]))?;
+            }
         }
+        finish_round(w, &mut next, deferred)?;
+        let waiting = next.status == Status::WaitingClarification;
+        store.save(&next.id, &next)?;
+        *self = next;
         ensure!(
-            self.status == Status::Ready,
-            "Saved answers need confirmation for {}. Press F12 to review them.",
+            !waiting,
+            "Review changed questions: {}",
             self.round_questions()
-                .map(|q| q.path.as_str())
+                .map(|q| q.path.clone())
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -626,41 +596,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn phase_preview_binds_citations_and_deferral_is_not_assent() {
+        let (_dir, rt, mut s, mut replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let q = &replies[0].path;
+        let version = format!("{}\nSee [[/04_Requirements/SCOPE.md]].", w.read(q).unwrap());
+        atomic_write(&w.path(q).unwrap(), version.as_bytes()).unwrap();
+        replies[0].hash = hash(version.as_bytes());
+        replies[1].answer = None;
+        s.submit_round(w, &rt.store, &replies).unwrap();
+        assert!(
+            s.stage_decision(w, &replies[1].path, "A suggestion is sufficient")
+                .is_ok_and(|was_staged| !was_staged)
+        );
+        s.stage_decision(
+            w,
+            &replies[0].path,
+            "Only the signatory role was identified.",
+        )
+        .unwrap();
+        let preview = s.finish_grilling(w, &rt.store, None).unwrap();
+        let token = preview.split_whitespace().last().unwrap();
+        let source = "04_Requirements/SCOPE.md";
+        assert!(preview.contains(&hash(w.read(source).unwrap().as_bytes())));
+        let edited = format!("{}\nRevised source", w.read(source).unwrap());
+        atomic_write(&w.path(source).unwrap(), edited.as_bytes()).unwrap();
+        assert!(s.finish_grilling(w, &rt.store, Some(token)).is_err());
+        for r in &replies {
+            assert!(records::read(w, &r.path).unwrap().metadata["answer_path"].is_null());
+        }
+    }
+    #[tokio::test]
+    async fn phase_confirmation_survives_interruption_at_each_publication_boundary() {
+        for boundary in 0..=2 {
+            let (_dir, rt, mut session, replies) = round_fixture().await;
+            session
+                .submit_round(&rt.workspace, &rt.store, &replies)
+                .unwrap();
+            for r in &replies {
+                session
+                    .stage_decision(&rt.workspace, &r.path, "The supported fixture decision.")
+                    .unwrap();
+            }
+            let preview = session
+                .finish_grilling(&rt.workspace, &rt.store, None)
+                .unwrap();
+            let token = preview.split_whitespace().last().unwrap();
+            assert!(
+                session
+                    .finish_grilling(&rt.workspace, &rt.store, Some("wrong digest"))
+                    .is_err()
+            );
+            let assets = rt.workspace.path("01_Sources/Assets").unwrap();
+            let count = || {
+                std::fs::read_dir(&assets)
+                    .unwrap()
+                    .filter(|p| {
+                        p.as_ref()
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("CLARIFICATION-")
+                    })
+                    .count()
+            };
+            assert_eq!(count(), 0);
+            let interrupted =
+                session.publish_grilling(&rt.workspace, &rt.store, Some(token), |i| {
+                    ensure!(i != boundary, "simulated interruption");
+                    Ok(())
+                });
+            assert!(
+                interrupted
+                    .unwrap_err()
+                    .to_string()
+                    .contains("simulated interruption")
+            );
+            let mut reopened: Session = rt.store.load(&session.id).unwrap();
+            assert!(reopened.require_withdrawal_recovery().is_err());
+            for _ in 0..2 {
+                reopened
+                    .finish_grilling(&rt.workspace, &rt.store, Some(token))
+                    .unwrap();
+            }
+            assert_eq!(count(), 1);
+            for r in &replies {
+                assert_eq!(
+                    clarification::answer(
+                        &rt.workspace,
+                        &records::read(&rt.workspace, &r.path).unwrap()
+                    )
+                    .unwrap(),
+                    "The supported fixture decision."
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn answering_a_revised_question_retires_the_original_capture() {
         let (_dir, rt, mut session, replies) = round_fixture().await;
         let w = &rt.workspace;
         let path = &replies[0].path;
         let unrelated = w.read(&replies[1].path).unwrap();
-        rt.answer(&mut session, path, "First owner").unwrap();
-        let original = records::read(w, path).unwrap();
-        let source = original.metadata["answer_path"].as_str().unwrap();
+        // Existing source remains immutable when a revised question receives new input.
+        let doc = records::read(w, path).unwrap();
+        let source = clarification::capture_answer(w, &doc, &session.id, "First owner").unwrap();
         let edited = format!("{}\nUpdated rationale", w.read(path).unwrap());
         atomic_write(&w.path(path).unwrap(), edited.as_bytes()).unwrap();
         rt.answer(&mut session, path, "New owner").unwrap();
         let current = records::read(w, path).unwrap();
-        assert_eq!(current.metadata["previous_answers"][0]["path"], source);
-        assert_eq!(
-            current.metadata["previous_answers"][0]["answer_for_sha256"],
-            original.metadata["answer_for_sha256"]
-        );
-        assert!(clarification::correction::ensure_current_source(w, source).is_err());
-        assert!(
-            clarification::correction::ensure_current_source(
-                w,
-                current.metadata["answer_path"].as_str().unwrap()
-            )
-            .is_ok()
-        );
-        assert_eq!(w.read(source).unwrap(), "First owner");
-        assert_eq!(clarification::answer(w, &current).unwrap(), "New owner");
+        assert!(session.current_reply(&current));
+        assert_eq!(w.read(&source).unwrap(), "First owner");
+        assert!(clarification::answer(w, &current).is_err());
         assert_eq!(current.metadata["workflow_status"], "open");
         assert_eq!(w.read(&replies[1].path).unwrap(), unrelated);
-        assert!(
-            rt.answer(&mut session, path, "Different unreviewed owner")
-                .is_err()
-        );
-        rt.answer(&mut session, path, "New owner").unwrap();
-        assert_eq!(records::read(w, path).unwrap().hash, current.hash);
     }
 
     #[tokio::test]
@@ -716,7 +766,10 @@ mod tests {
                 .as_str()
                 .is_some_and(|text| text.contains("missing information remains unknown"))
         }));
-        assert!(s.questions[1].answer.is_some() && s.questions[1].is_pending());
+        assert!(
+            s.current_reply(&records::read(&rt.workspace, &replies[1].path).unwrap())
+                && s.questions[1].is_pending()
+        );
         assert_eq!(s.status, Status::Ready);
 
         let blocked =
@@ -837,31 +890,14 @@ mod tests {
                 w.read(&replies[1].path).unwrap()
             );
             atomic_write(&w.path(&replies[1].path).unwrap(), changed.as_bytes()).unwrap();
-            let err = s.apply_round(&rt.workspace, &rt.store, docs).unwrap_err();
-            let error = format!("{err:#}");
-            assert!(error.contains(&replies[0].path) && error.contains(&replies[1].path));
-            assert_eq!(w.read(&replies[1].path).unwrap(), changed);
-            let first = records::read(w, &replies[0].path).unwrap();
-            let first_source = clarification::answer(w, &first).unwrap();
-            let mut resumed: Session = rt.store.load(&s.id).unwrap();
-            assert_eq!(
-                resumed
-                    .round_questions()
-                    .map(|q| &q.path)
-                    .collect::<Vec<_>>(),
-                [&replies[1].path]
-            );
-            let first_history = resumed.history.clone();
-            assert_eq!(first_history.len(), 1);
+            let err = s.apply_round(w, &rt.store, docs).unwrap_err();
+            assert!(format!("{err:#}").contains(&replies[1].path));
+            assert!(s.history.is_empty());
+            assert!(records::read(w, &replies[0].path).unwrap().metadata["answer_path"].is_null());
             replies[1].hash = hash(changed.as_bytes());
-            resumed
-                .submit_round(&rt.workspace, &rt.store, &replies[1..])
-                .unwrap();
-            assert_eq!(resumed.status, Status::Ready);
-            assert_eq!(resumed.history.len(), 2);
-            assert_eq!(resumed.history[0], first_history[0]);
-            assert_eq!(records::read(w, &replies[0].path).unwrap().hash, first.hash);
-            assert_eq!(clarification::answer(w, &first).unwrap(), first_source);
+            s.submit_round(w, &rt.store, &replies).unwrap();
+            assert_eq!(s.status, Status::Ready);
+            assert_eq!(s.history.len(), 2);
         }
     }
 
@@ -880,11 +916,26 @@ mod tests {
             atomic_write(&w.path(&q.path).unwrap(), legacy.as_bytes()).unwrap();
             q.hash = hash(legacy.as_bytes());
         }
-        let plan = s.prepare_round(&rt.workspace, &replies).unwrap();
-        let second = &replies[1].path;
-        let changed = format!("{}\nUpdated deadline", w.read(second).unwrap());
-        atomic_write(&w.path(second).unwrap(), changed.as_bytes()).unwrap();
-        s.apply_round(&rt.workspace, &rt.store, plan).unwrap_err();
+        // Reconstruct the durable state produced by the previous writer after only
+        // its first answer was published. All retry operations use the current reader.
+        let d = records::read(w, &replies[0].path).unwrap();
+        let text = replies[0].answer.as_deref().unwrap();
+        let source = clarification::capture_answer(w, &d, &s.id, text).unwrap();
+        let published = records::read(w, &d.path).unwrap();
+        s.round_answer_receipts.push(AnswerReceipt {
+            path: d.path,
+            source,
+            answer_hash: hash(text.as_bytes()),
+            published_hash: Some(published.hash),
+        });
+        s.questions[0].answer = Some(text.into());
+        s.history.push(json!({"role":"user","content":text}));
+        rt.save(&s).unwrap();
+        let changed = format!(
+            "{}\nChanged before answer",
+            w.read(&replies[1].path).unwrap()
+        );
+        atomic_write(&w.path(&replies[1].path).unwrap(), changed.as_bytes()).unwrap();
         replies[1].hash = hash(changed.as_bytes());
         let saved = rt.store.load(&s.id).unwrap();
         (dir, rt, saved, replies)

@@ -8,6 +8,7 @@ pub(crate) struct Review {
     pub path: String,
     pub question_sha256: String,
     pub previous: String,
+    transcript_len: usize,
     pub replacement: String,
     pub impacted: BTreeMap<String, String>,
 }
@@ -62,6 +63,7 @@ impl Review {
             path: d.path,
             question_sha256: d.hash,
             previous,
+            transcript_len: s.history.len(),
             replacement: replacement.into(),
             impacted,
         })
@@ -90,16 +92,17 @@ impl Review {
             d.hash == self.question_sha256,
             "Question changed after preview"
         );
-        let mut revised = d.clone();
-        archive_capture(&mut revised, Some(&self.impacted))?;
-        capture_answer(w, &revised, &s.id, &self.replacement)?;
-        s.refresh_questions(w)?;
+        let content = format!(
+            "{}\n\n[Clarification correction for {}. Stage the revised conclusion for phase review.]",
+            self.replacement, d.path
+        );
+        s.remember_reply(w, &d, crate::chat_images::message(content, &[]))?;
         store.save(&s.id, s)
     }
 }
 
 /// Move the current receipt to history before publishing a different capture.
-pub(super) fn archive_capture(
+pub(crate) fn archive_capture(
     d: &mut Document,
     impacted: Option<&BTreeMap<String, String>>,
 ) -> Result<()> {

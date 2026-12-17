@@ -20,6 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 type Queue = Arc<Mutex<VecDeque<String>>>;
 
+fn confirm_phase(w: &Workspace, store: &store::Store, s: &mut Session) {
+    let preview = s.finish_grilling(w, store, None).unwrap();
+    let digest = preview.split_whitespace().last().unwrap();
+    s.finish_grilling(w, store, Some(digest)).unwrap();
+}
+
 #[tokio::test]
 async fn missing_governance_failure_names_the_file_before_any_model_request() {
     let (_dir, w) = fixture();
@@ -212,11 +218,12 @@ async fn image_clarification_answer_records_receipt_without_resolving_or_approvi
     rt.answer_with_images(&mut s, &question, "", &[image])
         .unwrap();
     assert!(!s.questions[0].resolved);
+    assert!(s.questions[0].answer.is_none());
     assert!(
-        s.questions[0]
-            .answer
-            .as_ref()
+        s.history
+            .last()
             .unwrap()
+            .to_string()
             .contains("attachment does not establish source review")
     );
     assert_eq!(s.status, Status::Ready);
@@ -2263,25 +2270,43 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
     assert!(!w.path(&target).unwrap().exists());
 
     queue.lock().unwrap().extend([
-        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The user's answer confirms the integer range from 1 through 7."})),call(1,"confirmed-draft","write_draft",args)]),
+        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The user's answer confirms the integer range from 1 through 7."}))]),
+        chat("Review the clarification conclusion.",vec![]),
+    ]);
+    let answered = json_chat(&w)
+        .args([
+            "--session",
+            id,
+            "--answer",
+            question,
+            "The documented range is 1 through 7.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        answered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let mut session: Session = store.load(id).unwrap();
+    confirm_phase(&w, &store, &mut session);
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "confirmed-draft", "write_draft", args)]),
         review,
-        chat("Draft applied.",vec![]),
+        chat("Draft applied.", vec![]),
     ]);
     let preview = chat_json_output(
         json_chat(&w)
-            .args([
-                "--session",
-                id,
-                "--answer",
-                question,
-                "The documented range is 1 through 7.",
-            ])
+            .args(["--session", id])
             .output()
             .await
             .unwrap(),
         0,
         "waiting_draft_review",
     );
+
     let before = preview.last().unwrap();
     assert_eq!(before["goal"]["status"], "active");
     assert_eq!(before["goal"]["drafts"][0]["receipt"], Value::Null);
@@ -2301,7 +2326,7 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
         after.last().unwrap()["goal"]["drafts"][0]["receipt"]["call_id"],
         "confirmed-draft"
     );
-    assert_eq!(requests.lock().unwrap().len(), 7);
+    assert_eq!(requests.lock().unwrap().len(), 9);
     task.abort();
 }
 
@@ -2840,7 +2865,8 @@ async fn clarification_prevents_parallel_write_and_resumes_after_actual_answer()
         .run(&mut session, None, &tx, &CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(session.status, Status::Completed);
+    assert!(!session.questions[0].resolved);
+    confirm_phase(&w, &runtime.store, &mut session);
     assert!(session.questions[0].resolved);
     assert!(w.read(&question).unwrap().contains("answer_source"));
     server.abort();
@@ -3463,6 +3489,15 @@ async fn classroom_booking(focused: bool) {
         "",
         vec![call(
             0,
+            "weekend-decision",
+            "resolve_clarification",
+            json!({"path":parent.path,"resolution":"Weekend bookings cover the small classroom."}),
+        )],
+    ));
+    queue.lock().unwrap().push_back(chat(
+        "",
+        vec![call(
+            0,
             "weekend-hours",
             "ask_clarification",
             json!({
@@ -3473,6 +3508,10 @@ async fn classroom_booking(focused: bool) {
             }),
         )],
     ));
+    let before_answers = std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect::<std::collections::BTreeSet<_>>();
     let result = chat_command()
         .args([
             "--session",
@@ -3493,7 +3532,50 @@ async fn classroom_booking(focused: bool) {
     assert_eq!(after.questions.len(), 5);
     assert_eq!(w.read(&question).unwrap(), before);
     assert!(after.questions.iter().any(|q| q.question == child));
-    assert!(pm_agent::records::read(&w, &parent.path).unwrap().metadata["answer_path"].is_string());
+    assert!(pm_agent::records::read(&w, &parent.path).unwrap().metadata["answer_path"].is_null());
+    let assets = || {
+        std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(assets(), before_answers);
+    let preview = chat_command()
+        .args(["--session", &id, "--finish-grilling"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let preview = String::from_utf8(preview.stdout).unwrap();
+    assert!(
+        preview.contains("Weekend bookings cover the small classroom.") && preview.contains(child)
+    );
+    assert!(!preview.contains("Only the small classroom."));
+    let token = preview.split_whitespace().last().unwrap();
+    assert_eq!(assets(), before_answers);
+    for _ in 0..2 {
+        let applied = chat_command()
+            .args(["--session", &id, "--finish-grilling", token])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            applied.status.success(),
+            "{}",
+            String::from_utf8_lossy(&applied.stderr)
+        );
+        assert_eq!(assets().difference(&before_answers).count(), 1);
+    }
+    let published = pm_agent::records::read(&w, &parent.path).unwrap();
+    assert_eq!(
+        pm_agent::clarification::answer(&w, &published).unwrap(),
+        "Weekend bookings cover the small classroom."
+    );
+    assert_eq!(published.metadata["workflow_status"], "resolved");
     for sibling in &session.questions[..3] {
         assert!(
             pm_agent::records::read(&w, &sibling.path).unwrap().metadata["answer_path"].is_null()
@@ -3635,7 +3717,13 @@ async fn multiple_questions_require_explicit_answers_and_stale_answers_cannot_re
     assert!(rt.input(&mut s, "Ambiguous reply").is_err());
     rt.answer(&mut s, &first, "Actual synthetic first answer.")
         .unwrap();
-    assert!(s.questions[0].answer.is_some());
+    assert!(
+        s.history
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Actual synthetic first answer.")
+    );
     assert!(s.questions[1].answer.is_none());
     assert!(!w.read(&second).unwrap().contains("answer_received_at"));
     let text = w.read(&first).unwrap();
@@ -3665,8 +3753,8 @@ async fn multiple_questions_require_explicit_answers_and_stale_answers_cannot_re
     assert_eq!(s.status, Status::WaitingClarification);
     assert!(!s.questions[0].resolved);
     assert!(s.history.iter().any(|h| {
-        h.to_string()
-            .contains("does not match the current question")
+        h.to_string().contains("No actual user answer")
+            || h.to_string().contains("Question or answer changed")
     }));
     server.abort();
 }
@@ -4301,7 +4389,9 @@ async fn explicit_answer_adopts_manual_question_and_unresolved_questions_gate_mc
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(s.status, Status::Completed);
+    assert!(!s.questions[0].resolved);
+    confirm_phase(&w, &rt.store, &mut s);
+    assert!(s.questions[0].resolved);
     assert!(s.blocked_questions.is_empty());
     server.abort();
 }
@@ -4645,16 +4735,18 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     let question = s.questions[0].path.clone();
     rt.input(
         &mut s,
-        "Synthetic answer: a supplied measurement records the baseline as 25%.",
+        "Synthetic answer: a supplied measurement establishes a 25% baseline.",
     )
     .unwrap();
     queue.lock().unwrap().extend([
-        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The actual fixture answer provides a measured baseline."}))]),
+        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The supplied measurement establishes a 25% baseline."}))]),
         chat("The answer was recorded.",vec![]),
     ]);
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
+    assert!(!s.questions[0].resolved);
+    confirm_phase(&w, &rt.store, &mut s);
     assert!(s.questions[0].resolved);
     args["citations"]
         .as_array_mut()
@@ -4665,13 +4757,13 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     let answer = packet
         .sources
         .iter()
-        .find(|x| x.path.starts_with("01_Sources/Assets/USER-"))
+        .find(|x| x.path.starts_with("01_Sources/Assets/CLARIFICATION-"))
         .unwrap();
     assert!(answer.path.ends_with(".md"));
     assert!(
         answer
             .content
-            .contains("supplied measurement records the baseline as 25%")
+            .contains("supplied measurement establishes a 25% baseline")
     );
     atomic_write(&w.path(&answer.path).unwrap(), b"Tampered answer").unwrap();
     assert!(Packet::prepare(&w, &args).is_err());

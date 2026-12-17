@@ -15,7 +15,8 @@ Read the [project clarification mode](#project-clarification-mode) before decidi
 2. Ask every in-scope decision whose prerequisites are settled in one round, including independent decisions. Order by impact with stable ties. For each, state the evidence, precise gap, affected work and exact material needed. Offer a labeled suggestion and rationale only when supported. Allow another answer or pending confirmation.
 3. In plain chat, number the questions. Use the [Question template](../80_Templates/Question.md) in the project language. Record actual replies and their source, date and scope. Request an owner or date only when needed; leave unknown fields null. Obtain authorization before contacting anyone externally.
 4. Accept partial replies and deferral. Reassess after each actual answer; keep unanswered questions open without repeating them. Ask a dependent question when its prerequisite is answered. Continue supported independent work and keep the Run blocked while the requested outcome depends on a missing decision. Silence, elapsed time and model confidence supply no evidence.
-5. Resolve a question only when its answer supplies the missing premise. Update affected drafts, repeat relevant checks and apply [baseline rules](../00_Governance/Baselines-and-Changes.md) to approved content.
+5. In native Chat, stage replies in the originating session without creating individual answer assets. When the operator ends the phase, preview one conclusion with question IDs, evidence locators, affected scope and unresolved gaps. Publish only after explicit confirmation of the reviewed digest. See the [native clarification procedure](../agent/Clarification.md). Other hosts use their available recording workflow.
+6. Resolve a question only when its answer supplies the missing premise. Update affected drafts, repeat relevant checks and apply [baseline rules](../00_Governance/Baselines-and-Changes.md) to approved content.
 
 ## Evidence and reasoning
 

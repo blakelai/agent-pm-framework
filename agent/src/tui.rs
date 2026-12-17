@@ -1131,6 +1131,20 @@ fn dispatch(
     {
         app.user_message(&input);
     }
+    if input == "/finish-grilling" || input.starts_with("/finish-grilling ") {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        let session = app
+            .session
+            .as_mut()
+            .context("Resume the originating session")?;
+        let result = session.finish_grilling(
+            workspace,
+            store,
+            input.strip_prefix("/finish-grilling ").map(str::trim),
+        )?;
+        app.notice(&result);
+        return Ok(None);
+    }
     if input == "/cancel-answer" {
         app.answer_correction = None;
         app.notice("Answer correction cancelled.");
@@ -1935,10 +1949,18 @@ mod tests {
         let token = preview.token().unwrap();
         preview.apply(&w, s, &store, &token).unwrap();
         assert!(preview.apply(&w, s, &store, &token).is_err());
+        assert_eq!(
+            records::read(&w, &a).unwrap().metadata["answer_path"],
+            first
+        );
+        s.stage_decision(&w, &a, "Deposit is 30").unwrap();
+        let preview = s.finish_grilling(&w, &store, None).unwrap();
+        s.finish_grilling(&w, &store, preview.split_whitespace().last())
+            .unwrap();
         let current = records::read(&w, &a).unwrap();
         assert_eq!(current.metadata["previous_answers"][0]["path"], first);
         assert_eq!(w.read(&first).unwrap(), "Deposit is 20");
-        assert_eq!(current.metadata["workflow_status"], "open");
+        assert_eq!(current.metadata["workflow_status"], "resolved");
         assert_eq!(
             clarification::answer(&w, &current).unwrap(),
             "Deposit is 30"
@@ -1954,10 +1976,8 @@ mod tests {
         );
         let mut restored: Session = store.load(&s.id).unwrap();
         restored.refresh_questions(&w).unwrap();
-        assert_eq!(
-            restored.questions[0].answer.as_deref(),
-            Some("Deposit is 30")
-        );
+        assert!(restored.questions[0].resolved);
+        assert!(restored.questions[0].answer.is_none());
     }
 
     #[test]
@@ -2068,7 +2088,13 @@ mod tests {
         let session: Session = store.load(&app.session.as_ref().unwrap().id).unwrap();
         assert_eq!(session.status, Status::Ready);
         let record = records::read(&workspace, question_path).unwrap();
-        assert_eq!(clarification::answer(&workspace, &record).unwrap(), answer);
+        assert!(clarification::answer(&workspace, &record).is_err());
+        assert!(
+            session
+                .history
+                .iter()
+                .any(|v| v["content"].as_str().is_some_and(|s| s.contains(answer)))
+        );
         assert!(
             session
                 .questions

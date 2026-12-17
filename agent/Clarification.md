@@ -46,7 +46,11 @@ For a coding agent in another host, the same Markdown handoff can use a heading 
 
 ### Answer records
 
-Actual replies are captured as UTF-8 Markdown source assets with their path, SHA256, session locator and time. Existing plain-text assets remain readable at their recorded paths. The response fingerprint covers the question body and original metadata, including scope. It excludes response/status fields. Changing the question, scope or captured response invalidates the old response. Receipt alone leaves the question open. `resolve_clarification` additionally needs a nonempty explanation of how the actual response supplies the missing premise. It never establishes project approval or human verification.
+During a clarification phase, Chat keeps each reply in the originating transcript. CLI `--answer`, an ordinary reply to a single pending question, F12, and an imported questionnaire use the same phase. Submitting a round resumes work; it does not publish answers or close the phase. A reply can guide subsequent questions. The Agent stages a concise supported decision with `resolve_clarification`. Independent drafts can proceed; formal writes relying on an unresolved premise still require evidence.
+
+When ready, use `/finish-grilling` in Chat or `chat --session ID --finish-grilling` in the shell. Read the entire preview. Check the scope, sources, decision text and the separate unresolved section. To change a tentative reply, answer its question again and review a fresh preview. To publish, repeat the command with the displayed digest. This writes one Markdown conclusion for the phase and links each confirmed question to its own section. Other questions stay open. A suggestion, a blank field, silence, closing Chat or completing another turn does not confirm anything. Confirmation records the clarification only and grants no business approval.
+
+After an interruption, reopen the originating session and repeat the same confirmation. A changed question or changed cited source requires review. Older per-answer assets and existing source references remain readable; recovery can reconcile an old interrupted write.
 
 Chat refreshes saved question state from the Vault when a session opens and when monitored question files change. F12 is offered for the current answer form or recovery work. In Browse, F9 shows the scope and status of other questions affecting the session. Ordinary Chat instructions and live corrections stay in local session history.
 

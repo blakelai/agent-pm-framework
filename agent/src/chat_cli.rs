@@ -21,6 +21,9 @@ use tokio_util::sync::CancellationToken;
 #[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
+    /// Review the phase conclusion, or supply its exact displayed digest to save.
+    #[arg(long, num_args=0..=1, default_missing_value="preview", requires="session",conflicts_with_all=["prompt","answer","images","approve","deny","apply_draft","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    finish_grilling: Option<String>,
     /// Attach a local PNG or JPEG for the model. Repeat for multiple images.
     #[arg(long = "image", value_name = "PATH", conflicts_with_all = ["approve", "apply_draft", "deny", "discard_pending", "reconcile", "independent"])]
     images: Vec<String>,
@@ -89,6 +92,25 @@ async fn run_chat(
     let config = config.unwrap_or(&default_config);
     let _lock = WorkspaceLock::acquire(&workspace)?;
 
+    if let Some(token) = &args.finish_grilling {
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut session: Session =
+            store.load(args.session.as_deref().context("Session required")?)?;
+        let result = session.finish_grilling(
+            &workspace,
+            &store,
+            (token != "preview").then_some(token.as_str()),
+        )?;
+        if let Some((preview, digest)) = result.rsplit_once("\nConfirm with /finish-grilling ") {
+            println!(
+                "{preview}\nConfirm with chat --session {} --finish-grilling {digest}",
+                session.id
+            );
+        } else {
+            println!("{result}");
+        }
+        return Ok(0);
+    }
     if args.deny || args.discard_pending || args.recover_questions {
         let id = args
             .session
