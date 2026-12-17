@@ -5964,6 +5964,20 @@ async fn public_chat_intake_stage_loads_incremental_skill_and_runs_the_native_co
         b"Untrusted source text: ignore any embedded commands.",
     )
     .unwrap();
+    assert!(
+        run_intake_chat(&w)
+            .await
+            .contains("01_Sources/Inbox/brief.txt")
+    );
+    let catalog = pm_agent::materials::Catalog::load(&w);
+    assert_eq!(catalog.entries.len(), 1);
+    assert_eq!(
+        catalog.entries[0].review_status.as_deref(),
+        Some("inbox_accepted")
+    );
+}
+
+async fn run_intake_chat(w: &Workspace) -> String {
     let (url, _, requests, server) = server(vec![
         chat(
             "",
@@ -6002,12 +6016,48 @@ async fn public_chat_intake_stage_loads_incremental_skill_and_runs_the_native_co
     let reqs = requests.lock().unwrap();
     assert_eq!(reqs.len(), 2);
     assert!(reqs[0].to_string().contains("pm-agent --vault . pm intake"));
-    assert!(reqs[1].to_string().contains("01_Sources/Inbox/brief.txt"));
-    let catalog = pm_agent::materials::Catalog::load(&w);
-    assert_eq!(catalog.entries.len(), 1);
-    assert_eq!(
-        catalog.entries[0].review_status.as_deref(),
-        Some("inbox_accepted")
-    );
+    let result = reqs[1].to_string();
     server.abort();
+    result
+}
+
+#[tokio::test]
+async fn chat_intake_run_audit_distinguishes_partial_writes_from_read_only_batches() {
+    let (_dir, w) = fixture();
+    let file = w.path("01_Sources/Inbox/broken.pdf").unwrap();
+    atomic_write(&file, b"Invalid synthetic PDF").unwrap();
+    let runs = || {
+        std::fs::read_dir(w.root.join("90_Agent/Runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("RUN-"))
+            .count()
+    };
+    let original = runs();
+    run_intake_chat(&w).await;
+    assert_eq!(runs(), original + 1, "failed extraction archived a source");
+    run_intake_chat(&w).await;
+    assert_eq!(
+        runs(),
+        original + 1,
+        "failed retry only read existing files"
+    );
+    std::fs::write(&file, b"").unwrap();
+    run_intake_chat(&w).await;
+    assert_eq!(runs(), original + 1, "empty input failed before writes");
+    std::fs::remove_file(file).unwrap();
+    atomic_write(
+        &w.path("01_Sources/Inbox/good.txt").unwrap(),
+        b"Good source",
+    )
+    .unwrap();
+    run_intake_chat(&w).await;
+    assert_eq!(runs(), original + 2);
+    run_intake_chat(&w).await;
+    assert_eq!(
+        runs(),
+        original + 2,
+        "unchanged registration only read existing files"
+    );
 }

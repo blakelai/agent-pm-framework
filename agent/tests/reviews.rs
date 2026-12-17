@@ -501,7 +501,7 @@ fn inbox_intake_rejects_aliases_and_recovers_after_an_interrupted_registration()
     assert_eq!(w.read(&source).unwrap(), note);
     assert_eq!(summary(&w, &id).state, "inbox_accepted");
     std::fs::write(w.path(path).unwrap(), b"new bytes").unwrap();
-    assert_eq!(summary(&w, &id).state, "pending");
+    assert_eq!(summary(&w, &id).state, "inbox_accepted");
     let outside = w.path("input.txt").unwrap();
     let alias = w.path("01_Sources/Inbox/alias.txt").unwrap();
     std::os::unix::fs::symlink(&outside, &alias).unwrap();
@@ -538,4 +538,34 @@ fn inbox_visual_placement_keeps_visual_and_claim_review_gaps_visible() {
     assert_eq!(summary(&w, &id).state, "pending");
     assert_eq!(pm(&w, &["intake"], 1)["failed"], 1);
     assert_eq!(w.read(&extracted).unwrap(), "external edit");
+}
+
+#[test]
+fn placement_survives_removal_and_verified_history_allows_a_new_revision() {
+    let (_dir, w, id) = fixture();
+    let path = w.path("01_Sources/Inbox/brief.txt").unwrap();
+    workspace::atomic_write(&path, &std::fs::read(w.path("input.txt").unwrap()).unwrap()).unwrap();
+    pm(&w, &["intake"], 0);
+    std::fs::rename(&path, w.path("moved.txt").unwrap()).unwrap();
+    let state = |id: &str| pm(&w, &["materials", id], 0)["review"]["state"].clone();
+    assert_eq!(state(&id), "inbox_accepted");
+    workspace::atomic_write(&path, b"second version").unwrap();
+    pm(&w, &["intake"], 0);
+    let second = format!("SRC-{}", &workspace::hash(b"second version")[..16]);
+    assert_eq!(state(&id), "inbox_accepted");
+    save(&w, &edit(&w, &id, "REVIEW-OLD"));
+    assert_eq!(state(&id), "verified");
+    assert_eq!(state(&second), "inbox_accepted");
+    let mut review = edit(&w, &second, "REVIEW-SECOND");
+    set(&mut review, "coverage", "partial");
+    set(&mut review, "follow_up", "Inspect the outstanding section.");
+    save(&w, &review);
+    assert_eq!(state(&second), "partial");
+    workspace::atomic_write(&path, b"third version").unwrap();
+    pm(&w, &["intake"], 0);
+    assert_eq!(
+        state(&format!("SRC-{}", &workspace::hash(b"third version")[..16])),
+        "pending"
+    );
+    assert_eq!(state(&id), "verified");
 }

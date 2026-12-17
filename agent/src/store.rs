@@ -106,7 +106,9 @@ impl Store {
             let published = match name.as_str() {
                 "write_draft" => result["status"] == "draft_saved",
                 "delegate_research" => result["status"] == "research_recorded",
-                "pm" if result["imported"].as_u64().is_some_and(|n| n > 0) => {
+                "pm" if result["project_written"] == true
+                    || result["imported"].as_u64().is_some_and(|n| n > 0) =>
+                {
                     let args: serde_json::Value = serde_json::from_str(&row.get::<_, String>(1)?)?;
                     args["command"] == "intake"
                 }

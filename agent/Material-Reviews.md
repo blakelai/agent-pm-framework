@@ -88,7 +88,7 @@ Without new recorded review history, legacy source review_status and evidence wo
 
 ### Inbox placement
 
-Run `pm-agent --vault . pm intake` after placing originals in `01_Sources/Inbox/`. A current `inbox_accepted` assessment clears the routine source-intake reminder. The receipt identifies the path, original digest, source note and extraction version. Its import timestamp describes processing. No review actor, review time, coverage or independent claim assessment is recorded. Visual and layout-dependent claims still need inspection of the original. Formal review history takes precedence. When a previously reviewed Inbox path receives new bytes, inspect the new version before using it in place of the reviewed one. Outside the Inbox, `pm ingest PATH` retains its manual review process.
+Run `pm-agent --vault . pm intake` after placing originals in `01_Sources/Inbox/`. A current `inbox_accepted` assessment clears the routine source-intake reminder. The receipt identifies the path, original digest, source note and extraction version. Its import timestamp describes processing. No review actor, review time, coverage or independent claim assessment is recorded. Visual and layout-dependent claims still need inspection of the original. Formal review history takes precedence. A changed Inbox file registers a separate version. A full verified review of the earlier version permits routine intake of the new version. Outstanding formal findings on an earlier version keep the replacement pending. Moving or deleting the Inbox copy preserves the archived assessment. Outside the Inbox, `pm ingest PATH` retains its manual review process.
 
 ## Partial source review
 

@@ -92,7 +92,13 @@ pub fn ingest(workspace: &Workspace, file: &str) -> Result<Value> {
     let catalog = Catalog::load(workspace)?;
     let file = input_path(workspace, file)?;
     let raw = bytes(&file, 50_000_000)?;
-    let target = ingest_asset(workspace, &catalog, &raw, AssetOrigin::Original(&file))?;
+    let target = ingest_asset(
+        workspace,
+        &catalog,
+        &raw,
+        AssetOrigin::Original(&file),
+        &mut false,
+    )?;
     saved(workspace, &target)
 }
 
@@ -107,6 +113,7 @@ pub(crate) fn ingest_normalized_png(
         &Catalog::load(workspace)?,
         png,
         AssetOrigin::NormalizedPng { selected_file_name },
+        &mut false,
     )
 }
 
@@ -138,6 +145,7 @@ fn ingest_asset(
     catalog: &Catalog,
     raw: &[u8],
     origin: AssetOrigin<'_>,
+    wrote: &mut bool,
 ) -> Result<String> {
     let sha = hash(raw);
     let id = format!("SRC-{}", &sha[..16]);
@@ -227,6 +235,7 @@ fn ingest_asset(
         );
     } else {
         create(&asset_path, raw)?;
+        *wrote = true;
     }
     if extracted_path.try_exists()? {
         ensure!(
@@ -235,8 +244,10 @@ fn ingest_asset(
         );
     } else {
         create(&extracted_path, extract.as_bytes())?;
+        *wrote = true;
     }
     create(&target_path, content.as_bytes())?;
+    *wrote = true;
     Ok(target)
 }
 

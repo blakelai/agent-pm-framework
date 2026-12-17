@@ -116,7 +116,7 @@ fn same(a: &Version, b: &Version) -> bool {
         && a.extraction_sha256 == b.extraction_sha256
         && a.sha256 == b.sha256
 }
-fn process(w: &Workspace, catalog: &Catalog, path: &str) -> Result<Value> {
+fn process(w: &Workspace, catalog: &Catalog, path: &str, wrote: &mut bool) -> Result<Value> {
     let raw = inbox_bytes(w, path)?;
     ensure!(!raw.is_empty(), "Inbox file is empty");
     let sha = hash(&raw);
@@ -138,7 +138,13 @@ fn process(w: &Workspace, catalog: &Catalog, path: &str) -> Result<Value> {
     let source = if prior.is_some() {
         canonical
     } else {
-        ingest_asset(w, catalog, &raw, AssetOrigin::Original(Path::new(path)))?
+        ingest_asset(
+            w,
+            catalog,
+            &raw,
+            AssetOrigin::Original(Path::new(path)),
+            wrote,
+        )?
     };
     let doc = crate::records::read(w, &source)?;
     let status = string(&doc.metadata, "extraction_status")?;
@@ -184,6 +190,7 @@ fn process(w: &Workspace, catalog: &Catalog, path: &str) -> Result<Value> {
         );
     } else {
         super::create(&index, path.as_bytes())?;
+        *wrote = true;
     }
     if !unchanged {
         ensure!(
@@ -197,6 +204,7 @@ fn process(w: &Workspace, catalog: &Catalog, path: &str) -> Result<Value> {
             "Inbox path history exceeds 2 MB; history retained"
         );
         atomic_write(&dest, &data)?;
+        *wrote = true;
     }
     Ok(
         json!({"path":path,"source":source,"sha256":sha,"extraction_status":status,"status":if unchanged {"unchanged"} else {"imported"}}),
@@ -209,6 +217,7 @@ pub(crate) fn run(w: &Workspace) -> Result<Value> {
     let catalog = Catalog::load(w)?;
     let mut files = vec![];
     let mut failed = 0;
+    let mut wrote = false;
     for entry in walkdir::WalkDir::new(root)
         .follow_root_links(false)
         .follow_links(false)
@@ -226,7 +235,7 @@ pub(crate) fn run(w: &Workspace) -> Result<Value> {
                 .strip_prefix(&w.root)?
                 .to_str()
                 .context("Non-UTF-8 Inbox path")?;
-            process(w, &catalog, path)
+            process(w, &catalog, path, &mut wrote)
                 .map(Some)
                 .with_context(|| path.to_owned())
         })();
@@ -247,7 +256,7 @@ pub(crate) fn run(w: &Workspace) -> Result<Value> {
         format!("Imported {imported}, unchanged {unchanged}, failed {failed}")
     };
     Ok(
-        json!({"inbox":INBOX,"files":files,"imported":imported,"unchanged":unchanged,"failed":failed,"stdout":label,"exit_code":if failed>0 {1}else{0}}),
+        json!({"inbox":INBOX,"project_written":wrote,"files":files,"imported":imported,"unchanged":unchanged,"failed":failed,"stdout":label,"exit_code":if failed>0 {1}else{0}}),
     )
 }
 
@@ -281,27 +290,39 @@ pub(crate) fn accepted(r: &Records, d: &Document) -> Result<bool> {
             continue;
         }
         let receipt = load(w, &file)?;
-        let Some(last) = receipt.versions.last() else {
+        let Some(position) = receipt
+            .versions
+            .iter()
+            .rposition(|v| v.source == d.path && v.sha256 == sha)
+        else {
             continue;
         };
-        if last.source != d.path || last.sha256 != sha {
-            continue;
+        // Evaluate only earlier versions of this placement. A later revision
+        // cannot retroactively change the assessment of an archived source.
+        for previous in &receipt.versions[..position] {
+            if previous.source != d.path
+                && r.active.iter().any(|review| {
+                    review.kind == crate::reviews::KIND
+                        && review.metadata["workflow_status"] != "draft"
+                        && review.metadata["target_id"].as_str().is_some_and(|id| {
+                            previous.source == format!("01_Sources/Notes/{id}.md")
+                        })
+                })
+            {
+                let prior = crate::records::read(w, &previous.source)?;
+                ensure!(
+                    prior
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| previous.source == format!("01_Sources/Notes/{id}.md")),
+                    "Prior reviewed source identity changed"
+                );
+                if !crate::reviews::summary(r, &prior).verified {
+                    return Ok(false);
+                }
+            }
         }
-        if !w.path(&receipt.path)?.try_exists()? || hash(&inbox_bytes(w, &receipt.path)?) != sha {
-            continue;
-        }
-        if receipt.versions.iter().any(|v| {
-            r.active.iter().any(|review| {
-                review.kind == crate::reviews::KIND
-                    && review.metadata["workflow_status"] != "draft"
-                    && review.metadata["target_id"]
-                        .as_str()
-                        .is_some_and(|id| v.source == format!("01_Sources/Notes/{id}.md"))
-            })
-        }) {
-            return Ok(false);
-        }
-        matched |= same(last, &imported_version(w, d, &sha)?);
+        matched |= same(&receipt.versions[position], &imported_version(w, d, &sha)?);
     }
     Ok(matched)
 }

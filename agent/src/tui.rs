@@ -3183,6 +3183,29 @@ mod tests {
             .push(json!({"role":"assistant","content":"Superseded answer"}));
         parent.selected_skills.push("later-only-skill".into());
         parent.status = Status::Completed;
+        // A failed intake may already have published a source. Rewind forks
+        // the conversation and must leave that output attributed to its parent.
+        let original = b"Invalid synthetic PDF";
+        crate::workspace::atomic_write(&w.path("01_Sources/Inbox/failed.pdf").unwrap(), original)
+            .unwrap();
+        let args = json!({"command":"intake","args":[]});
+        let result = crate::tools::execute(&w, "pm", &args).await.unwrap();
+        assert_eq!(result["failed"], 1);
+        assert_eq!(result["imported"], 0);
+        runtime
+            .store
+            .begin_call(&parent.id, "failed-intake", "pm", &args.to_string())
+            .unwrap();
+        runtime
+            .store
+            .finish_call(
+                &parent.id,
+                "failed-intake",
+                "completed",
+                &result.to_string(),
+            )
+            .unwrap();
+        assert!(runtime.store.has_project_output(&parent.id).unwrap());
         runtime.save(&parent).unwrap();
         let store = &runtime.store;
         let mut app = App::new(vec![]);
@@ -3218,6 +3241,10 @@ mod tests {
         assert_eq!(branch.status, Status::Completed, "{:?}", branch.error);
         assert!(branch.selected_skills.is_empty());
         assert_eq!(app.session.as_ref().unwrap().id, branch.id);
+        assert!(store.has_project_output(&parent.id).unwrap());
+        assert!(!store.has_project_output(&branch.id).unwrap());
+        let asset = format!("01_Sources/Assets/{}.pdf", crate::workspace::hash(original));
+        assert_eq!(std::fs::read(w.path(&asset).unwrap()).unwrap(), original);
         assert_ne!(branch.id, parent.id);
         assert_eq!(branch.rewound_from.as_ref().unwrap().session_id, parent.id);
         assert_eq!(&branch.history[..2], &parent.history[..2]);
