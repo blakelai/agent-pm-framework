@@ -14,3 +14,5 @@ Follow the [Vault authoring contract](../../AGENTS.md#project-authoring).
 3. For a formal review, record the actual reviewer, date and method. Record source and claim reviews against their own targets. For a partial inspection, use the [Partial source review](../../agent/Material-Reviews.md#partial-source-review) and record the remaining scope.
 
 Check that each input has provenance and processing status, each used claim has a locator, and each unreadable or conflicting input has follow-up.
+
+Look up available facts first. In one round ask every in-scope decision whose prerequisites are settled, including independent decisions. Order by impact and keep a stable order for ties. Explain the evidence, gap and affected work for each. Offer a labeled suggested answer with reasons only when supported. Accept partial replies and deferral. Recompute from actual answers; leave unanswered questions open without repeating them, and wait to ask dependent questions until their prerequisites are answered. Apply the current clarification mode and keep supported independent work moving.

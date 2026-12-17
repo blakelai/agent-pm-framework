@@ -12,7 +12,7 @@ Missing information stays unknown. The application records which work a question
 
 `ask_clarification` persists a project-language question and displays its requested information. It always pauses the run and discards later calls in the same model response, including parallel writes. The user sees the question before any continuation.
 
-Each round starts with one focused question. Up to two closely related questions can accompany it in the optional `related` array. Each has its own evidence, missing detail, scope and optional `suggestion`. The next round depends on the answers received.
+Look up available facts first. In one round ask every in-scope decision whose prerequisites are settled, including independent decisions. Order by impact and keep a stable order for ties. Explain the evidence, gap and affected work for each. Offer a labeled suggested answer with reasons only when supported. Accept partial replies and deferral. Recompute from actual answers; leave unanswered questions open without repeating them, and wait to ask dependent questions until their prerequisites are answered. The first item and optional `related` array retain their wire format. All items appear in the same answer form and questionnaire. Native Chat preserves the supplied order. The author identifies impact and prerequisites from evidence. Grounding checks the bounded draft packet and retains findings that name an unresolved prerequisite for later review. If a packet exceeds the existing source, byte or line limits, narrow the draft and review the remaining material separately; packet size is independent of decision readiness.
 
 New questions use the `clarification-v1` profile:
 

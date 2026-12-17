@@ -3249,6 +3249,18 @@ async fn classroom_booking(focused: bool) {
     let asset = "01_Sources/Assets/classroom.md";
     atomic_write(&w.path(asset).unwrap(), b"# Classroom brief").unwrap();
     let mut round = json!({"question":"Which deposit rule applies to the large classroom?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large],"related":[{"question":"Who authorizes the large-room refund?","body":"See [brief](../01_Sources/Assets/classroom.md).","decision_impact":"decision","blocking_scope":"records","affected_paths":[large]}]});
+    for (question, path) in [
+        ("Who may cancel a booking?", "04_Requirements/REQ-CANCEL.md"),
+        (
+            "Which rooms may be booked on weekends?",
+            "04_Requirements/REQ-WEEKEND.md",
+        ),
+    ] {
+        round["related"].as_array_mut().unwrap().push(json!({
+            "question":question, "body":"The classroom brief leaves this policy open.",
+            "decision_impact":"decision","blocking_scope":"records","affected_paths":[path]
+        }));
+    }
     if focused {
         round["related"].as_array_mut().unwrap().push(json!({"question":"Who tracks the internal KPI?","body":"Administrative follow-up only.","decision_impact":"incidental_management"}));
     }
@@ -3332,9 +3344,9 @@ async fn classroom_booking(focused: bool) {
             .iter()
             .filter(|d| d.kind == "question")
             .count(),
-        2
+        4
     );
-    assert_eq!(session.questions.len(), 2);
+    assert_eq!(session.questions.len(), 4);
     let question = session.questions[0].path.clone();
     let before = w.read(&question).unwrap();
     let args = |path: &str, mut meta: Value, citations: Value| {
@@ -3410,7 +3422,7 @@ async fn classroom_booking(focused: bool) {
         "{:?}",
         session.error
     );
-    assert_eq!(session.questions.len(), 2);
+    assert_eq!(session.questions.len(), 4);
     assert_eq!(w.read(&question).unwrap(), before);
     assert!(!w.path(large).unwrap().exists());
     for path in [req, pbi, tc] {
@@ -3442,6 +3454,48 @@ async fn classroom_booking(focused: bool) {
     assert_eq!(coverage.pbis[0].path, pbi);
     assert_eq!(coverage.cases[0].path, tc);
     assert!(coverage.runs.is_empty());
+    // A scripted provider owns the semantic prerequisite. The public CLI must
+    // preserve the unanswered siblings and capture only the selected answer.
+    let parent = &session.questions[3];
+    let child = "Which weekend opening hours apply to those rooms?";
+    assert!(!session.questions.iter().any(|q| q.question == child));
+    queue.lock().unwrap().push_back(chat(
+        "",
+        vec![call(
+            0,
+            "weekend-hours",
+            "ask_clarification",
+            json!({
+                "question":child, "body":"The operator has now selected the weekend rooms.",
+                "decision_impact":"decision", "blocking_scope":"records",
+                "affected_paths":["04_Requirements/REQ-WEEKEND.md"]
+            }),
+        )],
+    ));
+    let result = chat_command()
+        .args([
+            "--session",
+            &id,
+            "--answer",
+            &parent.path,
+            "Only the small classroom.",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let after: Session = store.load(&id).unwrap();
+    assert!(after.questions.iter().any(|q| q.question == child));
+    assert!(pm_agent::records::read(&w, &parent.path).unwrap().metadata["answer_path"].is_string());
+    for sibling in &session.questions[..3] {
+        assert!(
+            pm_agent::records::read(&w, &sibling.path).unwrap().metadata["answer_path"].is_null()
+        );
+    }
     server.abort();
 }
 
@@ -5882,6 +5936,23 @@ async fn check_mixed_grounding(decision: &str) {
         "findings":[{"claim":"Pat owns the KPI.","reason":"Missing owner.","decision_impact":"incidental_management"},{"claim":"Staff can authorize refunds.","reason":"Authorization determines refund access.","decision_impact":"decision","question":"Who may authorize a refund?"}],
         "question":"Who owns the KPI?","body":"Name the reporting owner."
     });
+    // The same unsupported assertion can leave several distinct decisions open.
+    // One conditional decision waits for an actual answer and is never published here.
+    let additional = [
+        "Which payment methods support refunds?",
+        "What is the refund window?",
+        "Which bookings are eligible?",
+    ];
+    for question in additional {
+        review["findings"].as_array_mut().unwrap().push(json!({
+            "claim":"Staff can authorize refunds.","reason":"The source leaves this refund policy open.",
+            "decision_impact":"decision","question":question
+        }));
+    }
+    review["findings"].as_array_mut().unwrap().push(json!({
+        "claim":"Staff can authorize refunds.","reason":"Delegation depends on the authorized role.",
+        "decision_impact":"decision","deferred_until":"The refund authorizer has been selected."
+    }));
     if decision == "revise_draft" {
         review["decision"] = json!(decision);
         review["question"] = json!("");
@@ -5925,12 +5996,17 @@ async fn check_mixed_grounding(decision: &str) {
         .iter()
         .filter(|d| d.kind == "question")
         .collect();
-    assert_eq!(questions.len(), 1);
-    assert_eq!(
-        questions[0].metadata["title"],
-        "Who may authorize a refund?"
-    );
-    assert_eq!(questions[0].metadata["decision_impact"], "decision");
+    assert_eq!(questions.len(), 4);
+    for title in ["Who may authorize a refund?"]
+        .into_iter()
+        .chain(additional)
+    {
+        assert!(
+            questions.iter().any(
+                |q| q.metadata["title"] == title && q.metadata["decision_impact"] == "decision"
+            )
+        );
+    }
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     server.abort();
 }
