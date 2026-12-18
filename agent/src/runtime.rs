@@ -1159,7 +1159,7 @@ impl Runtime {
             "No clarification pause to continue"
         );
         self.check_provider(s)?;
-        s.history.push(json!({"role":"user","content":"[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open.]"}));
+        s.history.push(json!({"role":"user","content":"[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones. Leave unresolved routing and approvals pending; keep optional metadata unset and put sourced facts in the reviewed body.]"}));
         s.status = Status::Ready;
         self.save(s)
     }
@@ -1841,6 +1841,7 @@ impl Runtime {
                     return Ok(());
                 }
                 let mut gate = None;
+                let mut provisional_identity = None;
                 if call.name == "write_draft" {
                     let path = tools::string(&args, "path")?;
                     if s.goal.as_ref().is_some_and(|goal| !goal.allows_draft(path)) {
@@ -1861,8 +1862,26 @@ impl Runtime {
                         }
                     }
                     if !blocked.is_empty() {
-                        gate =
-                            Some(json!({"status":"blocked_by_clarification","questions":blocked}));
+                        // Re-entry is confined to a previously reviewed draft identity in
+                        // this session, and to its own still-open questions.
+                        if blocked.iter().all(|b| {
+                            s.questions
+                                .iter()
+                                .any(|q| q.is_pending() && q.path == b.path)
+                        }) && let Some(observation) = s.draft_reviews.iter().rev().find(|r| {
+                            r.packet.path == path
+                                && r.outcome == Some(grounding::ReviewOutcome::HumanDecision)
+                        }) && let Ok((meta, _)) = parse_note(&observation.packet.candidate)
+                            && let (Some(id), Some(kind @ ("brd" | "plan"))) =
+                                (meta["id"].as_str(), meta["type"].as_str())
+                        {
+                            provisional_identity = Some((id.to_owned(), kind.to_owned()));
+                        }
+                        if provisional_identity.is_none() {
+                            gate = Some(
+                                json!({"status":"blocked_by_clarification","questions":blocked}),
+                            );
+                        }
                     }
                     for q in s.questions.iter().filter(|q| q.is_pending()) {
                         let (meta, _) = parse_note(&self.workspace.read(&q.path)?)?;
@@ -1896,6 +1915,7 @@ impl Runtime {
                     continue;
                 }
                 let mut grounding_receipt = None;
+                let mut provisional_write = None;
                 if let Some(preview) = &s.draft_preview {
                     if let Err(error) = preview.ensure_current(&self.workspace, &call, &args) {
                         let message = format!(
@@ -1935,7 +1955,13 @@ impl Runtime {
                             tools::string(&args, "path")?
                         ),
                     });
-                    let packet = match grounding::Packet::prepare(&self.workspace, &args) {
+                    let prepare = || match &provisional_identity {
+                        Some(identity) => {
+                            grounding::Packet::provisional(&self.workspace, &args, identity)
+                        }
+                        None => grounding::Packet::prepare(&self.workspace, &args),
+                    };
+                    let packet = match prepare() {
                         Ok(packet) => packet,
                         Err(error) => {
                             record_tool(
@@ -1961,7 +1987,10 @@ impl Runtime {
                     if self.pause_for_limit(s, events)? {
                         return Ok(());
                     }
-                    if let Err(error) = packet.ensure_current(&self.workspace, &args) {
+                    if let Err(error) = prepare().and_then(|current| {
+                        ensure!(current.fingerprint()? == packet.fingerprint()?, "Draft, source or language changed during grounding review; reread before writing");
+                        Ok(())
+                    }) {
                         record_tool(
                             &mut s.history,
                             &call,
@@ -1986,6 +2015,12 @@ impl Runtime {
                         continue;
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
+                        if provisional_identity.is_some() {
+                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":review.findings,"instruction":"Keep the existing questions open. Revise the draft to contain only independently supported facts and explicitly conditional work; do not repeat open questions or infer their answers."}).to_string());
+                            s.pending.remove(0);
+                            self.save(s)?;
+                            continue;
+                        }
                         let mut plan = match self.plan_questions(
                             s,
                             &review.question_round(&packet.path, packet.delivery_focused),
@@ -2026,6 +2061,9 @@ impl Runtime {
                         }
                     }
                     grounding_receipt = Some(packet.fingerprint()?);
+                    if provisional_identity.is_some() {
+                        provisional_write = Some(packet);
+                    }
                 }
                 let needs_approval = if tools::requires_approval(&call.name, &args)
                     && approved.as_deref() != Some(call.local_id())
@@ -2123,7 +2161,25 @@ impl Runtime {
                         state: ToolState::Running,
                         result: None,
                     });
-                    let result = if call.name == "resolve_clarification" {
+                    let result = if let (Some(packet), Some(identity)) =
+                        (&provisional_write, &provisional_identity)
+                    {
+                        (|| {
+                            let current =
+                                grounding::Packet::provisional(&self.workspace, &args, identity)?;
+                            ensure!(
+                                current.fingerprint()? == packet.fingerprint()?,
+                                "Provisional evidence or pending scope changed before write"
+                            );
+                            crate::workspace::atomic_write(
+                                &self.workspace.path(&current.path)?,
+                                current.candidate.as_bytes(),
+                            )?;
+                            Ok(
+                                json!({"status":"draft_saved","sha256":current.candidate_sha256,"semantic_review":"required"}),
+                            )
+                        })()
+                    } else if call.name == "resolve_clarification" {
                         self.resolve(s, &args)
                     } else if call.name.starts_with("mcp_") {
                         self.mcp.call(&call.name, args.clone()).await

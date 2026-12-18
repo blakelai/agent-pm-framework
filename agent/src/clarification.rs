@@ -633,7 +633,7 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
     }
     let eligible = scoped && !lines.is_empty();
     let mut next = if eligible {
-        "Can continue: evidence-backed work outside the listed dependencies. Each proposed write is checked against its targets, sources and dependencies."
+        "Can continue: evidence-backed work outside the listed dependencies. For an explicitly affected BRD or provisional plan, resubmit the original record and path for ordinary grounding review. Preserve pending decisions and qualify conditional work. Each proposed write is checked against its targets, sources and dependencies."
     } else {
         "Independent writes cannot be established. Inspect existing evidence and clarify the scope first."
     }.to_string();
@@ -763,6 +763,59 @@ fn blockers_in(
     }
     Ok(found)
 }
+/// Determine whether the only intersections are explicit open questions on this
+/// exact draft. Project, inherited, invalid and ambiguous scopes stay blocked.
+pub(crate) fn provisional_questions(
+    w: &Workspace,
+    path: &str,
+    content: &str,
+    citations: &[Value],
+) -> Result<Vec<(String, String, String)>> {
+    let records = Records::for_edit(w)?;
+    let targets = candidate_scope(&records, path, Some(content), citations)?;
+    let mut questions = Vec::new();
+    for q in records
+        .active
+        .iter()
+        .filter(|q| q.kind == "question" && q.metadata.get("clarification_schema").is_some())
+    {
+        let affected = effective_affected(&records, q)?;
+        ensure!(
+            !affected.contains_key("*"),
+            "Project clarification still blocks this draft"
+        );
+        let intersections: Vec<_> = targets
+            .iter()
+            .filter(|p| affected.contains_key(*p))
+            .collect();
+        if intersections.is_empty() {
+            continue;
+        }
+        ensure!(
+            intersections.len() == 1
+                && intersections[0] == path
+                && q.metadata["workflow_status"] == "open"
+                && q.metadata["blocking_scope"] == "records"
+                && list(&q.metadata, "affected_paths")? == [path]
+                && list(&q.metadata, "affected_ids")?.is_empty(),
+            "Unresolved dependency blocks this draft: {}",
+            q.path
+        );
+        let id = q.id.as_deref().context("Question has no ID")?;
+        ensure!(
+            q.path == format!("07_Decisions/{id}.md") && records.by_id(id)?.path == q.path,
+            "Question identity mismatch"
+        );
+        questions.push((
+            id.to_owned(),
+            q.title.clone(),
+            workspace::hash(w.read(&q.path)?.as_bytes()),
+        ));
+    }
+    questions.sort();
+    Ok(questions)
+}
+
 pub fn ensure_draft(w: &Workspace, path: &str, content: &str, citations: &[Value]) -> Result<()> {
     let blocked = blockers(w, path, Some(content), citations)?;
     ensure!(

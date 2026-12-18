@@ -393,6 +393,20 @@ impl Workspace {
         expected_hash: Option<&str>,
         citations: &[Value],
     ) -> Result<String> {
+        let output = self.prepare_review_candidate(relative, content, expected_hash, citations)?;
+        crate::clarification::ensure_draft(self, relative, &output, citations)?;
+        Ok(output)
+    }
+
+    /// Structural and provenance checks shared by ordinary and provisional review.
+    /// This function only renders bytes. It never authorizes a write.
+    pub(crate) fn prepare_review_candidate(
+        &self,
+        relative: &str,
+        content: &str,
+        expected_hash: Option<&str>,
+        citations: &[Value],
+    ) -> Result<String> {
         ensure!(
             DRAFT_ROOTS.iter().any(|p| relative.starts_with(p))
                 && !Path::new(relative).starts_with(crate::consolidation::ROOT)
@@ -523,7 +537,6 @@ impl Workspace {
             ),
         );
         let output = note(Value::Object(properties), &body)?;
-        crate::clarification::ensure_draft(self, relative, &output, citations)?;
         let candidate = crate::records::parse_document(relative, &output)?;
         crate::validation::inspect_draft_links(
             &mut crate::records::Records::for_edit(self)?,

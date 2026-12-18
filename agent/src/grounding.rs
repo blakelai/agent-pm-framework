@@ -212,6 +212,69 @@ impl Packet {
             args["expected_hash"].as_str(),
             args["citations"].as_array().context("Missing citations")?,
         )?;
+        Self::from_candidate(w, args, candidate)
+    }
+
+    pub(crate) fn provisional(
+        w: &Workspace,
+        args: &Value,
+        identity: &(String, String),
+    ) -> Result<Self> {
+        let path = tools::string(args, "path")?;
+        let citations = args["citations"].as_array().context("Missing citations")?;
+        let candidate = w.prepare_review_candidate(
+            path,
+            tools::string(args, "content")?,
+            args["expected_hash"].as_str(),
+            citations,
+        )?;
+        let (mut meta, body) = parse_note(&candidate)?;
+        ensure!(
+            meta["id"] == identity.0
+                && meta["type"] == identity.1
+                && ((identity.1 == "brd" && path.starts_with("04_Requirements/"))
+                    || (identity.1 == "plan" && path.starts_with("09_Operations/"))),
+            "Provisional review requires the same BRD or planning draft identity"
+        );
+        if w.path(path)?.exists() {
+            let (old, _) = parse_note(&w.read(path)?)?;
+            ensure!(
+                old["type"] == meta["type"],
+                "Preserve the original provisional record type"
+            );
+        }
+        let pending = crate::clarification::provisional_questions(w, path, &candidate, citations)?;
+        ensure!(
+            !pending.is_empty(),
+            "Pending scope changed; resubmit through ordinary review"
+        );
+        // The IDs and record digests are application-owned. Readiness or routing
+        // fields cannot be smuggled through front matter outside the unit review.
+        for (key, value) in meta.as_object().context("Invalid metadata")? {
+            if !matches!(
+                key.as_str(),
+                "id" | "type"
+                    | "title"
+                    | "doc_status"
+                    | "language"
+                    | "sources"
+                    | "evidence_paths"
+                    | "pending_decisions"
+                    | "workflow_status"
+            ) {
+                ensure!(
+                    value.is_null() || value.as_array().is_some_and(Vec::is_empty),
+                    "Leave {key} unset in provisional metadata; cite and review any supported facts in the body"
+                );
+            }
+        }
+        let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":path})).collect();
+        meta["pending_decisions"] = json!(entries);
+        Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)
+    }
+
+    fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
+        let path = tools::string(args, "path")?;
         let mut pending: VecDeque<(String, String)> = args["citations"]
             .as_array()
             .unwrap()
@@ -297,13 +360,22 @@ impl Packet {
         })
     }
     pub fn policy(&self) -> String {
+        let provisional =
+            parse_note(&self.candidate).is_ok_and(|(m, _)| m.get("pending_decisions").is_some());
+        let policy = if provisional {
+            format!(
+                "{POLICY}\nThe application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work."
+            )
+        } else {
+            POLICY.to_owned()
+        };
         if self.delivery_focused {
             format!(
-                "{POLICY}\n{} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and identify the ready question or unresolved prerequisite for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
+                "{policy}\n{} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and identify the ready question or unresolved prerequisite for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
                 crate::clarification::DELIVERY_POLICY
             )
         } else {
-            POLICY.into()
+            policy
         }
     }
     pub fn spec(&self) -> ToolSpec {
@@ -513,6 +585,8 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
+    let (metadata, _) = parse_note(&packet.candidate)?;
+    let provisional = metadata.get("pending_decisions").is_some();
     let mut unresolved = false;
     for assessment in &mut review.assessments {
         ensure!(
@@ -530,8 +604,13 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         }
         match assessment.classification {
             Classification::Supported => ensure!(
-                !assessment.evidence.is_empty(),
-                "Supported candidate unit requires source quotations"
+                !assessment.evidence.is_empty()
+                    && (!provisional
+                        || assessment
+                            .evidence
+                            .iter()
+                            .any(|e| !e.path.starts_with("07_Decisions/QUESTION-"))),
+                "Supported candidate unit requires source quotations independent of any pending question"
             ),
             Classification::NeedsClarification => {
                 unresolved = true;

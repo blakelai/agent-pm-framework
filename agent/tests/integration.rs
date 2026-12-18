@@ -6350,3 +6350,96 @@ async fn chat_intake_run_audit_distinguishes_partial_writes_from_read_only_batch
         "unchanged registration only read existing files"
     );
 }
+
+#[tokio::test]
+async fn reopened_brd_with_pending_second_approver_only_publishes_supported_content() {
+    let (_dir, w) = fixture();
+    let path = "04_Requirements/BRD-PURCHASE.md";
+    let source = "01_Sources/Assets/purchase.txt";
+    let facts = "Capture the request ID, department and tax-inclusive total. Above TWD 30,000 a second approval is required.";
+    atomic_write(&w.path(source).unwrap(), facts.as_bytes()).unwrap();
+    let draft = |line: &str| json!({"path":path,"content":note(json!({"type":"brd","id":"BRD-PURCHASE","title":"Purchase request","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Purchase request\n\n{line}")).unwrap(),"citations":[{"path":source,"sha256":hash(facts.as_bytes())}],"expected_hash":null});
+    let unsupported = "Finance provides second approval and authorizes rollout.";
+    let review = |valid: bool| {
+        let mut result = json!({"decision":"needs_clarification","checked_sources":[source],"assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"The named approver and rollout lack evidence.","evidence":[]}],"findings":[{"unit_id":2,"reason":"The approval rule does not name a department or authorize rollout."}],"question":"Who can provide the second approval?","body":"Only the threshold is established. Routing remains pending."});
+        if valid {
+            result["decision"] = json!("supported");
+            result["assessments"][1] = json!({"unit_id":2,"classification":"supported","rationale":"The source lists the fields and threshold.","evidence":[{"path":source,"quote":facts}]});
+            result["findings"] = json!([]);
+            result["question"] = json!("");
+            result["body"] = json!("");
+        }
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", result)],
+        )
+    };
+    let write = |id: &str, line: &str| chat("", vec![call(0, id, "write_draft", draft(line))]);
+    let (url, _, _, server) = server(vec![
+        write("initial", unsupported),
+        review(false),
+        write("repeat", unsupported),
+        review(false),
+        write("independent", facts),
+        review(true),
+        chat("Pending routing.", vec![]),
+    ])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let cli = |args: Vec<String>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    };
+    cli(vec!["Prepare the purchase request draft.".into()]).await;
+    assert!(!w.path(path).unwrap().exists());
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let before: Session = store.load(&id).unwrap();
+    assert_eq!(before.questions.len(), 1);
+    let q = &before.questions[0].path;
+    let question = w.read(q).unwrap();
+    cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+    let after: Session = store.load(&id).unwrap();
+    let saved = w.read(path).unwrap();
+    let (meta, body) = pm_agent::workspace::parse_note(&saved).unwrap();
+    assert!(body.contains(facts) && !saved.contains("Finance") && !body.contains("rollout"));
+    assert_eq!(
+        meta["pending_decisions"][0]["question_sha256"],
+        hash(question.as_bytes())
+    );
+    assert_eq!(meta["sources"][0]["sha256"], hash(facts.as_bytes()));
+    assert_eq!(after.questions.len(), 1);
+    assert_eq!(w.read(q).unwrap(), question);
+    assert_eq!(after.draft_reviews.len(), 3);
+    assert!(
+        !pm_agent::clarification::blockers(&w, path, None, &[])
+            .unwrap()
+            .is_empty()
+    );
+    let routing = "05_Backlog/PBI-ROUTING.md";
+    let result = pm_agent::clarification::blockers(
+        &w,
+        routing,
+        None,
+        &[json!({"path":path,"sha256":hash(saved.as_bytes())})],
+    )
+    .unwrap();
+    assert_eq!(result.len(), 1);
+    server.abort();
+}
