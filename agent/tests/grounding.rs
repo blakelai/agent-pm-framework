@@ -33,7 +33,7 @@ fn fixture() -> (Packet, Value) {
             {"unit_id":2,"classification":"supported","rationale":"Explicit current workflow.","evidence":[{"path":"interview.txt","quote":"The process uses email."}]},
             {"unit_id":3,"classification":"needs_clarification","rationale":"Email does not prove absence of validation.","evidence":[{"path":"interview.txt","quote":"No evidence about automated validation is supplied."}]}
         ],
-        "findings":[{"claim":"The process has no automated validation.","reason":"The source leaves that fact unknown."}],
+        "findings":[{"unit_id":3,"reason":"The source leaves that fact unknown."}],
         "question":"What evidence establishes whether validation exists?",
         "body":"Supply the current workflow evidence; this BRD claim remains pending."
     });
@@ -127,7 +127,10 @@ fn unsupported_unit_must_match_a_finding_and_cannot_be_overridden_by_supported_d
     changed["findings"][0]["claim"] = json!("「The process uses email.」");
     assert!(parse(&packet, changed).is_err());
     let mut extra = review.clone();
-    extra["findings"].as_array_mut().unwrap().push(json!({"claim":"“The process uses email.”","reason":"Unrelated finding on a supported unit."}));
+    extra["findings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"unit_id":2,"reason":"Unrelated finding on a supported unit."}));
     assert!(parse(&packet, extra).is_err());
     let mut changed = review;
     changed["assessments"][2]["classification"] = json!("unknown");
@@ -154,6 +157,11 @@ fn inventory_keeps_nonempty_markdown_lines_without_semantic_filtering() {
 #[test]
 fn historical_reviews_remain_readable_but_cannot_satisfy_current_review_contract() {
     let (packet, mut review) = fixture();
+    review["findings"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("unit_id");
+    review["findings"][0]["claim"] = json!(packet.units[2].text);
     review.as_object_mut().unwrap().remove("assessments");
     let old_review: grounding::Review = serde_json::from_value(review.clone()).unwrap();
     assert!(old_review.assessments.is_empty());
@@ -199,8 +207,8 @@ fn mixed_focused_findings_preserve_refund_decision_in_either_order() {
     packet.candidate_sha256 = hash(packet.candidate.as_bytes());
     review["assessments"][1]["classification"] = json!("needs_clarification");
     review["findings"] = json!([
-        {"claim":"KPI owner is Pat.","reason":"No evidence of ownership.","decision_impact":"incidental_management"},
-        {"claim":"Staff can authorize refunds.","reason":"The authorization rule affects the system.","decision_impact":"decision","question":"Who may authorize a refund?"}
+        {"unit_id":2,"reason":"No evidence of ownership.","decision_impact":"incidental_management"},
+        {"unit_id":3,"reason":"The authorization rule affects the system.","decision_impact":"decision","question":"Who may authorize a refund?"}
     ]);
     review["decision_impact"] = json!("incidental_management");
     review["question"] = json!("Who owns the KPI?");
@@ -233,4 +241,63 @@ fn mixed_focused_findings_preserve_refund_decision_in_either_order() {
         assert_eq!(parsed.findings.len(), 2);
         review["findings"].as_array_mut().unwrap().reverse();
     }
+}
+
+#[test]
+fn identical_candidate_lines_require_separate_bindings_and_old_claims_are_read_only() {
+    let (mut packet, mut review) = fixture();
+    let line = packet.units[2].text.clone();
+    packet.candidate.push_str(&format!("\n{line}\n"));
+    packet.units = grounding::review_units(&packet.candidate).unwrap();
+    packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+    let mut assessment = review["assessments"][2].clone();
+    assessment["unit_id"] = json!(4);
+    review["assessments"]
+        .as_array_mut()
+        .unwrap()
+        .push(assessment);
+    assert!(parse(&packet, review.clone()).is_err());
+    review["findings"][0]["question"] = json!("What evidence establishes the validation policy?");
+    let mut finding = review["findings"][0].clone();
+    finding["unit_id"] = json!(4);
+    review["findings"]
+        .as_array_mut()
+        .unwrap()
+        .push(finding.clone());
+    review["findings"].as_array_mut().unwrap().push(finding);
+    let parsed = parse(&packet, review.clone()).unwrap();
+    assert_eq!(
+        parsed
+            .findings
+            .iter()
+            .map(|f| f.unit_id)
+            .collect::<Vec<_>>(),
+        [Some(3), Some(4), Some(4)]
+    );
+    assert!(parsed.findings.iter().all(|f| f.claim == line));
+    let mut stored = serde_json::to_value(parsed).unwrap();
+    for f in stored["findings"].as_array_mut().unwrap() {
+        f.as_object_mut().unwrap().remove("unit_id");
+    }
+    assert!(serde_json::from_value::<grounding::Review>(stored.clone()).is_ok());
+    assert!(parse(&packet, stored).is_err());
+    for id in [Value::Null, json!(2), json!(200)] {
+        let mut wrong = review.clone();
+        wrong["findings"][0]["unit_id"] = id;
+        assert!(parse(&packet, wrong).is_err());
+    }
+}
+
+#[test]
+fn explicit_unknown_requires_no_finding_while_invented_fact_classified_unresolved_does() {
+    let (mut packet, mut review) = fixture();
+    packet
+        .candidate
+        .push_str("\nWhether any other checks exist is unknown.\n");
+    packet.units = grounding::review_units(&packet.candidate).unwrap();
+    packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+    review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":4,"classification":"unknown","rationale":"No assertion of presence or absence.","evidence":[]}));
+    assert!(parse(&packet, review.clone()).is_ok());
+    review["findings"][0]["unit_id"] = json!(4);
+    assert!(parse(&packet, review).is_err());
 }

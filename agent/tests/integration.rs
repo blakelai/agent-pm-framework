@@ -4750,7 +4750,7 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     let mut args = grounding_args(&w, "The measured status baseline is 25%.");
     let (url, queue, _, task) = server(vec![
         chat("", vec![call(0, "draft", "write_draft", args.clone())]),
-        rejected_review("The measured status baseline is 25%."),
+        rejected_review(2),
     ])
     .await;
     let cfg = config(url, Protocol::ChatCompletions);
@@ -4968,7 +4968,7 @@ fn grounding_args(w: &Workspace, claim: &str) -> Value {
     let content = note(json!({"id":"PRD-GROUND","type":"prd","title":"Grounding fixture","doc_status":"draft","language":w.language().unwrap()}), &format!("# Grounding fixture\n\n{claim}")).unwrap();
     json!({"path":"04_Requirements/PRD-GROUND.md","content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())}]})
 }
-fn rejected_review(claim: &str) -> String {
+fn rejected_review(unit_id: usize) -> String {
     chat(
         "PRIVATE_REVIEW",
         vec![call(
@@ -4978,7 +4978,7 @@ fn rejected_review(claim: &str) -> String {
             json!({
                 "decision":"needs_clarification","checked_sources":["01_Sources/Assets/grounding.txt"],
                 "assessments":[{"unit_id":1,"classification":"structural","rationale":"Document heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Missing support.","evidence":[]}],
-                "findings":[{"claim":claim,"reason":"The cited interview leaves this input unknown."}],
+                "findings":[{"unit_id":unit_id,"reason":"The cited interview leaves this input unknown."}],
                 "question":"請提供此敘述的依據或確認它仍是未知資訊。",
                 "body":"訪談未提供此數值或行為。請補充相關資料；PRD-GROUND 與其相依工作暫停，負責人及日期尚未提供。"
             }),
@@ -4992,7 +4992,7 @@ async fn editorial_revision_replans_without_writing_or_asking_for_a_decision() {
     let review = json!({
         "decision":"revise_draft","checked_sources":["01_Sources/Assets/grounding.txt"],
         "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsubstantiated assertion of absence.","evidence":[]}],
-        "findings":[{"claim":format!("「{claim}」"),"reason":"Remove the incidental assertion or describe the evidence boundary."}],
+        "findings":[{"unit_id":2,"reason":"Remove the incidental assertion or describe the evidence boundary."}],
         "question":"","body":""
     });
     let (url, _, _, _task) = server(vec![
@@ -5045,7 +5045,7 @@ async fn grounding_blocks_unsupported_baselines_dependencies_and_behaviors_with_
                     call(1, "later", "pm", json!({"command":"coverage","args":[]})),
                 ],
             ),
-            rejected_review(claim),
+            rejected_review(2),
         ])
         .await;
         let cfg = config(url, Protocol::ChatCompletions);
@@ -5123,7 +5123,7 @@ async fn malformed_or_operational_reviewer_calls_never_write_or_execute_tools() 
                 json!({"command":"coverage","args":[]}),
             )],
         ),
-        rejected_review("This sentence is absent from the candidate."),
+        rejected_review(200),
     ] {
         let (_dir, w) = fixture();
         let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
@@ -5180,6 +5180,12 @@ async fn grounding_checks_transitive_evidence_and_rejects_stale_or_private_sourc
         json!([{"path":upstream,"sha256":hash(w.read(upstream).unwrap().as_bytes())}]);
     let packet = Packet::prepare(&w, &args).unwrap();
     assert_eq!(packet.sources.len(), 2);
+    let mut changed = args.clone();
+    changed["content"] = json!(format!(
+        "{}\nAnother candidate line.",
+        args["content"].as_str().unwrap()
+    ));
+    assert!(packet.ensure_current(&w, &changed).is_err());
     atomic_write(
         &w.path(source["path"].as_str().unwrap()).unwrap(),
         b"Changed source.",
@@ -5192,6 +5198,13 @@ async fn grounding_checks_transitive_evidence_and_rejects_stale_or_private_sourc
 }
 #[tokio::test]
 async fn reported_token_pause_after_review_reuses_receipt_without_a_second_review_request() {
+    check_saved_grounding_reuse(false).await;
+}
+#[tokio::test]
+async fn a_completed_review_with_a_superseded_fingerprint_cannot_authorize_a_write() {
+    check_saved_grounding_reuse(true).await;
+}
+async fn check_saved_grounding_reuse(superseded: bool) {
     let (_dir, w) = fixture();
     let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
     let usage = json!({"total_tokens":10});
@@ -5224,6 +5237,10 @@ async fn reported_token_pause_after_review_reuses_receipt_without_a_second_revie
     assert_eq!(s.status, Status::LimitReached);
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     assert_eq!(s.draft_reviews.len(), 1);
+    if superseded {
+        s.draft_reviews[0].packet_sha256 = hash(b"previous review contract");
+        rt.save(&s).unwrap();
+    }
     let id = s.id.clone();
     drop(rt);
     cfg.session_limits.max_total_tokens = Some(50);
@@ -5233,6 +5250,17 @@ async fn reported_token_pause_after_review_reuses_receipt_without_a_second_revie
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
+    if superseded {
+        assert_eq!(s.status, Status::Failed);
+        assert_eq!(s.draft_reviews.len(), 2);
+        assert_ne!(
+            s.draft_reviews[0].packet_sha256,
+            s.draft_reviews[1].packet_sha256
+        );
+        assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+        task.abort();
+        return;
+    }
     assert_eq!(s.status, Status::Completed, "{:?}", s.error);
     assert!(w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     assert_eq!(requests.lock().unwrap().len(), 3);
@@ -6092,7 +6120,7 @@ async fn check_mixed_grounding(decision: &str, invalid: Option<&str>) {
     let mut review = json!({
         "decision":"needs_clarification","decision_impact":"incidental_management","checked_sources":["01_Sources/Assets/grounding.txt"],
         "assessments":[{"unit_id":1,"classification":"structural","rationale":"Title.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unsupported assignment.","evidence":[]},{"unit_id":3,"classification":"needs_clarification","rationale":"Unsupported authority.","evidence":[]}],
-        "findings":[{"claim":"Pat owns the KPI.","reason":"Missing owner.","decision_impact":"incidental_management"},{"claim":"Staff can authorize refunds.","reason":"Authorization determines refund access.","decision_impact":"decision","question":"Who may authorize a refund?"}],
+        "findings":[{"unit_id":2,"reason":"Missing owner.","decision_impact":"incidental_management"},{"unit_id":3,"reason":"Authorization determines refund access.","decision_impact":"decision","question":"Who may authorize a refund?"}],
         "question":"Who owns the KPI?","body":"Name the reporting owner."
     });
     // The same unsupported assertion can leave several distinct decisions open.
@@ -6104,17 +6132,17 @@ async fn check_mixed_grounding(decision: &str, invalid: Option<&str>) {
     ];
     for question in additional {
         review["findings"].as_array_mut().unwrap().push(json!({
-            "claim":"Staff can authorize refunds.","reason":"The source leaves this refund policy open.",
+            "unit_id":3,"reason":"The source leaves this refund policy open.",
             "decision_impact":"decision","question":question
         }));
     }
     review["findings"].as_array_mut().unwrap().push(json!({
-        "claim":"Staff can authorize refunds.","reason":"Delegation depends on the authorized role.",
+        "unit_id":3,"reason":"Delegation depends on the authorized role.",
         "decision_impact":"decision","deferred_until":invalid.unwrap_or("Who may authorize a refund?")
     }));
     if invalid == Some("Other deferred decision?") {
         review["findings"].as_array_mut().unwrap().push(json!({
-            "claim":"Staff can authorize refunds.","reason":"Other deferred decision?",
+            "unit_id":3,"reason":"Other deferred decision?",
             "decision_impact":"decision","deferred_until":"Delegation depends on the authorized role."
         }));
     }

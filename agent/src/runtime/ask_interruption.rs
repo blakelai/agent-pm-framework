@@ -271,7 +271,7 @@ async fn grounding_question_reopens_at_each_publication_boundary_without_review_
         let args = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(b"Deposit unknown.")}]});
         let review = json!({"decision":"needs_clarification","checked_sources":[source],
             "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"No decision","evidence":[]}],
-            "findings":[{"claim":claim,"reason":"Unknown amount"}],"question":QUESTIONS[0].0,"body":QUESTIONS[0].1});
+            "findings":[{"unit_id":2,"reason":"Unknown amount"}],"question":QUESTIONS[0].0,"body":QUESTIONS[0].1});
         let tool = |i, id, name, args: Value| json!({"index":i,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
         let fixtures = [
             vec![

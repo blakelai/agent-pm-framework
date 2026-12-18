@@ -20,8 +20,8 @@ Static code proves only what the inspected code states, not deployment or absenc
 Timeout, atomicity, retry, compensation, initial states and business benefits need supplied support
 or explicit premises and reasoning. Unknowns honestly left pending are acceptable in an independent draft.
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
-If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. For those return needs_clarification with the exact
-candidate quotation, explanation and specific questions/material requests. The question and body must use
+If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. For those return needs_clarification with the affected
+packet unit_id, explanation and specific questions/material requests. The question and body must use
 the packet's document_language. List distinct decisions in impact order with stable ties. For each finding, give its ready question, or set deferred_until to the exact text of a ready material question in this review. For an already-open prerequisite, restate it as a ready question with the same scope. Deferred findings cannot serve as prerequisites. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
 In the body, name what the inspected source establishes, the precise missing premise and the affected work.
 Keep dependent findings for reassessment after actual answers. Include independent ready decisions now. Offer an optional suggestion only with a source-backed rationale in the reason. Invite a free-form answer or pending confirmation.
@@ -36,7 +36,7 @@ representations as quotations. Do not use a generated draft as sole evidence for
 business assertion. A request to create a document is not evidence for facts invented within it.
 Use unknown only when the candidate explicitly leaves the fact unknown. Use structural only for labels,
 headings, markup or navigation without a factual/normative assertion. If any part lacks support, classify
-the entry needs_clarification and include a matching finding. Do not hide an unsupported assertion by
+the entry needs_clarification and include a finding with that unit_id. Each finding identifies exactly one unresolved unit. Several findings may address different issues on the same unit. The application attaches the exact candidate text; do not send a claim or candidate quotation field. Do not hide an unsupported assertion by
 calling it structural or unknown. In particular, an email process does not imply no automated validation;
 a helper function does not prove an end-to-end deployment, or the absence of capabilities elsewhere.
 In checked_sources, copy EVERY packet.sources.path exactly once, including context notes, task inputs and
@@ -346,6 +346,9 @@ pub enum Decision {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
+    /// Absent on historical observations predating unit-bound findings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_id: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_impact: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -446,7 +449,7 @@ pub fn spec() -> ToolSpec {
                     "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["path","quote"],"properties":{"path":{"type":"string","minLength":1},"quote":{"type":"string","minLength":1,"maxLength":16000}}}}
                 }
             }},
-            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["claim","reason"],"properties":{"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"claim":{"type":"string","minLength":1,"maxLength":3000},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
+            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["unit_id","reason"],"properties":{"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"unit_id":{"type":"integer","minimum":1,"maximum":256},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
             "question":{"type":"string","maxLength":3000},
             "body":{"type":"string","maxLength":16000}
         }}),
@@ -476,8 +479,24 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         completion.calls.len() == 1 && completion.calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
-    let value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
+    let mut value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
     tools::validate_arguments(&packet.spec().parameters, &value)?;
+    // Only the validated wire format crosses this boundary. Historical observations
+    // carry the derived claim; it is never accepted from the reviewer.
+    for finding in value["findings"]
+        .as_array_mut()
+        .context("Expected findings")?
+    {
+        let id = finding["unit_id"]
+            .as_u64()
+            .context("Missing finding unit ID")?;
+        let unit = packet
+            .units
+            .iter()
+            .find(|unit| unit.id as u64 == id)
+            .context("Finding references an unknown candidate unit")?;
+        finding["claim"] = json!(unit.text);
+    }
     let mut review: Review = serde_json::from_value(value)?;
     ensure!(
         review.checked_sources.iter().collect::<BTreeSet<_>>()
@@ -494,15 +513,6 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
-    for finding in &mut review.findings {
-        ensure!(
-            normalize_verbatim(&mut finding.claim, |text| packet
-                .units
-                .iter()
-                .any(|unit| unit.text.contains(text))),
-            "Grounding finding must quote the actual candidate"
-        );
-    }
     let mut unresolved = false;
     for assessment in &mut review.assessments {
         ensure!(
@@ -525,16 +535,11 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             ),
             Classification::NeedsClarification => {
                 unresolved = true;
-                let unit = packet
-                    .units
-                    .iter()
-                    .find(|u| u.id == assessment.unit_id)
-                    .unwrap();
                 ensure!(
                     review
                         .findings
                         .iter()
-                        .any(|f| !f.claim.trim().is_empty() && unit.text.contains(&f.claim)),
+                        .any(|f| f.unit_id == Some(assessment.unit_id)),
                     "Unsupported candidate unit requires a matching finding"
                 );
             }
@@ -568,12 +573,10 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             for finding in &review.findings {
                 ensure!(
                     !finding.reason.trim().is_empty()
-                        && packet
-                            .units
-                            .iter()
-                            .any(|unit| unsupported_units.contains(&unit.id)
-                                && unit.text.contains(&finding.claim)),
-                    "Grounding finding must quote an unsupported candidate unit and explain the missing support"
+                        && finding
+                            .unit_id
+                            .is_some_and(|id| unsupported_units.contains(&id)),
+                    "Grounding finding must identify an unresolved candidate unit and explain the missing support"
                 );
             }
         }
