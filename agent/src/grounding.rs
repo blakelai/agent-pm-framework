@@ -84,8 +84,8 @@ pub struct Unit {
 }
 /// Keep every nonempty body line, including headings, tables and code. No semantic filtering.
 pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
-    let (_, body) = parse_note(candidate)?;
-    let units: Vec<_> = body
+    let (meta, body) = parse_note(candidate)?;
+    let mut units: Vec<_> = body
         .lines()
         .filter(|line| !line.trim().is_empty())
         .enumerate()
@@ -94,6 +94,13 @@ pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
             text: line.into(),
         })
         .collect();
+    if let Some(packages) = scoped_packages(&meta) {
+        for (i, package) in packages.iter().enumerate() {
+            for field in PACKAGE_FIELDS {
+                units.push(Unit { id: units.len()+1, text: format!("Work package {}: validate {field} at {} line {} in the context of this whole package, its qualifications and all open decisions.", i+1, package["source"], package[field]) });
+            }
+        }
+    }
     ensure!(
         !units.is_empty() && units.len() <= 256,
         "Grounding requires 1 through 256 nonempty body lines; narrow the draft. Nothing was truncated"
@@ -221,6 +228,75 @@ pub(crate) fn design_parent(kind: &str) -> Option<(&'static str, &'static str)> 
         "testcase" => Some(("requirements", "requirement")),
         _ => None,
     }
+}
+
+const PACKAGE_FIELDS: [&str; 5] = ["scope", "estimate", "dependency", "periods", "capacity"];
+
+fn scoped_packages(meta: &Value) -> Option<&Vec<Value>> {
+    (meta["type"] == "plan" && meta.get("pending_decisions").is_some())
+        .then(|| meta["work_packages"].as_array())
+        .flatten()
+}
+
+fn package_quote(packet: &Packet, package: &Value, field: &str, e: &Support) -> bool {
+    let Some(line) = package[field].as_u64().and_then(|n| n.checked_sub(1)) else {
+        return false;
+    };
+    package["source"] == e.path
+        && !e.quote.trim().is_empty()
+        && packet
+            .sources
+            .iter()
+            .find(|s| s.path == e.path)
+            .and_then(|s| s.content.lines().nth(line as usize))
+            .is_some_and(|l| l.contains(&e.quote))
+}
+
+/// Each locator is a one-based line in a pinned, content-addressed participant asset.
+/// Numeric locators keep unchecked free text out of the plan's structured metadata.
+fn package_lines(w: &Workspace, meta: &Value, citations: &[Value]) -> Result<()> {
+    let packages = meta["work_packages"]
+        .as_array()
+        .context("Declare work_packages")?;
+    ensure!(
+        !packages.is_empty(),
+        "Declare the estimate scope of every work package"
+    );
+    let mut estimates = BTreeSet::new();
+    for package in packages {
+        let fields = package.as_object().context("Invalid work package")?;
+        ensure!(
+            fields.len() == 6,
+            "Expected source, scope, estimate, dependency, periods and capacity"
+        );
+        let path = tools::string(package, "source")?;
+        let bytes = w.read(path)?;
+        let digest = hash(bytes.as_bytes());
+        ensure!(
+            path == format!("01_Sources/Assets/{digest}.md")
+                && citations
+                    .iter()
+                    .any(|c| c["path"] == path && c["sha256"] == digest),
+            "Pin the original estimate asset at its content address"
+        );
+        let lines: Vec<_> = bytes.lines().collect();
+        for key in PACKAGE_FIELDS {
+            let index = package[key]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1))
+                .context("Use positive one-based source line numbers")?;
+            ensure!(
+                lines.get(index).is_some_and(|l| !l.trim().is_empty()),
+                "Missing work package {key} source line"
+            );
+        }
+        ensure!(
+            estimates.insert((path, package["estimate"].as_u64())),
+            "Duplicate work package estimate"
+        );
+    }
+    Ok(())
 }
 
 fn design_lineage(
@@ -394,7 +470,26 @@ impl Packet {
             );
         }
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
-        let lineage = design_lineage(&records, &meta, citations)?;
+        let package_plan = identity.1 == "plan" && meta.get("work_packages").is_some();
+        let lineage = if package_plan {
+            ensure!(
+                !w.path(path)?.exists(),
+                "Scoped package plan must be a new draft"
+            );
+            package_lines(w, &meta, citations)?;
+            let parents = records.targets(meta.get("parents"), &["brd"])?;
+            ensure!(
+                parents.len() == 1
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == parents[0].path && c["sha256"] == parents[0].hash),
+                "Pin one versioned BRD parent for a package plan"
+            );
+            crate::records::positive_version(&parents[0].metadata)?;
+            parents
+        } else {
+            design_lineage(&records, &meta, citations)?
+        };
         if !lineage.is_empty() {
             ensure!(
                 meta["doc_status"] == "draft"
@@ -467,7 +562,9 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
-            if identity.1 == "testcase" && key == "covers_ac" {
+            if (package_plan && matches!(key.as_str(), "parents" | "work_packages"))
+                || (identity.1 == "testcase" && key == "covers_ac")
+            {
                 continue;
             }
             if design_parent(&identity.1).is_some_and(|(field, _)| key == field)
@@ -655,6 +752,15 @@ impl Packet {
         {
             format!(
                 "{policy} Separate proposed behavior, acceptance conditions and test designs from unresolved parent decisions. Classify statements explicitly leaving a decision open as unknown. Each supported unit needs original source evidence independent of the BRD. Require revision if a claim assumes any pending answer, including a specific unconfirmed entry point, routing, or authority."
+            )
+        } else {
+            policy
+        };
+        let policy = if parse_note(&self.candidate)
+            .is_ok_and(|(m, _)| m["type"] == "plan" && m.get("work_packages").is_some())
+        {
+            format!(
+                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. Quote original package evidence for every supported unit."
             )
         } else {
             policy
@@ -892,25 +998,49 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 "Grounding evidence must quote the actual supplied source"
             );
         }
+        if let Some(packages) = scoped_packages(&metadata) {
+            let body_units = packet.units.len() - packages.len() * PACKAGE_FIELDS.len();
+            if let Some(offset) = assessment.unit_id.checked_sub(body_units + 1) {
+                let package = &packages[offset / PACKAGE_FIELDS.len()];
+                let field = PACKAGE_FIELDS[offset % PACKAGE_FIELDS.len()];
+                ensure!(
+                    !matches!(review.decision, Decision::Supported)
+                        || assessment.classification == Classification::Supported
+                            && assessment
+                                .evidence
+                                .iter()
+                                .any(|e| package_quote(packet, package, field, e)),
+                    "Each package input requires affirmative review against its own original line"
+                );
+            }
+        }
         match assessment.classification {
-            Classification::Supported => ensure!(
-                !assessment.evidence.is_empty()
-                    && (!provisional
-                        || assessment.evidence.iter().any(|e| (metadata["type"]
-                            .as_str()
-                            .and_then(design_parent)
-                            .is_none()
-                            || [
-                                "01_Sources/Assets/",
-                                "03_Systems/Snapshots/",
-                                "00_Governance/",
-                                "07_Decisions/QUESTION-"
-                            ]
-                            .iter()
-                            .any(|prefix| e.path.starts_with(prefix)))
-                            && packet.independent_quote(&e.path, &e.quote))),
-                "Supported candidate unit requires source quotations independent of any pending question"
-            ),
+            Classification::Supported => {
+                ensure!(
+                    !assessment.evidence.is_empty()
+                        && scoped_packages(&metadata).is_none_or(|packages| packages.iter().any(
+                            |p| PACKAGE_FIELDS.iter().any(|k| assessment
+                                .evidence
+                                .iter()
+                                .any(|e| package_quote(packet, p, k, e)))
+                        ))
+                        && (!provisional
+                            || assessment.evidence.iter().any(|e| (metadata["type"]
+                                .as_str()
+                                .and_then(design_parent)
+                                .is_none()
+                                || [
+                                    "01_Sources/Assets/",
+                                    "03_Systems/Snapshots/",
+                                    "00_Governance/",
+                                    "07_Decisions/QUESTION-"
+                                ]
+                                .iter()
+                                .any(|prefix| e.path.starts_with(prefix)))
+                                && packet.independent_quote(&e.path, &e.quote))),
+                    "Supported candidate unit requires source quotations independent of any pending question"
+                )
+            }
             Classification::NeedsClarification => {
                 unresolved = true;
                 ensure!(

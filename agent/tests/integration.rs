@@ -6591,6 +6591,110 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     .await;
     assert_eq!(&w.read(prd_path).unwrap(), candidate);
     assert_eq!(w.read(q).unwrap(), question);
+    // The common BRD remains blocked, but an explicitly sourced whole-package forecast
+    // can be reviewed independently. Check the public apply path on stale and current bytes.
+    let estimate = "Conditional paper package only.\nEstimate 1/2/3 days.\nTesting follows development.\nPeriods B and C.\nCapacity B 2.4 days.";
+    let digest = hash(estimate.as_bytes());
+    let asset = format!("01_Sources/Assets/{digest}.md");
+    atomic_write(&w.path(&asset).unwrap(), estimate.as_bytes()).unwrap();
+    let plan_path = "09_Operations/PLAN-PAPER.md";
+    let properties = json!({"type":"plan","id":"PLAN-PAPER","language":w.language().unwrap(),"doc_status":"draft","title":"Conditional estimate","parents":[path],"work_packages":[{"source":asset,"scope":1,"estimate":2,"dependency":3,"periods":4,"capacity":5}]});
+    let plan_body = "# Conditional estimate\n\nEstimate 1/2/3 days.";
+    let plan_content = note(properties, plan_body).unwrap();
+    let plan_args = json!({"path":plan_path,"content":plan_content,"expected_hash":null,"citations":[{"path":path,"sha256":hash(parent.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())},{"path":asset,"sha256":digest}]});
+    let assessments: Vec<_> = [1,2,1,2,3,4,5].iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Original package input","evidence":[{"path":asset,"quote":estimate.lines().nth(n-1).unwrap()}]})).collect();
+    let accepted = json!({"decision":"supported","checked_sources":[path,q,asset,source],"assessments":assessments,"findings":[],"question":"","body":""});
+    // An actual acceptance decision cannot be inferred from the BRD or from the estimate.
+    let mut dependent_plan = plan_args.clone();
+    dependent_plan["content"] =
+        json!(plan_content.replace("Estimate 1/2/3 days.", "Finance signs off in period C."));
+    let mut reject_plan = accepted.clone();
+    reject_plan["decision"] = json!("needs_clarification");
+    reject_plan["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"No acceptance authority is established.","evidence":[]});
+    reject_plan["findings"] = json!([{"unit_id":2,"reason":"Acceptance authority remains open."}]);
+    reject_plan["question"] = json!("Who accepts the result?");
+    reject_plan["body"] = json!("Routing remains pending.");
+    queue.lock().unwrap().extend([
+        chat(
+            "",
+            vec![call(0, "dependent-plan", "write_draft", dependent_plan)],
+        ),
+        chat(
+            "",
+            vec![call(
+                0,
+                "review-plan",
+                "submit_grounding_review",
+                reject_plan,
+            )],
+        ),
+        chat("No acceptance decision.", vec![]),
+    ]);
+    cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+    assert!(!w.path(plan_path).unwrap().exists());
+    let blocked: Session = reopened.load(&id).unwrap();
+    assert!(blocked.draft_preview.is_none());
+    assert_eq!(blocked.questions.len(), 1);
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "package", "write_draft", plan_args)]),
+        chat(
+            "",
+            vec![call(
+                0,
+                "package-check",
+                "submit_grounding_review",
+                accepted.clone(),
+            )],
+        ),
+        chat("Proposal saved.", vec![]),
+    ]);
+    cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+    let waiting: Session = reopened.load(&id).unwrap();
+    let preview = waiting.draft_preview.unwrap();
+    let packet = &waiting.draft_reviews.last().unwrap().packet;
+    assert!(!w.path(plan_path).unwrap().exists());
+    let mut wrong_line = accepted;
+    wrong_line["assessments"][5]["evidence"][0]["quote"] = json!("Estimate 1/2/3 days.");
+    let wire = pm_agent::provider::Completion {
+        reasoning: String::new(),
+        text: String::new(),
+        items: vec![],
+        usage: None,
+        calls: vec![Call {
+            execution_id: None,
+            id: "check".into(),
+            name: "submit_grounding_review".into(),
+            arguments: wrong_line.to_string(),
+        }],
+    };
+    assert!(
+        pm_agent::grounding::parse(packet, &wire)
+            .unwrap_err()
+            .to_string()
+            .contains("own original line")
+    );
+    atomic_write(&w.path(&asset).unwrap(), b"Changed capacity.").unwrap();
+    let refused = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(&cfg)
+        .args(["chat", "--session", &id, "--apply-draft", &preview.id])
+        .output()
+        .await
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(!w.path(plan_path).unwrap().exists());
+    atomic_write(&w.path(&asset).unwrap(), estimate.as_bytes()).unwrap();
+    cli(vec![
+        "--session".into(),
+        id.clone(),
+        "--apply-draft".into(),
+        preview.id,
+    ])
+    .await;
+    assert_eq!(w.read(plan_path).unwrap(), packet.candidate);
+    assert_eq!(w.read(q).unwrap(), question);
     let req_path = "04_Requirements/REQ-PURCHASE.md";
     let pbi_path = "05_Backlog/PBI-PURCHASE.md";
     for (target, fields, direct, quote, reject) in [

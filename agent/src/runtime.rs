@@ -1996,7 +1996,8 @@ impl Runtime {
                             && self.preview_prd_drafts
                             && let Ok((m, _)) = parse_note(tools::string(&args, "content")?)
                             && let Some(kind) = m["type"].as_str()
-                            && grounding::design_parent(kind).is_some()
+                            && (grounding::design_parent(kind).is_some()
+                                || kind == "plan" && m.get("work_packages").is_some())
                             && let Some(id) = m["id"].as_str()
                         {
                             let identity = (id.to_owned(), kind.to_owned());
@@ -2179,7 +2180,15 @@ impl Runtime {
                         self.start_questions(s, &call, plan, events)?;
                         return Ok(());
                     }
-                    if self.preview_prd_drafts && parse_note(&packet.candidate)?.0["type"] == "prd"
+                    if self.preview_prd_drafts
+                        && (parse_note(&packet.candidate)?.0["type"] == "prd"
+                            || provisional_identity
+                                .as_ref()
+                                .is_some_and(|(_, k)| k == "plan")
+                                && parse_note(&packet.candidate)?
+                                    .0
+                                    .get("work_packages")
+                                    .is_some())
                     {
                         match DraftPreview::new(
                             &self.workspace,

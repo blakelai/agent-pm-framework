@@ -75,3 +75,7 @@ An interrupted batch keeps a local recovery journal. Run `scenario recover` to f
 Planning supports individual reviewed moves, batch sprint scenarios and typed editing of existing planning inputs. Scenario capacity, dependency relationships, estimates and forecast dates come from the pinned records. Delivery workflows handle Change, UAT, Release and Benefit separately. Calendar-duration modelling and broader live-project evaluation remain future work. [Delivery workflows](Delivery-Workflows.md)
 
 See [planning rules](../06_Delivery/Planning.md), [interaction controls](Interaction.md) and [implementation milestones](Implementation.md).
+
+### Conditional work-package proposal in Chat
+
+When a decision affects a BRD, a new discussion plan can use the BRD as its single parent and propose independently estimated work. Each entry in the plan's `work_packages` array points to one content-addressed original Markdown asset (`source`). The five fields `scope`, `estimate`, `dependency`, `periods` and `capacity` are one-based physical line numbers in that asset, including blank lines in the count. Pin the parent, the original asset and the open decision. Each input receives a separate source review. If evidence is spread across files, the package exceeds the estimated scope, or a pending decision changes the proposed work, leave it out. Review the complete draft before applying. Applying preserves open decisions and creates no iteration assignments, capacity reservations, baseline or acceptance.

@@ -118,7 +118,10 @@ impl Preview {
             Packet::provisional(
                 w,
                 args,
-                &(crate::tools::string(&meta, "id")?.into(), "prd".into()),
+                &(
+                    crate::tools::string(&meta, "id")?.into(),
+                    crate::tools::string(&meta, "type")?.into(),
+                ),
             )?
         } else {
             Packet::prepare(w, args)?
