@@ -1,4 +1,5 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
+mod package_forecast;
 use crate::{
     provider::{Completion, ToolSpec},
     tools,
@@ -249,7 +250,7 @@ fn package_quote(packet: &Packet, package: &Value, field: &str, e: &Support) -> 
             .iter()
             .find(|s| s.path == e.path)
             .and_then(|s| s.content.lines().nth(line as usize))
-            .is_some_and(|l| l.contains(&e.quote))
+            .is_some_and(|l| l.trim() == e.quote.trim())
 }
 
 /// Each locator is a one-based line in a pinned, content-addressed participant asset.
@@ -413,6 +414,12 @@ fn testcase_acceptance_parent(
 
 impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
+        let (meta, _) = parse_note(tools::string(args, "content")?)?;
+        ensure!(
+            meta["type"] != "plan" || meta.get("work_packages").is_none(),
+            "Use the scoped package forecast only for an affected BRD; otherwise submit an ordinary draft plan"
+        );
+
         let path = tools::string(args, "path")?;
         let candidate = w.prepare_draft(
             path,
@@ -436,7 +443,7 @@ impl Packet {
             args["expected_hash"].as_str(),
             citations,
         )?;
-        let (mut meta, body) = parse_note(&candidate)?;
+        let (mut meta, mut body) = parse_note(&candidate)?;
         ensure!(
             meta["id"] == identity.0
                 && meta["type"] == identity.1
@@ -477,6 +484,17 @@ impl Packet {
                 "Scoped package plan must be a new draft"
             );
             package_lines(w, &meta, citations)?;
+            ensure!(
+                body.trim() == package_forecast::REQUEST
+                    && meta["title"] == package_forecast::TITLE,
+                "Submit only the fixed conditional forecast heading; application renders all claims"
+            );
+            let packages = meta["work_packages"]
+                .as_array()
+                .context("Missing work packages")?;
+            let original = w.read(tools::string(&packages[0], "source")?)?;
+            body = package_forecast::render(&original, packages, meta["language"] == "zh-TW")?;
+
             let parents = records.targets(meta.get("parents"), &["brd"])?;
             ensure!(
                 parents.len() == 1
@@ -484,6 +502,15 @@ impl Packet {
                         .iter()
                         .any(|c| c["path"] == parents[0].path && c["sha256"] == parents[0].hash),
                 "Pin one versioned BRD parent for a package plan"
+            );
+            ensure!(
+                parents[0].metadata["sources"]
+                    .as_array()
+                    .is_some_and(|pins| pins
+                        .iter()
+                        .any(|p| p["resource"] == packages[0]["source"]
+                            && p["sha256"] == hash(original.as_bytes()))),
+                "The BRD must already pin the exact estimate sheet"
             );
             crate::records::positive_version(&parents[0].metadata)?;
             parents
@@ -760,7 +787,7 @@ impl Packet {
             .is_ok_and(|(m, _)| m["type"] == "plan" && m.get("work_packages").is_some())
         {
             format!(
-                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. Quote original package evidence for every supported unit."
+                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. For each numbered package input quote its complete original line. For each rendered numeric row include the complete estimate line of its own package."
             )
         } else {
             policy
@@ -1000,6 +1027,23 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
         }
         if let Some(packages) = scoped_packages(&metadata) {
             let body_units = packet.units.len() - packages.len() * PACKAGE_FIELDS.len();
+            // The renderer owns the layout: the final body lines are the computed
+            // rows, one per package. A reviewer cannot exempt them as headings or unknowns.
+            if assessment.unit_id <= body_units
+                && assessment.unit_id > body_units.saturating_sub(packages.len())
+            {
+                ensure!(
+                    !matches!(review.decision, Decision::Supported)
+                        || (assessment.classification == Classification::Supported
+                            && assessment.evidence.iter().any(|e| package_quote(
+                                packet,
+                                &packages[assessment.unit_id - 1 - (body_units - packages.len())],
+                                "estimate",
+                                e
+                            ))),
+                    "Computed forecast rows must be assessed as supported"
+                );
+            }
             if let Some(offset) = assessment.unit_id.checked_sub(body_units + 1) {
                 let package = &packages[offset / PACKAGE_FIELDS.len()];
                 let field = PACKAGE_FIELDS[offset % PACKAGE_FIELDS.len()];

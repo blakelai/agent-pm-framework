@@ -6593,40 +6593,30 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     assert_eq!(w.read(q).unwrap(), question);
     // The common BRD remains blocked, but an explicitly sourced whole-package forecast
     // can be reviewed independently. Check the public apply path on stale and current bytes.
-    let estimate = "Conditional paper package only.\nEstimate 1/2/3 days.\nTesting follows development.\nPeriods B and C.\nCapacity B 2.4 days.";
+    let estimate = include_str!("fixtures/conditional-estimate.zh-TW.txt");
     let digest = hash(estimate.as_bytes());
     let asset = format!("01_Sources/Assets/{digest}.md");
     atomic_write(&w.path(&asset).unwrap(), estimate.as_bytes()).unwrap();
+    let (mut fixture_meta, fixture_body) = pm_agent::workspace::parse_note(&parent).unwrap();
+    fixture_meta["sources"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"resource":asset,"sha256":digest}));
+    let estimate_parent = note(fixture_meta, &fixture_body).unwrap();
+    atomic_write(&w.path(path).unwrap(), estimate_parent.as_bytes()).unwrap();
     let plan_path = "09_Operations/PLAN-PAPER.md";
-    let properties = json!({"type":"plan","id":"PLAN-PAPER","language":w.language().unwrap(),"doc_status":"draft","title":"Conditional estimate","parents":[path],"work_packages":[{"source":asset,"scope":1,"estimate":2,"dependency":3,"periods":4,"capacity":5}]});
-    let plan_body = "# Conditional estimate\n\nEstimate 1/2/3 days.";
-    let plan_content = note(properties, plan_body).unwrap();
-    let plan_args = json!({"path":plan_path,"content":plan_content,"expected_hash":null,"citations":[{"path":path,"sha256":hash(parent.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())},{"path":asset,"sha256":digest}]});
-    let assessments: Vec<_> = [1,2,1,2,3,4,5].iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Original package input","evidence":[{"path":asset,"quote":estimate.lines().nth(n-1).unwrap()}]})).collect();
+    let packages: Vec<_> = [5,6].into_iter().map(|line| json!({"source":asset,"scope":3,"estimate":line,"dependency":8,"periods":7,"capacity":8})).collect();
+    let properties = json!({"type":"plan","id":"PLAN-PAPER","language":w.language().unwrap(),"doc_status":"draft","title":"Conditional package forecast","parents":[path],"work_packages":packages});
+    let plan_content = note(properties, "# Conditional package forecast").unwrap();
+    let plan_args = json!({"path":plan_path,"content":plan_content,"expected_hash":null,"citations":[{"path":path,"sha256":hash(estimate_parent.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())},{"path":asset,"sha256":digest}]});
+    let assessments: Vec<_> = [3,3,3,3,5,6,3,5,8,7,8,3,6,8,7,8].iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Original package input","evidence":[{"path":asset,"quote":estimate.lines().nth(n-1).unwrap()}]})).collect();
     let accepted = json!({"decision":"supported","checked_sources":[path,q,asset,source],"assessments":assessments,"findings":[],"question":"","body":""});
-    // An actual acceptance decision cannot be inferred from the BRD or from the estimate.
     let mut dependent_plan = plan_args.clone();
-    dependent_plan["content"] =
-        json!(plan_content.replace("Estimate 1/2/3 days.", "Finance signs off in period C."));
-    let mut reject_plan = accepted.clone();
-    reject_plan["decision"] = json!("needs_clarification");
-    reject_plan["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"No acceptance authority is established.","evidence":[]});
-    reject_plan["findings"] = json!([{"unit_id":2,"reason":"Acceptance authority remains open."}]);
-    reject_plan["question"] = json!("Who accepts the result?");
-    reject_plan["body"] = json!("Routing remains pending.");
+    dependent_plan["content"] = json!(format!("{plan_content}\nFinance signs off in period C."));
     queue.lock().unwrap().extend([
         chat(
             "",
             vec![call(0, "dependent-plan", "write_draft", dependent_plan)],
-        ),
-        chat(
-            "",
-            vec![call(
-                0,
-                "review-plan",
-                "submit_grounding_review",
-                reject_plan,
-            )],
         ),
         chat("No acceptance decision.", vec![]),
     ]);
@@ -6653,8 +6643,30 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     let preview = waiting.draft_preview.unwrap();
     let packet = &waiting.draft_reviews.last().unwrap().packet;
     assert!(!w.path(plan_path).unwrap().exists());
+    for exempt in ["unknown", "structural"] {
+        let mut mislabeled = accepted.clone();
+        mislabeled["assessments"][4]["classification"] = json!(exempt);
+        let wrong_class = pm_agent::provider::Completion {
+            reasoning: String::new(),
+            text: String::new(),
+            items: vec![],
+            usage: None,
+            calls: vec![Call {
+                execution_id: None,
+                id: "check".into(),
+                name: "submit_grounding_review".into(),
+                arguments: mislabeled.to_string(),
+            }],
+        };
+        assert!(
+            pm_agent::grounding::parse(packet, &wrong_class)
+                .unwrap_err()
+                .to_string()
+                .contains("Computed forecast rows")
+        );
+    }
     let mut wrong_line = accepted;
-    wrong_line["assessments"][5]["evidence"][0]["quote"] = json!("Estimate 1/2/3 days.");
+    wrong_line["assessments"][7]["evidence"][0]["quote"] = json!(estimate.lines().nth(5).unwrap());
     let wire = pm_agent::provider::Completion {
         reasoning: String::new(),
         text: String::new(),
@@ -6694,6 +6706,11 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     ])
     .await;
     assert_eq!(w.read(plan_path).unwrap(), packet.candidate);
+    assert!(
+        packet.candidate.contains(" | B | 2 | 2.4") && packet.candidate.contains(" | C | 1 | 1.6")
+    );
+    atomic_write(&w.path(path).unwrap(), parent.as_bytes()).unwrap();
+
     assert_eq!(w.read(q).unwrap(), question);
     let req_path = "04_Requirements/REQ-PURCHASE.md";
     let pbi_path = "05_Backlog/PBI-PURCHASE.md";
