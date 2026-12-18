@@ -418,7 +418,7 @@ impl Workspace {
             relative.ends_with(".md") && content.len() <= MAX_FILE as usize,
             "Expected a Markdown draft under 2 MiB"
         );
-        let (m, body) = parse_note(content)?;
+        let (mut m, body) = parse_note(content)?;
         ensure!(
             m["type"] != "question" && m.get("clarification_schema").is_none(),
             "Use ask_clarification to surface questions to the user"
@@ -503,11 +503,37 @@ impl Workspace {
                 expected_hash == Some(hash(old.as_bytes()).as_str()),
                 "Document changed; refresh and reconcile before writing"
             );
+            if meta["type"] == "brd" || m["type"] == "brd" {
+                ensure!(
+                    meta["type"] == m["type"],
+                    "Preserve the existing BRD record type"
+                );
+                if m["version"].is_null() {
+                    ensure!(
+                        !meta["version"].is_null(),
+                        "Existing BRD has no recorded version; supply the verified positive revision explicitly"
+                    );
+                    m["version"] = meta["version"].clone();
+                }
+                let proposed = crate::records::positive_version(&m)?;
+                if !meta["version"].is_null() {
+                    ensure!(
+                        proposed >= crate::records::positive_version(&meta)?,
+                        "Cannot downgrade an existing BRD version"
+                    );
+                }
+            }
         } else {
             ensure!(
                 expected_hash.is_none(),
                 "Expected document no longer exists"
             );
+            if m["type"] == "brd" {
+                if m["version"].is_null() {
+                    m["version"] = json!(1);
+                }
+                crate::records::positive_version(&m)?;
+            }
         }
         let id = m["id"].as_str().unwrap();
         ensure!(
@@ -724,6 +750,35 @@ mod tests {
             assert!(w.path("escape/x").is_err());
         }
         assert!(w.read(".pm-agent/config.toml").is_err());
+    }
+    #[test]
+    fn brd_initial_version_uses_front_matter_and_preserves_legacy_state() {
+        let (_dir, w) = workspace();
+        let path = "04_Requirements/BRD-V.md";
+        let source = "00_Governance/Project.md";
+        let citations = [json!({"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())})];
+        let draft = |version: Value| {
+            note(json!({"type":"brd","id":"BRD-V","language":"en","title":"Version fixture","doc_status":"draft","version":version}),"# Title\n\n> version: 9").unwrap()
+        };
+        let ready =
+            |v, expected: Option<&str>| w.prepare_draft(path, &draft(v), expected, &citations);
+        for invalid in [json!(0), json!(-1), json!("1"), json!(true), json!(1.5)] {
+            assert!(ready(invalid, None).is_err());
+        }
+        for (v, n) in [(Value::Null, 1), (json!(6), 6)] {
+            let (m, body) = parse_note(&ready(v, None).unwrap()).unwrap();
+            assert_eq!(m["version"], n);
+            assert!(body.contains("> version: 9"));
+        }
+        let old = draft(Value::Null);
+        atomic_write(&w.path(path).unwrap(), old.as_bytes()).unwrap();
+        let old_hash = hash(old.as_bytes());
+        assert!(ready(Value::Null, Some(&old_hash)).is_err());
+        assert!(ready(json!(4), Some("stale")).is_err());
+        let saved = w
+            .save_draft(path, &draft(json!(4)), Some(&old_hash), &citations)
+            .unwrap();
+        assert!(ready(json!(1), Some(&saved)).is_err());
     }
     #[test]
     fn rejects_stale_source_and_overwriting_external_edit() {

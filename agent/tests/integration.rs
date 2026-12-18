@@ -6358,7 +6358,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     let source = "01_Sources/Assets/purchase.txt";
     let facts = "Capture the request ID, department and tax-inclusive total. Above TWD 30,000 a second approval is required.";
     atomic_write(&w.path(source).unwrap(), facts.as_bytes()).unwrap();
-    let draft = |line: &str| json!({"path":path,"content":note(json!({"type":"brd","id":"BRD-PURCHASE","version":1,"title":"Purchase request","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Purchase request\n\n{line}")).unwrap(),"citations":[{"path":source,"sha256":hash(facts.as_bytes())}],"expected_hash":null});
+    let draft = |line: &str| json!({"path":path,"content":note(json!({"type":"brd","id":"BRD-PURCHASE","title":"Purchase request","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Purchase request\n\n{line}")).unwrap(),"citations":[{"path":source,"sha256":hash(facts.as_bytes())}],"expected_hash":null});
     let unsupported = "Finance provides second approval and authorizes rollout.";
     let review = |valid: bool| {
         let mut result = json!({"decision":"needs_clarification","checked_sources":[source],"assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"The named approver and rollout lack evidence.","evidence":[]}],"findings":[{"unit_id":2,"reason":"The approval rule does not name a department or authorize rollout."}],"question":"Who can provide the second approval?","body":"Only the threshold is established. Routing remains pending."});
@@ -6424,6 +6424,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         meta["pending_decisions"][0]["question_sha256"],
         hash(question.as_bytes())
     );
+    assert_eq!(after.draft_reviews.last().unwrap().packet.candidate, saved);
     assert_eq!(meta["version"], 1);
     assert_eq!(meta["sources"][0]["sha256"], hash(facts.as_bytes()));
     let reopened = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
@@ -6477,6 +6478,30 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     }));
     assert!(!w.path(routing).unwrap().exists());
     assert_eq!(w.read(q).unwrap(), question);
+    for requested in [json!(3), Value::Null] {
+        let mut update = draft(facts);
+        let (mut properties, body) =
+            pm_agent::workspace::parse_note(update["content"].as_str().unwrap()).unwrap();
+        properties["version"] = requested;
+        update["content"] = json!(note(properties, &body).unwrap());
+        update["expected_hash"] = json!(hash(w.read(path).unwrap().as_bytes()));
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "update", "write_draft", update)]),
+            review(true),
+            chat("Updated draft.", vec![]),
+        ]);
+        cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+        let updated: Session = reopened.load(&id).unwrap();
+        let bytes = w.read(path).unwrap();
+        assert_eq!(
+            updated.draft_reviews.last().unwrap().packet.candidate,
+            bytes
+        );
+        assert_eq!(
+            pm_agent::workspace::parse_note(&bytes).unwrap().0["version"],
+            3
+        );
+    }
     server.abort();
 }
 
