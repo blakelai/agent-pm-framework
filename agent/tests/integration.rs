@@ -6617,7 +6617,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         ),
         (
             "08_Verification/Cases/TC-PURCHASE.md",
-            json!({"type":"testcase","id":"TC-PURCHASE","requirements":["REQ-PURCHASE"],"workflow_status":"draft"}),
+            json!({"type":"testcase","id":"TC-PURCHASE","covers_ac":["PBI-PURCHASE#AC-01"],"requirements":["REQ-PURCHASE"],"workflow_status":"draft"}),
             req_path,
             "Given a request, when captured, then its ID is retained per [AC-01](../../05_Backlog/PBI-PURCHASE.md).",
             false,

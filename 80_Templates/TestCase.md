@@ -2,6 +2,7 @@
 id: "TC-NEW"
 type: "testcase"
 requirements: []
+covers_ac: []
 owner: null
 language: "en"
 workflow_status: "draft"

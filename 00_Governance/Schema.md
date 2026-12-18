@@ -37,7 +37,7 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 | spike | origins: question; research_question; positive timebox_days | Timeboxed findings, evidence, options and next step |
 
 - Number each PBI's ACs. Ready work requires `ready_by`, `ready_at` and `readiness_evidence`. Executing feature and migration PBIs pin a [baseline](Baselines-and-Changes.md) with the applicable PRD, REQs and glossaries.
-- Done work requires `acceptance_evidence` and `dod_evidence`. Feature, migration and bug work maps each AC to a case in `ac_coverage`, using entries such as `AC-01=TC-001`.
+- Done work requires `acceptance_evidence` and `dod_evidence`. Feature, migration and bug work needs a case per AC. Declare `covers_ac: ["PBI-001#AC-01"]` on the test case and link its requirement. An older PBI-side `ac_coverage` entry remains readable for legacy cases and must agree with explicit TC coverage.
 - Link each independently verifiable REQ to its PRD and evidence. Use kind `FR`, `NFR`, `INT`, `DATA` or `TR`. Test cases link REQs. Record `ID@version:hash` tokens from `fingerprint` in test runs. Exclude `simulation: true` from actual passes. See [Planning](../06_Delivery/Planning.md) for scheduling.
 
 ## Delivery workflow extension

@@ -326,14 +326,10 @@ fn testcase_acceptance_parent(
         );
     }
     let ids = regex::Regex::new(r"\bAC-[0-9]+\b")?;
-    let declared = regex::Regex::new(r"(?m)^\s*(?:[-*]\s+)?(AC-[0-9]+)\s*[:：]")?;
-    let available: BTreeSet<_> = declared
-        .captures_iter(&pbi.body)
-        .map(|c| c.get(1).unwrap().as_str())
-        .collect();
+    let available = crate::traceability::declared_criteria(&pbi.body);
     let used: BTreeSet<_> = ids.find_iter(&candidate.body).map(|m| m.as_str()).collect();
     ensure!(
-        !used.is_empty() && used.is_subset(&available),
+        !used.is_empty() && used.iter().all(|ac| available.contains(*ac)),
         "Identify the acceptance criteria defined by the pinned PBI"
     );
     Ok(Some(pbi.clone()))
@@ -471,6 +467,9 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
+            if identity.1 == "testcase" && key == "covers_ac" {
+                continue;
+            }
             if design_parent(&identity.1).is_some_and(|(field, _)| key == field)
                 || identity.1 == "pbi" && key == "parents"
                 || identity.1 == "requirement"

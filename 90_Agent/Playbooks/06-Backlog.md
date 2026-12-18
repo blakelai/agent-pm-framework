@@ -14,3 +14,5 @@ Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the r
 3. Record dependencies, external readiness and role O/M/P estimates with estimator, date and assumptions. Use [Planning](../../06_Delivery/Planning.md) for unscheduled work and unknown effort.
 
 If only a PBI’s REQ mapping changed, rerun `coverage` and inspect the affected REQ and AC links. Confirm that near-term work is understandable, estimable and verifiable, with justified types, origins and dependencies.
+
+Test designs record PBI-scoped acceptance links in TC front matter: `covers_ac: ["PBI-001#AC-01"]`. Use `pm coverage` to inspect reverse coverage without editing the PBI. Execution evidence is still required for completion.

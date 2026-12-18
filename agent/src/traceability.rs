@@ -7,6 +7,120 @@ use chrono::{DateTime, FixedOffset};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) fn declared_criteria(body: &str) -> BTreeSet<String> {
+    static DECLARATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^[ \t]*(?:[-*][ \t]+)?(AC-[0-9]+)[ \t]*[:：]").unwrap()
+    });
+    DECLARATION
+        .captures_iter(body)
+        .map(|c| c[1].to_owned())
+        .collect()
+}
+
+/// Explicit TC declarations identify an acceptance criterion by its owning PBI.
+pub(crate) fn case_criteria(
+    records: &Records,
+    case: &Document,
+) -> Result<BTreeSet<(String, String)>> {
+    let mut links = BTreeSet::new();
+    let Some(raw) = case.metadata.get("covers_ac") else {
+        return Ok(links);
+    };
+    let requirements = records.targets(case.metadata.get("requirements"), &["requirement"])?;
+    for entry in raw.as_array().context("covers_ac must be a list")? {
+        let (id, ac) = entry
+            .as_str()
+            .and_then(|s| s.split_once('#'))
+            .context("Use PBI-ID#AC-01 in covers_ac")?;
+        let pbi = records.by_id(id)?;
+        anyhow::ensure!(
+            pbi.kind == "pbi" && declared_criteria(&pbi.body).contains(ac),
+            "Unknown acceptance criterion {id}#{ac}"
+        );
+        let satisfies = records.targets(pbi.metadata.get("satisfies"), &["requirement"])?;
+        anyhow::ensure!(
+            requirements
+                .iter()
+                .any(|r| satisfies.iter().any(|s| s.path == r.path)),
+            "Test case and PBI must share a requirement"
+        );
+        links.insert((id.to_owned(), ac.to_owned()));
+    }
+    Ok(links)
+}
+
+/// Legacy PBI declarations apply only to cases which have not declared their own coverage.
+pub(crate) fn reverse_criteria(
+    records: &Records,
+    pbi: &Document,
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let id = pbi.id.as_deref().context("Missing PBI ID")?;
+    let mut map = BTreeMap::<String, BTreeSet<String>>::new();
+    for case in records.active.iter().filter(|d| d.kind == "testcase") {
+        if !case.metadata["covers_ac"].as_array().is_some_and(|a| {
+            a.iter().any(|v| {
+                v.as_str()
+                    .and_then(|s| s.split_once('#'))
+                    .is_some_and(|(p, _)| p == id)
+            })
+        }) {
+            continue;
+        }
+        for (p, ac) in case_criteria(records, case)? {
+            if p == id {
+                map.entry(ac)
+                    .or_default()
+                    .insert(case.id.clone().context("Missing TC ID")?);
+            }
+        }
+    }
+    Ok(map)
+}
+
+pub(crate) fn check_legacy_case(
+    records: &Records,
+    pbi: &Document,
+    ac: &str,
+    tc: &str,
+) -> Result<()> {
+    let case = records.by_id(tc)?;
+    anyhow::ensure!(case.kind == "testcase", "AC must map to a test case");
+    if case.metadata.get("covers_ac").is_some() {
+        anyhow::ensure!(
+            case_criteria(records, case)?
+                .contains(&(pbi.id.clone().context("Missing PBI ID")?, ac.to_owned())),
+            "Legacy mapping conflicts with TC covers_ac"
+        );
+    }
+    let reqs = records.targets(pbi.metadata.get("satisfies"), &["requirement"])?;
+    let tested = records.targets(case.metadata.get("requirements"), &["requirement"])?;
+    anyhow::ensure!(
+        reqs.is_empty() || reqs.iter().any(|r| tested.iter().any(|t| t.path == r.path)),
+        "Legacy case tests a different requirement"
+    );
+    Ok(())
+}
+
+pub(crate) fn acceptance_map(
+    records: &Records,
+    pbi: &Document,
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let mut map = reverse_criteria(records, pbi)?;
+    for value in pbi.metadata["ac_coverage"].as_array().into_iter().flatten() {
+        let (ac, tc) = value
+            .as_str()
+            .and_then(|s| s.split_once('='))
+            .context("Use AC-01=TC-001 in ac_coverage")?;
+        anyhow::ensure!(
+            declared_criteria(&pbi.body).contains(ac),
+            "Unknown legacy acceptance criterion {ac}"
+        );
+        check_legacy_case(records, pbi, ac, tc)?;
+        map.entry(ac.to_owned()).or_default().insert(tc.to_owned());
+    }
+    Ok(map)
+}
+
 pub fn latest_results(
     records: &Records,
     cases: &[Document],
@@ -224,7 +338,15 @@ pub fn report(records: &Records) -> Result<Value> {
                 .collect::<Vec<_>>()
         };
         has_gaps |= !gaps.is_empty();
-        rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"releases":ids(&coverage.releases),"missing_cases":coverage.missing,"gaps":gaps}));
+        let mut by_item = BTreeMap::new();
+        for pbi in &coverage.pbis {
+            let mut mapping = acceptance_map(records, pbi)?;
+            for ac in declared_criteria(&pbi.body) {
+                mapping.entry(ac).or_default();
+            }
+            by_item.insert(pbi.id.clone().unwrap(), mapping);
+        }
+        rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"releases":ids(&coverage.releases),"acceptance_criteria":by_item,"missing_cases":coverage.missing,"gaps":gaps}));
     }
     let summary = if rows.is_empty() {
         "No atomic requirements. No traceability to assess."

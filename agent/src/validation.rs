@@ -146,6 +146,7 @@ fn property_types(d: &Document, findings: &mut Findings) {
         "requirement_versions",
         "items",
         "test_runs",
+        "covers_ac",
         "ac_coverage",
     ] {
         if let Some(value) = d.metadata.get(field) {
@@ -482,11 +483,7 @@ fn pbi(
             "Spike needs a research question and positive timebox_days",
         );
     }
-    let acs: BTreeSet<_> = Regex::new(r"AC-\d+")
-        .unwrap()
-        .find_iter(&d.body)
-        .map(|m| m.as_str().to_owned())
-        .collect();
+    let acs = traceability::declared_criteria(&d.body);
     if acs.is_empty() {
         findings.error(
             "AC_REQUIRED",
@@ -547,6 +544,13 @@ fn pbi(
         }
     }
     if delivery != "done" {
+        if m["ac_coverage"].as_array().is_some_and(|a| !a.is_empty()) {
+            findings.check(
+                "AC_COVERAGE",
+                &d.path,
+                traceability::acceptance_map(records, d),
+            );
+        }
         return;
     }
     for field in ["acceptance_evidence", "dod_evidence"] {
@@ -559,8 +563,15 @@ fn pbi(
     if !["feature", "migration", "bug"].contains(&work) {
         return;
     }
-    let mut mapped = BTreeSet::new();
-    let mut case_ids = BTreeSet::new();
+    let reverse = findings
+        .check(
+            "AC_COVERAGE",
+            &d.path,
+            traceability::reverse_criteria(records, d),
+        )
+        .unwrap_or_default();
+    let mut mapped: BTreeSet<_> = reverse.keys().cloned().collect();
+    let mut case_ids: BTreeSet<_> = reverse.values().flatten().map(String::as_str).collect();
     for value in m["ac_coverage"].as_array().into_iter().flatten() {
         let Some((ac, id)) = value.as_str().and_then(|s| s.split_once('=')) else {
             findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
@@ -571,13 +582,7 @@ fn pbi(
             findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
             continue;
         }
-        let checked = (|| -> Result<()> {
-            ensure!(
-                records.by_id(id)?.kind == "testcase",
-                "AC must map to a test case"
-            );
-            Ok(())
-        })();
+        let checked = traceability::check_legacy_case(records, d, ac, id);
         if findings.check("AC_COVERAGE", &d.path, checked).is_some() {
             mapped.insert(ac.to_owned());
         }
@@ -992,6 +997,11 @@ fn inspect_record(
     }
     if kind == "testcase" {
         findings.check(
+            "AC_COVERAGE",
+            &d.path,
+            traceability::case_criteria(records, d),
+        );
+        findings.check(
             "TEST_TRACE",
             &d.path,
             require_targets(
@@ -1181,6 +1191,19 @@ fn change_references(
 ) -> BTreeSet<String> {
     let mut paths = linked_paths(records, document, checks, false);
     let meta = &document.metadata;
+    if document.kind == "testcase"
+        && let Some(pairs) = checks.check(
+            "AC_COVERAGE",
+            &document.path,
+            traceability::case_criteria(records, document),
+        )
+    {
+        paths.extend(
+            pairs
+                .into_iter()
+                .filter_map(|(id, _)| records.by_id(&id).ok().map(|p| p.path.clone())),
+        );
+    }
     paths.extend(
         meta["evidence_paths"]
             .as_array()
