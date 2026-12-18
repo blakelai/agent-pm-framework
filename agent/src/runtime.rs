@@ -1305,6 +1305,13 @@ impl Runtime {
             .as_mut()
             .filter(|preview| s.status == Status::WaitingDraftReview && preview.id == preview_id)
             .context("Draft preview changed or is unavailable; review the current preview")?;
+        if preview.scoped_prd {
+            let call = s.pending.first().context("Missing pending PRD tool call")?;
+            let args = serde_json::from_str(&call.arguments)?;
+            preview
+                .ensure_current(&self.workspace, call, &args)
+                .context("Draft preview is stale; discard it and request a new review")?;
+        }
         preview.confirmed_at = Some(chrono::Utc::now().to_rfc3339());
         s.status = Status::Ready;
         s.error = None;
@@ -1918,7 +1925,26 @@ impl Runtime {
                         {
                             provisional_identity = Some((id.to_owned(), kind.to_owned()));
                         }
-                        if provisional_identity.is_none() {
+                        // A new PRD may enter human review only through a pinned parent
+                        // whose own provisional review recorded the exact open decisions.
+                        if provisional_identity.is_none()
+                            && self.preview_prd_drafts
+                            && let Ok((m, _)) = parse_note(tools::string(&args, "content")?)
+                            && m["type"] == "prd"
+                            && let Some(id) = m["id"].as_str()
+                        {
+                            let identity = (id.to_owned(), "prd".to_owned());
+                            match grounding::Packet::provisional(&self.workspace, &args, &identity)
+                            {
+                                Ok(_) => provisional_identity = Some(identity),
+                                Err(error) => {
+                                    gate = Some(
+                                        json!({"status":"blocked_by_clarification","questions":blocked,"reason":error.to_string()}),
+                                    )
+                                }
+                            }
+                        }
+                        if provisional_identity.is_none() && gate.is_none() {
                             gate = Some(
                                 json!({"status":"blocked_by_clarification","questions":blocked}),
                             );
@@ -1958,29 +1984,36 @@ impl Runtime {
                 let mut grounding_receipt = None;
                 let mut provisional_write = None;
                 if let Some(preview) = &s.draft_preview {
-                    if let Err(error) = preview.ensure_current(&self.workspace, &call, &args) {
-                        let message = format!(
-                            "Draft preview is stale. Reread the current inputs and generate a new preview. {}",
-                            crate::diagnostics::format_error(&error)
-                        );
-                        record_tool(
-                            &mut s.history,
-                            &call,
-                            &json!({"status":"draft_preview_stale","error":message}).to_string(),
-                        );
-                        s.pending.remove(0);
-                        for later in s.pending.drain(..) {
+                    let current = match preview.ensure_current(&self.workspace, &call, &args) {
+                        Ok(packet) => packet,
+                        Err(error) => {
+                            let message = format!(
+                                "Draft preview is stale. Reread the current inputs and generate a new preview. {}",
+                                crate::diagnostics::format_error(&error)
+                            );
                             record_tool(
                                 &mut s.history,
-                                &later,
-                                "{\"status\":\"blocked_by_stale_draft_preview\"}",
+                                &call,
+                                &json!({"status":"draft_preview_stale","error":message})
+                                    .to_string(),
                             );
+                            s.pending.remove(0);
+                            for later in s.pending.drain(..) {
+                                record_tool(
+                                    &mut s.history,
+                                    &later,
+                                    "{\"status\":\"blocked_by_stale_draft_preview\"}",
+                                );
+                            }
+                            s.draft_preview = None;
+                            s.status = Status::Failed;
+                            s.error = Some(message.clone());
+                            let _ = events.send(Event::Notice(message));
+                            return Ok(());
                         }
-                        s.draft_preview = None;
-                        s.status = Status::Failed;
-                        s.error = Some(message.clone());
-                        let _ = events.send(Event::Notice(message));
-                        return Ok(());
+                    };
+                    if provisional_identity.is_some() {
+                        provisional_write = Some(current);
                     }
                     if preview.confirmed_at.is_none() {
                         s.status = Status::WaitingDraftReview;
@@ -2082,7 +2115,13 @@ impl Runtime {
                     }
                     if self.preview_prd_drafts && parse_note(&packet.candidate)?.0["type"] == "prd"
                     {
-                        match DraftPreview::new(&self.workspace, &call, &args, &packet) {
+                        match DraftPreview::new(
+                            &self.workspace,
+                            &call,
+                            &args,
+                            &packet,
+                            provisional_identity.is_some(),
+                        ) {
                             Ok(preview) => {
                                 s.draft_preview = Some(preview);
                                 s.status = Status::WaitingDraftReview;
@@ -2217,6 +2256,13 @@ impl Runtime {
                                 current.fingerprint()? == packet.fingerprint()?,
                                 "Provisional evidence or pending scope changed before write"
                             );
+                            if let Some(preview) = &s.draft_preview {
+                                ensure!(
+                                    preview.confirmed_at.is_some(),
+                                    "Confirm this PRD preview before saving"
+                                );
+                                preview.ensure_current(&self.workspace, &call, &args)?;
+                            }
                             crate::workspace::atomic_write(
                                 &self.workspace.path(&current.path)?,
                                 current.candidate.as_bytes(),

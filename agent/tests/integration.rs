@@ -6502,6 +6502,97 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             3
         );
     }
+    // Create a PRD from the pinned, provisional BRD and confirm the exact reviewed bytes.
+    let prd_path = "04_Requirements/PRD-PURCHASE.md";
+    let parent = w.read(path).unwrap();
+    let content = note(json!({"type":"prd","id":"PRD-PURCHASE","title":"Intake fields","version":1,"language":w.language().unwrap(),"parents":["BRD-PURCHASE"],"doc_status":"draft"}),"# Intake fields\n\nCapture the request ID.").unwrap();
+    let args = json!({"path":prd_path,"expected_hash":null,"content":content,"citations":[
+        {"path":path,"sha256":hash(parent.as_bytes())},{"path":source,"sha256":hash(facts.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())}]});
+    let checked = json!({"decision":"supported","checked_sources":[path,source,q],"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""});
+    let mut dependent = args.clone();
+    dependent["content"] = json!(content.replace(
+        "Capture the request ID.",
+        "Route requests through the Finance entry point."
+    ));
+    let mut rejection = checked.clone();
+    rejection["decision"] = json!("revise_draft");
+    rejection["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"The entry point is unresolved.","evidence":[]});
+    rejection["findings"] =
+        json!([{"unit_id":2,"reason":"No source establishes Finance as the entry point."}]);
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "dependent-prd", "write_draft", dependent)]),
+        chat(
+            "",
+            vec![call(
+                0,
+                "dependent-review",
+                "submit_grounding_review",
+                rejection,
+            )],
+        ),
+        chat("Routing remains unresolved.", vec![]),
+    ]);
+    cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+    let rejected: Session = reopened.load(&id).unwrap();
+    assert!(rejected.draft_preview.is_none());
+    assert!(!w.path(prd_path).unwrap().exists());
+    assert_eq!(w.read(q).unwrap(), question);
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "scoped-prd", "write_draft", args)]),
+        chat(
+            "",
+            vec![call(0, "scoped-review", "submit_grounding_review", checked)],
+        ),
+        chat("Reviewed draft saved.", vec![]),
+    ]);
+    cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+    let waiting: Session = reopened.load(&id).unwrap();
+    let preview = waiting.draft_preview.as_ref().expect("scoped PRD preview");
+    let candidate = &waiting.draft_reviews.last().unwrap().packet.candidate;
+    assert!(!w.path(prd_path).unwrap().exists());
+    for (changed_path, edited) in [
+        (path, format!("{parent}\nChanged upstream revision.\n")),
+        (source, format!("{facts} Changed source.")),
+        (
+            q.as_str(),
+            question.replace("workflow_status: \"open\"", "workflow_status: \"answered\""),
+        ),
+    ] {
+        let original = w.read(changed_path).unwrap();
+        assert_ne!(original, edited);
+        atomic_write(&w.path(changed_path).unwrap(), edited.as_bytes()).unwrap();
+        let rejected = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args([
+                "chat",
+                "--json",
+                "--session",
+                &id,
+                "--apply-draft",
+                &preview.id,
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stdout).contains("stale"));
+        assert!(!w.path(prd_path).unwrap().exists());
+        atomic_write(&w.path(changed_path).unwrap(), original.as_bytes()).unwrap();
+    }
+    cli(vec![
+        "--session".into(),
+        id.clone(),
+        "--apply-draft".into(),
+        preview.id.clone(),
+    ])
+    .await;
+    assert_eq!(&w.read(prd_path).unwrap(), candidate);
+    assert_eq!(w.read(q).unwrap(), question);
+    // Subsequent checks below exercise a separate BRD update in the original state.
+    std::fs::remove_file(w.path(prd_path).unwrap()).unwrap();
     // A second, explicitly confirmed synthetic decision, independent of the open approver.
     let resolved_id = "QUESTION-PURCHASE-REFERENCE";
     let resolved_path = format!("07_Decisions/{resolved_id}.md");

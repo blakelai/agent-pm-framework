@@ -245,6 +245,9 @@ impl Packet {
             meta["id"] == identity.0
                 && meta["type"] == identity.1
                 && ((identity.1 == "brd" && path.starts_with("04_Requirements/"))
+                    || (identity.1 == "prd"
+                        && path.starts_with("04_Requirements/")
+                        && !w.path(path)?.exists())
                     || (identity.1 == "plan" && path.starts_with("09_Operations/"))),
             "Provisional review requires the same BRD or planning draft identity"
         );
@@ -255,11 +258,6 @@ impl Packet {
                 "Preserve the original provisional record type"
             );
         }
-        let pending = crate::clarification::provisional_questions(w, path, &candidate, citations)?;
-        ensure!(
-            !pending.is_empty(),
-            "Pending scope changed; resubmit through ordinary review"
-        );
         // The IDs and record digests are application-owned. Readiness or routing
         // fields cannot be smuggled through front matter outside the unit review.
         let records = crate::records::Records::for_edit(w)?;
@@ -272,6 +270,55 @@ impl Packet {
             );
         }
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
+        let parent = if identity.1 == "prd" {
+            ensure!(
+                meta["doc_status"] == "draft"
+                    && (meta["workflow_status"].is_null() || meta["workflow_status"] == "draft"),
+                "Only a new PRD draft can enter scoped review"
+            );
+            let parents = records.targets(meta.get("parents"), &["brd"])?;
+            ensure!(
+                parents.len() == 1,
+                "Scoped PRD requires one explicit BRD parent"
+            );
+            let parent = parents.into_iter().next().context("Missing BRD parent")?;
+            crate::records::positive_version(&parent.metadata)?;
+            ensure!(pinned(&parent.path), "Pin the current parent BRD");
+            Some(parent)
+        } else {
+            None
+        };
+        let affected_path = parent.as_ref().map_or(path, |d| d.path.as_str());
+        let pending = crate::clarification::provisional_questions(
+            w,
+            path,
+            affected_path,
+            &candidate,
+            citations,
+        )?;
+        ensure!(
+            !pending.is_empty(),
+            "Pending scope changed; resubmit through ordinary review"
+        );
+        if let Some(parent) = &parent {
+            for (id, _, digest) in &pending {
+                ensure!(
+                    citations
+                        .iter()
+                        .any(|c| c["path"] == format!("07_Decisions/{id}.md")
+                            && c["sha256"] == *digest),
+                    "Pin the affected Question alongside its BRD"
+                );
+                ensure!(
+                    parent.metadata["pending_decisions"]
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == *id
+                            && entry["question_sha256"] == *digest
+                            && entry["affected_path"] == parent.path)),
+                    "Parent BRD must already record this exact pending decision"
+                );
+            }
+        }
         for doc in records.targets(meta.get("evidence").filter(|v| !v.is_null()), &["evidence"])? {
             ensure!(
                 pinned(&doc.path),
@@ -292,6 +339,9 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
+            if identity.1 == "prd" && key == "parents" {
+                continue;
+            }
             if !matches!(
                 key.as_str(),
                 "id" | "type"
@@ -312,7 +362,7 @@ impl Packet {
                 );
             }
         }
-        let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":path})).collect();
+        let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
         Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)
     }
@@ -461,6 +511,15 @@ impl Packet {
             )
         } else {
             POLICY.to_owned()
+        };
+        let policy = if provisional
+            && parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "prd")
+        {
+            format!(
+                "{policy} Separate proposed behavior from unresolved parent decisions. Each supported unit needs original source evidence independent of the BRD. Require revision if a claim assumes any pending answer, including a specific unconfirmed entry point, routing, or authority."
+            )
+        } else {
+            policy
         };
         if self.delivery_focused {
             format!(
@@ -702,7 +761,16 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                         || assessment
                             .evidence
                             .iter()
-                            .any(|e| packet.independent_quote(&e.path, &e.quote))),
+                            .any(|e| (metadata["type"] != "prd"
+                                || [
+                                    "01_Sources/Assets/",
+                                    "03_Systems/Snapshots/",
+                                    "00_Governance/",
+                                    "07_Decisions/QUESTION-"
+                                ]
+                                .iter()
+                                .any(|prefix| e.path.starts_with(prefix)))
+                                && packet.independent_quote(&e.path, &e.quote))),
                 "Supported candidate unit requires source quotations independent of any pending question"
             ),
             Classification::NeedsClarification => {

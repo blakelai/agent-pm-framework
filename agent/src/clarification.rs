@@ -771,6 +771,7 @@ fn blockers_in(
 pub(crate) fn provisional_questions(
     w: &Workspace,
     path: &str,
+    affected_path: &str,
     content: &str,
     citations: &[Value],
 ) -> Result<Vec<(String, String, String)>> {
@@ -796,10 +797,10 @@ pub(crate) fn provisional_questions(
         }
         ensure!(
             intersections.len() == 1
-                && intersections[0] == path
+                && intersections[0] == affected_path
                 && q.metadata["workflow_status"] == "open"
                 && q.metadata["blocking_scope"] == "records"
-                && list(&q.metadata, "affected_paths")? == [path]
+                && list(&q.metadata, "affected_paths")? == [affected_path]
                 && list(&q.metadata, "affected_ids")?.is_empty(),
             "Unresolved dependency blocks this draft: {}",
             q.path
