@@ -53,6 +53,9 @@ pub struct Source {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Packet {
+    /// Populated only after checking the answer against the live Question and session.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_answers: BTreeMap<String, ResolvedAnswer>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delivery_focused: bool,
     pub document_language: String,
@@ -64,6 +67,15 @@ pub struct Packet {
     #[serde(default)]
     pub units: Vec<Unit>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResolvedAnswer {
+    question_sha256: String,
+    answer_path: String,
+    answer_sha256: String,
+    question_id: String,
+    locator: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Unit {
@@ -319,6 +331,7 @@ impl Packet {
             })
             .collect::<Result<_>>()?;
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
+        let mut resolved_answers = BTreeMap::new();
         let mut bytes = candidate.len();
         while let Some((source_path, expected)) = pending.pop_front() {
             ensure!(
@@ -351,6 +364,27 @@ impl Packet {
                 if meta.get("clarification_schema").is_some() && meta.get("answer_path").is_some() {
                     let document = crate::records::read(w, &source_path)?;
                     crate::clarification::answer(w, &document)?;
+                    let answer_path = tools::string(&meta, "answer_path")?;
+                    let id = tools::string(&meta, "id")?;
+                    let locator = format!("{answer_path}#{id}");
+                    if source_path == format!("07_Decisions/{id}.md")
+                        && document.kind == "question"
+                        && meta["clarification_schema"] == crate::clarification::PROFILE
+                        && meta["workflow_status"] == "resolved"
+                        && meta["resolution"] == locator
+                        && answer_path.starts_with("01_Sources/Assets/CLARIFICATION-")
+                    {
+                        resolved_answers.insert(
+                            source_path.clone(),
+                            ResolvedAnswer {
+                                question_sha256: digest.clone(),
+                                answer_path: answer_path.into(),
+                                answer_sha256: tools::string(&meta, "answer_sha256")?.into(),
+                                question_id: id.into(),
+                                locator,
+                            },
+                        );
+                    }
                     pending.push_back((
                         tools::string(&meta, "answer_path")?.into(),
                         tools::string(&meta, "answer_sha256")?.into(),
@@ -382,6 +416,7 @@ impl Packet {
         check_upstream_pins(w, &meta, &sources)?;
         check_question_links(w, path, &body, &sources)?;
         Ok(Self {
+            resolved_answers,
             delivery_focused: w.delivery_focused()?,
             document_language: w.language()?,
             path: path.into(),
@@ -391,12 +426,38 @@ impl Packet {
             sources: sources.into_values().collect(),
         })
     }
+    fn independent_quote(&self, path: &str, quote: &str) -> bool {
+        let question = path.starts_with("07_Decisions/QUESTION-");
+        if !question && !path.starts_with("01_Sources/Assets/CLARIFICATION-") {
+            return true;
+        }
+        self.resolved_answers.iter().any(|(question_path, answer)| {
+            let pinned = |path: &str, digest: &str| {
+                self.sources
+                    .iter()
+                    .find(|source| source.path == path && source.sha256 == digest)
+            };
+            let Some(asset) = pinned(&answer.answer_path, &answer.answer_sha256) else {
+                return false;
+            };
+            pinned(question_path, &answer.question_sha256).is_some()
+                && ((path == answer.answer_path
+                    && crate::clarification::conclusion_section(
+                        &asset.content,
+                        &answer.question_id,
+                    )
+                    .is_ok_and(|decision| decision.contains(quote)))
+                    || (path == question_path
+                        && quote == format!("resolution: \"{}\"", answer.locator)))
+        })
+    }
+
     pub fn policy(&self) -> String {
         let provisional =
             parse_note(&self.candidate).is_ok_and(|(m, _)| m.get("pending_decisions").is_some());
         let policy = if provisional {
             format!(
-                "{POLICY}\nThe application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work."
+                "{POLICY}\nThe application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. A verified resolved Question resolution locator establishes only that its answer was recorded. For its substance quote the corresponding verified decision section in the clarification conclusion, with the resolved Question pinned alongside it. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work."
             )
         } else {
             POLICY.to_owned()
@@ -641,7 +702,7 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                         || assessment
                             .evidence
                             .iter()
-                            .any(|e| !e.path.starts_with("07_Decisions/QUESTION-"))),
+                            .any(|e| packet.independent_quote(&e.path, &e.quote))),
                 "Supported candidate unit requires source quotations independent of any pending question"
             ),
             Classification::NeedsClarification => {

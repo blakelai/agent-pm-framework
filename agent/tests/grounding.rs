@@ -14,6 +14,7 @@ fn fixture() -> (Packet, Value) {
     .unwrap();
     let content = "The process uses email. No evidence about automated validation is supplied.";
     let packet = Packet {
+        resolved_answers: Default::default(),
         delivery_focused: false,
         document_language: "en".into(),
         path: "04_Requirements/BRD-TEST.md".into(),

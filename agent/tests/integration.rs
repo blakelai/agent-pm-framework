@@ -6502,6 +6502,89 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             3
         );
     }
+    // A second, explicitly confirmed synthetic decision, independent of the open approver.
+    let resolved_id = "QUESTION-PURCHASE-REFERENCE";
+    let resolved_path = format!("07_Decisions/{resolved_id}.md");
+    let args = json!({"question":"Which field identifies the request?", "blocking_scope":"records", "affected_paths":[path]});
+    let meta = pm_agent::clarification::ask_metadata(&w, &args, resolved_id, &id).unwrap();
+    let body = "# Reference field";
+    atomic_write(
+        &w.path(&resolved_path).unwrap(),
+        note(meta, body).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let fact = "Display the request reference.";
+    let capture = "01_Sources/Assets/USER-test-reference.txt";
+    atomic_write(&w.path(capture).unwrap(), fact.as_bytes()).unwrap();
+    pm_agent::clarification::record_answer(&w, &resolved_path, &id, capture).unwrap();
+    // Construct the persisted consolidated conclusion fixture using the actual question basis.
+    let summary = format!(
+        "<!-- decision:{resolved_id} -->\n{fact}\n<!-- end:{resolved_id} -->\n\nStill pending: approval routing."
+    );
+    let digest = hash(summary.as_bytes());
+    let asset = format!("01_Sources/Assets/CLARIFICATION-{digest}.md");
+    atomic_write(&w.path(&asset).unwrap(), summary.as_bytes()).unwrap();
+    let (mut meta, body) = workspace::parse_note(&w.read(&resolved_path).unwrap()).unwrap();
+    meta["answer_path"] = json!(asset);
+    meta["answer_sha256"] = json!(digest);
+    meta["workflow_status"] = json!("resolved");
+    meta["resolution"] = json!(format!("{asset}#{resolved_id}"));
+    meta["resolution_at"] = meta["answer_received_at"].clone();
+    let resolved = note(meta, &body).unwrap();
+    atomic_write(&w.path(&resolved_path).unwrap(), resolved.as_bytes()).unwrap();
+    let mut update = draft(fact);
+    update["expected_hash"] = json!(hash(w.read(path).unwrap().as_bytes()));
+    update["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":resolved_path,"sha256":hash(resolved.as_bytes())}));
+    let marker = format!("resolution: \"{asset}#{resolved_id}\"");
+    let content = note(json!({"type":"brd","id":"BRD-PURCHASE","title":"Purchase request","language":w.language().unwrap(),"doc_status":"draft"}), &format!("# Purchase request\n\n{fact}\nThe reference decision is recorded.")).unwrap();
+    update["content"] = json!(content);
+    let checked = json!({"decision":"supported","checked_sources":[source,asset,resolved_path],"assessments":[
+        {"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},
+        {"unit_id":2,"classification":"supported","rationale":"Explicit confirmed decision.","evidence":[{"path":asset,"quote":fact}]},
+        {"unit_id":3,"classification":"supported","rationale":"Exact resolution locator.","evidence":[{"path":resolved_path,"quote":marker}]}
+    ],"findings":[],"question":"","body":""});
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "reference", "write_draft", update)]),
+        chat(
+            "",
+            vec![call(0, "check", "submit_grounding_review", checked.clone())],
+        ),
+        chat("Reference decision saved.", vec![]),
+    ]);
+    cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+    assert!(w.read(path).unwrap().contains(fact));
+    assert_eq!(w.read(q).unwrap(), question);
+    assert_eq!(w.read(&resolved_path).unwrap(), resolved);
+    let final_session: Session = reopened.load(&id).unwrap();
+    let packet = &final_session.draft_reviews.last().unwrap().packet;
+    for (quoted_path, unrelated) in [
+        (&asset, "Still pending: approval routing."),
+        (&resolved_path, "# Reference field"),
+    ] {
+        let mut wire = checked.clone();
+        wire["assessments"][1]["evidence"] = json!([{"path":quoted_path,"quote":unrelated}]);
+        let review = pm_agent::provider::Completion {
+            reasoning: String::new(),
+            text: String::new(),
+            items: vec![],
+            usage: None,
+            calls: vec![Call {
+                execution_id: None,
+                id: "check".into(),
+                name: "submit_grounding_review".into(),
+                arguments: wire.to_string(),
+            }],
+        };
+        let error = pm_agent::grounding::parse(packet, &review).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("independent of any pending question")
+        );
+    }
     server.abort();
 }
 

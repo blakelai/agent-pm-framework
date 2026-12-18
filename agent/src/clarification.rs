@@ -251,19 +251,22 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
             d.metadata["resolution"] == format!("{path}#{id}"),
             "Missing reviewed conclusion locator"
         );
-        let start = format!("<!-- decision:{id} -->\n");
-        let end = format!("\n<!-- end:{id} -->");
-        ensure!(
-            text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
-            "Ambiguous or missing conclusion section"
-        );
-        let (_, tail) = text.split_once(&start).context("Missing decision start")?;
-        let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
-        ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
-        let decision = decision.to_owned();
-        return Ok(decision);
+        return Ok(conclusion_section(&text, &id)?.to_owned());
     }
     Ok(text)
+}
+
+pub(crate) fn conclusion_section<'a>(text: &'a str, id: &str) -> Result<&'a str> {
+    let start = format!("<!-- decision:{id} -->\n");
+    let end = format!("\n<!-- end:{id} -->");
+    ensure!(
+        text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
+        "Ambiguous or missing conclusion section"
+    );
+    let (_, tail) = text.split_once(&start).context("Missing decision start")?;
+    let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
+    ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
+    Ok(decision)
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
     let d = records::read(w, path)?;
