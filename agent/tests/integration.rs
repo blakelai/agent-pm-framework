@@ -6414,6 +6414,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     assert_eq!(before.questions.len(), 1);
     let q = &before.questions[0].path;
     let question = w.read(q).unwrap();
+    let before_answers = before.questions[0].answer.clone();
     cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
     let after: Session = store.load(&id).unwrap();
     let saved = w.read(path).unwrap();
@@ -6424,6 +6425,18 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         hash(question.as_bytes())
     );
     assert_eq!(meta["sources"][0]["sha256"], hash(facts.as_bytes()));
+    let reopened = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let restored: Session = reopened.load(&id).unwrap();
+    for session in [&after, &restored] {
+        let open: Vec<_> = session
+            .questions
+            .iter()
+            .filter(|question| question.is_pending())
+            .collect();
+        assert_eq!(open.len(), 1);
+        assert_eq!(&open[0].path, q);
+        assert_eq!(open[0].answer, before_answers);
+    }
     assert_eq!(after.questions.len(), 1);
     assert_eq!(w.read(q).unwrap(), question);
     assert_eq!(after.draft_reviews.len(), 3);
@@ -6442,4 +6455,82 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     .unwrap();
     assert_eq!(result.len(), 1);
     server.abort();
+}
+
+#[tokio::test]
+async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
+    for later in [true, false] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let path = "04_Requirements/BRD-INTAKE.md";
+        let source = "01_Sources/Assets/intake.txt";
+        let fact = "Capture request ID, department and tax-inclusive total.";
+        atomic_write(&w.path(source).unwrap(), fact.as_bytes()).unwrap();
+        let content=note(json!({"id":"BRD-INTAKE","type":"brd","title":"Intake","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Intake\n\n{fact}")).unwrap();
+        let target = if later {
+            "06_Delivery/Release.md"
+        } else {
+            path
+        };
+        let ask = json!({"question":"Who authorizes this stage?","body":"The approval role is missing.","decision_impact":"decision","decision_timing":if later {"later_gate"} else {"current"},"blocking_scope":"records","affected_paths":[target]});
+        let write = json!({"path":path,"content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(fact.as_bytes())}]});
+        let mut responses = vec![chat(
+            "",
+            vec![
+                call(0, "write", "write_draft", write),
+                call(1, "ask", "ask_clarification", ask),
+            ],
+        )];
+        if later {
+            responses.extend([
+                supported_review(source, &content, fact),
+                chat("Draft saved.", vec![]),
+            ]);
+        }
+        let (url, _, _, server) = server(responses).await;
+        let cfg = w.path(".pm-agent/config.toml").unwrap();
+        atomic_write(
+            &cfg,
+            toml::to_string(&config(url, Protocol::ChatCompletions))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let o = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args(["chat", "--json", "Prepare provisional intake scope."])
+            .output()
+            .await
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let s: Session = store.load(&store.sessions().unwrap()[0].0).unwrap();
+        assert_eq!(s.questions.len(), 1);
+        assert_eq!(w.path(path).unwrap().exists(), later, "{:?}", s.error);
+        assert_eq!(
+            s.status,
+            if later {
+                Status::Completed
+            } else {
+                Status::WaitingClarification
+            }
+        );
+        assert_eq!(s.draft_reviews.len(), usize::from(later));
+        assert_eq!(
+            pm_agent::clarification::blockers(&w, target, None, &[]).unwrap()[0].path,
+            s.questions[0].path
+        );
+        let events = String::from_utf8(o.stdout).unwrap();
+        assert_eq!(
+            events
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|e| e["status"] == "waiting_clarification"),
+            !later
+        );
+        server.abort();
+    }
 }

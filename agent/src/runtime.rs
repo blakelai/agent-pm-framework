@@ -127,6 +127,10 @@ pub struct Session {
     pub questions: Vec<Question>,
     #[serde(default)]
     phase: grilling::Phase,
+    /// Open scoped records saved for later gates; a matching write promotes
+    /// them back to the active round. Other sessions see ordinary blockers.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    later_gate_questions: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub clarification_round: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -354,7 +358,9 @@ impl Session {
         }
         let records = crate::records::Records::for_edit(w)?;
         for q in self.questions.iter().filter(|q| q.is_pending()) {
-            if !clarification::optional_context(&records, &crate::records::read(w, &q.path)?) {
+            if self.later_gate_questions.get(&q.path) != Some(&hash(w.read(&q.path)?.as_bytes()))
+                && !clarification::optional_context(&records, &crate::records::read(w, &q.path)?)
+            {
                 return Ok(true);
             }
         }
@@ -424,6 +430,7 @@ impl Session {
             reasoning_summaries: Default::default(),
             pending: vec![],
             questions: vec![],
+            later_gate_questions: Default::default(),
             phase: Default::default(),
             clarification_round: vec![],
             round_answer_receipts: vec![],
@@ -735,6 +742,8 @@ struct PlannedQuestion {
 }
 #[derive(Serialize, Deserialize)]
 struct QuestionIntent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    later_gate: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     already_open: Vec<String>,
     questions: Vec<PlannedQuestion>,
@@ -830,6 +839,7 @@ impl QuestionIntent {
             .chain(&self.already_open)
             .collect::<Vec<_>>();
         let first = paths.first().context("No questions in the saved plan")?;
+        let later_gate = self.later_gate;
         let receipt = match &self.grounding {
             Some(grounding) => json!({
                 "status": "blocked_by_grounding",
@@ -839,7 +849,7 @@ impl QuestionIntent {
                 "packet_sha256": grounding.packet_sha256,
             }),
             None => json!({
-                "status": if self.questions.is_empty() {"already_open"} else {"waiting_for_user"},
+                "status": if later_gate {"deferred_to_affected_gate"} else if self.questions.is_empty() {"already_open"} else {"waiting_for_user"},
                 "question_path": first,
                 "question_paths": paths, "already_open": self.already_open,
             }),
@@ -859,7 +869,9 @@ impl QuestionIntent {
         }
         next.error = None;
         next.discard_after_reconcile = None;
-        for (index, pending) in std::mem::take(&mut next.pending).into_iter().enumerate() {
+        let consumed = if later_gate { 1 } else { next.pending.len() };
+        let calls: Vec<_> = next.pending.drain(..consumed).collect();
+        for (index, pending) in calls.into_iter().enumerate() {
             let output = if index == 0 {
                 receipt.as_str()
             } else {
@@ -907,6 +919,27 @@ impl QuestionIntent {
             );
         }
         boundary(self.questions.len());
+        if self.later_gate {
+            ensure!(
+                self.already_open.is_empty() && self.grounding.is_none(),
+                "Cannot defer an existing or grounding question"
+            );
+            for q in self.questions {
+                s.later_gate_questions.insert(q.path.clone(), q.sha256);
+                s.questions.push(Question {
+                    path: q.path,
+                    question: q.question,
+                    answer: None,
+                    resolved: false,
+                    withdrawn: false,
+                });
+            }
+            s.status = Status::Running;
+            return Ok(());
+        }
+        for path in &self.already_open {
+            s.later_gate_questions.remove(path);
+        }
         if self.questions.is_empty() {
             updates.push(Event::Notice(format!(
                 "Already open: {}. No new question created.",
@@ -1407,7 +1440,7 @@ impl Runtime {
         prompt.push_str("Before asking for a missing business rule, inspect the supplied upstream record first. Within the authorized source scope, use the known ID/path or query_documents_v2 with current scope, an exact type (brd, prd or requirement), the task term, and limit 5. Inspect relevant matches with read_document at their returned SHA256. Follow their recorded parents and original evidence when needed. Cite the inspected paths and hashes in write_draft. Ask a scoped question only for a premise still missing or conflicting after that inspection. A record requested as output is not missing input: design a new test case from existing requirements and acceptance criteria, without referencing a future test case or implying execution.\n");
         if self.workspace.delivery_focused()? {
             prompt.push_str(clarification::DELIVERY_POLICY);
-            prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Do not propose incidental_management questions.\n");
+            prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Leave later-stage decisions pending until their work begins. When proposing a future gate alongside an independent provisional draft, mark decision_timing later_gate and identify its actual downstream target. Questions needed for the present decision are current. Do not propose incidental_management questions.\n");
         }
         if self.preview_prd_drafts {
             prompt.push_str("Chat pauses a supported PRD write_draft call for user review. Use one PRD candidate per call. Only the application records confirmation after showing the exact proposal. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
@@ -1830,6 +1863,9 @@ impl Runtime {
                         QuestionIntent::from_receipt(&call, &status, result.as_deref())?
                     {
                         self.finish_questions(s, plan, events)?;
+                        if s.status == Status::Running {
+                            continue;
+                        }
                         return Ok(());
                     }
                     s.status = Status::NeedsReconciliation;
@@ -1857,6 +1893,11 @@ impl Runtime {
                         args["citations"].as_array().context("Missing citations")?,
                     )?;
                     for b in &blocked {
+                        if s.later_gate_questions.remove(&b.path).is_some()
+                            && !s.clarification_round.contains(&b.path)
+                        {
+                            s.clarification_round.push(b.path.clone());
+                        }
                         if !s.blocked_questions.contains(&b.path) {
                             s.blocked_questions.push(b.path.clone());
                         }
@@ -2109,8 +2150,13 @@ impl Runtime {
                             self.save(s)?;
                             continue;
                         }
-                        Ok(plan) => {
+                        Ok(mut plan) => {
+                            plan.later_gate =
+                                self.later_gate_round(s, &args, &plan).unwrap_or(false);
                             self.start_questions(s, &call, plan, events)?;
+                            if s.status == Status::Running {
+                                continue;
+                            }
                             return Ok(());
                         }
                         Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
@@ -2609,6 +2655,64 @@ impl Runtime {
         }
         Ok(false)
     }
+    /// Only defer a wholly new round paired with a concrete independent
+    /// provisional write. Ambiguous, mixed or malformed scopes interrupt first.
+    fn later_gate_round(&self, s: &Session, args: &Value, plan: &QuestionIntent) -> Result<bool> {
+        if !self.workspace.delivery_focused()?
+            || !plan.already_open.is_empty()
+            || plan.questions.is_empty()
+            || s.pending.len() != 2
+            || s.pending[1].name != "write_draft"
+        {
+            return Ok(false);
+        }
+        let draft: Value = serde_json::from_str(&s.pending[1].arguments)?;
+        let path = tools::string(&draft, "path")?;
+        let content = tools::string(&draft, "content")?;
+        let (meta, _) = parse_note(content)?;
+        if !((meta["type"] == "brd" && path.starts_with("04_Requirements/"))
+            || (meta["type"] == "plan" && path.starts_with("09_Operations/")))
+            || meta["doc_status"] != "draft"
+        {
+            return Ok(false);
+        }
+        let records = crate::records::Records::for_edit(&self.workspace)?;
+        let current = clarification::candidate_scope(
+            &records,
+            path,
+            Some(content),
+            draft["citations"].as_array().context("Missing citations")?,
+        )?;
+        for item in std::iter::once(args).chain(args["related"].as_array().into_iter().flatten()) {
+            if item["decision_timing"] != "later_gate"
+                || item["decision_impact"] != "decision"
+                || item["blocking_scope"] != "records"
+                || item["affected_ids"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty())
+            {
+                return Ok(false);
+            }
+            let targets = item["affected_paths"]
+                .as_array()
+                .context("Missing future targets")?;
+            if targets.is_empty() {
+                return Ok(false);
+            }
+            for target in targets {
+                let target = target.as_str().context("Invalid future path")?;
+                if !(target.starts_with("05_Backlog/")
+                    || target.starts_with("06_Delivery/")
+                    || target.starts_with("08_Verification/")
+                    || target.starts_with("09_Operations/"))
+                    || current.contains(&records.scope_path(target)?)
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
     fn plan_questions(&self, s: &Session, args: &Value) -> Result<QuestionIntent> {
         let focused = self.workspace.delivery_focused()?;
         let mut prepared = Vec::new();
@@ -2687,6 +2791,7 @@ impl Runtime {
             }
         }
         Ok(QuestionIntent {
+            later_gate: false,
             already_open,
             questions: prepared,
             grounding: None,

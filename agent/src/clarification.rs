@@ -677,7 +677,7 @@ pub fn blockers(
 }
 
 /// Follow dependencies from the proposed version, the persisted version and citations.
-fn candidate_scope(
+pub(crate) fn candidate_scope(
     records: &Records,
     path: &str,
     content: Option<&str>,
