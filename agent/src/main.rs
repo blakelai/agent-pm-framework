@@ -33,6 +33,14 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect or confirm a scoped forecast interpretation offline (operator only).
+    ForecastInput {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+
     /// Initialize, inspect, or upgrade a Framework Vault offline.
     Vault {
         #[command(subcommand)]
@@ -462,6 +470,17 @@ async fn main() -> Result<()> {
     }
     let workspace = Workspace::open(&cli.vault)?;
     let catalog_report = match &cli.command {
+        Some(Command::ForecastInput { file, confirm }) => {
+            let _lock = confirm
+                .as_ref()
+                .map(|_| WorkspaceLock::acquire(&workspace))
+                .transpose()?;
+            Some(pm_agent::grounding::package_forecast::confirm(
+                &workspace,
+                file,
+                confirm.as_deref(),
+            )?)
+        }
         Some(Command::Retention { action }) => Some(pm_agent::retention::run(&workspace, action)?),
         Some(Command::Consolidate { action }) => {
             use pm_agent::consolidation;
@@ -614,7 +633,8 @@ async fn main() -> Result<()> {
             );
             tui::run(workspace, config_path, lock).await?;
         }
-        Command::Catalog
+        Command::ForecastInput { .. }
+        | Command::Catalog
         | Command::Context(_)
         | Command::Research { .. }
         | Command::Search(_)

@@ -1,5 +1,5 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
-mod package_forecast;
+pub mod package_forecast;
 use crate::{
     provider::{Completion, ToolSpec},
     tools,
@@ -234,9 +234,11 @@ pub(crate) fn design_parent(kind: &str) -> Option<(&'static str, &'static str)> 
 const PACKAGE_FIELDS: [&str; 5] = ["scope", "estimate", "dependency", "periods", "capacity"];
 
 fn scoped_packages(meta: &Value) -> Option<&Vec<Value>> {
-    (meta["type"] == "plan" && meta.get("pending_decisions").is_some())
-        .then(|| meta["work_packages"].as_array())
-        .flatten()
+    (meta["type"] == "plan"
+        && meta["forecast_version"] == 1
+        && meta.get("pending_decisions").is_some())
+    .then(|| meta["work_packages"].as_array())
+    .flatten()
 }
 
 fn package_quote(packet: &Packet, package: &Value, field: &str, e: &Support) -> bool {
@@ -263,7 +265,6 @@ fn package_lines(w: &Workspace, meta: &Value, citations: &[Value]) -> Result<()>
         !packages.is_empty(),
         "Declare the estimate scope of every work package"
     );
-    let mut estimates = BTreeSet::new();
     for package in packages {
         let fields = package.as_object().context("Invalid work package")?;
         ensure!(
@@ -292,10 +293,6 @@ fn package_lines(w: &Workspace, meta: &Value, citations: &[Value]) -> Result<()>
                 "Missing work package {key} source line"
             );
         }
-        ensure!(
-            estimates.insert((path, package["estimate"].as_u64())),
-            "Duplicate work package estimate"
-        );
     }
     Ok(())
 }
@@ -416,7 +413,7 @@ impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let (meta, _) = parse_note(tools::string(args, "content")?)?;
         ensure!(
-            meta["type"] != "plan" || meta.get("work_packages").is_none(),
+            meta["type"] != "plan" || meta.get("forecast_version").is_none(),
             "Use the scoped package forecast only for an affected BRD; otherwise submit an ordinary draft plan"
         );
 
@@ -477,7 +474,7 @@ impl Packet {
             );
         }
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
-        let package_plan = identity.1 == "plan" && meta.get("work_packages").is_some();
+        let package_plan = identity.1 == "plan" && meta.get("forecast_version").is_some();
         let lineage = if package_plan {
             ensure!(
                 !w.path(path)?.exists(),
@@ -489,12 +486,6 @@ impl Packet {
                     && meta["title"] == package_forecast::TITLE,
                 "Submit only the fixed conditional forecast heading; application renders all claims"
             );
-            let packages = meta["work_packages"]
-                .as_array()
-                .context("Missing work packages")?;
-            let original = w.read(tools::string(&packages[0], "source")?)?;
-            body = package_forecast::render(&original, packages, meta["language"] == "zh-TW")?;
-
             let parents = records.targets(meta.get("parents"), &["brd"])?;
             ensure!(
                 parents.len() == 1
@@ -502,15 +493,6 @@ impl Packet {
                         .iter()
                         .any(|c| c["path"] == parents[0].path && c["sha256"] == parents[0].hash),
                 "Pin one versioned BRD parent for a package plan"
-            );
-            ensure!(
-                parents[0].metadata["sources"]
-                    .as_array()
-                    .is_some_and(|pins| pins
-                        .iter()
-                        .any(|p| p["resource"] == packages[0]["source"]
-                            && p["sha256"] == hash(original.as_bytes()))),
-                "The BRD must already pin the exact estimate sheet"
             );
             crate::records::positive_version(&parents[0].metadata)?;
             parents
@@ -550,6 +532,9 @@ impl Packet {
             !pending.is_empty(),
             "Pending scope changed; resubmit through ordinary review"
         );
+        if package_plan {
+            body = package_forecast::render(w, &meta, affected_path, &pending)?;
+        }
         for parent in &lineage {
             for (id, _, digest) in &pending {
                 ensure!(
@@ -589,7 +574,11 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
-            if (package_plan && matches!(key.as_str(), "parents" | "work_packages"))
+            if (package_plan
+                && matches!(
+                    key.as_str(),
+                    "parents" | "work_packages" | "forecast_version" | "forecast_input"
+                ))
                 || (identity.1 == "testcase" && key == "covers_ac")
             {
                 continue;
@@ -784,10 +773,10 @@ impl Packet {
             policy
         };
         let policy = if parse_note(&self.candidate)
-            .is_ok_and(|(m, _)| m["type"] == "plan" && m.get("work_packages").is_some())
+            .is_ok_and(|(m, _)| m["type"] == "plan" && m["forecast_version"] == 1)
         {
             format!(
-                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. For each numbered package input quote its complete original line. For each rendered numeric row include the complete estimate line of its own package."
+                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. The fixed preview includes an operator-confirmed interpretation, not a source declaration or decision approval. Preserve all original restrictions. Rows explicitly pending with no period report an unresolved prerequisite or unavailable capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. For each numbered package input quote its complete original line. For each rendered numeric row include the complete estimate line of its own package."
             )
         } else {
             policy

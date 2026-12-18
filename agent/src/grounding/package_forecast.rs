@@ -1,200 +1,411 @@
-//! Read the narrow two-role, three-period estimate-sheet dialect. Unknown layouts,
-//! additional qualifications and partial sheets stay on the ordinary planning path.
+//! Operator-confirmed interpretations of pinned estimate inputs. No model tool can
+//! create confirmations. Each packet reconstruction checks their bytes and lineage.
+use crate::workspace::{Workspace, atomic_write, hash};
 use anyhow::{Context, Result, ensure};
-use chrono::{Datelike, NaiveDate, Weekday};
-use regex::Regex;
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 pub(super) const TITLE: &str = "Conditional package forecast";
 pub(super) const REQUEST: &str = "# Conditional package forecast";
-
-fn captures<'a>(pattern: &str, line: &'a str) -> Result<regex::Captures<'a>> {
-    Regex::new(pattern)?
-        .captures(line)
-        .context("Unrecognized estimate-sheet field; keep the proposal pending")
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sheet {
+    version: u64,
+    parent: String,
+    parent_sha256: String,
+    source: String,
+    source_sha256: String,
+    periods: Vec<Period>,
+    packages: Vec<Package>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Period {
+    id: String,
+    // Net available role capacity in thousandths of a person-day.
+    capacity: BTreeMap<String, u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Package {
+    id: String,
+    role: String,
+    scope: String,
+    exceptions: String,
+    prerequisite: String,
+    state: State,
+    after: Vec<String>,
+    independent_of: BTreeMap<String, String>,
+    estimate: [u64; 3],
+    lines: BTreeMap<String, u64>,
+}
+#[derive(Deserialize, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Satisfied,
+    Open,
+    Unknown,
 }
 
-// Thousandths, for exact fit comparisons without rounding a package into capacity.
-fn scaled(s: &str) -> Result<i128> {
-    let (whole, fraction) = s.split_once('.').unwrap_or((s, ""));
-    ensure!(
-        whole.len() <= 6
-            && fraction.len() <= 3
-            && !whole.is_empty()
-            && whole
-                .bytes()
-                .chain(fraction.bytes())
-                .all(|c| c.is_ascii_digit()),
-        "Invalid estimate-sheet quantity"
-    );
-    Ok(whole.parse::<i128>()? * 1000 + format!("{fraction:0<3}").parse::<i128>()?)
+fn text(s: &str) -> bool {
+    !s.trim().is_empty() && s.len() <= 2048 && !s.chars().any(char::is_control)
 }
-
-pub(super) fn render(source: &str, packages: &[Value], zh: bool) -> Result<String> {
-    let lines: Vec<_> = source
-        .lines()
-        .enumerate()
-        .filter(|(_, s)| !s.trim().is_empty())
-        .collect();
+fn digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+fn receipt(id: &str) -> Result<String> {
+    ensure!(digest(id), "Invalid forecast confirmation fingerprint");
+    Ok(format!(".pm-agent/forecast-inputs/{id}.json"))
+}
+fn inputs(w: &Workspace, bytes: &[u8]) -> Result<(Sheet, String)> {
+    ensure!(bytes.len() <= 128 * 1024, "Forecast input exceeds 128 KiB");
+    let sheet: Sheet = serde_json::from_slice(bytes)?;
     ensure!(
-        packages.len() == 2 && lines.len() == 6 && lines[0].1.starts_with("# "),
-        "A complete two-package estimate sheet is required"
+        sheet.version == 1
+            && sheet.source == format!("01_Sources/Assets/{}.md", sheet.source_sha256)
+            && digest(&sheet.source_sha256),
+        "Expected a v1 content-addressed Markdown source"
     );
-    let scope = captures(
-        r"^單位：人日，以下 O/M/P 是團隊對「([^「」]+)」各工作包的條件式估算，((?:[^，。]+若需要|若需要)[^，。]+則不適用，須重估)。$",
-        lines[1].1,
-    )?;
+    let original = w.read(&sheet.source)?;
+    let brd = w.read(&sheet.parent)?;
+    let (meta, _) = crate::workspace::parse_note(&brd)?;
     ensure!(
-        !scope[1].trim().is_empty() && !scope[2].trim().is_empty(),
-        "Missing scope or qualification"
+        meta["type"] == "brd"
+            && hash(brd.as_bytes()) == sheet.parent_sha256
+            && hash(original.as_bytes()) == sheet.source_sha256
+            && meta["sources"].as_array().is_some_and(|p| p
+                .iter()
+                .any(|x| x["resource"] == sheet.source && x["sha256"] == sheet.source_sha256)),
+        "Forecast BRD or source pin changed"
     );
-    let num = r"([0-9]+(?:\.[0-9]{1,3})?)";
-    let mut effort = [0; 2];
-    for (i, p) in packages.iter().enumerate() {
+    ensure!(
+        !sheet.periods.is_empty()
+            && sheet.periods.len() <= 64
+            && !sheet.packages.is_empty()
+            && sheet.packages.len() <= 20,
+        "Unsupported number of periods or packages"
+    );
+    let mut seen = BTreeSet::new();
+    for p in &sheet.periods {
         ensure!(
-            p["source"] == packages[0]["source"],
-            "Use one complete original sheet"
+            text(&p.id)
+                && seen.insert(&p.id)
+                && !p.capacity.is_empty()
+                && p.capacity.keys().all(|r| text(r)),
+            "Invalid period or role"
         );
-        for (key, row) in [
-            ("scope", 1),
-            ("estimate", 2 + i),
-            ("dependency", 5),
-            ("periods", 4),
-            ("capacity", 5),
-        ] {
+    }
+    let mut seen = BTreeSet::new();
+    for p in &sheet.packages {
+        ensure!(
+            [&p.id, &p.role, &p.scope, &p.exceptions, &p.prerequisite]
+                .iter()
+                .all(|s| text(s))
+                && p.after.iter().all(|id| seen.contains(id))
+                && seen.insert(p.id.clone()),
+            "Use distinct packages in prerequisite order with explicit scope, exceptions and prerequisite"
+        );
+        ensure!(
+            p.estimate[0] > 0
+                && p.estimate.is_sorted()
+                && p.lines.len() == super::PACKAGE_FIELDS.len()
+                && sheet
+                    .periods
+                    .iter()
+                    .any(|period| period.capacity.contains_key(&p.role)),
+            "Invalid package estimate, evidence or role"
+        );
+        for key in super::PACKAGE_FIELDS {
+            let n = p.lines.get(key).copied().unwrap_or(0);
             ensure!(
-                p[key].as_u64() == Some((lines[row].0 + 1) as u64),
-                "Work-package {key} locator does not identify that input"
+                n > 0
+                    && original
+                        .lines()
+                        .nth((n - 1) as usize)
+                        .is_some_and(|s| !s.trim().is_empty()),
+                "Missing source line for {key}"
             );
         }
-        let role = ["開發", "測試"][i];
-        let suffix = ["", "須在開發項之後。"][i];
-        let expr = format!(r"^- [^（）。]+（{role}）：{num} / {num} / {num}。{suffix}$");
-        let c = captures(&expr, lines[2 + i].1)?;
-        let (o, m, p) = (scaled(&c[1])?, scaled(&c[2])?, scaled(&c[3])?);
         ensure!(
-            0 < o && o <= m && m <= p,
-            "Unordered or zero package estimate"
+            p.independent_of
+                .iter()
+                .all(|(id, sha)| id.starts_with("QUESTION-") && digest(sha)),
+            "Invalid decision fingerprint"
         );
-        effort[i] = o + 4 * m + p;
     }
-    let date = r"([0-9]{2}-[0-9]{2})";
-    let c = captures(
-        &format!(
-            "^- A 迭代 {date}～{date}；B 迭代 {date}～{date}；C 迭代 {date}～{date}（皆 ([0-9]{{4}})，每段 ([1-9][0-9]?) 工作日，無請假；日期為剩餘工作日）。$"
-        ),
-        lines[4].1,
-    )?;
-    let days = c[8].parse::<i128>()?;
-    let mut previous = None;
-    for i in 0..3 {
-        let parse =
-            |n: usize| NaiveDate::parse_from_str(&format!("{}-{}", &c[7], &c[n]), "%Y-%m-%d");
-        let (start, end) = (parse(2 * i + 1)?, parse(2 * i + 2)?);
+    Ok((sheet, original))
+}
+
+/// Shell-only operator action. Preview shows the actual source, not just a model's
+/// transcription. Confirmation binds all scope, estimates and explicit decisions.
+pub fn confirm(w: &Workspace, file: &Path, expect: Option<&str>) -> Result<Value> {
+    ensure!(
+        std::fs::metadata(file)?.len() <= 128 * 1024,
+        "Forecast input too large"
+    );
+    let bytes = std::fs::read(file)?;
+    let (sheet, original) = inputs(w, &bytes)?;
+    let (brd, _) = crate::workspace::parse_note(&w.read(&sheet.parent)?)?;
+    let mut pending = Vec::new();
+    for entry in brd["pending_decisions"]
+        .as_array()
+        .context("No pinned pending decisions in the parent BRD")?
+    {
+        let id = crate::tools::string(entry, "id")?;
+        let q = w.read(&format!("07_Decisions/{id}.md"))?;
+        let (m, _) = crate::workspace::parse_note(&q)?;
+        let sha = hash(q.as_bytes());
         ensure!(
-            previous.is_none_or(|p| p < start)
-                && start <= end
-                && start
-                    .iter_days()
-                    .take_while(|d| *d <= end)
-                    .filter(|d| !matches!(d.weekday(), Weekday::Sat | Weekday::Sun))
-                    .count() as i128
-                    == days,
-            "Invalid period order or working-day count"
+            m["id"] == id && m["workflow_status"] == "open" && entry["question_sha256"] == sha,
+            "Open decision changed since the parent was reviewed"
         );
-        previous = Some(end);
-    }
-    let c = captures(
-        &format!(
-            "^- 開發人員於 A/B/C 的本專案 FTE 分別為 {num} / {num} / {num}，測試為 {num} / {num} / {num}。兩角色所有迭代的 Focus = {num}、Reserve = 0；無其他消耗。每個工作包不可跨迭代切半；測試至少在下一個迭代。$"
-        ),
-        lines[5].1,
-    )?;
-    let focus = scaled(&c[7])?;
-    ensure!(focus <= 1000, "Invalid focus fraction");
-    let mut result = Vec::new();
-    let mut start = 0;
-    for (i, e) in effort.into_iter().enumerate() {
-        let mut fit = None;
-        for t in 0..3 {
-            let fte = scaled(&c[1 + i * 3 + t])?;
-            ensure!(fte <= 1000, "Invalid single-role FTE");
-            let capacity = days * fte * focus;
-            if fit.is_none() && t >= start && 6 * capacity >= 1000 * e {
-                fit = Some((t, capacity));
-            }
-        }
-        let (t, cap) = fit.context("Whole work package does not fit after its predecessor")?;
-        start = t + 1;
-        let period = ["A", "B", "C"][t];
-        let role = if zh {
-            ["開發", "測試"][i]
-        } else {
-            ["Development", "Testing"][i]
-        };
-        result.push(format!(
-            "{role} | {period} | {} | {}",
-            e as f64 / 6000.,
-            cap as f64 / 1_000_000.
+        pending.push((
+            id.to_owned(),
+            crate::tools::string(&m, "title")?.to_owned(),
+            sha,
         ));
     }
-    let (title, header, condition) = if zh {
-        (
-            "條件式工作包試算",
-            "角色 | 可討論迭代 | PERT 人日 | 可用人日",
-            "僅在原始估算範圍及其前提成立時適用。保留未決問題；不分派工作或核准驗收。",
-        )
+    ensure!(!pending.is_empty(), "No open BRD decision");
+    for p in &sheet.packages {
+        ensure!(
+            p.independent_of
+                .iter()
+                .all(|(id, d)| pending.iter().any(|(qid, _, sha)| qid == id && d == sha)),
+            "Unverified decision independence mapping"
+        );
+    }
+    let locators: Vec<_> = sheet
+        .packages
+        .iter()
+        .map(|p| {
+            let mut v = json!(p.lines);
+            v["source"] = json!(sheet.source);
+            v
+        })
+        .collect();
+    let preview = compose(
+        &sheet,
+        &original,
+        &locators,
+        &pending,
+        w.language()? == "zh-TW",
+    )?;
+
+    let id = hash(&bytes);
+    if let Some(expected) = expect {
+        ensure!(expected == id, "Input changed since preview");
+        atomic_write(&w.path(&receipt(&id)?)?, &bytes)?;
+    }
+    Ok(
+        json!({"confirmed":expect.is_some(),"fingerprint":id,"operator_input":serde_json::from_slice::<Value>(&bytes)?,"original":original,"work_packages":locators,"pending_decisions":pending,"preview":preview}),
+    )
+}
+
+pub(super) fn render(
+    w: &Workspace,
+    meta: &Value,
+    parent: &str,
+    pending: &[(String, String, String)],
+) -> Result<String> {
+    let id = meta["forecast_input"]
+        .as_str()
+        .context("Supply the fingerprint from forecast-input")?;
+    // The confirmation namespace is private application state. Do not expose it to read_document.
+    let path = w.path(&receipt(id)?)?;
+    ensure!(
+        std::fs::metadata(&path)?.len() <= 128 * 1024,
+        "Invalid confirmation size"
+    );
+    let bytes = std::fs::read_to_string(path)?;
+    ensure!(
+        hash(bytes.as_bytes()) == id && meta["forecast_version"] == 1,
+        "Invalid forecast confirmation"
+    );
+    let (sheet, original) = inputs(w, bytes.as_bytes())?;
+    ensure!(
+        sheet.parent == parent,
+        "Confirmed input belongs to another BRD"
+    );
+    let requested = meta["work_packages"]
+        .as_array()
+        .context("Missing package locators")?;
+    compose(
+        &sheet,
+        &original,
+        requested,
+        pending,
+        w.language()? == "zh-TW",
+    )
+}
+
+fn compose(
+    sheet: &Sheet,
+    original: &str,
+    requested: &[Value],
+    pending: &[(String, String, String)],
+    zh: bool,
+) -> Result<String> {
+    ensure!(
+        requested.len() == sheet.packages.len(),
+        "Package inventory changed"
+    );
+    let mut capacity: Vec<_> = sheet
+        .periods
+        .iter()
+        .map(|p| {
+            p.capacity
+                .iter()
+                .map(|(r, n)| (r.clone(), 6 * u128::from(*n)))
+                .collect::<BTreeMap<_, _>>()
+        })
+        .collect();
+    let mut placement: BTreeMap<String, Option<usize>> = BTreeMap::new();
+    let mut body = String::from(if zh {
+        "# 條件式工作包試算\n\n依操作者核對的輸入供討論，尚無排程承諾。"
     } else {
-        (
-            "Conditional package forecast",
-            "Role | Possible period | PERT days | Available days",
-            "Conditional on the original estimate scope and assumptions. Open decisions are retained. No work assignment or acceptance approval.",
-        )
-    };
+        "# Conditional package forecast\n\nOperator-confirmed inputs. Conditional discussion only."
+    });
+    let mut rows = Vec::new();
+    for (p, r) in sheet.packages.iter().zip(requested) {
+        ensure!(
+            r["source"] == sheet.source && p.lines.iter().all(|(k, n)| r[k] == *n),
+            "Package locators differ from the operator confirmation"
+        );
+        use std::fmt::Write;
+        write!(
+            body,
+            "\n\n    {}: {}\n    {}: {}\n    {}: {}\n    {}: {} ({:?})\n    {}: {:?}",
+            if zh { "工作包" } else { "Package" },
+            p.id,
+            if zh { "範圍" } else { "Scope" },
+            p.scope,
+            if zh { "例外" } else { "Exceptions" },
+            p.exceptions,
+            if zh { "前置條件" } else { "Prerequisite" },
+            p.prerequisite,
+            p.state,
+            if zh { "前置工作包" } else { "After" },
+            p.after
+        )?;
+        for key in super::PACKAGE_FIELDS {
+            let line = p.lines[key];
+            write!(
+                body,
+                "\n    {key} [{} L{line}]: {}",
+                sheet.source,
+                original.lines().nth((line - 1) as usize).unwrap()
+            )?;
+        }
+        let mut eligible = p.state == State::Satisfied;
+        let mut start = 0;
+        for (qid, title, sha) in pending {
+            let independent = p.independent_of.get(qid) == Some(sha);
+            write!(
+                body,
+                "\n    {qid} ({title}): {}",
+                if independent {
+                    if zh {
+                        "操作者已確認此工作包可獨立試算"
+                    } else {
+                        "operator confirmed independent"
+                    }
+                } else {
+                    if zh { "待決" } else { "pending" }
+                }
+            )?;
+            eligible &= independent;
+        }
+        for dep in &p.after {
+            match placement[dep] {
+                Some(t) => start = start.max(t + 1),
+                None => eligible = false,
+            }
+        }
+        let [o, m, h] = p.estimate.map(u128::from);
+        let demand = o + 4 * m + h;
+        let fit = eligible
+            .then(|| {
+                (start..capacity.len())
+                    .find(|&i| capacity[i].get(&p.role).is_some_and(|n| *n >= demand))
+            })
+            .flatten();
+        placement.insert(p.id.clone(), fit);
+        let row = if let Some(i) = fit {
+            let available = capacity[i].get_mut(&p.role).unwrap();
+            let row = format!(
+                "    {} | {} | {} | {} | {}",
+                p.id,
+                p.role,
+                sheet.periods[i].id,
+                demand as f64 / 6000.,
+                *available as f64 / 6000.
+            );
+            *available -= demand;
+            row
+        } else {
+            format!("    {} | {} | pending | — | —", p.id, p.role)
+        };
+        rows.push(row);
+    }
     Ok(format!(
-        "# {title}\n\n{condition}\n\n{header}\n--- | --- | ---: | ---:\n{}",
-        result.join("\n")
+        "{body}\n\n    Package | Role | Possible period | PERT days | Available days\n{}",
+        rows.join("\n")
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    const SHEET: &str = include_str!("../../tests/fixtures/conditional-estimate.zh-TW.txt");
-    fn inputs() -> Vec<Value> {
-        [5,6].into_iter().map(|line| json!({"source":"sheet","scope":3,"estimate":line,"dependency":8,"periods":7,"capacity":8})).collect()
-    }
 
     #[test]
-    fn original_quantities_change_the_forecast_and_missing_capacity_blocks() {
-        let inputs = inputs();
-        let baseline = render(SHEET, &inputs, false).unwrap();
-        assert!(baseline.contains("Development | B | 2 | 2.4"));
-        assert!(baseline.contains("Testing | C | 1 | 1.6"));
-        let changed = render(&SHEET.replace("1 / 2 / 3", "1 / 1 / 1"), &inputs, false).unwrap();
-        assert!(changed.contains("Development | A | 1 | 1.2"));
-        assert!(changed.contains("Testing | B | 1 | 1.6"));
-        for (old, new) in [
-            ("1 / 2 / 3", "1 / 4 / 3"),
-            ("0.3 / 0.6 / 0.6", "0.1 / 0.2 / 0.3"),
-            ("01-11～01-15", "01-04～01-08"),
-            ("須在開發項之後。", "待核准入口後。"),
-            ("若需要新增欄位則不適用，須重估", "須先決定入口"),
-        ] {
-            let modified = SHEET.replace(old, new);
-            assert_ne!(modified, SHEET);
-            assert!(render(&modified, &inputs, false).is_err(), "{old}");
+    fn pending_or_unmapped_work_keeps_scope_and_cannot_feed_later_work() {
+        let question = (
+            "QUESTION-X".to_owned(),
+            "Permission to export".to_owned(),
+            "a".repeat(64),
+        );
+        let package = |id: &str, state: &str, independent: bool, after: Vec<&str>| json!({"id":id,"scope":"Local report","exceptions":"No customer exports","role":"Designer","prerequisite":"Permission boundary","state":state,"after":after,"independent_of":if independent {json!({question.0.clone():question.2.clone()})}else{json!({})},"estimate":[1000,1000,1000],"lines":{"scope":1,"estimate":1,"dependency":1,"periods":1,"capacity":1}});
+        let sheet:Sheet=serde_json::from_value(json!({"version":1,"source":"original","source_sha256":"","parent":"","parent_sha256":"","periods":[{"id":"Launch window","capacity":{"Designer":1000}},{"id":"Autumn","capacity":{"Designer":1000}}],"packages":[package("local","satisfied",true,vec![]),package("open","open",true,vec![]),package("unknown","unknown",true,vec![]),package("unmapped","satisfied",false,vec![]),package("child","satisfied",true,vec!["open"]),package("next","satisfied",true,vec!["local"])]})).unwrap();
+        let rows: Vec<_> = sheet
+            .packages
+            .iter()
+            .map(|p| {
+                let mut v = json!(p.lines);
+                v["source"] = json!("original");
+                v
+            })
+            .collect();
+        let result = compose(
+            &sheet,
+            "Original scope and exception",
+            &rows,
+            std::slice::from_ref(&question),
+            false,
+        )
+        .unwrap();
+        for id in ["open", "unknown", "unmapped", "child"] {
+            assert!(result.contains(&format!("{id} | Designer | pending | — | —")));
         }
-    }
-
-    #[test]
-    fn existing_but_unrelated_line_cannot_supply_a_measurable_field() {
-        for field in super::super::PACKAGE_FIELDS {
-            let mut inputs = inputs();
-            inputs[0][field] = json!(1); // the pinned title exists
-            assert!(render(SHEET, &inputs, false).is_err(), "{field}");
-        }
+        assert!(
+            result.contains("local | Designer | Launch window | 1 | 1")
+                && result.contains("next | Designer | Autumn | 1 | 1")
+        );
+        assert_eq!(result.matches("Exceptions: No customer exports").count(), 6);
+        let changed = (question.0, question.1, "b".repeat(64));
+        let result = compose(
+            &sheet,
+            "Original scope and exception",
+            &rows,
+            &[changed],
+            false,
+        )
+        .unwrap();
+        assert_eq!(result.matches(" | pending | — | —").count(), 6);
     }
 }

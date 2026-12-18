@@ -6358,6 +6358,10 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     let source = "01_Sources/Assets/purchase.txt";
     let facts = "Capture the request ID, department and tax-inclusive total. Above TWD 30,000 a second approval is required.";
     atomic_write(&w.path(source).unwrap(), facts.as_bytes()).unwrap();
+    for legacy in [Value::Null, json!([])] {
+        let args = json!({"path":"09_Operations/PLAN-ORDINARY.md","content":note(json!({"id":"PLAN-ORDINARY","type":"plan","doc_status":"draft","title":"Ordinary plan","language":w.language().unwrap(),"work_packages":legacy}),"# Ordinary plan").unwrap(),"expected_hash":null,"citations":[{"path":source,"sha256":hash(facts.as_bytes())}]});
+        assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_ok());
+    }
     let draft = |line: &str| json!({"path":path,"content":note(json!({"type":"brd","id":"BRD-PURCHASE","title":"Purchase request","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Purchase request\n\n{line}")).unwrap(),"citations":[{"path":source,"sha256":hash(facts.as_bytes())}],"expected_hash":null});
     let unsupported = "Finance provides second approval and authorizes rollout.";
     let review = |valid: bool| {
@@ -6593,7 +6597,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     assert_eq!(w.read(q).unwrap(), question);
     // The common BRD remains blocked, but an explicitly sourced whole-package forecast
     // can be reviewed independently. Check the public apply path on stale and current bytes.
-    let estimate = include_str!("fixtures/conditional-estimate.zh-TW.txt");
+    let estimate = "Packaging and audit only. Exclude deployment.\nTypeset estimate: 1/2/3 days.\nAudit estimate: 1 day.\nAudit requires the unresolved business signature.\nWindows: May, June.\nCapacity: Typesetter 3 days; Auditor 2 days.";
     let digest = hash(estimate.as_bytes());
     let asset = format!("01_Sources/Assets/{digest}.md");
     atomic_write(&w.path(&asset).unwrap(), estimate.as_bytes()).unwrap();
@@ -6604,12 +6608,66 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         .push(json!({"resource":asset,"sha256":digest}));
     let estimate_parent = note(fixture_meta, &fixture_body).unwrap();
     atomic_write(&w.path(path).unwrap(), estimate_parent.as_bytes()).unwrap();
+    let qid = pm_agent::workspace::parse_note(&question).unwrap().0["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let pk = |name: &str, role: &str, status: &str, n: u64| json!({"id":name,"role":role,"scope":"Packaging and audit only.","exceptions":"Exclude deployment.","prerequisite":if status=="open" {"Business signature outstanding"} else {"Typesetting uses confirmed layout only"},"state":status,"after":[],"independent_of":{qid.clone():hash(question.as_bytes())},"estimate":if n==2 {[1000,2000,3000]}else{[1000;3]},"lines":{"scope":1,"estimate":n,"dependency":4,"periods":5,"capacity":6}});
+    let sheet = json!({"version":1,"parent":path,"parent_sha256":hash(estimate_parent.as_bytes()),"source":asset,"source_sha256":digest,"periods":[{"id":"May","capacity":{"Typesetter":3000}},{"id":"June","capacity":{"Auditor":2000}}],"packages":[pk("layouts","Typesetter","satisfied",2),pk("audit","Auditor","open",3)]});
+    let sheet_file = _dir.path().join("forecast.json");
+    std::fs::write(&sheet_file, sheet.to_string()).unwrap();
+    let input = |expect: Option<&str>| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .args(["forecast-input", "--file"])
+            .arg(&sheet_file);
+        if let Some(sha) = expect {
+            cmd.args(["--confirm", sha]);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let seen = input(None);
+    assert_eq!(seen["confirmed"], false);
+    let receipt = seen["fingerprint"].as_str().unwrap();
+    let mut changed_sheet = sheet.clone();
+    changed_sheet["packages"][0]["scope"] = json!("Changed scope");
+    std::fs::write(&sheet_file, changed_sheet.to_string()).unwrap();
+    let stale = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["forecast-input", "--file"])
+        .arg(&sheet_file)
+        .args(["--confirm", receipt])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(
+        !w.path(&format!(".pm-agent/forecast-inputs/{receipt}.json"))
+            .unwrap()
+            .exists()
+    );
+    std::fs::write(&sheet_file, sheet.to_string()).unwrap();
+    let seen = input(Some(receipt));
+    let body_units = seen["preview"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count();
     let plan_path = "09_Operations/PLAN-PAPER.md";
-    let packages: Vec<_> = [5,6].into_iter().map(|line| json!({"source":asset,"scope":3,"estimate":line,"dependency":8,"periods":7,"capacity":8})).collect();
-    let properties = json!({"type":"plan","id":"PLAN-PAPER","language":w.language().unwrap(),"doc_status":"draft","title":"Conditional package forecast","parents":[path],"work_packages":packages});
+    let properties = json!({"type":"plan","id":"PLAN-PAPER","language":w.language().unwrap(),"doc_status":"draft","title":"Conditional package forecast","parents":[path],"forecast_version":1,"forecast_input":receipt,"work_packages":seen["work_packages"]});
     let plan_content = note(properties, "# Conditional package forecast").unwrap();
     let plan_args = json!({"path":plan_path,"content":plan_content,"expected_hash":null,"citations":[{"path":path,"sha256":hash(estimate_parent.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())},{"path":asset,"sha256":digest}]});
-    let assessments: Vec<_> = [3,3,3,3,5,6,3,5,8,7,8,3,6,8,7,8].iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Original package input","evidence":[{"path":asset,"quote":estimate.lines().nth(n-1).unwrap()}]})).collect();
+    let mut lines = vec![1; body_units - 2];
+    lines.extend([2, 3, 1, 2, 4, 5, 6, 1, 3, 4, 5, 6]);
+    let assessments: Vec<_> = lines.iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Operator-confirmed synthetic forecast","evidence":[{"path":asset,"quote":estimate.lines().nth(n-1).unwrap()}]})).collect();
     let accepted = json!({"decision":"supported","checked_sources":[path,q,asset,source],"assessments":assessments,"findings":[],"question":"","body":""});
     let mut dependent_plan = plan_args.clone();
     dependent_plan["content"] = json!(format!("{plan_content}\nFinance signs off in period C."));
@@ -6645,7 +6703,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     assert!(!w.path(plan_path).unwrap().exists());
     for exempt in ["unknown", "structural"] {
         let mut mislabeled = accepted.clone();
-        mislabeled["assessments"][4]["classification"] = json!(exempt);
+        mislabeled["assessments"][body_units - 2]["classification"] = json!(exempt);
         let wrong_class = pm_agent::provider::Completion {
             reasoning: String::new(),
             text: String::new(),
@@ -6666,7 +6724,8 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         );
     }
     let mut wrong_line = accepted;
-    wrong_line["assessments"][7]["evidence"][0]["quote"] = json!(estimate.lines().nth(5).unwrap());
+    wrong_line["assessments"][body_units + 1]["evidence"][0]["quote"] =
+        json!(estimate.lines().nth(5).unwrap());
     let wire = pm_agent::provider::Completion {
         reasoning: String::new(),
         text: String::new(),
@@ -6707,7 +6766,17 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     .await;
     assert_eq!(w.read(plan_path).unwrap(), packet.candidate);
     assert!(
-        packet.candidate.contains(" | B | 2 | 2.4") && packet.candidate.contains(" | C | 1 | 1.6")
+        packet
+            .candidate
+            .contains("layouts | Typesetter | May | 2 | 3")
+            && packet
+                .candidate
+                .contains("audit | Auditor | pending | — | —")
+    );
+    assert!(
+        packet.candidate.contains("Packaging and audit only.")
+            && packet.candidate.contains("Exclude deployment.")
+            && packet.candidate.contains("Business signature outstanding")
     );
     atomic_write(&w.path(path).unwrap(), parent.as_bytes()).unwrap();
 

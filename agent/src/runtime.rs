@@ -1997,7 +1997,7 @@ impl Runtime {
                             && let Ok((m, _)) = parse_note(tools::string(&args, "content")?)
                             && let Some(kind) = m["type"].as_str()
                             && (grounding::design_parent(kind).is_some()
-                                || kind == "plan" && m.get("work_packages").is_some())
+                                || kind == "plan" && m.get("forecast_version").is_some())
                             && let Some(id) = m["id"].as_str()
                         {
                             let identity = (id.to_owned(), kind.to_owned());
@@ -2187,7 +2187,7 @@ impl Runtime {
                                 .is_some_and(|(_, k)| k == "plan")
                                 && parse_note(&packet.candidate)?
                                     .0
-                                    .get("work_packages")
+                                    .get("forecast_version")
                                     .is_some())
                     {
                         match DraftPreview::new(
