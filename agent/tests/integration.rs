@@ -6375,7 +6375,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         )
     };
     let write = |id: &str, line: &str| chat("", vec![call(0, id, "write_draft", draft(line))]);
-    let (url, _, _, server) = server(vec![
+    let (url, queue, _, server) = server(vec![
         write("initial", unsupported),
         review(false),
         write("repeat", unsupported),
@@ -6455,6 +6455,28 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     )
     .unwrap();
     assert_eq!(result.len(), 1);
+    let routing_text=note(json!({"id":"PBI-ROUTING","type":"pbi","title":"Route for second approval","language":w.language().unwrap(),"doc_status":"draft","delivery_status":"proposed"}), "# Routing\n\nSend to Finance for second approval.").unwrap();
+    let dependent = json!({"path":routing,"content":routing_text,"expected_hash":null,"citations":[{"path":path,"sha256":hash(saved.as_bytes())}]});
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "dependent", "write_draft", dependent)]),
+        chat("Pending second approver.", vec![]),
+    ]);
+    cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+    let again: Session = reopened.load(&id).unwrap();
+    assert_eq!(again.questions.len(), 1);
+    assert_eq!(again.questions[0].path, *q);
+    assert_eq!(again.questions[0].answer, before_answers);
+    assert_eq!(again.draft_reviews.len(), after.draft_reviews.len());
+    assert!(again.history.iter().any(|v| {
+        v["content"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .is_some_and(|r| {
+                r["status"] == "blocked_by_clarification" && r["questions"][0]["path"] == *q
+            })
+    }));
+    assert!(!w.path(routing).unwrap().exists());
+    assert_eq!(w.read(q).unwrap(), question);
     server.abort();
 }
 
