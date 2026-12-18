@@ -1,0 +1,18 @@
+{
+  "fixture_version": 1,
+  "files": {
+    "README.md": "99201f7f7f090b22c6a85100faa00c107b17fc88b98a886cf644670d35b157f6",
+    "brownfield/Inbox/B1-櫃台來信.md": "c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc",
+    "brownfield/Inbox/B2-驗收筆記.md": "628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5",
+    "brownfield/Inbox/B3-團隊排程.md": "0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe",
+    "brownfield/START.md": "66f21bacac68e1dc0594cfeec295b5de324999c41c3cbab5748580453e6895b4",
+    "brownfield/repo/openwiki/Receipt.md": "d7267fc79929ad678f71508ec2909f3facf988ad544fdbe12790f4ca00ce7e95",
+    "brownfield/repo/src/receipt.py": "18bee859dbfb3108236f6eaa5d0327ceabcb316c1ea44f8dcd7e133cce1ae4e3",
+    "brownfield/repo/tests/test_receipt.py": "69d82fc291ccadf7d0f14283b719b049ff149b200c7e1a5468c768fff97a6cb4",
+    "greenfield/Inbox/G1-主任立案備忘.md": "5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec",
+    "greenfield/Inbox/G2-訪談摘錄.md": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
+    "greenfield/Inbox/G3-規劃資源.md": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+    "greenfield/Inbox/G4-現行作業觀察.md": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
+    "greenfield/START.md": "045b7d98fa961f593d2fcf1e011eb901c8b40ca8384f332a6a435a9e7bf7fd4b"
+  }
+}

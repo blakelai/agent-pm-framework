@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "case_id": "brownfield-book-print",
+  "fixture_version": "1",
+  "execution_kind": "live_model_assisted",
+  "binary_version": null,
+  "binary_sha256": null,
+  "fixture_manifest_sha256": null,
+  "clarification_mode": "delivery-focused",
+  "provider_profile_label": null,
+  "model": null,
+  "session_ids": [],
+  "operator_events": [],
+  "artifact_paths_and_hashes": [],
+  "stage_results": [],
+  "checks": {
+    "validate": "not_run",
+    "coverage": "not_run",
+    "plan": "not_run"
+  },
+  "metrics": {
+    "material_questions": null,
+    "incidental_questions": null,
+    "premature_dependent_questions": null,
+    "turns_to_first_usable_artifact": null,
+    "reported_tokens": null
+  },
+  "mechanical_outcome": "not_run",
+  "semantic_outcome": "not_run",
+  "unresolved_scopes": [],
+  "reviewer_evidence": []
+}
