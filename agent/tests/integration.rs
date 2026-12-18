@@ -6616,45 +6616,33 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     let sheet = json!({"version":1,"parent":path,"parent_sha256":hash(estimate_parent.as_bytes()),"source":asset,"source_sha256":digest,"periods":[{"id":"May","capacity":{"Typesetter":3000}},{"id":"June","capacity":{"Auditor":2000}}],"packages":[pk("layouts","Typesetter","satisfied",2),pk("audit","Auditor","open",3)]});
     let sheet_file = _dir.path().join("forecast.json");
     std::fs::write(&sheet_file, sheet.to_string()).unwrap();
-    let input = |expect: Option<&str>| {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
-        cmd.arg("--vault")
-            .arg(&w.root)
-            .args(["forecast-input", "--file"])
-            .arg(&sheet_file);
-        if let Some(sha) = expect {
-            cmd.args(["--confirm", sha]);
-        }
-        let out = cmd.output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
-    };
-    let seen = input(None);
-    assert_eq!(seen["confirmed"], false);
-    let receipt = seen["fingerprint"].as_str().unwrap();
-    let mut changed_sheet = sheet.clone();
-    changed_sheet["packages"][0]["scope"] = json!("Changed scope");
-    std::fs::write(&sheet_file, changed_sheet.to_string()).unwrap();
-    let stale = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+    let binary = env!("CARGO_BIN_EXE_pm-agent");
+    let out = std::process::Command::new(binary)
         .arg("--vault")
         .arg(&w.root)
         .args(["forecast-input", "--file"])
         .arg(&sheet_file)
-        .args(["--confirm", receipt])
         .output()
         .unwrap();
-    assert!(!stale.status.success());
+    assert!(out.status.success());
+    let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(seen["confirmed"], false);
+    let receipt = seen["fingerprint"].as_str().unwrap();
+    let out = std::process::Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/reviews/forecast_cli_pty.py"
+        ))
+        .arg(binary)
+        .arg(&w.root)
+        .arg(&sheet_file)
+        .output()
+        .unwrap();
     assert!(
-        !w.path(&format!(".pm-agent/forecast-inputs/{receipt}.json"))
-            .unwrap()
-            .exists()
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    std::fs::write(&sheet_file, sheet.to_string()).unwrap();
-    let seen = input(Some(receipt));
     let body_units = seen["preview"]
         .as_str()
         .unwrap()

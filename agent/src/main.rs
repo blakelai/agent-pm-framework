@@ -38,7 +38,7 @@ enum Command {
         #[arg(long)]
         file: PathBuf,
         #[arg(long)]
-        confirm: Option<String>,
+        review: bool,
     },
 
     /// Initialize, inspect, or upgrade a Framework Vault offline.
@@ -470,17 +470,11 @@ async fn main() -> Result<()> {
     }
     let workspace = Workspace::open(&cli.vault)?;
     let catalog_report = match &cli.command {
-        Some(Command::ForecastInput { file, confirm }) => {
-            let _lock = confirm
-                .as_ref()
-                .map(|_| WorkspaceLock::acquire(&workspace))
-                .transpose()?;
-            Some(pm_agent::grounding::package_forecast::confirm(
-                &workspace,
-                file,
-                confirm.as_deref(),
-            )?)
-        }
+        Some(Command::ForecastInput { file, review }) => Some(if *review {
+            pm_agent::grounding::package_forecast::review(&workspace, file)?
+        } else {
+            pm_agent::grounding::package_forecast::preview(&workspace, file)?
+        }),
         Some(Command::Retention { action }) => Some(pm_agent::retention::run(&workspace, action)?),
         Some(Command::Consolidate { action }) => {
             use pm_agent::consolidation;

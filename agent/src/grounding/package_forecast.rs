@@ -61,7 +61,7 @@ fn digest(s: &str) -> bool {
 }
 fn receipt(id: &str) -> Result<String> {
     ensure!(digest(id), "Invalid forecast confirmation fingerprint");
-    Ok(format!(".pm-agent/forecast-inputs/{id}.json"))
+    Ok(format!(".pm-agent/forecast-inputs/terminal-v1/{id}.json"))
 }
 fn inputs(w: &Workspace, bytes: &[u8]) -> Result<(Sheet, String)> {
     ensure!(bytes.len() <= 128 * 1024, "Forecast input exceeds 128 KiB");
@@ -144,22 +144,32 @@ fn inputs(w: &Workspace, bytes: &[u8]) -> Result<(Sheet, String)> {
 
 /// Shell-only operator action. Preview shows the actual source, not just a model's
 /// transcription. Confirmation binds all scope, estimates and explicit decisions.
-pub fn confirm(w: &Workspace, file: &Path, expect: Option<&str>) -> Result<Value> {
+fn prepare(w: &Workspace, file: &Path) -> Result<(Value, Vec<u8>)> {
+    use std::io::Read;
     ensure!(
-        std::fs::metadata(file)?.len() <= 128 * 1024,
-        "Forecast input too large"
+        file != Path::new("-"),
+        "Forecast input requires a regular file"
     );
-    let bytes = std::fs::read(file)?;
+    let input = std::fs::File::open(file)?;
+    ensure!(
+        input.metadata()?.is_file(),
+        "Forecast input requires a regular file"
+    );
+    let mut bytes = Vec::new();
+    input.take(128 * 1024 + 1).read_to_end(&mut bytes)?;
     let (sheet, original) = inputs(w, &bytes)?;
     let (brd, _) = crate::workspace::parse_note(&w.read(&sheet.parent)?)?;
     let mut pending = Vec::new();
+    let mut questions = Vec::new();
     for entry in brd["pending_decisions"]
         .as_array()
         .context("No pinned pending decisions in the parent BRD")?
     {
         let id = crate::tools::string(entry, "id")?;
         let q = w.read(&format!("07_Decisions/{id}.md"))?;
-        let (m, _) = crate::workspace::parse_note(&q)?;
+        let (m, body) = crate::workspace::parse_note(&q)?;
+        questions
+            .push(json!({"path":format!("07_Decisions/{id}.md"),"title":m["title"],"body":body}));
         let sha = hash(q.as_bytes());
         ensure!(
             m["id"] == id && m["workflow_status"] == "open" && entry["question_sha256"] == sha,
@@ -198,13 +208,68 @@ pub fn confirm(w: &Workspace, file: &Path, expect: Option<&str>) -> Result<Value
     )?;
 
     let id = hash(&bytes);
-    if let Some(expected) = expect {
-        ensure!(expected == id, "Input changed since preview");
-        atomic_write(&w.path(&receipt(&id)?)?, &bytes)?;
+    Ok((
+        json!({"confirmed":false,"fingerprint":id,"operator_input":serde_json::from_slice::<Value>(&bytes)?,"original":original,"work_packages":locators,"pending_decisions":pending,"questions":questions,"preview":preview}),
+        bytes,
+    ))
+}
+
+pub fn preview(w: &Workspace, file: &Path) -> Result<Value> {
+    Ok(prepare(w, file)?.0)
+}
+
+pub fn review(w: &Workspace, file: &Path) -> Result<Value> {
+    use crate::operator_terminal::{ask, display, open};
+    use std::io::{BufReader, Write};
+    let mut tty = open()?;
+    let mut input = BufReader::new(tty.try_clone()?);
+    let (snapshot, bytes) = prepare(w, file)?;
+    let id = crate::tools::string(&snapshot, "fingerprint")?;
+    writeln!(
+        tty,
+        "Forecast input review · {id}\nOperator interpretation and source locations\n{}",
+        display(&serde_json::to_string_pretty(&snapshot["operator_input"])?)
+    )?;
+    writeln!(
+        tty,
+        "Original source\n{}",
+        display(crate::tools::string(&snapshot, "original")?)
+    )?;
+    for q in snapshot["questions"]
+        .as_array()
+        .context("Missing question inventory")?
+    {
+        writeln!(
+            tty,
+            "Open question: {}\n{}\n{}",
+            display(crate::tools::string(q, "path")?),
+            display(crate::tools::string(q, "title")?),
+            display(crate::tools::string(q, "body")?)
+        )?;
     }
-    Ok(
-        json!({"confirmed":expect.is_some(),"fingerprint":id,"operator_input":serde_json::from_slice::<Value>(&bytes)?,"original":original,"work_packages":locators,"pending_decisions":pending,"preview":preview}),
-    )
+    writeln!(
+        tty,
+        "Proposed disposition\n{}",
+        display(crate::tools::string(&snapshot, "preview")?)
+    )?;
+    let phrase = format!("CONFIRM {}", uuid::Uuid::new_v4().simple());
+    ensure!(
+        ask(
+            &mut input,
+            &mut tty,
+            &format!("Type {phrase} to record this interpretation, or press Enter to cancel:")
+        )? == phrase,
+        "Forecast review cancelled"
+    );
+    let _lock = crate::workspace::WorkspaceLock::acquire(w)?;
+    let (mut current, current_bytes) = prepare(w, file)?;
+    ensure!(
+        current == snapshot && current_bytes == bytes,
+        "Forecast input or project changed during review; review again"
+    );
+    atomic_write(&w.path(&receipt(id)?)?, &bytes)?;
+    current["confirmed"] = json!(true);
+    Ok(current)
 }
 
 pub(super) fn render(
