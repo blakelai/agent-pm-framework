@@ -189,12 +189,8 @@ fn check_upstream_pins(
     meta: &Value,
     sources: &BTreeMap<String, Source>,
 ) -> Result<()> {
-    let (field, kind) = match meta["type"].as_str() {
-        Some("prd") => ("parents", "brd"),
-        Some("requirement") => ("parents", "prd"),
-        Some("pbi") => ("satisfies", "requirement"),
-        Some("testcase") => ("requirements", "requirement"),
-        _ => return Ok(()),
+    let Some((field, kind)) = meta["type"].as_str().and_then(design_parent) else {
+        return Ok(());
     };
     if meta[field].is_null() || meta[field].as_array().is_some_and(Vec::is_empty) {
         ensure!(
@@ -213,6 +209,68 @@ fn check_upstream_pins(
         );
     }
     Ok(())
+}
+
+/// A scoped child may follow only one complete, typed design lineage. Operational
+/// states and multi-branch dependencies still use the ordinary blocking gate.
+pub(crate) fn design_parent(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "prd" => Some(("parents", "brd")),
+        "requirement" => Some(("parents", "prd")),
+        "pbi" => Some(("satisfies", "requirement")),
+        "testcase" => Some(("requirements", "requirement")),
+        _ => None,
+    }
+}
+
+fn design_lineage(
+    records: &crate::records::Records,
+    meta: &Value,
+    citations: &[Value],
+) -> Result<Vec<crate::workspace::Document>> {
+    let kind = tools::string(meta, "type")?;
+    let mut current = meta;
+    let mut lineage = Vec::new();
+    while let Some((field, expected)) = design_parent(tools::string(current, "type")?) {
+        let mut parents = records.targets(current.get(field), &[expected])?;
+        ensure!(
+            parents.len() == 1,
+            "Scoped design needs one explicit {expected} in {field}"
+        );
+        let parent = parents.remove(0);
+        crate::records::positive_version(&parent.metadata)?;
+        if lineage.is_empty() {
+            ensure!(
+                citations
+                    .iter()
+                    .any(|c| c["path"] == parent.path && c["sha256"] == parent.hash),
+                "Pin the current parent {expected} at {}",
+                parent.path
+            );
+        } else {
+            ensure!(
+                current["sources"].as_array().is_some_and(|links| links
+                    .iter()
+                    .any(|link| link["resource"] == parent.path && link["sha256"] == parent.hash)),
+                "Parent lineage changed or lacks a source pin at {}",
+                parent.path
+            );
+        }
+        lineage.push(parent);
+        current = &lineage.last().unwrap().metadata;
+    }
+    if kind == "pbi" {
+        let parents = records.targets(meta.get("parents"), &["prd"])?;
+        ensure!(
+            parents.len() == 1 && parents[0].path == lineage[1].path,
+            "PBI must retain its requirement's PRD parent"
+        );
+        ensure!(
+            meta["work_type"] == "feature" && meta["delivery_status"] == "proposed",
+            "Only proposed feature design is eligible"
+        );
+    }
+    Ok(lineage)
 }
 
 impl Packet {
@@ -245,8 +303,12 @@ impl Packet {
             meta["id"] == identity.0
                 && meta["type"] == identity.1
                 && ((identity.1 == "brd" && path.starts_with("04_Requirements/"))
-                    || (identity.1 == "prd"
-                        && path.starts_with("04_Requirements/")
+                    || (design_parent(&identity.1).is_some()
+                        && path.starts_with(match identity.1.as_str() {
+                            "pbi" => "05_Backlog/",
+                            "testcase" => "08_Verification/Cases/",
+                            _ => "04_Requirements/",
+                        })
                         && !w.path(path)?.exists())
                     || (identity.1 == "plan" && path.starts_with("09_Operations/"))),
             "Provisional review requires the same BRD or planning draft identity"
@@ -270,29 +332,21 @@ impl Packet {
             );
         }
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
-        let parent = if identity.1 == "prd" {
+        let lineage = design_lineage(&records, &meta, citations)?;
+        if !lineage.is_empty() {
             ensure!(
                 meta["doc_status"] == "draft"
                     && (meta["workflow_status"].is_null() || meta["workflow_status"] == "draft"),
-                "Only a new PRD draft can enter scoped review"
+                "Only new design drafts can enter scoped review"
             );
-            let parents = records.targets(meta.get("parents"), &["brd"])?;
-            ensure!(
-                parents.len() == 1,
-                "Scoped PRD requires one explicit BRD parent"
-            );
-            let parent = parents.into_iter().next().context("Missing BRD parent")?;
-            crate::records::positive_version(&parent.metadata)?;
-            ensure!(pinned(&parent.path), "Pin the current parent BRD");
-            Some(parent)
-        } else {
-            None
-        };
-        let affected_path = parent.as_ref().map_or(path, |d| d.path.as_str());
+        }
+        let affected_path = lineage.last().map_or(path, |d| d.path.as_str());
+        let lineage_paths: BTreeSet<_> = lineage.iter().map(|d| d.path.as_str()).collect();
         let pending = crate::clarification::provisional_questions(
             w,
             path,
             affected_path,
+            &lineage_paths,
             &candidate,
             citations,
         )?;
@@ -300,7 +354,7 @@ impl Packet {
             !pending.is_empty(),
             "Pending scope changed; resubmit through ordinary review"
         );
-        if let Some(parent) = &parent {
+        for parent in &lineage {
             for (id, _, digest) in &pending {
                 ensure!(
                     citations
@@ -314,8 +368,8 @@ impl Packet {
                         .as_array()
                         .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == *id
                             && entry["question_sha256"] == *digest
-                            && entry["affected_path"] == parent.path)),
-                    "Parent BRD must already record this exact pending decision"
+                            && entry["affected_path"] == affected_path)),
+                    "Each upstream design record must already record this exact pending decision"
                 );
             }
         }
@@ -339,7 +393,13 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
-            if identity.1 == "prd" && key == "parents" {
+            if design_parent(&identity.1).is_some_and(|(field, _)| key == field)
+                || identity.1 == "pbi" && key == "parents"
+                || identity.1 == "requirement"
+                    && key == "requirement_kind"
+                    && matches!(value.as_str(), Some("FR" | "NFR"))
+                || identity.1 == "pbi" && matches!(key.as_str(), "work_type" | "delivery_status")
+            {
                 continue;
             }
             if !matches!(
@@ -513,10 +573,11 @@ impl Packet {
             POLICY.to_owned()
         };
         let policy = if provisional
-            && parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "prd")
+            && parse_note(&self.candidate)
+                .is_ok_and(|(m, _)| m["type"].as_str().and_then(design_parent).is_some())
         {
             format!(
-                "{policy} Separate proposed behavior from unresolved parent decisions. Each supported unit needs original source evidence independent of the BRD. Require revision if a claim assumes any pending answer, including a specific unconfirmed entry point, routing, or authority."
+                "{policy} Separate proposed behavior, acceptance conditions and test designs from unresolved parent decisions. Classify statements explicitly leaving a decision open as unknown. Each supported unit needs original source evidence independent of the BRD. Require revision if a claim assumes any pending answer, including a specific unconfirmed entry point, routing, or authority."
             )
         } else {
             policy
@@ -758,19 +819,19 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             Classification::Supported => ensure!(
                 !assessment.evidence.is_empty()
                     && (!provisional
-                        || assessment
-                            .evidence
+                        || assessment.evidence.iter().any(|e| (metadata["type"]
+                            .as_str()
+                            .and_then(design_parent)
+                            .is_none()
+                            || [
+                                "01_Sources/Assets/",
+                                "03_Systems/Snapshots/",
+                                "00_Governance/",
+                                "07_Decisions/QUESTION-"
+                            ]
                             .iter()
-                            .any(|e| (metadata["type"] != "prd"
-                                || [
-                                    "01_Sources/Assets/",
-                                    "03_Systems/Snapshots/",
-                                    "00_Governance/",
-                                    "07_Decisions/QUESTION-"
-                                ]
-                                .iter()
-                                .any(|prefix| e.path.starts_with(prefix)))
-                                && packet.independent_quote(&e.path, &e.quote))),
+                            .any(|prefix| e.path.starts_with(prefix)))
+                            && packet.independent_quote(&e.path, &e.quote))),
                 "Supported candidate unit requires source quotations independent of any pending question"
             ),
             Classification::NeedsClarification => {

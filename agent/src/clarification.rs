@@ -772,6 +772,7 @@ pub(crate) fn provisional_questions(
     w: &Workspace,
     path: &str,
     affected_path: &str,
+    lineage: &BTreeSet<&str>,
     content: &str,
     citations: &[Value],
 ) -> Result<Vec<(String, String, String)>> {
@@ -796,8 +797,10 @@ pub(crate) fn provisional_questions(
             continue;
         }
         ensure!(
-            intersections.len() == 1
-                && intersections[0] == affected_path
+            intersections.iter().any(|p| p.as_str() == affected_path)
+                && intersections
+                    .iter()
+                    .all(|p| p.as_str() == affected_path || lineage.contains(p.as_str()))
                 && q.metadata["workflow_status"] == "open"
                 && q.metadata["blocking_scope"] == "records"
                 && list(&q.metadata, "affected_paths")? == [affected_path]

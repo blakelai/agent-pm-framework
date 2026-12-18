@@ -6591,6 +6591,87 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     .await;
     assert_eq!(&w.read(prd_path).unwrap(), candidate);
     assert_eq!(w.read(q).unwrap(), question);
+    let req_path = "04_Requirements/REQ-PURCHASE.md";
+    let pbi_path = "05_Backlog/PBI-PURCHASE.md";
+    for (target, fields, direct, quote, reject) in [
+        (
+            req_path,
+            json!({"type":"requirement","id":"REQ-PURCHASE","parents":["PRD-PURCHASE"],"requirement_kind":"FR"}),
+            prd_path,
+            "Route intake via the unconfirmed Finance entry point.",
+            true,
+        ),
+        (
+            req_path,
+            json!({"type":"requirement","id":"REQ-PURCHASE","parents":["PRD-PURCHASE"],"requirement_kind":"FR"}),
+            prd_path,
+            "Capture the request ID.",
+            false,
+        ),
+        (
+            pbi_path,
+            json!({"type":"pbi","id":"PBI-PURCHASE","parents":["PRD-PURCHASE"],"satisfies":["REQ-PURCHASE"],"work_type":"feature","delivery_status":"proposed"}),
+            req_path,
+            "AC-01: The request ID is captured.",
+            false,
+        ),
+        (
+            "08_Verification/Cases/TC-PURCHASE.md",
+            json!({"type":"testcase","id":"TC-PURCHASE","requirements":["REQ-PURCHASE"],"workflow_status":"draft"}),
+            req_path,
+            "Given a request, when captured, then its ID is retained.",
+            false,
+        ),
+    ] {
+        let mut properties = fields;
+        properties["title"] = json!("Intake");
+        properties["language"] = json!(w.language().unwrap());
+        properties["doc_status"] = json!("draft");
+        properties["version"] = json!(1);
+        let content = note(properties, &format!("# Intake\n\n{quote}")).unwrap();
+        let mut paths = vec![source, path, prd_path, q.as_str()];
+        if direct == req_path {
+            paths.push(req_path);
+        }
+        let citations: Vec<_> = paths
+            .iter()
+            .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+            .collect();
+        let args =
+            json!({"path":target,"expected_hash":null,"content":content,"citations":citations});
+        let mut result = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""});
+        if reject {
+            result["decision"] = json!("revise_draft");
+            result["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Entry point is not established.","evidence":[]});
+            result["findings"] = json!([{"unit_id":2,"reason":"No support for this routing."}]);
+        }
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "design", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "verify-design", "submit_grounding_review", result)],
+            ),
+            chat("Pending routing is unchanged.", vec![]),
+        ]);
+        cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+        assert_eq!(w.path(target).unwrap().exists(), !reject);
+        let session: Session = reopened.load(&id).unwrap();
+        let observation = session.draft_reviews.last().unwrap();
+        assert_eq!(observation.packet.path, target);
+        if !reject {
+            assert_eq!(w.read(target).unwrap(), observation.packet.candidate);
+            assert_eq!(
+                workspace::parse_note(&observation.packet.candidate)
+                    .unwrap()
+                    .0["pending_decisions"][0]["affected_path"],
+                path
+            );
+        }
+        assert_eq!(w.read(q).unwrap(), question);
+    }
+    std::fs::remove_file(w.path("08_Verification/Cases/TC-PURCHASE.md").unwrap()).unwrap();
+    std::fs::remove_file(w.path(pbi_path).unwrap()).unwrap();
+    std::fs::remove_file(w.path(req_path).unwrap()).unwrap();
     // Subsequent checks below exercise a separate BRD update in the original state.
     std::fs::remove_file(w.path(prd_path).unwrap()).unwrap();
     // A second, explicitly confirmed synthetic decision, independent of the open approver.

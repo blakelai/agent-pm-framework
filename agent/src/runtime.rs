@@ -1925,15 +1925,16 @@ impl Runtime {
                         {
                             provisional_identity = Some((id.to_owned(), kind.to_owned()));
                         }
-                        // A new PRD may enter human review only through a pinned parent
-                        // whose own provisional review recorded the exact open decisions.
+                        // Review a new design only along a pinned lineage carrying these exact
+                        // open decisions. PRDs additionally require explicit human confirmation.
                         if provisional_identity.is_none()
                             && self.preview_prd_drafts
                             && let Ok((m, _)) = parse_note(tools::string(&args, "content")?)
-                            && m["type"] == "prd"
+                            && let Some(kind) = m["type"].as_str()
+                            && grounding::design_parent(kind).is_some()
                             && let Some(id) = m["id"].as_str()
                         {
-                            let identity = (id.to_owned(), "prd".to_owned());
+                            let identity = (id.to_owned(), kind.to_owned());
                             match grounding::Packet::provisional(&self.workspace, &args, &identity)
                             {
                                 Ok(_) => provisional_identity = Some(identity),
