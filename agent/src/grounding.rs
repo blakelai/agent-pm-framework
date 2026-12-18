@@ -250,10 +250,42 @@ impl Packet {
         );
         // The IDs and record digests are application-owned. Readiness or routing
         // fields cannot be smuggled through front matter outside the unit review.
+        let records = crate::records::Records::for_edit(w)?;
+        // Preserve real document version and typed provenance. Valid inputs
+        // do not have to remove their links to enter provisional review.
+        if !meta["version"].is_null() {
+            ensure!(
+                meta["version"].as_u64().is_some_and(|v| v > 0),
+                "Document version must be a positive integer"
+            );
+        }
+        let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
+        for doc in records.targets(meta.get("evidence").filter(|v| !v.is_null()), &["evidence"])? {
+            ensure!(
+                pinned(&doc.path),
+                "Pin the actual EVD record {} alongside the original sources",
+                doc.path
+            );
+        }
+        for name in meta["contexts"].as_array().into_iter().flatten() {
+            let doc = records
+                .active
+                .iter()
+                .find(|d| d.kind == "glossary" && d.metadata["context"] == *name)
+                .context("Unrecognized glossary context")?;
+            ensure!(
+                pinned(&doc.path),
+                "Pin the applicable glossary record {}",
+                doc.path
+            );
+        }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
             if !matches!(
                 key.as_str(),
                 "id" | "type"
+                    | "contexts"
+                    | "evidence"
+                    | "version"
                     | "title"
                     | "doc_status"
                     | "language"

@@ -6358,7 +6358,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     let source = "01_Sources/Assets/purchase.txt";
     let facts = "Capture the request ID, department and tax-inclusive total. Above TWD 30,000 a second approval is required.";
     atomic_write(&w.path(source).unwrap(), facts.as_bytes()).unwrap();
-    let draft = |line: &str| json!({"path":path,"content":note(json!({"type":"brd","id":"BRD-PURCHASE","title":"Purchase request","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Purchase request\n\n{line}")).unwrap(),"citations":[{"path":source,"sha256":hash(facts.as_bytes())}],"expected_hash":null});
+    let draft = |line: &str| json!({"path":path,"content":note(json!({"type":"brd","id":"BRD-PURCHASE","version":1,"title":"Purchase request","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Purchase request\n\n{line}")).unwrap(),"citations":[{"path":source,"sha256":hash(facts.as_bytes())}],"expected_hash":null});
     let unsupported = "Finance provides second approval and authorizes rollout.";
     let review = |valid: bool| {
         let mut result = json!({"decision":"needs_clarification","checked_sources":[source],"assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"The named approver and rollout lack evidence.","evidence":[]}],"findings":[{"unit_id":2,"reason":"The approval rule does not name a department or authorize rollout."}],"question":"Who can provide the second approval?","body":"Only the threshold is established. Routing remains pending."});
@@ -6424,6 +6424,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         meta["pending_decisions"][0]["question_sha256"],
         hash(question.as_bytes())
     );
+    assert_eq!(meta["version"], 1);
     assert_eq!(meta["sources"][0]["sha256"], hash(facts.as_bytes()));
     let reopened = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let restored: Session = reopened.load(&id).unwrap();
