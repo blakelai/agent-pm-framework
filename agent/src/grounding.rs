@@ -273,6 +273,72 @@ fn design_lineage(
     Ok(lineage)
 }
 
+/// A PBI cited by a test design is a parallel trace to its requirement.
+fn testcase_acceptance_parent(
+    records: &crate::records::Records,
+    candidate: &crate::workspace::Document,
+    citations: &[Value],
+    lineage: &[crate::workspace::Document],
+) -> Result<Option<crate::workspace::Document>> {
+    let mut paths = crate::validation::scope_dependencies(records, candidate)?;
+    paths.extend(
+        citations
+            .iter()
+            .filter_map(|c| c["path"].as_str().map(str::to_owned)),
+    );
+    let mut pbis = records
+        .active
+        .iter()
+        .filter(|d| d.kind == "pbi" && paths.contains(&d.path));
+    let Some(pbi) = pbis.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        pbis.next().is_none(),
+        "Scoped test design requires an unambiguous acceptance item"
+    );
+    ensure!(
+        citations
+            .iter()
+            .any(|c| c["path"] == pbi.path && c["sha256"] == pbi.hash),
+        "Read and pin the current acceptance item {}",
+        pbi.path
+    );
+    let m = &pbi.metadata;
+    if !m["version"].is_null() {
+        crate::records::positive_version(m)?;
+    }
+    ensure!(
+        m["doc_status"] == "draft"
+            && m["delivery_status"] == "proposed"
+            && m["work_type"] == "feature",
+        "Only proposed feature acceptance criteria can enter scoped test design"
+    );
+    for (field, parent) in [("satisfies", &lineage[0]), ("parents", &lineage[1])] {
+        let targets = records.targets(m.get(field), &[&parent.kind])?;
+        ensure!(
+            targets.len() == 1
+                && targets[0].path == parent.path
+                && m["sources"].as_array().is_some_and(|pins| pins
+                    .iter()
+                    .any(|pin| pin["resource"] == parent.path && pin["sha256"] == parent.hash)),
+            "Acceptance item must retain the same current requirement and PRD"
+        );
+    }
+    let ids = regex::Regex::new(r"\bAC-[0-9]+\b")?;
+    let declared = regex::Regex::new(r"(?m)^\s*(?:[-*]\s+)?(AC-[0-9]+)\s*[:：]")?;
+    let available: BTreeSet<_> = declared
+        .captures_iter(&pbi.body)
+        .map(|c| c.get(1).unwrap().as_str())
+        .collect();
+    let used: BTreeSet<_> = ids.find_iter(&candidate.body).map(|m| m.as_str()).collect();
+    ensure!(
+        !used.is_empty() && used.is_subset(&available),
+        "Identify the acceptance criteria defined by the pinned PBI"
+    );
+    Ok(Some(pbi.clone()))
+}
+
 impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let path = tools::string(args, "path")?;
@@ -340,7 +406,19 @@ impl Packet {
                 "Only new design drafts can enter scoped review"
             );
         }
-        let affected_path = lineage.last().map_or(path, |d| d.path.as_str());
+        let affected = lineage.last().map(|d| d.path.clone());
+        let affected_path = affected.as_deref().unwrap_or(path);
+        let mut lineage = lineage;
+        if identity.1 == "testcase"
+            && let Some(pbi) = testcase_acceptance_parent(
+                &records,
+                &crate::records::parse_document(path, &candidate)?,
+                citations,
+                &lineage,
+            )?
+        {
+            lineage.push(pbi);
+        }
         let lineage_paths: BTreeSet<_> = lineage.iter().map(|d| d.path.as_str()).collect();
         let pending = crate::clarification::provisional_questions(
             w,

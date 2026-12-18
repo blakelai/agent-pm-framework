@@ -6619,7 +6619,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             "08_Verification/Cases/TC-PURCHASE.md",
             json!({"type":"testcase","id":"TC-PURCHASE","requirements":["REQ-PURCHASE"],"workflow_status":"draft"}),
             req_path,
-            "Given a request, when captured, then its ID is retained.",
+            "Given a request, when captured, then its ID is retained per [AC-01](../../05_Backlog/PBI-PURCHASE.md).",
             false,
         ),
     ] {
@@ -6633,6 +6633,9 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         if direct == req_path {
             paths.push(req_path);
         }
+        if target.ends_with("TC-PURCHASE.md") {
+            paths.push(pbi_path);
+        }
         let citations: Vec<_> = paths
             .iter()
             .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
@@ -6644,6 +6647,33 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             result["decision"] = json!("revise_draft");
             result["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Entry point is not established.","evidence":[]});
             result["findings"] = json!([{"unit_id":2,"reason":"No support for this routing."}]);
+        }
+        if target.ends_with("TC-PURCHASE.md") {
+            let original = w.read(pbi_path).unwrap();
+            for (pbi, candidate) in [
+                (original.clone(), content.replace("AC-01", "AC-99")),
+                (
+                    original.replace("satisfies: [\"REQ-PURCHASE\"]", "satisfies: []"),
+                    content.clone(),
+                ),
+            ] {
+                assert!(pbi != original || candidate != content);
+                atomic_write(&w.path(pbi_path).unwrap(), pbi.as_bytes()).unwrap();
+                let mut bad = args.clone();
+                bad["content"] = json!(candidate);
+                for pin in bad["citations"].as_array_mut().unwrap() {
+                    if pin["path"] == pbi_path {
+                        pin["sha256"] = json!(hash(pbi.as_bytes()));
+                    }
+                }
+                queue.lock().unwrap().extend([
+                    chat("", vec![call(0, "invalid-design", "write_draft", bad)]),
+                    chat("Needs correction.", vec![]),
+                ]);
+                cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+                assert!(!w.path(target).unwrap().exists());
+                atomic_write(&w.path(pbi_path).unwrap(), original.as_bytes()).unwrap();
+            }
         }
         queue.lock().unwrap().extend([
             chat("", vec![call(0, "design", "write_draft", args)]),
@@ -6669,6 +6699,21 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         }
         assert_eq!(w.read(q).unwrap(), question);
     }
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["pm", "coverage"])
+        .output()
+        .await
+        .unwrap();
+    let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(data["coverage"].as_array().unwrap().iter().any(|row| {
+        row["requirement"] == "REQ-PURCHASE"
+            && row["cases"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("TC-PURCHASE"))
+    }));
     std::fs::remove_file(w.path("08_Verification/Cases/TC-PURCHASE.md").unwrap()).unwrap();
     std::fs::remove_file(w.path(pbi_path).unwrap()).unwrap();
     std::fs::remove_file(w.path(req_path).unwrap()).unwrap();
