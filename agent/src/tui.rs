@@ -1131,6 +1131,21 @@ fn dispatch(
     {
         app.user_message(&input);
     }
+    if input == "/exclude-question" || input.starts_with("/exclude-question ") {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        let id = input
+            .strip_prefix("/exclude-question ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("Use /exclude-question QUESTION-ID")?;
+        let session = app
+            .session
+            .as_mut()
+            .context("Resume the originating Chat")?;
+        session.exclude_question(workspace, store, id)?;
+        app.notice("Outside current scope / 不在本次範圍。未作答；相依工作仍待決。Use /continue-independent for supported work.");
+        return Ok(None);
+    }
     if input == "/finish-grilling" || input.starts_with("/finish-grilling ") {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
         let session = app

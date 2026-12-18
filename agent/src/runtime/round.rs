@@ -596,6 +596,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn excluding_one_question_preserves_guards_other_questions_and_answer_history() {
+        let (_dir, rt, mut s, replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let path = &replies[1].path;
+        let original = w.read(path).unwrap();
+        s.exclude_question(w, &rt.store, path).unwrap();
+        let mut loaded: Session = rt.store.load(&s.id).unwrap();
+        loaded.refresh_questions(w).unwrap();
+        assert!(loaded.question_excluded(path));
+        assert_eq!(
+            loaded
+                .round_questions()
+                .map(|q| &q.path)
+                .collect::<Vec<_>>(),
+            vec![&replies[0].path]
+        );
+        assert_eq!(w.read(path).unwrap(), original);
+        assert!(!loaded.phase.has_reply(path));
+        assert!(
+            clarification::blockers(w, "04_Requirements/SCOPE.md", None, &[])
+                .unwrap()
+                .iter()
+                .any(|q| q.path == *path)
+        );
+        atomic_write(
+            &w.path(path).unwrap(),
+            format!("{original}\nChanged question context.").as_bytes(),
+        )
+        .unwrap();
+        loaded.refresh_questions(w).unwrap();
+        assert!(!loaded.question_excluded(path));
+        assert_eq!(loaded.round_questions().count(), 2);
+    }
+
+    #[tokio::test]
     async fn phase_preview_binds_citations_and_deferral_is_not_assent() {
         let (_dir, rt, mut s, mut replies) = round_fixture().await;
         let w = &rt.workspace;

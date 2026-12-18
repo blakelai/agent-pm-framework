@@ -119,6 +119,8 @@ enum Pending<'a> {
     },
     Clarification {
         questions: Vec<&'a str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        outside_current_scope: Vec<&'a str>,
     },
     Reconciliation {
         call: Option<PendingCall<'a>>,
@@ -156,12 +158,19 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
                 })
         }
         Status::WaitingClarification => Some(Pending::Clarification {
+            outside_current_scope: session
+                .questions
+                .iter()
+                .filter(|q| q.is_pending() && session.question_excluded(&q.path))
+                .map(|q| q.path.as_str())
+                .collect(),
             questions: session
                 .questions
                 .iter()
                 .filter(|q| q.is_pending())
                 .map(|q| q.path.as_str())
                 .chain(session.blocked_questions.iter().map(String::as_str))
+                .filter(|p| !session.question_excluded(p))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect(),
@@ -272,7 +281,7 @@ impl Stream {
             .then_some(path.as_str());
         let pending = pending(session);
         let mut artifacts = std::mem::take(&mut self.artifacts);
-        if let Some(Pending::Clarification { questions }) = &pending {
+        if let Some(Pending::Clarification { questions, .. }) = &pending {
             for path in questions {
                 if let Some(question) =
                     Artifact::available(w, ArtifactKind::Question, Some(path), None)
