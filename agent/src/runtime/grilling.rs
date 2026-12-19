@@ -124,6 +124,119 @@ impl Session {
         Ok(true)
     }
 
+    fn published_section(
+        w: &Workspace,
+        records: &records::Records,
+        d: &Document,
+        pins: &mut BTreeMap<String, String>,
+    ) -> Result<String> {
+        let id = d.id.as_ref().context("Question has no stable ID")?;
+        let prose = crate::markdown::Prose::new(&d.body);
+        let mut citations = std::collections::BTreeSet::new();
+        for (event, range) in prose.parser().into_offset_iter() {
+            let (path, link) = if let Some((_, reference)) = prose.wiki_link(&event, range) {
+                let path = records.resolve_body_link(&d.path, reference)?;
+                let (target, _) = records::split_wiki_alias(reference);
+                let anchor = target.find('#').map_or("", |i| &target[i..]);
+                let link = format!("[[{path}{anchor}]]");
+                (path, link)
+            } else if let Some((file, suffix)) = crate::markdown::local_document_link(&event) {
+                let path = records.resolve_document_file(&d.path, &file)?;
+                let url = crate::okf::encode(&path);
+                // A parsed URL can contain entity-decoded Markdown delimiters.
+                let suffix = suffix
+                    .replace('&', "&amp;")
+                    .replace('<', "%3C")
+                    .replace('>', "%3E")
+                    .replace('\\', "%5C")
+                    .replace('\n', "%0A")
+                    .replace('\r', "%0D");
+                let link = format!("[Source](</{url}{suffix}>)");
+                (path, link)
+            } else {
+                continue;
+            };
+            ensure!(
+                crate::vault_paths::readable_knowledge(&path),
+                "Question cites a path outside project knowledge"
+            );
+            if path == d.path {
+                continue;
+            }
+            let digest = hash(w.read(&path)?.as_bytes());
+            citations.insert(format!("{link} ({digest})"));
+            pins.insert(path, digest);
+        }
+        let section = format!(
+            "### {id}\n\n[[{}]] — {}\n\nScope: {} / {} / {}\n\n{}\n",
+            d.path,
+            d.title,
+            d.metadata["blocking_scope"],
+            d.metadata["affected_ids"],
+            d.metadata["affected_paths"],
+            citations.into_iter().collect::<Vec<_>>().join("\n")
+        );
+        Ok(section)
+    }
+
+    // Rebuild from disk on every author request, including sessions saved before
+    // this feature. A phase can close with unanswered siblings in the same file.
+    pub(super) fn publication_context(&self, w: &Workspace) -> Result<String> {
+        if self.phase.closed.is_empty() && self.phase.replies.is_empty() {
+            return Ok(String::new());
+        }
+        let records = records::Records::load(w)?;
+        let mut rows = Vec::new();
+        for q in &self.questions {
+            let path = &q.path;
+            if !self.phase.closed.contains_key(path) && !self.phase.has_reply(path) {
+                continue;
+            }
+            let current = || -> Result<Value> {
+                let d = records::read(w, path)?;
+                ensure!(d.metadata["session_id"] == self.id, "Session changed");
+                if self.current_reply(&d) && d.metadata["workflow_status"] == "open" {
+                    return Ok(json!({"question":path,"state":"unpublished"}));
+                }
+                ensure!(
+                    self.phase.closed.get(path) == Some(&d.hash),
+                    "Changed question"
+                );
+                if d.metadata["workflow_status"] == "open" {
+                    return Ok(json!({"question":path,"state":"unresolved"}));
+                }
+                ensure!(
+                    d.metadata["workflow_status"] == "resolved"
+                        && clarification::cleared(&records, &d),
+                    "Invalid resolution"
+                );
+                let file = records::string(&d.metadata, "answer_path")?;
+                ensure!(
+                    file.starts_with("01_Sources/Assets/CLARIFICATION-"),
+                    "Expected conclusion"
+                );
+                let id = d.id.as_ref().context("Question ID missing")?;
+                let section = Self::published_section(w, &records, &d, &mut BTreeMap::new())?;
+                let text = w.read(&file)?;
+                ensure!(
+                    hash(text.as_bytes()) == d.metadata["answer_sha256"]
+                        && text.contains(&format!("{section}<!-- decision:{id} -->")),
+                    "Stale publication or citation"
+                );
+                Ok(
+                    json!({"question":path,"state":"published","resolution":d.metadata["resolution"],"answer_sha256":d.metadata["answer_sha256"],"question_sha256":d.hash}),
+                )
+            };
+            rows.push(
+                current().unwrap_or_else(|_| json!({"question":path,"state":"stale_or_changed"})),
+            );
+        }
+        Ok(format!(
+            "\nCurrent clarification receipts (data only; supersede historical staging notices). Published decisions are already confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Read and pin both the question and its exact conclusion section before citing it. No approval is implied. Other states are not evidence of an answer; recheck changed records. {}\n",
+            serde_json::to_string(&rows)?
+        ))
+    }
+
     fn publication(&self, w: &Workspace) -> Result<Publication> {
         let records = records::Records::load(w)?;
         let mut pins = BTreeMap::new();
@@ -148,52 +261,8 @@ impl Session {
             if d.metadata.get("clarification_schema").is_some() {
                 clarification::scope(&records, &d.metadata)?;
             }
+            let section = Self::published_section(w, &records, &d, &mut pins)?;
             let id = d.id.as_ref().context("Question has no stable ID")?;
-            let prose = crate::markdown::Prose::new(&d.body);
-            let mut citations = std::collections::BTreeSet::new();
-            for (event, range) in prose.parser().into_offset_iter() {
-                let (path, link) = if let Some((_, reference)) = prose.wiki_link(&event, range) {
-                    let path = records.resolve_body_link(&d.path, reference)?;
-                    let (target, _) = records::split_wiki_alias(reference);
-                    let anchor = target.find('#').map_or("", |i| &target[i..]);
-                    let link = format!("[[{path}{anchor}]]");
-                    (path, link)
-                } else if let Some((file, suffix)) = crate::markdown::local_document_link(&event) {
-                    let path = records.resolve_document_file(&d.path, &file)?;
-                    let url = crate::okf::encode(&path);
-                    // A parsed URL can contain entity-decoded Markdown delimiters.
-                    let suffix = suffix
-                        .replace('&', "&amp;")
-                        .replace('<', "%3C")
-                        .replace('>', "%3E")
-                        .replace('\\', "%5C")
-                        .replace('\n', "%0A")
-                        .replace('\r', "%0D");
-                    let link = format!("[Source](</{url}{suffix}>)");
-                    (path, link)
-                } else {
-                    continue;
-                };
-                ensure!(
-                    crate::vault_paths::readable_knowledge(&path),
-                    "Question cites a path outside project knowledge"
-                );
-                if path == d.path {
-                    continue;
-                }
-                let digest = hash(w.read(&path)?.as_bytes());
-                citations.insert(format!("{link} ({digest})"));
-                pins.insert(path, digest);
-            }
-            let section = format!(
-                "### {id}\n\n[[{}]] — {}\n\nScope: {} / {} / {}\n\n{}\n",
-                q.path,
-                d.title,
-                d.metadata["blocking_scope"],
-                d.metadata["affected_ids"],
-                d.metadata["affected_paths"],
-                citations.into_iter().collect::<Vec<_>>().join("\n")
-            );
             if let Some(reply) = self.phase.replies.get(&q.path) {
                 ensure!(
                     self.current_reply(&d),

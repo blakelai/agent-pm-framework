@@ -3287,7 +3287,7 @@ async fn classroom_booking(focused: bool) {
         ),
     ] {
         round["related"].as_array_mut().unwrap().push(json!({
-            "question":question, "body":"The classroom brief leaves this policy open.",
+            "question":question, "body":"See [brief](../01_Sources/Assets/classroom.md#Deposit%20terms).",
             "decision_impact":"decision","blocking_scope":"records","affected_paths":[path]
         }));
     }
@@ -3609,6 +3609,52 @@ async fn classroom_booking(focused: bool) {
         assert!(
             pm_agent::records::read(&w, &sibling.path).unwrap().metadata["answer_path"].is_null()
         );
+    }
+    let conclusion = w
+        .path(published.metadata["answer_path"].as_str().unwrap())
+        .unwrap();
+    let confirmed = std::fs::read(&conclusion).unwrap();
+    let locator = published.metadata["resolution"].as_str().unwrap();
+    for change in ["none", "source", "receipt", "restored"] {
+        match change {
+            "source" => atomic_write(&w.path(asset).unwrap(), b"Replaced brief").unwrap(),
+            "receipt" => atomic_write(&conclusion, b"Unverified replacement").unwrap(),
+            _ => {}
+        }
+        queue
+            .lock()
+            .unwrap()
+            .push_back(chat("Continue supported work.", vec![]));
+        let output = chat_command()
+            .args(["--session", &id, "--independent"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let wire = requests.lock().unwrap().last().unwrap().clone();
+        let system = wire["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains(r#""state":"unresolved""#));
+        assert!(wire.to_string().contains("staged_for_phase_review"));
+        if matches!(change, "none" | "restored") {
+            assert!(
+                system.contains(locator) && system.contains(r#""state":"published""#),
+                "{change}"
+            );
+            assert!(system.contains(&hash(&confirmed)));
+        } else {
+            assert!(
+                !system.contains(locator) && system.contains("stale_or_changed"),
+                "{change}"
+            );
+        }
+        atomic_write(&w.path(asset).unwrap(), original.as_bytes()).unwrap();
+        atomic_write(&conclusion, &confirmed).unwrap();
+        assert_eq!(assets().difference(&before_answers).count(), 1);
+        assert_eq!(w.read(&question).unwrap(), before);
     }
     let open = &session.questions[0];
     queue.lock().unwrap().push_back(chat("",vec![call(0,"repeat-only","ask_clarification",json!({
@@ -4748,7 +4794,7 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     use pm_agent::grounding::Packet;
     let (_dir, w) = fixture();
     let mut args = grounding_args(&w, "The measured status baseline is 25%.");
-    let (url, queue, _, task) = server(vec![
+    let (url, queue, requests, task) = server(vec![
         chat("", vec![call(0, "draft", "write_draft", args.clone())]),
         rejected_review(2),
     ])
@@ -4777,6 +4823,47 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     assert!(!s.questions[0].resolved);
     confirm_phase(&w, &rt.store, &mut s);
     assert!(s.questions[0].resolved);
+    assert!(
+        requests.lock().unwrap().last().unwrap()["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(r#""state":"unpublished""#)
+    );
+    let cfg_path = w.path(".pm-agent/resume.toml").unwrap();
+    atomic_write(&cfg_path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    queue
+        .lock()
+        .unwrap()
+        .push_back(chat("Reviewed conclusion located.", vec![]));
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(cfg_path)
+        .args(["chat", "--session", &s.id])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let locator = pm_agent::records::read(&w, &question).unwrap().metadata["resolution"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wire = requests.lock().unwrap().last().unwrap().clone();
+    assert!(
+        wire["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&locator)
+    );
+    assert!(wire.to_string().contains("staged_for_phase_review"));
+    let resumed: Session = rt.store.load(&s.id).unwrap();
+    assert_eq!(resumed.questions.len(), 1);
+    assert!(resumed.questions[0].resolved);
     args["citations"]
         .as_array_mut()
         .unwrap()
@@ -7058,5 +7145,127 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
             !later
         );
         server.abort();
+    }
+}
+
+#[tokio::test]
+async fn public_chat_repairs_only_unknown_conflict_once() {
+    for variant in ["consistent", "twice", "real_gap", "invalid_quote"] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let mut args = grounding_args(
+            &w,
+            "Timeout behavior is unknown.\nThe numeric baseline is unknown.",
+        );
+        args["path"] = json!("04_Requirements/BRD-GROUND.md");
+        args["content"]=json!(note(json!({"id":"BRD-GROUND","type":"brd","title":"Grounding fixture","doc_status":"draft","language":w.language().unwrap()}),"# Grounding fixture\n\nTimeout behavior is unknown.\nThe numeric baseline is unknown.").unwrap());
+        let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+        let path = w.path(&packet.path).unwrap();
+        let mut conflict = json!({
+            "decision":"needs_clarification","decision_impact":"decision","checked_sources":["01_Sources/Assets/grounding.txt"],
+            "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"unknown","rationale":"Explicitly pending.","evidence":[]},{"unit_id":3,"classification":"unknown","rationale":"Open baseline.","evidence":[]}],
+            "findings":[{"unit_id":2,"reason":"Timeout pending.","question":"Which measurements apply?","decision_impact":"decision"},{"unit_id":3,"reason":"Baseline pending.","question":"Which measurements apply?","decision_impact":"decision"}],
+            "question":"Which measurements apply?","body":"Missing figures."
+        });
+        if variant == "invalid_quote" {
+            conflict["assessments"][1]["evidence"] = json!([{"path":"01_Sources/Assets/grounding.txt","quote":"Nonexistent source statement."}]);
+        }
+        let mut second = conflict.clone();
+        if variant == "consistent" {
+            second.as_object_mut().unwrap().remove("decision_impact");
+            second["decision"] = json!("supported");
+            second["findings"] = json!([]);
+            second["question"] = json!("");
+            second["body"] = json!("");
+        } else if variant == "real_gap" {
+            for i in [1, 2] {
+                second["assessments"][i]["classification"] = json!("needs_clarification");
+            }
+        }
+        let review =
+            |name: &str, value| chat("", vec![call(0, name, "submit_grounding_review", value)]);
+        let (url, _, requests, task) = server(vec![
+            chat("", vec![call(0, "draft", "write_draft", args)]),
+            review("initial", conflict),
+            review("repair", second),
+            chat("Finished.", vec![]),
+        ])
+        .await;
+        let cfg = w.path(".pm-agent/config.toml").unwrap();
+        atomic_write(
+            &cfg,
+            toml::to_string(&config(url, Protocol::ChatCompletions))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let run = |args: Vec<String>| {
+            let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+            cmd.arg("--vault")
+                .arg(&w.root)
+                .arg("--config")
+                .arg(&cfg)
+                .arg("chat")
+                .args(args);
+            async move { cmd.output().await.unwrap() }
+        };
+        let out = run(vec!["Prepare a provisional BRD.".into()]).await;
+        let db = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let s: Session = db.load(&db.sessions().unwrap()[0].0).unwrap();
+        let req = requests.lock().unwrap().clone();
+        let repaired = variant != "invalid_quote";
+        assert_eq!(
+            s.draft_reviews.len(),
+            if repaired { 2 } else { 1 },
+            "{variant}: {:?}",
+            s.error
+        );
+        assert_eq!(
+            req.len(),
+            if variant == "consistent" {
+                4
+            } else if repaired {
+                3
+            } else {
+                2
+            },
+            "{variant}: {:?}",
+            s.error
+        );
+        if repaired {
+            assert_eq!(req[1]["messages"][0], req[2]["messages"][0]);
+            assert_eq!(req[1]["messages"][1], req[2]["messages"][2]);
+            assert!(
+                req[2]["messages"][1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("contract repair")
+            );
+            assert_eq!(req[1]["tools"], req[2]["tools"]);
+            assert_eq!(
+                s.draft_reviews[0].packet_sha256,
+                s.draft_reviews[1].packet_sha256
+            );
+        }
+        if variant == "consistent" {
+            assert!(out.status.success());
+            assert_eq!(std::fs::read(&path).unwrap(), packet.candidate.as_bytes());
+        } else {
+            assert!(!path.exists());
+        }
+        if variant == "real_gap" {
+            assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.error);
+            assert_eq!(s.questions.len(), 1);
+        } else {
+            assert!(s.questions.is_empty());
+        }
+        if variant == "twice" {
+            assert!(!out.status.success());
+            let again = run(vec!["--session".into(), s.id.clone()]).await;
+            assert!(!again.status.success());
+            assert_eq!(requests.lock().unwrap().len(), 3);
+            assert!(!path.exists());
+        }
+        task.abort();
     }
 }

@@ -958,6 +958,21 @@ fn normalize_verbatim(text: &mut String, contains: impl Fn(&str) -> bool) -> boo
     false
 }
 
+/// The reviewer requested a decision solely on units it also marked unknown.
+/// No other validation or provider failure is eligible for contract repair.
+#[derive(Debug)]
+pub(crate) struct UnknownConflict(pub Vec<usize>);
+impl std::fmt::Display for UnknownConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Grounding decision must agree with unresolved candidate units (findings on unknown units {:?})",
+            self.0
+        )
+    }
+}
+impl std::error::Error for UnknownConflict {}
+
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     ensure!(
         completion.calls.len() == 1 && completion.calls[0].name == spec().name,
@@ -1086,6 +1101,23 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             }
             Classification::Unknown | Classification::Structural => {}
         }
+    }
+    if !unresolved
+        && matches!(review.decision, Decision::NeedsClarification)
+        && !review.question.trim().is_empty()
+        && !review.body.trim().is_empty()
+        && !review.findings.is_empty()
+        && review.findings.iter().all(|finding| {
+            !finding.reason.trim().is_empty()
+                && review.assessments.iter().any(|a| {
+                    Some(a.unit_id) == finding.unit_id
+                        && a.classification == Classification::Unknown
+                })
+        })
+    {
+        return Err(
+            UnknownConflict(review.findings.iter().filter_map(|f| f.unit_id).collect()).into(),
+        );
     }
     ensure!(
         unresolved != matches!(review.decision, Decision::Supported),
@@ -1263,6 +1295,8 @@ pub struct Observation {
     pub candidate_sha256: String,
     pub sources: Vec<Value>,
     pub request_number: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) conflicting_units: Vec<usize>,
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ReviewOutcome>,

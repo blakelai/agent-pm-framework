@@ -50,6 +50,8 @@ During a clarification phase, Chat keeps each reply in the originating transcrip
 
 When ready, use `/finish-grilling` in Chat or `chat --session ID --finish-grilling` in the shell. Read the entire preview. Check the scope, sources, decision text and the separate unresolved section. To change a tentative reply, answer its question again and review a fresh preview. To publish, repeat the command with the displayed digest. This writes one Markdown conclusion for the phase and links each confirmed question to its own section. Other questions stay open. A suggestion, a blank field, silence, closing Chat or completing another turn does not confirm anything. Confirmation records the clarification only and grants no business approval.
 
+When Chat resumes, current publication receipts supersede earlier staging notices. A verified receipt identifies the resolved question and its exact conclusion section. Other questions in the same publication may still be open. A changed question, conclusion or linked source requires rechecking before relying on the decision.
+
 After an interruption, reopen the originating session and repeat the same confirmation. A changed question or changed cited source requires review. Older per-answer assets and existing source references remain readable; recovery can reconcile an old interrupted write.
 
 Chat refreshes saved question state from the Vault when a session opens and when monitored question files change. F12 is offered for the current answer form or recovery work. In Browse, F9 shows the scope and status of other questions affecting the session. Ordinary Chat instructions and live corrections stay in local session history.

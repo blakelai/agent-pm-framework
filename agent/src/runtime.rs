@@ -2115,10 +2115,24 @@ impl Runtime {
                             continue;
                         }
                     };
-                    let Some(review) = self
+                    let first = self
                         .review_draft(s, &call, &packet, events, cancel, steering)
-                        .await?
-                    else {
+                        .await;
+                    let Some(review) = (match first {
+                        Err(error) if error.is::<grounding::UnknownConflict>() => {
+                            ensure!(!cancel.is_cancelled(), "Cancelled before review repair");
+                            if steering.is_cancelled() {
+                                return Ok(());
+                            }
+                            ensure!(
+                                prepare()?.fingerprint()? == packet.fingerprint()?,
+                                "Draft or evidence changed before review repair"
+                            );
+                            self.review_draft(s, &call, &packet, events, cancel, steering)
+                                .await?
+                        }
+                        other => other?,
+                    }) else {
                         return Ok(());
                     };
                     ensure!(!cancel.is_cancelled(), "Cancelled before draft write");
@@ -2463,6 +2477,11 @@ impl Runtime {
                     self.config.provider, active.model
                 )));
             }
+            let system = format!("{system}{}", s.publication_context(&self.workspace)?);
+            ensure!(
+                system.len() < 180_000,
+                "Governance context too large with clarification receipts"
+            );
             s.usage = None;
             // Persist the attempt before dispatch. A crash or missing usage cannot
             // silently restore capacity or fabricate a zero-token request.
@@ -2649,6 +2668,21 @@ impl Runtime {
         }) {
             return Ok(previous.review.clone());
         }
+        // A saved dispatch consumes the repair even across cancellation or restart.
+        let mut prior = s.draft_reviews.iter().filter(|r| {
+            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
+                && r.packet_sha256 == digest
+        });
+        let conflict = prior.find(|r| !r.conflicting_units.is_empty());
+        let mut history = vec![];
+        if let Some(previous) = conflict {
+            ensure!(
+                prior.next().is_none(),
+                "Grounding contract repair already attempted; discard the pending draft and re-plan"
+            );
+            history.push(json!({"role":"user","content":format!("One contract repair. The previous review returned needs_clarification but had no unresolved assessments and attached findings to unknown units {:?}. Reassess every unit of the unchanged packet under the same policy. Findings must correspond exactly to needs_clarification units. Distinguish a stated unknown from an unsupported assertion. Never infer missing facts, drop real gaps or assume approval. Return one complete review.",previous.conflicting_units)}));
+        }
+        ensure!(!cancel.is_cancelled(), "Cancelled before grounding review");
         if self.pause_for_limit(s, events)? {
             return Ok(None);
         }
@@ -2681,6 +2715,7 @@ impl Runtime {
                 .map(|r| json!({"path":r.path,"sha256":r.sha256}))
                 .collect(),
             request_number: ledger.requests.len(),
+            conflicting_units: vec![],
             state: "started".into(),
             outcome: None,
             review: None,
@@ -2690,7 +2725,7 @@ impl Runtime {
         self.save(s)?;
         // Fresh context: no author conversation, custom Skills, MCP or write tools.
         // Review text is private audit data, never streamed into the user's answer.
-        let history = vec![json!({"role":"user","content":serde_json::to_string(packet)?})];
+        history.push(json!({"role":"user","content":serde_json::to_string(packet)?}));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let specs = [packet.spec()];
         let policy = packet.policy();
@@ -2738,7 +2773,17 @@ impl Runtime {
         };
         let reviewed = result
             .and_then(|c| grounding::parse(packet, &c))
-            .map_err(|error| anyhow::anyhow!("{} {error:#}", failure.guidance()));
+            .map_err(|error| {
+                let message = format!("{} {error:#}", failure.guidance());
+                if let Some(conflict) = error.downcast_ref::<grounding::UnknownConflict>() {
+                    s.draft_reviews
+                        .last_mut()
+                        .unwrap()
+                        .conflicting_units
+                        .clone_from(&conflict.0);
+                }
+                error.context(message)
+            });
         let observation = s.draft_reviews.last_mut().unwrap();
         match &reviewed {
             Ok(review) => {
