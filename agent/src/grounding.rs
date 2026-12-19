@@ -24,8 +24,8 @@ For AC and test-case design, check the expected behavior against its supplied so
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
 If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. Ask only if the missing premise changes an identifiable deliverable now. Inspect the supplied existing-system evidence. For a fact irrelevant to that deliverable, omit or qualify the claim. When a candidate itself lists a question, independently test its necessity: compare plausible answers against the requested observable outcome. Uncertain correspondence between current-system artifacts, labels, or components can stay an explicit evidence limitation when the requested behavior and acceptance criteria remain identical. If the author elevated that limitation into a prerequisite, request a wording revision; do not send the question to the operator. If choosing between genuinely different requested outcomes changes scope or acceptance, ask. For material missing premises return needs_clarification with the affected
 packet unit_id, explanation and specific questions/material requests. The question and body must use
-the packet's document_language. List distinct decisions in impact order with stable ties. For each finding, give its ready question, or set deferred_until to the exact text of a ready material question in this review. For an already-open prerequisite, restate it as a ready question with the same scope. Deferred findings cannot serve as prerequisites. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
-In the body, name what the inspected source establishes, the precise missing premise and the affected work.
+the packet's document_language. List distinct decisions in impact order with stable ties. For each decision finding, give its ready question, or set deferred_until to the exact text of a ready material question in this review. For an already-open prerequisite, restate it as a ready question with the same scope. Deferred findings cannot serve as prerequisites. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
+For supported or revise_draft omit top-level decision_impact. In a clarification body, name what the inspected source establishes, the precise missing premise and the affected work.
 Keep dependent findings for reassessment after actual answers. Include independent ready decisions now. Offer an optional suggestion only with a source-backed rationale in the reason. Invite a free-form answer or pending confirmation.
 Do not answer the questions or invent owners/dates. If all assertions are supported or explicitly unknown,
 return supported with no findings and empty question/body. Report exactly once with submit_grounding_review.
@@ -41,9 +41,10 @@ headings, markup or navigation without a factual/normative assertion. If any par
 the entry needs_clarification and include a finding with that unit_id. Each finding identifies exactly one unresolved unit. Several findings may address different issues on the same unit. The application attaches the exact candidate text; do not send a claim or candidate quotation field. Do not hide an unsupported assertion by
 calling it structural or unknown. In particular, an email process does not imply no automated validation;
 a helper function does not prove an end-to-end deployment, or the absence of capabilities elsewhere.
-In checked_sources, copy EVERY packet.sources.path exactly once, including context notes, task inputs and
-identical content at different paths. This records packet coverage; do not shorten paths or list only the
-sources used in findings. A missing path makes the response invalid and prevents the draft write.
+Use packet.sources[].source_id (integer) in checked_sources exactly once per source, including identical content at different paths. For each evidence item return {source_id, quote}, never a path or hash.
+Route each unresolved finding by its effect on this packet.path and unit_id:
+- wording: unsupported wording removable without changing the deliverable (e.g. no dependency listed does not mean none exists). Qualify missing evidence and leave later-only choices pending. No question or deferred_until. If only wording needs correction, return revise_draft with empty question/body and omit top-level decision_impact.
+- decision: explain in reason exactly which current behavior, scope, acceptance or arrangement changes. Return needs_clarification with a concrete question for each ready decision or deferred_until for a dependent decision. In a mixed review keep wording findings separate and ask only the real decisions. Never use revision to waive a business premise.
 This is an automated review, not truth certification, stakeholder approval or human semantic acceptance."#;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -825,16 +826,31 @@ impl Packet {
             // The isolated reviewer has evidence but no operator conversation.
             schema.parameters["properties"]["decision_impact"]["enum"] =
                 json!(["decision", "incidental_management"]);
-            let impact = schema.parameters["properties"]["decision_impact"].clone();
+            let impact =
+                json!({"type":"string","enum":["decision","incidental_management","wording"]});
             let finding = &mut schema.parameters["properties"]["findings"]["items"]["properties"];
             finding["decision_impact"] = impact;
         }
         schema
     }
+    /// The canonical packet retains paths and content pins. Only the wire copy
+    /// needs short identifiers, ordered by the prepared source inventory.
+    pub(crate) fn wire(&self) -> Result<Value> {
+        let mut packet = serde_json::to_value(self)?;
+        for (i, source) in packet["sources"]
+            .as_array_mut()
+            .context("Missing source inventory")?
+            .iter_mut()
+            .enumerate()
+        {
+            source["source_id"] = json!(i + 1);
+        }
+        Ok(packet)
+    }
     pub fn fingerprint(&self) -> Result<String> {
         Ok(hash(
             serde_json::to_vec(
-                &json!({"policy":self.policy(),"packet":self,"schema":self.spec().parameters}),
+                &json!({"policy":self.policy(),"packet":self.wire()?,"schema":self.spec().parameters}),
             )?
             .as_slice(),
         ))
@@ -906,14 +922,20 @@ pub struct Review {
     pub question: String,
     pub body: String,
 }
+impl Finding {
+    fn wording(&self) -> bool {
+        matches!(
+            self.decision_impact.as_deref(),
+            Some("wording" | "incidental_management")
+        )
+    }
+}
 impl Review {
     /// One draft path is the only scope the isolated reviewer knows.
-    pub(crate) fn question_round(&self, path: &str, focused: bool) -> Value {
+    pub(crate) fn question_round(&self, path: &str) -> Value {
         let mut items: Vec<Value> = Vec::new();
         for finding in &self.findings {
-            if finding.deferred_until.is_some()
-                || (focused && finding.decision_impact.as_deref() == Some("incidental_management"))
-            {
+            if finding.deferred_until.is_some() || finding.wording() {
                 continue;
             }
             let question = finding.question.as_deref().unwrap_or(&self.question).trim();
@@ -951,16 +973,16 @@ pub fn spec() -> ToolSpec {
         "required":["decision","checked_sources","assessments","findings","question","body"],
         "properties":{
             "decision":{"type":"string","enum":["supported","revise_draft","needs_clarification"]},
-            "checked_sources":{"type":"array","description":"Every packet.sources.path exactly once, including duplicate-content paths and task/context notes. Copy the complete list, not only evidence for findings.","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string"}},
+            "checked_sources":{"type":"array","description":"Every integer packet.sources[].source_id exactly once, including identical content under different paths.","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":64}},
             "assessments":{"type":"array","description":"One assessment for EVERY packet.units entry, in any order; cover all assertions in each line.","minItems":1,"maxItems":256,"items":{
                 "type":"object","additionalProperties":false,"required":["unit_id","classification","rationale","evidence"],"properties":{
                     "unit_id":{"type":"integer","minimum":1,"maximum":256},
                     "classification":{"type":"string","enum":["supported","unknown","structural","needs_clarification"]},
                     "rationale":{"type":"string","minLength":1,"maxLength":3000},
-                    "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["path","quote"],"properties":{"path":{"type":"string","minLength":1},"quote":{"type":"string","minLength":1,"maxLength":16000}}}}
+                    "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["source_id","quote"],"properties":{"source_id":{"type":"integer","minimum":1,"maximum":64},"quote":{"type":"string","minLength":1,"maxLength":16000}}}}
                 }
             }},
-            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["unit_id","reason"],"properties":{"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"unit_id":{"type":"integer","minimum":1,"maximum":256},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
+            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["unit_id","reason"],"properties":{"decision_impact":{"type":"string","enum":["wording","decision"],"description":"wording = qualify unsupported prose. decision = identify current affected behavior in reason and supply question or prerequisite."},"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"unit_id":{"type":"integer","minimum":1,"maximum":256},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
             "question":{"type":"string","maxLength":3000},
             "body":{"type":"string","maxLength":16000}
         }}),
@@ -985,20 +1007,69 @@ fn normalize_verbatim(text: &mut String, contains: impl Fn(&str) -> bool) -> boo
     false
 }
 
-/// The reviewer requested a decision solely on units it also marked unknown.
-/// No other validation or provider failure is eligible for contract repair.
 #[derive(Debug)]
-pub(crate) struct UnknownConflict(pub Vec<usize>);
-impl std::fmt::Display for UnknownConflict {
+pub(crate) enum ContractConflict {
+    Unknown(Vec<usize>),
+    Roster(Vec<usize>),
+    Disposition(Vec<usize>),
+}
+impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Grounding decision must agree with unresolved candidate units (findings on unknown units {:?})",
-            self.0
-        )
+        match self {
+            Self::Unknown(ids) => write!(
+                f,
+                "Grounding decision must agree with unresolved candidate units (findings on unknown units {ids:?}). Distinguish explicit unknowns from unsupported assertions."
+            ),
+            Self::Roster(ids) => write!(
+                f,
+                "Grounding review did not account for every supplied source. Invalid or missing source IDs {ids:?}. Recheck every supplied source and list its integer source_id once."
+            ),
+            Self::Disposition(ids) => write!(
+                f,
+                "revise_draft conflicts with decision findings on units {ids:?}. Use wording for removable claims, or needs_clarification with a concrete question and affected behavior for an actual decision."
+            ),
+        }
     }
 }
-impl std::error::Error for UnknownConflict {}
+impl std::error::Error for ContractConflict {}
+
+fn decode_sources(packet: &Packet, value: &mut Value) -> Result<Vec<usize>> {
+    let checked = value["checked_sources"]
+        .as_array_mut()
+        .context("Missing checked_sources")?;
+    let mut missing: BTreeSet<_> = (1..=packet.sources.len()).collect();
+    let mut bad = vec![];
+    for id in checked {
+        let n = id.as_u64().context("Invalid source id")? as usize;
+        if !missing.remove(&n) {
+            bad.push(n);
+        }
+        if let Some(source) = packet.sources.get(n - 1) {
+            *id = json!(source.path);
+        }
+    }
+    bad.extend(missing);
+    // An invalid roster cannot authorize a write. Validate the remaining
+    // response first so a bad quote or decision cannot be hidden by roster drift.
+    if !bad.is_empty() {
+        value["checked_sources"] = json!([]);
+    }
+    for a in value["assessments"]
+        .as_array_mut()
+        .context("Expected assessments")?
+    {
+        for q in a["evidence"].as_array_mut().context("Expected evidence")? {
+            let n = q["source_id"].as_u64().context("Invalid quote source")? as usize;
+            let source = packet
+                .sources
+                .get(n - 1)
+                .context("Unknown evidence source_id")?;
+            q.as_object_mut().unwrap().remove("source_id");
+            q["path"] = json!(source.path);
+        }
+    }
+    Ok(bad)
+}
 
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
     parse_calls(packet, &completion.calls)
@@ -1011,6 +1082,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     );
     let mut value: Value = serde_json::from_str(&calls[0].arguments)?;
     tools::validate_arguments(&packet.spec().parameters, &value)?;
+    let bad_roster = decode_sources(packet, &mut value)?;
     // Only the validated wire format crosses this boundary. Historical observations
     // carry the derived claim; it is never accepted from the reviewer.
     for finding in value["findings"]
@@ -1028,11 +1100,6 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         finding["claim"] = json!(unit.text);
     }
     let mut review: Review = serde_json::from_value(value)?;
-    ensure!(
-        review.checked_sources.iter().collect::<BTreeSet<_>>()
-            == packet.sources.iter().map(|s| &s.path).collect(),
-        "Grounding review did not account for every supplied source"
-    );
     ensure!(
         packet.units == review_units(&packet.candidate)?,
         "Grounding unit inventory does not match candidate"
@@ -1176,21 +1243,60 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             }
         }
     }
-    if unknown_conflict {
-        // These fields can otherwise disappear during scope filtering or
-        // selection of a primary question. Ambiguous findings are not repairable.
-        for f in &review.findings {
-            ensure!(
-                f.question.as_deref().is_none_or(|q| !q.trim().is_empty())
-                    && f.suggestion.as_deref().is_none_or(|q| !q.trim().is_empty())
-                    && !(f.deferred_until.is_some()
-                        && (f.question.is_some()
-                            || f.decision_impact.as_deref() == Some("incidental_management"))),
-                "Invalid question or prerequisite in conflicting review"
-            );
-        }
+    for f in &review.findings {
+        ensure!(
+            f.question.as_deref().is_none_or(|q| !q.trim().is_empty())
+                && f.suggestion.as_deref().is_none_or(|q| !q.trim().is_empty())
+                && !(f.deferred_until.is_some() && f.question.is_some())
+                && (!f.wording() || (f.question.is_none() && f.deferred_until.is_none())),
+            "Invalid question or prerequisite in grounding review"
+        );
     }
-    if packet.delivery_focused {
+    if !bad_roster.is_empty() {
+        ensure!(
+            matches!(review.decision, Decision::Supported) && review.decision_impact.is_none(),
+            "Incomplete source roster alongside another disposition"
+        );
+        return Err(ContractConflict::Roster(bad_roster).into());
+    }
+    // A concrete, material question takes precedence over a revision label.
+    // Keep it on the normal scope/prerequisite validation path.
+    let explicit_decision = review
+        .findings
+        .iter()
+        .any(|f| f.decision_impact.as_deref() == Some("decision") && f.question.is_some());
+    if matches!(review.decision, Decision::ReviseDraft) && !explicit_decision {
+        ensure!(
+            review.question.is_empty()
+                && review.body.is_empty()
+                && review
+                    .findings
+                    .iter()
+                    .all(|f| f.question.is_none() && f.deferred_until.is_none())
+                && review.decision_impact.as_deref() != Some("decision"),
+            "Revision cannot carry questions, prerequisites or a top-level decision"
+        );
+        let ids: Vec<_> = review
+            .findings
+            .iter()
+            .filter(|f| f.decision_impact.as_deref() == Some("decision"))
+            .filter_map(|f| f.unit_id)
+            .collect();
+        if !ids.is_empty() {
+            return Err(ContractConflict::Disposition(ids).into());
+        }
+        return Ok(review);
+    }
+    if matches!(review.decision, Decision::NeedsClarification) {
+        ensure!(
+            review
+                .findings
+                .iter()
+                .any(|f| f.decision_impact.as_deref() != Some("wording")),
+            "Wording alone requires revise_draft"
+        );
+    }
+    if packet.delivery_focused || explicit_decision {
         let material = review.findings.iter().find(|finding| {
             finding.decision_impact.as_deref() == Some("decision")
                 && finding.deferred_until.is_none()
@@ -1201,7 +1307,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         {
             for finding in &review.findings {
                 match finding.decision_impact.as_deref() {
-                    Some("incidental_management") => {}
+                    Some("incidental_management" | "wording") => {}
                     Some("decision") => ensure!(
                         finding.deferred_until.is_some()
                             || finding
@@ -1247,19 +1353,13 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         let ready_questions: std::collections::BTreeSet<_> = review
             .findings
             .iter()
-            .filter(|f| {
-                f.deferred_until.is_none()
-                    && !(packet.delivery_focused
-                        && f.decision_impact.as_deref() == Some("incidental_management"))
-            })
+            .filter(|f| f.deferred_until.is_none() && !f.wording())
             .map(|f| f.question.as_deref().unwrap_or(&review.question).trim())
             .filter(|q| !q.is_empty())
             .collect();
         let mut ready = 0;
         for finding in &review.findings {
-            if packet.delivery_focused
-                && finding.decision_impact.as_deref() == Some("incidental_management")
-            {
+            if finding.wording() {
                 continue;
             }
             if let Some(prerequisite) = &finding.deferred_until {
@@ -1293,9 +1393,10 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             matches!(review.decision, Decision::NeedsClarification),
             "Incidental revision cannot request clarification on unknown units"
         );
-        return Err(
-            UnknownConflict(review.findings.iter().filter_map(|f| f.unit_id).collect()).into(),
-        );
+        return Err(ContractConflict::Unknown(
+            review.findings.iter().filter_map(|f| f.unit_id).collect(),
+        )
+        .into());
     }
     Ok(review)
 }
@@ -1343,6 +1444,8 @@ pub struct Observation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) conflicting_units: Vec<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) contract_repair: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution_revision: Option<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) execution_scopes: Vec<Value>,
@@ -1358,7 +1461,7 @@ pub struct Observation {
 impl Observation {
     /// Older sessions may carry a repair marker from before prerequisite
     /// validation. Only the original wire response can establish eligibility.
-    pub(crate) fn verify_repair(&self, packet: &Packet) -> Result<()> {
+    pub(crate) fn verify_repair(&self, packet: &Packet) -> Result<String> {
         let calls: Vec<crate::provider::Call> = serde_json::from_value(
             self.response.as_ref().context("Missing original review")?["calls"].clone(),
         )?;
@@ -1366,11 +1469,10 @@ impl Observation {
             .err()
             .context("Expected a contradictory review")?;
         ensure!(
-            error
-                .downcast_ref::<UnknownConflict>()
-                .is_some_and(|c| c.0 == self.conflicting_units),
+            error.is::<ContractConflict>()
+                && self.contract_repair.as_deref() == Some(error.to_string().as_str()),
             "Saved review is ineligible for repair: {error}"
         );
-        Ok(())
+        Ok(error.to_string())
     }
 }

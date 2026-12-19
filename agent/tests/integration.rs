@@ -1469,7 +1469,32 @@ fn chat(text: &str, calls: Vec<Value>) -> String {
         json!({"choices":[{"delta":{"content":text,"tool_calls":calls},"finish_reason":reason}]})
     )
 }
+// Test scripts describe citations by path; encode the sorted fixture roster
+// exactly as an independent provider would see it in a prepared packet.
+fn review_wire(mut args: Value) -> Value {
+    let Some(paths) = args["checked_sources"].as_array() else {
+        return args;
+    };
+    if paths.iter().any(|p| !p.is_string()) {
+        return args;
+    }
+    let mut paths = paths.clone();
+    paths.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    for a in args["assessments"].as_array_mut().into_iter().flatten() {
+        for e in a["evidence"].as_array_mut().into_iter().flatten() {
+            let path = e.as_object_mut().unwrap().remove("path").unwrap();
+            e["source_id"] = json!(paths.iter().position(|p| *p == path).map_or(0, |i| i + 1));
+        }
+    }
+    args["checked_sources"] = json!((1..=paths.len()).collect::<Vec<_>>());
+    args
+}
 fn call(index: usize, id: &str, name: &str, args: Value) -> Value {
+    let args = if name == "submit_grounding_review" {
+        review_wire(args)
+    } else {
+        args
+    };
     json!({"index":index,"id":id,"function":{"name":name,"arguments":args.to_string()}})
 }
 fn compact_fixture_exchange(
@@ -5038,7 +5063,7 @@ async fn responses_protocol_executes_the_same_grounding_gate() {
     };
     let (url,_,requests,task)=server(vec![
         response(json!([{"type":"function_call","call_id":"draft","name":"write_draft","arguments":args.to_string()}])),
-        response(json!([{"type":"function_call","call_id":"review","name":"submit_grounding_review","arguments":json!({"decision":"supported","checked_sources":["01_Sources/Assets/grounding.txt"],"assessments":assessment_values(args["content"].as_str().unwrap(), "01_Sources/Assets/grounding.txt", &w.read("01_Sources/Assets/grounding.txt").unwrap()),"findings":[],"question":"","body":""}).to_string()}])),
+        response(json!([{"type":"function_call","call_id":"review","name":"submit_grounding_review","arguments":review_wire(json!({"decision":"supported","checked_sources":["01_Sources/Assets/grounding.txt"],"assessments":assessment_values(args["content"].as_str().unwrap(), "01_Sources/Assets/grounding.txt", &w.read("01_Sources/Assets/grounding.txt").unwrap()),"findings":[],"question":"","body":""})).to_string()}])),
         response(json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Saved draft."}]}])),
     ]).await;
     let cfg = config(url, Protocol::Responses);
@@ -5097,7 +5122,7 @@ fn grounding_requires_all_source_paths_even_when_content_is_identical() {
     let packet = grounding::Packet::prepare(&w, &args).unwrap();
     assert_eq!(packet.sources.len(), 2);
     for (paths, valid) in [(json!([source]), false), (json!([source, alias]), true)] {
-        let completion=Completion{reasoning:String::new(),text:String::new(),calls:vec![Call{execution_id:None,id:"review".into(),name:"submit_grounding_review".into(),arguments:json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&packet.candidate,source,&w.read(source).unwrap()),"findings":[],"question":"","body":""}).to_string()}],items:vec![],usage:None};
+        let completion=Completion{reasoning:String::new(),text:String::new(),calls:vec![Call{execution_id:None,id:"review".into(),name:"submit_grounding_review".into(),arguments:review_wire(json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&packet.candidate,source,&w.read(source).unwrap()),"findings":[],"question":"","body":""})).to_string()}],items:vec![],usage:None};
         assert_eq!(grounding::parse(&packet, &completion).is_ok(), valid);
     }
 }
@@ -6929,7 +6954,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
                 execution_id: None,
                 id: "check".into(),
                 name: "submit_grounding_review".into(),
-                arguments: mislabeled.to_string(),
+                arguments: review_wire(mislabeled).to_string(),
             }],
         };
         assert!(
@@ -6951,7 +6976,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             execution_id: None,
             id: "check".into(),
             name: "submit_grounding_review".into(),
-            arguments: wrong_line.to_string(),
+            arguments: review_wire(wrong_line).to_string(),
         }],
     };
     assert!(
@@ -7235,7 +7260,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
                 execution_id: None,
                 id: "check".into(),
                 name: "submit_grounding_review".into(),
-                arguments: wire.to_string(),
+                arguments: review_wire(wire).to_string(),
             }],
         };
         let error = pm_agent::grounding::parse(packet, &review).unwrap_err();
@@ -7327,9 +7352,16 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
 }
 
 #[tokio::test]
-async fn public_chat_repairs_only_unknown_conflict_once() {
+async fn public_chat_repairs_only_verified_contract_conflicts_once() {
     for variant in [
         "consistent",
+        "roster",
+        "bad_roster_twice",
+        "bad_quote_roster",
+        "mixed_decision",
+        "disposition",
+        "invalid_revision",
+        "stale_scope",
         "twice",
         "real_gap",
         "invalid_prerequisite",
@@ -7351,6 +7383,12 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
         );
         args["path"] = json!("04_Requirements/BRD-GROUND.md");
         args["content"]=json!(note(json!({"id":"BRD-GROUND","type":"brd","title":"Grounding fixture","doc_status":"draft","language":w.language().unwrap()}),"# Grounding fixture\n\nTimeout behavior is unknown.\nThe numeric baseline is unknown.").unwrap());
+        if matches!(
+            variant,
+            "mixed_decision" | "disposition" | "invalid_revision"
+        ) {
+            args["content"]=json!(note(json!({"id":"BRD-GROUND","type":"brd","title":"Grounding fixture","doc_status":"draft","language":w.language().unwrap()}),"# Grounding fixture\n\nNo prerequisites exist.\nRefunds require manager approval.").unwrap());
+        }
         let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
         let path = w.path(&packet.path).unwrap();
         let mut conflict = json!({
@@ -7379,7 +7417,7 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
             "operator_scope" => finding["decision_impact"] = json!("operator_requested"),
             "blank_reason" => finding["reason"] = json!(" "),
             "mixed_unit" => finding["unit_id"] = json!(1),
-            "missing_source" => conflict["checked_sources"] = json!(["unlisted.md"]),
+            "missing_source" => conflict["checked_sources"] = json!([2]),
             _ => {}
         }
         let mut second = conflict.clone();
@@ -7392,6 +7430,52 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
         } else if variant == "real_gap" {
             for i in [1, 2] {
                 second["assessments"][i]["classification"] = json!("needs_clarification");
+            }
+        }
+        if matches!(
+            variant,
+            "roster" | "bad_roster_twice" | "bad_quote_roster" | "stale_scope"
+        ) {
+            conflict.as_object_mut().unwrap().remove("decision_impact");
+            conflict["decision"] = json!("supported");
+            conflict["findings"] = json!([]);
+            conflict["question"] = json!("");
+            conflict["body"] = json!("");
+            conflict["checked_sources"] = json!([2]);
+            if variant == "bad_quote_roster" {
+                conflict["assessments"][1]["evidence"] =
+                    json!([{"source_id":1,"quote":"Not present."}]);
+            }
+            second = conflict.clone();
+            if variant == "roster" {
+                second["checked_sources"] = json!([1]);
+            }
+        }
+        if matches!(
+            variant,
+            "mixed_decision" | "disposition" | "invalid_revision"
+        ) {
+            for n in [1, 2] {
+                conflict["assessments"][n]["classification"] = json!("needs_clarification");
+            }
+            conflict["question"] = json!("Who approves refunds?");
+            conflict["body"] = json!("Refund authorization changes the BRD rule.");
+            conflict["findings"] = json!([
+                {"decision_impact":"wording","unit_id":2,"reason":"No stated prerequisites does not imply none."},
+                {"decision_impact":"decision","unit_id":3,"question":"Who approves refunds?","reason":"Refund authorization changes the BRD rule."}]);
+            second = conflict.clone();
+            if variant != "mixed_decision" {
+                conflict.as_object_mut().unwrap().remove("decision_impact");
+                conflict["decision"] = json!("revise_draft");
+                conflict["question"] = json!("");
+                conflict["body"] = json!("");
+                conflict["findings"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("question");
+                if variant == "invalid_revision" {
+                    conflict["findings"][1]["deferred_until"] = json!("Unknown?");
+                }
             }
         }
         let review =
@@ -7425,7 +7509,21 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
         let db = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let s: Session = db.load(&db.sessions().unwrap()[0].0).unwrap();
         let req = requests.lock().unwrap().clone();
-        let repaired = matches!(variant, "consistent" | "twice" | "real_gap");
+        let repaired = matches!(
+            variant,
+            "consistent"
+                | "twice"
+                | "real_gap"
+                | "roster"
+                | "bad_roster_twice"
+                | "stale_scope"
+                | "disposition"
+        );
+        let saves = matches!(variant, "consistent" | "roster");
+        let asks = matches!(variant, "mixed_decision" | "disposition" | "real_gap");
+        let packet_json: Value =
+            serde_json::from_str(req[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(packet_json["sources"][0]["source_id"], 1);
         assert_eq!(
             s.draft_reviews.len(),
             if repaired { 2 } else { 1 },
@@ -7434,7 +7532,7 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
         );
         assert_eq!(
             req.len(),
-            if variant == "consistent" {
+            if saves {
                 4
             } else if repaired {
                 3
@@ -7444,7 +7542,7 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
             "{variant}: {:?}",
             s.error
         );
-        if !repaired {
+        if !repaired && !asks {
             assert!(!out.status.success(), "{variant}");
             assert_eq!(s.status, Status::Failed, "{variant}");
             if variant == "invalid_prerequisite" {
@@ -7489,19 +7587,38 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
                 s.draft_reviews[1].packet_sha256
             );
         }
-        if variant == "consistent" {
+        if saves {
             assert!(out.status.success());
             assert_eq!(std::fs::read(&path).unwrap(), packet.candidate.as_bytes());
         } else {
             assert!(!path.exists());
         }
-        if variant == "real_gap" {
+        if asks {
             assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.error);
             assert_eq!(s.questions.len(), 1);
         } else {
             assert!(s.questions.is_empty());
         }
-        if variant == "twice" {
+        if matches!(variant, "mixed_decision" | "disposition") {
+            assert_eq!(s.questions[0].question, "Who approves refunds?");
+            assert!(
+                w.read(&s.questions[0].path)
+                    .unwrap()
+                    .contains("04_Requirements/BRD-GROUND.md")
+            );
+        }
+        if variant == "stale_scope" {
+            // Recover the checkpoint just before a retry, with a mismatching scope binding.
+            let mut old = serde_json::to_value(&s).unwrap();
+            old["draft_reviews"].as_array_mut().unwrap().pop();
+            old["draft_reviews"][0]["execution_scopes"] = json!([{"question":"stale"}]);
+            db.save(&s.id, &old).unwrap();
+            let resumed = run(vec!["--session".into(), s.id.clone()]).await;
+            assert!(!resumed.status.success());
+            assert_eq!(requests.lock().unwrap().len(), 3);
+            assert!(!path.exists());
+        }
+        if matches!(variant, "twice" | "bad_roster_twice") {
             assert!(!out.status.success());
             let again = run(vec!["--session".into(), s.id.clone()]).await;
             assert!(!again.status.success());

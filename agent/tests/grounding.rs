@@ -28,11 +28,11 @@ fn fixture() -> (Packet, Value) {
         }],
     };
     let review = json!({
-        "decision":"needs_clarification","checked_sources":["interview.txt"],
+        "decision":"needs_clarification","checked_sources":[1],
         "assessments":[
             {"unit_id":1,"classification":"structural","rationale":"Title.","evidence":[]},
-            {"unit_id":2,"classification":"supported","rationale":"Explicit current workflow.","evidence":[{"path":"interview.txt","quote":"The process uses email."}]},
-            {"unit_id":3,"classification":"needs_clarification","rationale":"Email does not prove absence of validation.","evidence":[{"path":"interview.txt","quote":"No evidence about automated validation is supplied."}]}
+            {"unit_id":2,"classification":"supported","rationale":"Explicit current workflow.","evidence":[{"source_id":1,"quote":"The process uses email."}]},
+            {"unit_id":3,"classification":"needs_clarification","rationale":"Email does not prove absence of validation.","evidence":[{"source_id":1,"quote":"No evidence about automated validation is supplied."}]}
         ],
         "findings":[{"unit_id":3,"reason":"The source leaves that fact unknown."}],
         "question":"What evidence establishes whether validation exists?",
@@ -71,7 +71,7 @@ fn review_requires_all_candidate_units_and_real_source_quotations() {
             1 => changed["assessments"][2]["unit_id"] = json!(2),
             2 => changed["assessments"][1]["evidence"] = json!([]),
             3 => changed["assessments"][1]["evidence"][0]["quote"] = json!("Invented evidence"),
-            4 => changed["assessments"][1]["evidence"][0]["path"] = json!("absent.txt"),
+            4 => changed["assessments"][1]["evidence"][0]["source_id"] = json!(2),
             5 => changed["assessments"][1]["evidence"][0]["quote"] = json!(" "),
             _ => changed["assessments"][1]["rationale"] = json!(" "),
         }
@@ -88,7 +88,7 @@ fn evidence_delimiters_only_wrap_verbatim_text_from_the_named_source() {
         content: other.into(),
         sha256: hash(other.as_bytes()),
     });
-    review["checked_sources"] = json!(["interview.txt", "other.txt"]);
+    review["checked_sources"] = json!([1, 2]);
     let literal = "“already quoted”";
     packet.sources[0].content.push_str(literal);
     for (input, expected) in [
@@ -164,6 +164,7 @@ fn historical_reviews_remain_readable_but_cannot_satisfy_current_review_contract
         .remove("unit_id");
     review["findings"][0]["claim"] = json!(packet.units[2].text);
     review.as_object_mut().unwrap().remove("assessments");
+    review["checked_sources"] = json!(["interview.txt"]);
     let old_review: grounding::Review = serde_json::from_value(review.clone()).unwrap();
     assert!(old_review.assessments.is_empty());
     assert!(parse(&packet, review).is_err());
@@ -300,5 +301,40 @@ fn explicit_unknown_requires_no_finding_while_invented_fact_classified_unresolve
     review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":4,"classification":"unknown","rationale":"No assertion of presence or absence.","evidence":[]}));
     assert!(parse(&packet, review.clone()).is_ok());
     review["findings"][0]["unit_id"] = json!(4);
+    assert!(parse(&packet, review).is_err());
+}
+
+#[test]
+fn source_ids_are_packet_local_and_never_replace_quote_validation() {
+    let (mut packet, mut review) = fixture();
+    let mut other = packet.sources[0].clone();
+    other.path = "other.txt".into();
+    packet.sources.push(other);
+    review["checked_sources"] = json!([2, 1]);
+    review["assessments"][1]["evidence"][0]["source_id"] = json!(2);
+    let parsed = parse(&packet, review.clone()).unwrap();
+    assert_eq!(parsed.checked_sources, ["other.txt", "interview.txt"]);
+    assert_eq!(parsed.assessments[1].evidence[0].path, "other.txt");
+    for ids in [
+        json!([1]),
+        json!([1, 1, 2]),
+        json!([2, 3]),
+        json!([]),
+        json!(["other.txt", "interview.txt"]),
+    ] {
+        let mut bad = review.clone();
+        bad["checked_sources"] = ids;
+        assert!(parse(&packet, bad).is_err());
+    }
+    packet.sources[1].content = "A different observation.".into();
+    packet.sources[1].sha256 = hash(packet.sources[1].content.as_bytes());
+    assert!(
+        parse(&packet, review.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("actual supplied source")
+    );
+    review["assessments"][1]["evidence"][0] =
+        json!({"path":"interview.txt","quote":"The process uses email."});
     assert!(parse(&packet, review).is_err());
 }

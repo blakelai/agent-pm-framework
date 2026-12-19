@@ -2186,7 +2186,7 @@ impl Runtime {
                         .review_draft(s, &call, &packet, events, cancel, steering)
                         .await;
                     let Some(review) = (match first {
-                        Err(error) if error.is::<grounding::UnknownConflict>() => {
+                        Err(error) if error.is::<grounding::ContractConflict>() => {
                             ensure!(!cancel.is_cancelled(), "Cancelled before review repair");
                             if steering.is_cancelled() {
                                 return Ok(());
@@ -2222,12 +2222,6 @@ impl Runtime {
                         self.save(s)?;
                         continue;
                     }
-                    let mut scopes =
-                        if matches!(review.decision, grounding::Decision::NeedsClarification) {
-                            self.design_bindings(s, &packet, &args)?
-                        } else {
-                            Vec::new()
-                        };
                     let observation_index = s
                         .draft_reviews
                         .iter()
@@ -2237,11 +2231,11 @@ impl Runtime {
                                 && r.state == "completed"
                         })
                         .context("Missing completed draft review")?;
-                    scopes.retain(|scope| {
-                        s.draft_reviews[observation_index]
-                            .execution_scopes
-                            .contains(scope)
-                    });
+                    let scopes = self.design_bindings(s, &packet, &args)?;
+                    ensure!(
+                        s.draft_reviews[observation_index].execution_scopes == scopes,
+                        "Execution scope changed during review; discard pending draft and re-plan"
+                    );
                     let repair = design_revision::repair_scope(s, &packet, &review, &scopes)
                         .filter(|scope| {
                             !s.draft_reviews
@@ -2279,17 +2273,15 @@ impl Runtime {
                             self.save(s)?;
                             continue;
                         }
-                        let mut plan = match self.plan_questions(
-                            s,
-                            &review.question_round(&packet.path, packet.delivery_focused),
-                        ) {
-                            Ok(plan) => plan,
-                            Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
-                                reject_question_round(s, &call, &error)?;
-                                continue;
-                            }
-                            Err(error) => return Err(error),
-                        };
+                        let mut plan =
+                            match self.plan_questions(s, &review.question_round(&packet.path)) {
+                                Ok(plan) => plan,
+                                Err(error) if error.is::<clarification::InvalidQuestionScope>() => {
+                                    reject_question_round(s, &call, &error)?;
+                                    continue;
+                                }
+                                Err(error) => return Err(error),
+                            };
                         // Reuse verified existing decisions individually. Unmatched
                         // siblings retain normal publication and blocking semantics.
                         plan.questions.retain(|question| {
@@ -2785,32 +2777,46 @@ impl Runtime {
         steering: &CancellationToken,
     ) -> Result<Option<grounding::Review>> {
         let digest = packet.fingerprint()?;
+        let scopes = self.design_bindings(s, packet, &serde_json::from_str(&call.arguments)?)?;
         let reviewed_after = s
             .steering
             .last()
             .map_or(0, |receipt| receipt.requests_before_correction);
-        if let Some(previous) = s.draft_reviews.iter().rev().find(|r| {
+        let mut prior = s
+            .draft_reviews
+            .iter()
+            .filter(|r| r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id());
+        let conflict =
+            prior.find(|r| r.contract_repair.is_some() || !r.conflicting_units.is_empty());
+        let mut history = vec![];
+        if let Some(previous) = conflict {
+            ensure!(
+                previous.packet_sha256 == digest
+                    && previous.packet.fingerprint()? == digest
+                    && previous.execution_scopes == scopes
+                    && previous.request_number > reviewed_after,
+                "Review packet, steering or execution scope changed. Discard the pending draft and re-plan."
+            );
+            let feedback = previous.verify_repair(packet)?;
+            if let Some(retry) = prior.next() {
+                ensure!(
+                    retry.state == "completed"
+                        && retry.packet_sha256 == digest
+                        && retry.execution_scopes == scopes
+                        && prior.next().is_none(),
+                    "Grounding contract repair already attempted; discard the pending draft and re-plan"
+                );
+                return Ok(retry.review.clone());
+            }
+            history.push(json!({"role":"user","content":format!("One contract repair. {feedback} Reassess every unit of the unchanged packet under the same policy. Findings must correspond exactly to needs_clarification units. Never infer missing facts, drop real gaps or assume approval. Return one complete review.")}));
+        } else if let Some(previous) = s.draft_reviews.iter().rev().find(|r| {
             r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
                 && r.packet_sha256 == digest
+                && r.execution_scopes == scopes
                 && r.state == "completed"
                 && r.request_number > reviewed_after
         }) {
             return Ok(previous.review.clone());
-        }
-        // A saved dispatch consumes the repair even across cancellation or restart.
-        let mut prior = s.draft_reviews.iter().filter(|r| {
-            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
-                && r.packet_sha256 == digest
-        });
-        let conflict = prior.find(|r| !r.conflicting_units.is_empty());
-        let mut history = vec![];
-        if let Some(previous) = conflict {
-            ensure!(
-                prior.next().is_none(),
-                "Grounding contract repair already attempted; discard the pending draft and re-plan"
-            );
-            previous.verify_repair(packet)?;
-            history.push(json!({"role":"user","content":format!("One contract repair. The previous review returned needs_clarification but had no unresolved assessments and attached findings to unknown units {:?}. Reassess every unit of the unchanged packet under the same policy. Findings must correspond exactly to needs_clarification units. Distinguish a stated unknown from an unsupported assertion. Never infer missing facts, drop real gaps or assume approval. Return one complete review.",previous.conflicting_units)}));
         }
         ensure!(!cancel.is_cancelled(), "Cancelled before grounding review");
         if self.pause_for_limit(s, events)? {
@@ -2824,7 +2830,7 @@ impl Runtime {
             phase: Phase::ReviewingDraftEvidence,
             message: format!("Checking source support before writing {}", packet.path),
         });
-        let scopes = self.design_bindings(s, packet, &serde_json::from_str(&call.arguments)?)?;
+
         s.usage = None;
         let _ = events.send(Event::Usage(None));
         let ledger = s
@@ -2849,6 +2855,7 @@ impl Runtime {
             execution_scopes: scopes.clone(),
             execution_revision: None,
             conflicting_units: vec![],
+            contract_repair: None,
             state: "started".into(),
             outcome: None,
             review: None,
@@ -2858,7 +2865,7 @@ impl Runtime {
         self.save(s)?;
         // Fresh context: no author conversation, custom Skills, MCP or write tools.
         // Review text is private audit data, never streamed into the user's answer.
-        history.push(json!({"role":"user","content":serde_json::to_string(packet)?}));
+        history.push(json!({"role":"user","content":serde_json::to_string(&packet.wire()?)?}));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
         if !scopes.is_empty() {
@@ -2912,12 +2919,11 @@ impl Runtime {
             .and_then(|c| grounding::parse(packet, &c))
             .map_err(|error| {
                 let message = format!("{} {error:#}", failure.guidance());
-                if let Some(conflict) = error.downcast_ref::<grounding::UnknownConflict>() {
-                    s.draft_reviews
-                        .last_mut()
-                        .unwrap()
-                        .conflicting_units
-                        .clone_from(&conflict.0);
+                if !cancel.is_cancelled()
+                    && let Some(conflict) = error.downcast_ref::<grounding::ContractConflict>()
+                {
+                    s.draft_reviews.last_mut().unwrap().contract_repair =
+                        Some(conflict.to_string());
                 }
                 error.context(message)
             });
