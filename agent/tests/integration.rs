@@ -2851,8 +2851,9 @@ async fn clarification_prevents_parallel_write_and_resumes_after_actual_answer()
     let runtime = Runtime::open(w.clone(), cfg).await.unwrap();
     let mut session: Session = runtime.store.load(&id).unwrap();
     runtime
-        .input(
+        .answer(
             &mut session,
+            &question,
             "The approval owner is the designated service manager; no individual has been named.",
         )
         .unwrap();
@@ -3826,7 +3827,11 @@ async fn multiple_questions_require_explicit_answers_and_stale_answers_cannot_re
         .unwrap();
     let first = s.questions[0].path.clone();
     let second = s.questions[1].path.clone();
-    assert!(rt.input(&mut s, "Ambiguous reply").is_err());
+    s.exclude_question(&w, &rt.store, &second).unwrap();
+    rt.input(&mut s, "Review the existing materials first.")
+        .unwrap();
+    assert!(s.question_excluded(&second));
+    assert!(s.questions.iter().all(|q| q.answer.is_none()));
     rt.answer(&mut s, &first, "Actual synthetic first answer.")
         .unwrap();
     assert!(
@@ -4845,8 +4850,9 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
         .unwrap();
     assert_eq!(s.status, Status::WaitingClarification);
     let question = s.questions[0].path.clone();
-    rt.input(
+    rt.answer(
         &mut s,
+        &question,
         "Synthetic answer: a supplied measurement establishes a 25% baseline.",
     )
     .unwrap();
@@ -7690,7 +7696,7 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
         ),
         (
             pbi,
-            json!({"type":"pbi","id":"PBI-LEGACY","work_type":"feature","delivery_status":"proposed","satisfies":[req]}),
+            json!({"type":"pbi","id":"PBI-LEGACY","work_type":"feature","delivery_status":"proposed","depends_on":[],"satisfies":[req]}),
             "AC-01: A missing number prints as 未編號 without backfill.",
             vec![req],
         ),
@@ -7774,6 +7780,22 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
             String::from_utf8_lossy(&out.stderr)
         );
         let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+        if path == pbi {
+            let (mut fields, body) = pm_agent::workspace::parse_note(&content).unwrap();
+            for dependency in [json!([req]), json!("invalid")] {
+                fields["depends_on"] = dependency;
+                let mut dependent = args.clone();
+                dependent["content"] = json!(note(fields.clone(), &body).unwrap());
+                let error = pm_agent::grounding::Packet::prepare(&w, &dependent)
+                    .err()
+                    .unwrap();
+                assert!(
+                    format!("{error:#}").contains("depends_on")
+                        || format!("{error:#}").contains("DEPENDENCY: References must be a list"),
+                    "{error:#}"
+                );
+            }
+        }
         let mut wrong = args.clone();
         wrong["citations"]
             .as_array_mut()
@@ -7837,6 +7859,18 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
             chat("Designed only.", vec![]),
         ]);
         assert!(cli(&resume).await.status.success());
+        let sent = requests.lock().unwrap();
+        let control = sent
+            .iter()
+            .rev()
+            .flat_map(|r| r["messages"].as_array().into_iter().flatten().rev())
+            .filter_map(|m| m["content"].as_str())
+            .find(|m| m.starts_with("[Application control: continue only independent"))
+            .unwrap();
+        assert!(
+            control.contains(path) && control.contains(&source) && control.contains("covers_ac"),
+            "{control}"
+        );
         assert_eq!(w.read(path).unwrap(), packet.candidate);
     }
     let report: Value = serde_json::from_slice(&cli(&["pm", "coverage"]).await.stdout).unwrap();
@@ -7856,6 +7890,54 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
         !pm_agent::clarification::blockers(&w, req, None, &[])
             .unwrap()
             .is_empty()
+    );
+    queue
+        .lock()
+        .unwrap()
+        .push_back(chat("Existing materials inspected.", vec![]));
+    assert!(
+        cli(&[
+            "chat",
+            "--session",
+            &id,
+            "Inspect existing materials first."
+        ])
+        .await
+        .status
+        .success()
+    );
+    let after: Session = store.load(&id).unwrap();
+    assert!(after.questions[0].answer.is_none());
+    assert!(
+        !after
+            .history
+            .iter()
+            .any(|m| m.to_string().contains("Clarification reply for"))
+    );
+    queue
+        .lock()
+        .unwrap()
+        .push_back(chat("Reply received.", vec![]));
+    assert!(
+        cli(&[
+            "chat",
+            "--session",
+            &id,
+            "--answer",
+            q,
+            "Use the archived QA copy."
+        ])
+        .await
+        .status
+        .success()
+    );
+    let answered: Session = store.load(&id).unwrap();
+    assert!(
+        answered
+            .history
+            .iter()
+            .any(|m| m.to_string().contains("Clarification reply for")
+                && m.to_string().contains("archived QA copy"))
     );
     task.abort();
 }

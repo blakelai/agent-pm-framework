@@ -1163,25 +1163,7 @@ impl Runtime {
         images: &[crate::chat_images::Image],
     ) -> Result<()> {
         self.refresh_questions(s)?;
-        let open: Vec<_> = s
-            .questions
-            .iter()
-            .filter(|q| {
-                q.is_pending()
-                    && !s.phase.has_reply(&q.path)
-                    && !s.excluded_questions.contains_key(&q.path)
-            })
-            .collect();
-        let target = if s.status == Status::WaitingClarification && !open.is_empty() {
-            ensure!(
-                open.len() == 1,
-                "Several questions remain; use /answer QUESTION-ID TEXT (CLI: --answer QUESTION-ID)"
-            );
-            Some(open[0].path.clone())
-        } else {
-            None
-        };
-        self.accept_input(s, input, target.as_deref(), images)
+        self.accept_input(s, input, None, images)
     }
     pub fn answer(&self, s: &mut Session, id: &str, input: &str) -> Result<()> {
         self.answer_with_images(s, id, input, &[])
@@ -1257,7 +1239,23 @@ impl Runtime {
             "No clarification pause to continue"
         );
         self.check_provider(s)?;
-        s.history.push(json!({"role":"user","content":"[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones. Leave unresolved routing and approvals pending; keep optional metadata unset and put sourced facts in the reviewed body.]"}));
+        self.refresh_questions(s)?;
+        let paths = s
+            .questions
+            .iter()
+            .filter(|q| q.is_pending())
+            .map(|q| q.path.as_str())
+            .collect();
+        let scopes = clarification::execution::current_targets(&self.workspace, &s.id, &paths)?;
+        let instruction = if scopes.is_empty() {
+            "Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body.".to_owned()
+        } else {
+            format!(
+                "For the existing task, continue the reviewed design chain in dependency order: REQ, proposed PBI with AC, then TC with covers_ac. Read the listed evidence and upstream saved records, cite current bytes, and propose ordinary write_draft calls for the exact applicable targets. Leave execution pending. Operator-reviewed design-only scope records: {}",
+                serde_json::to_string(&scopes)?
+            )
+        };
+        s.history.push(json!({"role":"user","content":format!("[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. {instruction} Leave unresolved routing and approvals pending.]")}));
         s.status = Status::Ready;
         self.save(s)
     }
@@ -1339,7 +1337,9 @@ impl Runtime {
         } else {
             input.to_owned()
         };
-        s.excluded_questions.clear(); // A new operator task may need a different decision.
+        if s.status == Status::Completed {
+            s.excluded_questions.clear();
+        }
         s.rewind_contexts.insert(s.history.len(), rewind_context);
         s.history
             .push(crate::chat_images::message(content, &images));

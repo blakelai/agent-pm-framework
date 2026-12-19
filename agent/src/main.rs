@@ -721,9 +721,22 @@ async fn main() -> Result<()> {
                 "Some Skills are invalid; see the reported errors"
             );
         }
-        Command::Pm { command, args } => {
+        Command::Pm { command, mut args } => {
+            use std::io::IsTerminal;
+            let raw = command == "validate" && args.iter().any(|a| a == "--json");
+            if raw {
+                args.retain(|a| a != "--json");
+            }
             let result = tools::run_pm(&workspace, &command, &args).await?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            if command == "validate"
+                && !raw
+                && std::io::stdout().is_terminal()
+                && let Some(body) = pm_agent::validation::human_report(&result)
+            {
+                println!("{body}");
+            } else {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            }
             if result["successful"] != true {
                 std::process::exit(result["exit_code"].as_i64().unwrap_or(2) as i32);
             }

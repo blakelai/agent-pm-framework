@@ -157,6 +157,15 @@ pub(super) fn present(call: &Call, state: &str, result: Option<&str>) -> Present
                 preview = text(&args, "resolution").into();
                 body.push_str(&describe_result(value));
             }
+            "pm" if args["command"] == "validate"
+                && let Some(report) = crate::validation::human_report(value) =>
+            {
+                preview = format!(
+                    "Errors: {} · warnings: {}",
+                    value["errors"], value["warnings"]
+                );
+                body.push_str(&report);
+            }
             "pm" => {
                 preview = pm_preview(value);
                 let mut details = value.clone();

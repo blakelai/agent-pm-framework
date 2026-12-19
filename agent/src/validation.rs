@@ -1460,6 +1460,54 @@ pub(crate) fn candidate_findings(
     );
     findings.0
 }
+fn human_findings(findings: &[Finding]) -> String {
+    let drafts: BTreeSet<_> = findings
+        .iter()
+        .filter(|f| f.code == "DRAFT")
+        .map(|f| &f.file)
+        .collect();
+    let unknown: BTreeSet<_> = findings
+        .iter()
+        .filter(|f| f.code == "DRAFT_OWNER_UNKNOWN")
+        .map(|f| &f.file)
+        .collect();
+    let followups = findings
+        .iter()
+        .filter(|f| matches!(f.code, "EVIDENCE_REVIEW" | "FOLLOWUP_OWNER"))
+        .count();
+    let mut body = format!(
+        "Provisional documents: {}. Evidence or ownership follow-ups: {followups}.\n\n",
+        drafts.len()
+    );
+    for f in findings {
+        if f.code == "DRAFT_OWNER_UNKNOWN" && drafts.contains(&f.file) {
+            continue;
+        }
+        let message = match f.code {
+            "DRAFT" if unknown.contains(&f.file) => {
+                "Draft/proposed; owner unspecified. Assign an actual owner before review, sprint assignment or readiness."
+            }
+            "EVIDENCE_REVIEW" => {
+                "Review this evidence before approval. Draft design may continue; evidence review alone does not approve business decisions."
+            }
+            _ => &f.message,
+        };
+        body.push_str(&format!(
+            "- **{} {}** [[{}]]：{}\n",
+            f.level,
+            f.code,
+            f.file.strip_suffix(".md").unwrap_or(&f.file),
+            message
+        ));
+    }
+    body
+}
+
+pub fn human_report(result: &Value) -> Option<String> {
+    let report = result["reports"][0]["content"].as_str()?;
+    Some(crate::workspace::parse_note(report).ok()?.1.to_owned())
+}
+
 pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
     let findings = inspect(workspace)?;
     let errors = findings.iter().filter(|f| f.level == "ERROR").count();
@@ -1477,15 +1525,7 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
     if pending > 0 {
         body.push_str(&format!("{next_step}\n\n"));
     }
-    for f in &findings {
-        body.push_str(&format!(
-            "- **{} {}** [[{}]]：{}\n",
-            f.level,
-            f.code,
-            f.file.strip_suffix(".md").unwrap_or(&f.file),
-            f.message
-        ));
-    }
+    body.push_str(&human_findings(&findings));
     if findings.is_empty() {
         body.push_str("No detectable issues.\n");
     }
@@ -1498,4 +1538,42 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
     Ok(
         json!({"report":report,"findings":findings,"source_reviews":{"pending":pending,"next_step":(pending > 0).then_some(next_step)},"errors":errors,"warnings":warnings,"strict":strict,"exit_code":if errors > 0 || strict && warnings > 0 {1} else {0}}),
     )
+}
+
+#[cfg(test)]
+mod human_tests {
+    use super::*;
+    #[test]
+    fn groups_only_matching_provisional_rows_and_retains_actionable_followups() {
+        let mut findings = Findings::default();
+        for i in 0..9 {
+            let path = format!("Draft-{i}.md");
+            for code in ["DRAFT", "DRAFT_OWNER_UNKNOWN"] {
+                findings.warn(code, &path, "Draft");
+            }
+        }
+        findings.warn("EVIDENCE_REVIEW", "Evidence.md", "Evidence needs review");
+        findings.warn(
+            "FOLLOWUP_OWNER",
+            "Question.md",
+            "Open follow-up needs an owner and due date",
+        );
+        let report = human_findings(&findings.0);
+        assert!(report.contains("Provisional documents: 9. Evidence or ownership follow-ups: 2."));
+        assert_eq!(report.matches("Draft-").count(), 9);
+        assert!(report.contains("Review this evidence before approval"));
+        assert!(report.contains("owner and due date"));
+        assert_eq!(
+            serde_json::to_value(&findings.0)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            20
+        );
+        findings.error("OWNERSHIP", "Ready.md", "Required owner missing");
+        findings.warn("DRAFT_OWNER_UNKNOWN", "Other.md", "Unknown owner");
+        let report = human_findings(&findings.0);
+        assert!(report.contains("ERROR OWNERSHIP") && report.contains("Other"));
+    }
 }

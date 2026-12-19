@@ -140,6 +140,61 @@ pub fn classify(
     Ok(json!({"classified":true,"scope":scope}))
 }
 
+/// Advertise only receipts that still match the question, target and verified source.
+pub(crate) fn current_targets(
+    w: &Workspace,
+    session: &str,
+    paths: &BTreeSet<&str>,
+) -> Result<Vec<Value>> {
+    let dir = w.path(".pm-agent/execution-scope/v1")?;
+    let mut scopes = Vec::new();
+    if paths.is_empty() || !dir.try_exists()? {
+        return Ok(scopes);
+    }
+    for (index, entry) in std::fs::read_dir(dir)?.enumerate() {
+        ensure!(
+            index < 4096,
+            "Too many execution-scope receipts to inspect safely"
+        );
+        let entry = entry?;
+        if !entry.file_type()?.is_file() || entry.metadata()?.len() > 65536 {
+            continue;
+        }
+        let stored: Value = serde_json::from_slice(&std::fs::read(entry.path())?)?;
+        let scope = &stored["scope"];
+        let (Some(q), Some(target), Some(source)) = (
+            scope["question"].as_str(),
+            scope["target"].as_str(),
+            scope["evidence"].as_str(),
+        ) else {
+            continue;
+        };
+        if !paths.contains(q) || entry.path() != location(w, scope)? {
+            continue;
+        }
+        let question = records::read(w, q)?;
+        if question.metadata["session_id"] != session {
+            continue;
+        }
+        if let Ok(view) = snapshot(w, q, target, source)
+            && view["scope"] == *scope
+        {
+            scopes.push(scope.clone());
+            ensure!(
+                scopes.len() <= 64,
+                "Too many current design scopes to present together"
+            );
+        }
+    }
+    scopes.sort_by(|a, b| {
+        a["target"]
+            .as_str()
+            .cmp(&b["target"].as_str())
+            .then_with(|| a.to_string().cmp(&b.to_string()))
+    });
+    Ok(scopes)
+}
+
 pub(super) fn permits(
     w: &Workspace,
     q: &Document,
@@ -162,27 +217,6 @@ pub(super) fn permits(
     {
         return Ok(false);
     }
-    // Only design metadata is eligible. Operational, execution and formal records
-    // and unrecognized fields continue through the existing blocking policy.
-    for (key, v) in m.as_object().context("Expected draft metadata")? {
-        if v.is_null() {
-            continue;
-        }
-        let allowed = match key.as_str() {
-            "id" | "type" | "version" | "title" | "doc_status" | "language" | "contexts"
-            | "evidence" | "sources" | "evidence_paths" => true,
-            "parents" => kind == "requirement" || kind == "pbi",
-            "requirement_kind" => kind == "requirement" && matches!(v.as_str(), Some("FR" | "NFR")),
-            "work_type" | "satisfies" => kind == "pbi",
-            "delivery_status" => kind == "pbi" && v == "proposed",
-            "workflow_status" => v == "draft",
-            "requirements" | "covers_ac" => kind == "testcase",
-            _ => false,
-        };
-        if !allowed {
-            return Ok(false);
-        }
-    }
     if !w.path(".pm-agent/execution-scope/v1")?.try_exists()? {
         return Ok(false);
     }
@@ -202,6 +236,33 @@ pub(super) fn permits(
                 evidence_text(w, path)?.0 == sha,
                 "Execution-scope evidence changed"
             );
+            // Only design metadata is eligible. Operational, execution and formal records
+            // and unrecognized fields continue through the existing blocking policy.
+            for (key, v) in m.as_object().context("Expected draft metadata")? {
+                if v.is_null() {
+                    continue;
+                }
+                let allowed = match key.as_str() {
+                    "id" | "type" | "version" | "title" | "doc_status" | "language"
+                    | "contexts" | "evidence" | "sources" | "evidence_paths" => true,
+                    "parents" => kind == "requirement" || kind == "pbi",
+                    "requirement_kind" => {
+                        kind == "requirement" && matches!(v.as_str(), Some("FR" | "NFR"))
+                    }
+                    "depends_on" => kind == "pbi" && v.as_array().is_some_and(Vec::is_empty),
+                    "work_type" | "satisfies" => kind == "pbi",
+                    "delivery_status" => kind == "pbi" && v == "proposed",
+                    "workflow_status" => v == "draft",
+                    "requirements" | "covers_ac" => kind == "testcase",
+                    _ => false,
+                };
+                if !allowed {
+                    anyhow::bail!(
+                        "Execution-only design scope does not permit field {} with this value. Preserve real dependencies and use the ordinary decision workflow.",
+                        serde_json::to_string(key)?
+                    );
+                }
+            }
             return Ok(true);
         }
     }
