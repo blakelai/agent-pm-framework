@@ -7941,3 +7941,324 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
     );
     task.abort();
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewAttempt {
+    Corrected,
+    Repeated,
+    StillRejected,
+    Mixed,
+    Unrelated,
+    Foreign,
+    Stale,
+}
+async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
+    let (_dir, w) = fixture();
+    let facts = "For a valid old booking without a number, print and reprint show 未編號 without allocating or backfilling a number; keep room and time unchanged.";
+    let source = format!("01_Sources/Assets/{}.md", hash(facts.as_bytes()));
+    atomic_write(&w.path(&source).unwrap(), facts.as_bytes()).unwrap();
+    let req = "04_Requirements/REQ-LEGACY.md";
+    let pbi = "05_Backlog/PBI-LEGACY.md";
+    let tc = "08_Verification/Cases/TC-LEGACY.md";
+    let affected = if attempt == ReviewAttempt::Unrelated {
+        "04_Requirements/REQ-OTHER.md"
+    } else {
+        req
+    };
+    let ask = json!({"question":"Where can QA obtain a representative legacy booking?","body":"The sample is needed to execute the paper checks.","blocking_scope":"records","affected_paths":[affected]});
+    let (url, queue, requests, task) = server(vec![chat(
+        "",
+        vec![call(0, "ask", "ask_clarification", ask)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/test.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let bin = env!("CARGO_BIN_EXE_pm-agent");
+    let cli = |args: &[&str]| {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+    assert!(
+        cli(&["chat", "Design requirements, backlog acceptance criteria and tests for legacy print and reprint."])
+            .await
+            .status
+            .success()
+    );
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let session: Session = store.load(&id).unwrap();
+    let q = &session.questions[0].path;
+    if attempt == ReviewAttempt::Foreign {
+        let (mut metadata, body) = pm_agent::workspace::parse_note(&w.read(q).unwrap()).unwrap();
+        metadata["session_id"] = json!("different-synthetic-session");
+        atomic_write(
+            &w.path(q).unwrap(),
+            note(metadata, &body).unwrap().as_bytes(),
+        )
+        .unwrap();
+    }
+    let original = w.read(q).unwrap();
+    let resume = ["chat", "--session", &id, "--independent"];
+
+    for target in [req, pbi, tc] {
+        let cmd = [
+            "questions",
+            "execution-scope",
+            q,
+            "--target",
+            target,
+            "--evidence",
+            &source,
+        ];
+        let preview: Value = serde_json::from_slice(&cli(&cmd).await.stdout).unwrap();
+        assert!(
+            std::process::Command::new("python3")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/reviews/execution_scope_pty.py"
+                ))
+                .arg(bin)
+                .arg("--vault")
+                .arg(&w.root)
+                .args(cmd)
+                .args(["--expect", preview["review_sha256"].as_str().unwrap()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    if attempt == ReviewAttempt::Stale {
+        let edited = format!("{original}\nUpdated decision scope.\n");
+        atomic_write(&w.path(q).unwrap(), edited.as_bytes()).unwrap();
+        let content=note(json!({"id":"REQ-LEGACY","type":"requirement","title":"Receipt","version":1,"doc_status":"draft","requirement_kind":"FR","language":w.language().unwrap()}),facts).unwrap();
+        queue.lock().unwrap().extend([chat("",vec![call(0,"stale","write_draft",json!({"path":req,"expected_hash":null,"content":content,"citations":[{"path":source,"sha256":hash(facts.as_bytes())}]}))]),chat("Blocked.",vec![])]);
+        assert!(cli(&resume).await.status.success());
+        let saved: Session = store.load(&id).unwrap();
+        assert!(
+            saved.draft_reviews.is_empty()
+                && saved.questions.len() == 1
+                && !w.path(req).unwrap().exists()
+        );
+        assert_eq!(w.read(q).unwrap(), edited);
+        task.abort();
+        return;
+    }
+    let props = [
+        (
+            req,
+            json!({"type":"requirement","id":"REQ-LEGACY","requirement_kind":"FR"}),
+            facts,
+        ),
+        (
+            pbi,
+            json!({"type":"pbi","id":"PBI-LEGACY","work_type":"feature","delivery_status":"proposed","satisfies":[req],"depends_on":[]}),
+            "AC-01: Print and reprint show 未編號 without backfill or a new number.",
+        ),
+        (
+            tc,
+            json!({"type":"testcase","id":"TC-LEGACY","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-LEGACY#AC-01"]}),
+            "Given a valid old booking, print and reprint. Expect 未編號 with unchanged room and time and no backfill.",
+        ),
+    ];
+    let mut script = vec![];
+    let mut upstream = vec![(source.clone(), hash(facts.as_bytes()))];
+    let mut expected = vec![];
+    for (path, mut meta, body) in props {
+        meta["title"] = json!("Legacy receipt");
+        meta["doc_status"] = json!("draft");
+        meta["version"] = json!(1);
+        meta["language"] = json!(w.language().unwrap());
+        let content = note(meta, &format!("# Receipt\n\n{body}")).unwrap();
+        let pins: Vec<_> = upstream
+            .iter()
+            .map(|(p, h)| json!({"path":p,"sha256":h}))
+            .collect();
+        let args = json!({"path":path,"expected_hash":null,"content":content,"citations":pins});
+        let paths: Vec<_> = upstream.iter().map(|(p, _)| p.clone()).collect();
+        if path == pbi {
+            let mut bad =
+                format!("{content}\nNo environment verification is needed to pass acceptance.\n");
+            let mixed = attempt == ReviewAttempt::Mixed;
+            if mixed {
+                bad.push_str("AC-02: A reprint must bear a supervisor stamp.\n");
+            }
+            let mut rejected = args.clone();
+            rejected["content"] = json!(bad);
+            let mut assessments = assessment_values(&bad, &source, facts);
+            assessments[2] = json!({"unit_id":3,"classification":"needs_clarification","rationale":"The source does not waive execution checks.","evidence":[]});
+            let mut findings = vec![
+                json!({"unit_id":3,"reason":"No source establishes the proposed execution waiver.","question":session.questions[0].question}),
+            ];
+            if mixed {
+                assessments[3] = json!({"unit_id":4,"classification":"needs_clarification","rationale":"No source establishes a stamp requirement.","evidence":[]});
+                findings.push(json!({"unit_id":4,"reason":"The observable reprint output depends on this policy.","question":"Must reprints include a supervisor stamp?"}));
+            }
+            let review = json!({"decision":"needs_clarification","checked_sources":paths,"assessments":assessments,"findings":findings,"question":session.questions[0].question,"body":"The verification environment is undecided."});
+            for n in 0..if matches!(
+                attempt,
+                ReviewAttempt::Repeated | ReviewAttempt::StillRejected
+            ) {
+                2
+            } else {
+                1
+            } {
+                if n == 1 && attempt == ReviewAttempt::StillRejected {
+                    rejected["content"] = json!(bad.replace(
+                        "No environment verification is needed",
+                        "No environment verification is necessary"
+                    ));
+                }
+                script.push(chat(
+                    "",
+                    vec![call(
+                        0,
+                        &format!("rejected-{n}"),
+                        "write_draft",
+                        rejected.clone(),
+                    )],
+                ));
+                if n == 1 && attempt == ReviewAttempt::Repeated {
+                    continue;
+                }
+                script.push(chat(
+                    "",
+                    vec![call(0, "flag", "submit_grounding_review", review.clone())],
+                ));
+            }
+            if attempt != ReviewAttempt::Corrected {
+                break;
+            }
+        }
+        script.push(chat(
+            "",
+            vec![call(
+                0,
+                &format!("save-{path}"),
+                "write_draft",
+                args.clone(),
+            )],
+        ));
+        script.push(chat("",vec![call(0,"check","submit_grounding_review",json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,&source,facts),"findings":[],"question":"","body":""}))]));
+        let (meta, body) = pm_agent::workspace::parse_note(&content).unwrap();
+        let mut meta = meta;
+        meta["evidence_paths"] = json!(paths);
+        meta["sources"] = json!(
+            upstream
+                .iter()
+                .map(|(p, h)| json!({"resource":p,"sha256":h}))
+                .collect::<Vec<_>>()
+        );
+        let bytes = note(meta, &body).unwrap();
+        upstream.push((path.to_owned(), hash(bytes.as_bytes())));
+        expected.push((path, bytes));
+    }
+    if attempt == ReviewAttempt::Corrected {
+        script.push(chat("Draft design complete; execution pending.", vec![]));
+    }
+    queue.lock().unwrap().extend(script);
+    let out = cli(&resume).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let saved: Session = store.load(&id).unwrap();
+    assert_eq!(
+        saved.questions.len(),
+        1 + usize::from(matches!(
+            attempt,
+            ReviewAttempt::Mixed | ReviewAttempt::Unrelated | ReviewAttempt::Foreign
+        )),
+        "{:?}",
+        saved.error
+    );
+    assert!(saved.questions[0].answer.is_none());
+    assert_eq!(w.read(q).unwrap(), original);
+    assert_eq!(
+        saved
+            .history
+            .iter()
+            .filter(|m| m["role"] == "tool"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("existing_execution_scope")))
+            .count(),
+        usize::from(matches!(
+            attempt,
+            ReviewAttempt::Corrected | ReviewAttempt::Repeated | ReviewAttempt::StillRejected
+        ))
+    );
+    for (path, bytes) in expected {
+        assert_eq!(w.read(path).unwrap(), bytes);
+    }
+    if attempt != ReviewAttempt::Corrected {
+        assert_eq!(saved.status, Status::WaitingClarification);
+        assert!(!w.path(pbi).unwrap().exists() && !w.path(tc).unwrap().exists());
+    } else {
+        let coverage: Value =
+            serde_json::from_slice(&cli(&["pm", "coverage"]).await.stdout).unwrap();
+        let row = coverage["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["requirement"] == "REQ-LEGACY")
+            .unwrap();
+        assert_eq!(
+            row["acceptance_criteria"]["PBI-LEGACY"]["AC-01"],
+            json!(["TC-LEGACY"])
+        );
+        assert_eq!(row["passed_runs"], json!([]));
+    }
+    assert_eq!(
+        !matches!(attempt, ReviewAttempt::Unrelated | ReviewAttempt::Foreign),
+        requests.lock().unwrap().iter().any(|r| {
+            r.to_string()
+                .contains("Application-verified execution scope records")
+        })
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn scoped_pbi_review_repairs_then_saves_the_chain_on_one_resume() {
+    run_scoped_pbi_review(ReviewAttempt::Corrected).await;
+}
+#[tokio::test]
+async fn scoped_pbi_review_reuses_open_decision_after_one_unsuccessful_repair() {
+    run_scoped_pbi_review(ReviewAttempt::Repeated).await;
+}
+
+#[tokio::test]
+async fn scoped_pbi_review_keeps_mixed_product_decision_blocking() {
+    run_scoped_pbi_review(ReviewAttempt::Mixed).await;
+}
+
+#[tokio::test]
+async fn scoped_pbi_review_does_not_merge_same_title_from_disjoint_scope() {
+    run_scoped_pbi_review(ReviewAttempt::Unrelated).await;
+}
+
+#[tokio::test]
+async fn scoped_pbi_review_does_not_reuse_a_foreign_receipt() {
+    run_scoped_pbi_review(ReviewAttempt::Foreign).await;
+}
+#[tokio::test]
+async fn scoped_pbi_review_stale_question_blocks_before_review() {
+    run_scoped_pbi_review(ReviewAttempt::Stale).await;
+}
+
+#[tokio::test]
+async fn scoped_pbi_review_changed_but_still_rejected_draft_pauses_on_original_decision() {
+    run_scoped_pbi_review(ReviewAttempt::StillRejected).await;
+}

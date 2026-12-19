@@ -268,3 +268,41 @@ pub(super) fn permits(
     }
     Ok(false)
 }
+
+/// Only include receipts whose exact pinned input is present and whose question
+/// actually intersects the candidate through the normal design gate.
+pub(crate) fn review_bindings(
+    w: &Workspace,
+    session: &str,
+    paths: &BTreeSet<&str>,
+    packet: &crate::grounding::Packet,
+    args: &Value,
+) -> Result<Vec<Value>> {
+    let pins = args["citations"]
+        .as_array()
+        .context("Missing draft citations")?;
+    let scopes = current_targets(w, session, paths)?;
+    let mut bound = Vec::new();
+    for mut scope in scopes {
+        if scope["kind"] != "pbi"
+            || scope["target"] != packet.path
+            || !pins
+                .iter()
+                .any(|c| c["path"] == scope["evidence"] && c["sha256"] == scope["evidence_sha256"])
+        {
+            continue;
+        }
+        let q = records::read(w, crate::tools::string(&scope, "question")?)?;
+        let records = Records::for_edit(w)?;
+        let affected = effective_affected(&records, &q)?;
+        if candidate_scope(&records, &packet.path, Some(&packet.candidate), pins)?
+            .iter()
+            .any(|p| affected.contains_key(p))
+            && permits(w, &q, &packet.path, &packet.candidate, pins)?
+        {
+            scope["title"] = json!(q.title);
+            bound.push(scope);
+        }
+    }
+    Ok(bound)
+}

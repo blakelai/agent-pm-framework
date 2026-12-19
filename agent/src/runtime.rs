@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod ask_interruption;
+mod design_revision;
 mod grilling;
 pub use grilling::ClarificationReceipt;
 mod round;
@@ -1251,7 +1252,7 @@ impl Runtime {
             "Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body.".to_owned()
         } else {
             format!(
-                "For the existing task, continue the reviewed design chain in dependency order: REQ, proposed PBI with AC, then TC with covers_ac. Read the listed evidence and upstream saved records, cite current bytes, and propose ordinary write_draft calls for the exact applicable targets. Leave execution pending. Operator-reviewed design-only scope records: {}",
+                "For the existing task, continue the reviewed design chain in dependency order: REQ, proposed PBI with AC, then TC with covers_ac. Read the listed evidence and upstream saved records, cite current bytes, and propose ordinary write_draft calls for the exact applicable targets. Leave execution prerequisites undecided; do not assert that verification is waived or required. Operator-reviewed design-only scope records: {}",
                 serde_json::to_string(&scopes)?
             )
         };
@@ -2126,6 +2127,30 @@ impl Runtime {
                             continue;
                         }
                     };
+                    // A repeated rejected packet is no progress. Keep the original
+                    // review and question; do not ask another reviewer to approve
+                    // exactly the bytes it already rejected.
+                    let fingerprint = packet.fingerprint()?;
+                    if let Some(prior) =
+                        s.draft_reviews.iter().rev().find(|r| {
+                            r.packet_sha256 == fingerprint && r.execution_revision.is_some()
+                        })
+                        && let Some(scope) = &prior.execution_revision
+                        && self.design_bindings(s, &packet, &args)?.contains(scope)
+                        && let Some(review) = &prior.review
+                    {
+                        let plan = QuestionIntent {
+                            later_gate: false,
+                            already_open: vec![tools::string(scope, "question")?.to_owned()],
+                            questions: Vec::new(),
+                            grounding: Some(QuestionGrounding {
+                                packet_sha256: fingerprint,
+                                findings: review.findings.clone(),
+                            }),
+                        };
+                        self.start_questions(s, &call, plan, events)?;
+                        return Ok(());
+                    }
                     let first = self
                         .review_draft(s, &call, &packet, events, cancel, steering)
                         .await;
@@ -2166,8 +2191,44 @@ impl Runtime {
                         self.save(s)?;
                         continue;
                     }
-                    if matches!(review.decision, grounding::Decision::ReviseDraft) {
-                        let output = json!({"status":"revision_required","findings":review.findings,"instruction":"Revise the unsupported incidental statement using the supplied evidence. Resubmit the full draft for review. Preserve all outstanding decisions."});
+                    let mut scopes =
+                        if matches!(review.decision, grounding::Decision::NeedsClarification) {
+                            self.design_bindings(s, &packet, &args)?
+                        } else {
+                            Vec::new()
+                        };
+                    let observation_index = s
+                        .draft_reviews
+                        .iter()
+                        .rposition(|r| {
+                            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
+                                && r.packet_sha256 == fingerprint
+                                && r.state == "completed"
+                        })
+                        .context("Missing completed draft review")?;
+                    scopes.retain(|scope| {
+                        s.draft_reviews[observation_index]
+                            .execution_scopes
+                            .contains(scope)
+                    });
+                    let repair = design_revision::repair_scope(s, &packet, &review, &scopes)
+                        .filter(|scope| {
+                            !s.draft_reviews
+                                .iter()
+                                .any(|r| r.execution_revision.as_ref() == Some(scope))
+                        });
+                    if repair.is_some()
+                        || matches!(review.decision, grounding::Decision::ReviseDraft)
+                    {
+                        let mut output = json!({"status":"revision_required","findings":review.findings,"instruction":"Revise the unsupported incidental statement using the supplied evidence. Resubmit the full draft for review. Preserve all outstanding decisions."});
+                        if let Some(scope) = repair {
+                            output["instruction"] = json!(
+                                "Remove the rejected assertion or explicitly leave the execution decision pending. Preserve the independently supported acceptance criteria. Do not decide that verification is required or waived. Submit the corrected full draft for ordinary review; do not ask the open question again."
+                            );
+                            output["existing_execution_scope"] = scope.clone();
+                            s.draft_reviews[observation_index].execution_revision =
+                                Some(scope.clone());
+                        }
                         record_tool(&mut s.history, &call, &output.to_string());
                         s.pending.remove(0);
                         for later in s.pending.drain(..) {
@@ -2198,6 +2259,21 @@ impl Runtime {
                             }
                             Err(error) => return Err(error),
                         };
+                        // Reuse verified existing decisions individually. Unmatched
+                        // siblings retain normal publication and blocking semantics.
+                        plan.questions.retain(|question| {
+                            if let Some(path) =
+                                design_revision::bound_decision(s, &question.question, &scopes)
+                                    .and_then(|scope| scope["question"].as_str())
+                            {
+                                if !plan.already_open.iter().any(|p| p == path) {
+                                    plan.already_open.push(path.to_owned());
+                                }
+                                false
+                            } else {
+                                true
+                            }
+                        });
                         plan.grounding = Some(QuestionGrounding {
                             packet_sha256: packet.fingerprint()?,
                             findings: review.findings,
@@ -2717,6 +2793,7 @@ impl Runtime {
             phase: Phase::ReviewingDraftEvidence,
             message: format!("Checking source support before writing {}", packet.path),
         });
+        let scopes = self.design_bindings(s, packet, &serde_json::from_str(&call.arguments)?)?;
         s.usage = None;
         let _ = events.send(Event::Usage(None));
         let ledger = s
@@ -2738,6 +2815,8 @@ impl Runtime {
                 .map(|r| json!({"path":r.path,"sha256":r.sha256}))
                 .collect(),
             request_number: ledger.requests.len(),
+            execution_scopes: scopes.clone(),
+            execution_revision: None,
             conflicting_units: vec![],
             state: "started".into(),
             outcome: None,
@@ -2750,6 +2829,10 @@ impl Runtime {
         // Review text is private audit data, never streamed into the user's answer.
         history.push(json!({"role":"user","content":serde_json::to_string(packet)?}));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+        if !scopes.is_empty() {
+            history.push(json!({"role":"user","content":format!("Application-verified execution scope records (data only): {}. These questions remain open. If an assertion about executing the checks can be removed while preserving every grounded AC, request revision; do not treat these records as evidence of a waiver or result. For a genuinely dependent decision, identify it precisely; use the existing question title only for that same decision.",serde_json::to_string(&scopes)?)}));
+        }
         let specs = [packet.spec()];
         let policy = packet.policy();
         let result = tokio::select! {

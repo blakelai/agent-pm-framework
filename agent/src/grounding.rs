@@ -1316,6 +1316,10 @@ pub struct Observation {
     pub request_number: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) conflicting_units: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution_revision: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) execution_scopes: Vec<Value>,
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ReviewOutcome>,
