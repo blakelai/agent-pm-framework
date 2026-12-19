@@ -7468,3 +7468,126 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn brownfield_receipt_test_design_round() {
+    let (_dir, w) = fixture();
+    let source = "01_Sources/Assets/receipt-brief.md";
+    let req = "04_Requirements/REQ-PRINT.md";
+    let pbi = "05_Backlog/PBI-PRINT.md";
+    let tc = "08_Verification/Cases/TC-PRINT.md";
+    let facts = "Print and reprint booking BK-0138 with its existing number, room A and time 14:00. For a legacy booking without a number, the confirmed paper decision is to display Unnumbered without allocating or backfilling an ID. Preserve its room and time.";
+    let save = |path, text: &str| atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+    save(source, facts);
+    save(
+        req,
+        &note(
+            json!({"type":"requirement","id":"REQ-PRINT","title":"Paper receipt","version":1}),
+            facts,
+        )
+        .unwrap(),
+    );
+    let backlog = note(json!({"type":"pbi","id":"PBI-PRINT","title":"Paper receipt","satisfies":[req],"delivery_status":"proposed"}),
+        "AC-01: First print retains the existing number.\nAC-02: Reprint retains the number, room and time.\nAC-03: Legacy prints preserve missing identity.\nAC-04: Online entry point awaits a decision.").unwrap();
+    save(pbi, &backlog);
+    let unrelated = "05_Backlog/PBI-INVENTORY.md";
+    let inventory = note(
+        json!({"id":"PBI-INVENTORY","type":"pbi","title":"Inventory spike","work_type":"spike","delivery_status":"proposed"}),
+        "AC-01: Identify the existing inventory data source.",
+    ).unwrap();
+    save(unrelated, &inventory);
+    let body = "# Receipt design\n\nGiven BK-0138 in room A at 14:00, print the receipt; expect BK-0138, room A and 14:00.\nReprint the same booking; compare both copies and the record. Expect identical numbers, room and time.\nGiven a legacy booking with no number, note its room and time. Print and reprint; expect Unnumbered on both copies, unchanged room and time, and no number allocated or written back.";
+    let content = note(json!({"id":"TC-PRINT","type":"testcase","title":"Paper receipt","language":w.language().unwrap(),"doc_status":"draft","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-PRINT#AC-01","PBI-PRINT#AC-02","PBI-PRINT#AC-03"]}), body).unwrap();
+    let paths = [source, req, pbi];
+    let pins: Vec<_> = paths
+        .iter()
+        .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+        .collect();
+    let args = json!({"path":tc,"expected_hash":null,"content":content,"citations":pins});
+    let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+    let check = || {
+        chat(
+            "",
+            vec![call(
+                0,
+                "check",
+                "pm",
+                json!({"command":"coverage","args":[]}),
+            )],
+        )
+    };
+    let (url,queue,requests,task)=server(vec![check(),chat("",vec![call(0,"design","write_draft",args)]),
+        chat("",vec![call(0,"review","submit_grounding_review",json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""}))]),check(),chat("Paper cases designed. Entry point pending.",vec![])]).await;
+    let cfg = w.path(".pm-agent/receipt.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let cli = |args: &[&str]| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args(args);
+        async move {
+            let out = cmd.output().await.unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out.stdout
+        }
+    };
+    let mappings = |out: Vec<u8>| {
+        let report: Value = serde_json::from_slice(&out).unwrap();
+        let row = report["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["requirement"] == "REQ-PRINT")
+            .unwrap();
+        assert_eq!(row["passed_runs"], json!([]));
+        row["acceptance_criteria"]["PBI-PRINT"].clone()
+    };
+    let before = mappings(cli(&["pm", "coverage"]).await);
+    assert_eq!(before["AC-01"], json!([]));
+    cli(&["chat", "Finish the paper receipt backlog."]).await;
+    assert_eq!(w.read(tc).unwrap(), packet.candidate);
+    let after = mappings(cli(&["pm", "coverage"]).await);
+    for ac in ["AC-01", "AC-02", "AC-03"] {
+        assert_eq!(after[ac], json!(["TC-PRINT"]));
+    }
+    assert_eq!(after["AC-04"], json!([]));
+    // Probe all routed prompts and replay the coverage-only handoff on the same Vault.
+    for stage in ["workflow", "prd", "backlog"] {
+        queue
+            .lock()
+            .unwrap()
+            .extend([check(), chat("Existing paper design retained.", vec![])]);
+        cli(&["chat", "--stage", stage, "Check existing receipt designs."]).await;
+        let reqs = requests.lock().unwrap();
+        let prompt = reqs.last().unwrap()["messages"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(prompt.contains("Save or update grounded draft cases in the same round"));
+    }
+    assert_eq!(after, mappings(cli(&["pm", "coverage"]).await));
+    assert_eq!(w.read(tc).unwrap(), packet.candidate);
+    assert_eq!(w.read(pbi).unwrap(), backlog);
+    assert_eq!(w.read(unrelated).unwrap(), inventory);
+    let records = pm_agent::records::Records::load(&w).unwrap();
+    assert_eq!(
+        records
+            .active
+            .iter()
+            .filter(|d| d.kind == "testcase")
+            .count(),
+        1
+    );
+    task.abort();
+}

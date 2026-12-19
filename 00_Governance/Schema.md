@@ -38,6 +38,7 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 
 - Number each PBI's ACs. Ready work requires `ready_by`, `ready_at` and `readiness_evidence`. Executing feature and migration PBIs pin a [baseline](Baselines-and-Changes.md) with the applicable PRD, REQs and glossaries.
 - Done work requires `acceptance_evidence` and `dod_evidence`. Feature, migration and bug work needs a case per AC. Declare `covers_ac: ["PBI-001#AC-01"]` on the test case and link its requirement. An older PBI-side `ac_coverage` entry remains readable for legacy cases and must agree with explicit TC coverage.
+- For PRD or Backlog delivery, inspect current in-scope AC coverage. Save or update grounded draft cases in the same round, then rerun `pm coverage` and report saved TC IDs and any blocked AC. Reuse valid cases. Before stable links exist, describe test scenarios in the PRD. An unknown outcome stays open; design coverage does not imply execution.
 - Link each independently verifiable REQ to its PRD and evidence. Use kind `FR`, `NFR`, `INT`, `DATA` or `TR`. Test cases link REQs. Record `ID@version:hash` tokens from `fingerprint` in test runs. Exclude `simulation: true` from actual passes. See [Planning](../06_Delivery/Planning.md) for scheduling.
 
 ## Delivery workflow extension

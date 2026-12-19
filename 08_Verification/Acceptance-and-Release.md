@@ -18,3 +18,5 @@ Plan the release window, owner, dependencies, cutover steps, checkpoints, commun
 ## Recorded outcome
 
 Use the [delivery evidence gates](../agent/Delivery-Workflows.md#workflow-checks) to record actual scope, PBIs and test runs. Keep done, UAT acceptance and release distinct. Review post-release incidents and outcome measures and feed the findings into the backlog.
+
+For a test-design request during PRD or Backlog work, use [same-round test design](../90_Agent/Playbooks/06-Backlog.md#same-round-test-design). For an execution or release review, inspect the actual run evidence separately.
