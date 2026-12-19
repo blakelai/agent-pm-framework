@@ -1802,6 +1802,11 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     app.usage = session.usage.clone();
     app.answer_correction = None;
     app.resume_chat(&session);
+    let hint = app.status.clone();
+    for notice in session.clarification_notices(workspace) {
+        app.notice(&notice);
+    }
+    app.status = hint;
     app.session = Some(session);
     Ok(())
 }
@@ -1993,6 +1998,22 @@ mod tests {
         restored.refresh_questions(&w).unwrap();
         assert!(restored.questions[0].resolved);
         assert!(restored.questions[0].answer.is_none());
+        resume_session(&w, &mut app, &store, &restored.id).unwrap();
+        let text = app
+            .messages
+            .render(240)
+            .0
+            .lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Published, no further confirmation needed"),
+            "{text}"
+        );
+        assert!(text.contains("Unresolved"));
+        assert_eq!(app.session.as_ref().unwrap().history, restored.history);
     }
 
     #[test]

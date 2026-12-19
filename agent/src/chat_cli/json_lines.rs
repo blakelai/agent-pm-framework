@@ -67,6 +67,8 @@ enum Line<'a> {
         pending: Option<Pending<'a>>,
         artifacts: &'a [Artifact],
         diagnostic: Option<&'a str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        clarification_receipts: Vec<pm_agent::runtime::ClarificationReceipt>,
         goal: Option<goals::Report<'a>>,
     },
 }
@@ -300,6 +302,7 @@ impl Stream {
             pending,
             artifacts: &artifacts,
             diagnostic: session.error.as_deref(),
+            clarification_receipts: session.clarification_receipts(w)?,
             goal: session.goal.as_ref().map(|goal| goal.report(w)),
         })
     }
@@ -315,6 +318,7 @@ impl Stream {
             pending: None,
             artifacts: &artifacts,
             diagnostic: Some(&diagnostics::format_error(error)),
+            clarification_receipts: vec![],
             goal: None,
         })
     }

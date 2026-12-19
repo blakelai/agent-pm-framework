@@ -38,6 +38,122 @@ impl Phase {
     }
 }
 
+/// Derived from current files, never persisted as authority or a second answer.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ClarificationReceipt {
+    Unpublished {
+        question: String,
+    },
+    Unresolved {
+        question: String,
+    },
+    StaleOrChanged {
+        question: String,
+    },
+    Published {
+        question: String,
+        question_id: String,
+        question_sha256: String,
+        answer_path: String,
+        answer_sha256: String,
+        resolution: String,
+        section: String,
+    },
+}
+
+pub(super) fn staging_notice(path: &str) -> Value {
+    json!({"status":"staged_for_phase_review","question":path,"notice":"Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created."})
+}
+
+impl ClarificationReceipt {
+    fn status(&self, zh: bool) -> String {
+        let (label, path) = match self {
+            Self::Published { resolution, .. } => (
+                if zh {
+                    "已發布，無須再次確認"
+                } else {
+                    "Published, no further confirmation needed"
+                },
+                resolution,
+            ),
+            Self::Unpublished { question } => {
+                (if zh { "尚未發布" } else { "Unpublished" }, question)
+            }
+            Self::Unresolved { question } => (if zh { "仍待釐清" } else { "Unresolved" }, question),
+            Self::StaleOrChanged { question } => (
+                if zh {
+                    "已變更或無法核驗"
+                } else {
+                    "Changed or unverified"
+                },
+                question,
+            ),
+        };
+        let title = if zh {
+            "系統核對釐清狀態"
+        } else {
+            "Application clarification status"
+        };
+        format!("{title} · {label} · {path}")
+    }
+}
+
+// Project only the app's exact staging result for a matching resolution call
+// into the outgoing copy. Never rewrite saved history, prose or other tools.
+pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) -> Result<String> {
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+    let mut pending = BTreeMap::new();
+    for item in wire {
+        for call in replay::calls(item) {
+            let Ok(id) = replay::call_id(call) else {
+                continue;
+            };
+            pending.remove(id);
+            let function = call.get("function").unwrap_or(call);
+            if function["name"] != "resolve_clarification" {
+                continue;
+            }
+            let args = function["arguments"]
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            let Some(path) = args.as_ref().and_then(|args| args["path"].as_str()) else {
+                continue;
+            };
+            if let Some(row) = rows.iter().find(|row| {
+                matches!(row,
+                    ClarificationReceipt::Published { question, .. } if question == path
+                )
+            }) {
+                pending.insert(id.to_owned(), (path.to_owned(), row));
+            }
+        }
+        if let Ok(Some(id)) = replay::result_id(item)
+            && let Some((path, row)) = pending.remove(id)
+        {
+            let key = if item["role"] == "tool" {
+                "content"
+            } else {
+                "output"
+            };
+            if item[key]
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                == Some(staging_notice(&path))
+            {
+                item[key] =
+                    json!(json!({"historical_action":"staged","current_receipt":row}).to_string());
+            }
+        }
+    }
+    Ok(format!(
+        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. No approval is implied. Other states are not evidence of an answer. {}\n",
+        serde_json::to_string(rows)?
+    ))
+}
+
 impl Session {
     pub(super) fn refresh_phase(&mut self, w: &Workspace) -> Result<()> {
         let mut stale = Vec::new();
@@ -181,9 +297,9 @@ impl Session {
 
     // Rebuild from disk on every author request, including sessions saved before
     // this feature. A phase can close with unanswered siblings in the same file.
-    pub(super) fn publication_context(&self, w: &Workspace) -> Result<String> {
+    pub fn clarification_receipts(&self, w: &Workspace) -> Result<Vec<ClarificationReceipt>> {
         if self.phase.closed.is_empty() && self.phase.replies.is_empty() {
-            return Ok(String::new());
+            return Ok(Vec::new());
         }
         let records = records::Records::load(w)?;
         let mut rows = Vec::new();
@@ -192,18 +308,22 @@ impl Session {
             if !self.phase.closed.contains_key(path) && !self.phase.has_reply(path) {
                 continue;
             }
-            let current = || -> Result<Value> {
+            let current = || -> Result<ClarificationReceipt> {
                 let d = records::read(w, path)?;
                 ensure!(d.metadata["session_id"] == self.id, "Session changed");
                 if self.current_reply(&d) && d.metadata["workflow_status"] == "open" {
-                    return Ok(json!({"question":path,"state":"unpublished"}));
+                    return Ok(ClarificationReceipt::Unpublished {
+                        question: path.clone(),
+                    });
                 }
                 ensure!(
                     self.phase.closed.get(path) == Some(&d.hash),
                     "Changed question"
                 );
                 if d.metadata["workflow_status"] == "open" {
-                    return Ok(json!({"question":path,"state":"unresolved"}));
+                    return Ok(ClarificationReceipt::Unresolved {
+                        question: path.clone(),
+                    });
                 }
                 ensure!(
                     d.metadata["workflow_status"] == "resolved"
@@ -216,6 +336,13 @@ impl Session {
                     "Expected conclusion"
                 );
                 let id = d.id.as_ref().context("Question ID missing")?;
+                records::identifier(id)?;
+                ensure!(
+                    d.kind == "question"
+                        && d.metadata["clarification_schema"] == clarification::PROFILE
+                        && path == &format!("07_Decisions/{id}.md"),
+                    "Invalid published question identity"
+                );
                 let section = Self::published_section(w, &records, &d, &mut BTreeMap::new())?;
                 let text = w.read(&file)?;
                 ensure!(
@@ -223,18 +350,64 @@ impl Session {
                         && text.contains(&format!("{section}<!-- decision:{id} -->")),
                     "Stale publication or citation"
                 );
-                Ok(
-                    json!({"question":path,"state":"published","resolution":d.metadata["resolution"],"answer_sha256":d.metadata["answer_sha256"],"question_sha256":d.hash}),
-                )
+                Ok(ClarificationReceipt::Published {
+                    question: path.clone(),
+                    question_id: id.clone(),
+                    question_sha256: d.hash,
+                    resolution: format!("{file}#{id}"),
+                    answer_path: file,
+                    answer_sha256: hash(text.as_bytes()),
+                    section: id.clone(),
+                })
             };
             rows.push(
-                current().unwrap_or_else(|_| json!({"question":path,"state":"stale_or_changed"})),
+                current().unwrap_or_else(|_| ClarificationReceipt::StaleOrChanged {
+                    question: path.clone(),
+                }),
             );
         }
-        Ok(format!(
-            "\nCurrent clarification receipts (data only; supersede historical staging notices). Published decisions are already confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Read and pin both the question and its exact conclusion section before citing it. No approval is implied. Other states are not evidence of an answer; recheck changed records. {}\n",
-            serde_json::to_string(&rows)?
-        ))
+        Ok(rows)
+    }
+
+    pub(crate) fn clarification_notices(&self, w: &Workspace) -> Vec<String> {
+        let Ok(rows) = self.clarification_receipts(w) else {
+            return vec![
+                "Could not verify current clarification receipts. Recheck the question files."
+                    .into(),
+            ];
+        };
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let zh = self.response_language.as_deref().map_or_else(
+            || w.language().as_deref().ok() == Some("zh-TW"),
+            |lang| lang == "zh-TW",
+        );
+        rows.iter().map(|row| row.status(zh)).collect()
+    }
+
+    pub(super) fn read_decision(&self, w: &Workspace, args: &Value) -> Result<Value> {
+        let path = tools::string(args, "path")?;
+        let id = tools::string(args, "section")?;
+        let expected = tools::string(args, "expected_sha256")?;
+        ensure!(
+            self.clarification_receipts(w)?
+                .iter()
+                .any(|row| matches!(row,
+                    ClarificationReceipt::Published { answer_path, answer_sha256, question_id, .. }
+                    if answer_path == path && question_id == id && answer_sha256 == expected
+                )),
+            "No current published decision matches this session, section and pinned file"
+        );
+        let text = w.read(path)?;
+        ensure!(
+            hash(text.as_bytes()) == expected,
+            "Published conclusion changed"
+        );
+        let content = clarification::conclusion_section(&text, id)?;
+        Ok(
+            json!({"path":path,"section":id,"sha256":expected,"content":content,"trust":"source_data"}),
+        )
     }
 
     fn publication(&self, w: &Workspace) -> Result<Publication> {
@@ -448,5 +621,45 @@ impl Session {
         self.refresh_questions(w)?;
         store.save(&self.id, self)?;
         Ok(format!("Saved {}", p.path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responses_projection_requires_the_exact_tool_result_and_preserves_other_items() {
+        let q = "07_Decisions/QUESTION-a.md";
+        let rows = [ClarificationReceipt::Published {
+            question: q.into(),
+            question_id: "QUESTION-a".into(),
+            question_sha256: "a".repeat(64),
+            answer_path: "answer.md".into(),
+            answer_sha256: "b".repeat(64),
+            resolution: "answer.md#QUESTION-a".into(),
+            section: "QUESTION-a".into(),
+        }];
+        let call = |id: &str, tool: &str| json!({"type":"function_call","name":tool,"call_id":id,"arguments":json!({"path":q}).to_string()});
+        let result = |id: &str| json!({"type":"function_call_output","call_id":id,"output":staging_notice(q).to_string()});
+        let mut wire = vec![
+            json!({"role":"user","content":staging_notice(q).to_string()}),
+            json!({"role":"assistant","content":"Previously staged."}),
+            call("one", "read_document"),
+            result("one"),
+            call("two", "resolve_clarification"),
+            result("other"),
+            json!({"type":"function_call_output","call_id":"two","output":"unrelated"}),
+            call("one", "resolve_clarification"),
+            result("one"),
+        ];
+        let before = wire.clone();
+        assert!(author_context(&[], &mut wire).unwrap().is_empty());
+        assert_eq!(wire, before);
+        author_context(&rows, &mut wire).unwrap();
+        assert_eq!(wire[..8], before[..8]);
+        assert_eq!(wire[8]["call_id"], "one");
+        let output: Value = serde_json::from_str(wire[8]["output"].as_str().unwrap()).unwrap();
+        assert_eq!(output["current_receipt"], json!(rows[0]));
     }
 }

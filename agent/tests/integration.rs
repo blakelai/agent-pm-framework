@@ -3621,6 +3621,18 @@ async fn classroom_booking(focused: bool) {
             "receipt" => atomic_write(&conclusion, b"Unverified replacement").unwrap(),
             _ => {}
         }
+        let section = if change == "restored" {
+            Path::new(&session.questions[0].path)
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        } else {
+            published.id.as_deref().unwrap()
+        };
+        queue.lock().unwrap().push_back(chat("",vec![call(0,&format!("read-{change}"),"read_document",json!({
+            "path":published.metadata["answer_path"],"expected_sha256":hash(&confirmed),"section":section
+        }))]));
         queue
             .lock()
             .unwrap()
@@ -3638,14 +3650,39 @@ async fn classroom_booking(focused: bool) {
         let wire = requests.lock().unwrap().last().unwrap().clone();
         let system = wire["messages"][0]["content"].as_str().unwrap();
         assert!(system.contains(r#""state":"unresolved""#));
-        assert!(wire.to_string().contains("staged_for_phase_review"));
+        let result: Value = serde_json::from_str(
+            wire["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        if change == "none" {
+            assert_eq!(
+                result["content"],
+                "Weekend bookings cover the small classroom."
+            );
+            assert_eq!(result["sha256"], hash(&confirmed));
+            assert_eq!(result["section"], section);
+            assert!(!result.to_string().contains(child));
+        } else {
+            assert!(
+                result["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No current published decision"),
+                "{change}"
+            );
+        }
         if matches!(change, "none" | "restored") {
             assert!(
                 system.contains(locator) && system.contains(r#""state":"published""#),
                 "{change}"
             );
             assert!(system.contains(&hash(&confirmed)));
+            assert!(!wire.to_string().contains("staged_for_phase_review"));
+            assert!(String::from_utf8_lossy(&output.stderr).contains(locator));
         } else {
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(locator));
             assert!(
                 !system.contains(locator) && system.contains("stale_or_changed"),
                 "{change}"
@@ -4831,15 +4868,15 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     );
     let cfg_path = w.path(".pm-agent/resume.toml").unwrap();
     atomic_write(&cfg_path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
-    queue
-        .lock()
-        .unwrap()
-        .push_back(chat("Reviewed conclusion located.", vec![]));
+    queue.lock().unwrap().push_back(chat(
+        "Historical model claim: still staged, use /finish-grilling.",
+        vec![],
+    ));
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
         .arg("--vault")
         .arg(&w.root)
         .arg("--config")
-        .arg(cfg_path)
+        .arg(&cfg_path)
         .args(["chat", "--session", &s.id])
         .output()
         .await
@@ -4860,8 +4897,16 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
             .unwrap()
             .contains(&locator)
     );
-    assert!(wire.to_string().contains("staged_for_phase_review"));
+    assert!(!wire.to_string().contains("staged_for_phase_review"));
+    assert!(wire.to_string().contains("current_receipt"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(&locator));
     let resumed: Session = rt.store.load(&s.id).unwrap();
+    assert!(
+        serde_json::to_string(&resumed.history)
+            .unwrap()
+            .contains("staged_for_phase_review")
+    );
+    assert!(resumed.last_output.contains("Historical model claim"));
     assert_eq!(resumed.questions.len(), 1);
     assert!(resumed.questions[0].resolved);
     args["citations"]
@@ -4880,6 +4925,96 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
         answer
             .content
             .contains("supplied measurement establishes a 25% baseline")
+    );
+    let system = wire["messages"][0]["content"].as_str().unwrap();
+    let (_, rows) = system
+        .rsplit_once("Other states are not evidence of an answer. ")
+        .unwrap();
+    let rows: Value = serde_json::from_str(rows).unwrap();
+    let row = &rows[0];
+    assert_eq!(row["answer_path"], answer.path);
+    assert_eq!(row["answer_sha256"], answer.sha256);
+    assert_eq!(row["question"], question);
+    assert_eq!(
+        row["question_sha256"],
+        hash(w.read(&question).unwrap().as_bytes())
+    );
+    assert_eq!(row["resolution"], locator);
+    assert_eq!(row["section"], row["question_id"]);
+    assert_eq!(
+        row["question_id"],
+        Path::new(&question).file_stem().unwrap().to_str().unwrap()
+    );
+    let read = json!({"path":row["answer_path"],"expected_sha256":row["answer_sha256"],"section":row["section"]});
+    let mut wrong = read.clone();
+    wrong["expected_sha256"] = json!("0".repeat(64));
+    let mut brd = args.clone();
+    brd["path"] = json!("04_Requirements/BRD-BASELINE.md");
+    let decision = "The supplied measurement establishes a 25% baseline.";
+    brd["content"]=json!(note(json!({"id":"BRD-BASELINE","title":"Measurement","type":"brd","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Measurement\n\n{decision}")).unwrap());
+    let expected = Packet::prepare(&w, &brd).unwrap();
+    let review = json!({"decision":"supported","checked_sources":expected.sources.iter().map(|s|&s.path).collect::<Vec<_>>(),
+        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"supported","rationale":"Confirmed decision section.","evidence":[{"path":answer.path,"quote":decision}]}],
+        "findings":[],"question":"","body":""});
+    let start = requests.lock().unwrap().len();
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "wrong", "read_document", wrong)]),
+        chat("", vec![call(0, "exact", "read_document", read)]),
+        chat("", vec![call(0, "brd", "write_draft", brd)]),
+        chat(
+            "",
+            vec![call(0, "review-brd", "submit_grounding_review", review)],
+        ),
+        chat("Stored.", vec![]),
+    ]);
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(&cfg_path)
+        .args(["chat", "--json", "--session", &s.id])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let last: Value = serde_json::from_str(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last["clarification_receipts"], rows);
+    let calls = requests.lock().unwrap().clone();
+    assert!(calls[start].to_string().contains("Historical model claim"));
+    assert!(
+        calls[start + 1]
+            .to_string()
+            .contains("No current published decision")
+    );
+    let exact: Value = serde_json::from_str(
+        calls[start + 2]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(exact["content"], decision);
+    assert_eq!(w.read(&expected.path).unwrap(), expected.candidate);
+    assert_eq!(w.read(&answer.path).unwrap(), answer.content);
+    let end: Session = rt.store.load(&s.id).unwrap();
+    assert_eq!(end.questions.len(), 1);
+    assert!(end.questions[0].resolved);
+    assert_eq!(
+        end.draft_reviews.last().unwrap().packet_sha256,
+        expected.fingerprint().unwrap()
     );
     atomic_write(&w.path(&answer.path).unwrap(), b"Tampered answer").unwrap();
     assert!(Packet::prepare(&w, &args).is_err());

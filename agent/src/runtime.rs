@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod ask_interruption;
 mod grilling;
+pub use grilling::ClarificationReceipt;
 mod round;
 use crate::{
     approval::{Decision, GlobalApprovals, Grant},
@@ -1716,6 +1717,10 @@ impl Runtime {
                 "Task goal completed with saved evidence. Use /goal to inspect it.".into(),
             ));
         }
+        // Show verified state after streaming, even if the author described an old stage.
+        for notice in s.clarification_notices(&self.workspace) {
+            let _ = events.send(Event::Notice(notice));
+        }
         let _ = events.send(Event::Execution(s.status));
         Ok(())
     }
@@ -2360,6 +2365,13 @@ impl Runtime {
                                 json!({"status":"draft_saved","sha256":current.candidate_sha256,"semantic_review":"required"}),
                             )
                         })()
+                    } else if call.name == "read_document"
+                        && args.get("section").is_some()
+                        && args["path"]
+                            .as_str()
+                            .is_some_and(|p| p.starts_with("01_Sources/Assets/CLARIFICATION-"))
+                    {
+                        s.read_decision(&self.workspace, &args)
                     } else if call.name == "resolve_clarification" {
                         self.resolve(s, &args)
                     } else if call.name.starts_with("mcp_") {
@@ -2446,7 +2458,7 @@ impl Runtime {
             };
             let window = crate::compaction::prepare(&self.workspace, s)?;
             let prefix = portable.saturating_sub(window.archived_items);
-            let wire_history = if prefix > 0 {
+            let mut wire_history = if prefix > 0 {
                 // A compacted window prepends one protocol-neutral digest message.
                 let cutoff = prefix + usize::from(window.archived_items > 0);
                 let historical = window
@@ -2477,7 +2489,11 @@ impl Runtime {
                     self.config.provider, active.model
                 )));
             }
-            let system = format!("{system}{}", s.publication_context(&self.workspace)?);
+            let receipts = s.clarification_receipts(&self.workspace)?;
+            let system = format!(
+                "{system}{}",
+                grilling::author_context(&receipts, &mut wire_history)?
+            );
             ensure!(
                 system.len() < 180_000,
                 "Governance context too large with clarification receipts"
@@ -3003,9 +3019,7 @@ impl Runtime {
         let path = tools::string(args, "path")?;
         let resolution = tools::string(args, "resolution")?;
         if s.stage_decision(&self.workspace, path, resolution)? {
-            return Ok(
-                json!({"status":"staged_for_phase_review","question":path,"notice":"Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created."}),
-            );
+            return Ok(grilling::staging_notice(path));
         }
         let q = s
             .questions
