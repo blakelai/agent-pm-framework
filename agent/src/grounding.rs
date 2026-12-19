@@ -974,11 +974,15 @@ impl std::fmt::Display for UnknownConflict {
 impl std::error::Error for UnknownConflict {}
 
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
+    parse_calls(packet, &completion.calls)
+}
+
+fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Review> {
     ensure!(
-        completion.calls.len() == 1 && completion.calls[0].name == spec().name,
+        calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
-    let mut value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
+    let mut value: Value = serde_json::from_str(&calls[0].arguments)?;
     tools::validate_arguments(&packet.spec().parameters, &value)?;
     // Only the validated wire format crosses this boundary. Historical observations
     // carry the derived claim; it is never accepted from the reviewer.
@@ -1102,25 +1106,11 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             Classification::Unknown | Classification::Structural => {}
         }
     }
-    if !unresolved
-        && matches!(review.decision, Decision::NeedsClarification)
-        && !review.question.trim().is_empty()
-        && !review.body.trim().is_empty()
-        && !review.findings.is_empty()
-        && review.findings.iter().all(|finding| {
-            !finding.reason.trim().is_empty()
-                && review.assessments.iter().any(|a| {
-                    Some(a.unit_id) == finding.unit_id
-                        && a.classification == Classification::Unknown
-                })
-        })
-    {
-        return Err(
-            UnknownConflict(review.findings.iter().filter_map(|f| f.unit_id).collect()).into(),
-        );
-    }
+    // Defer only the disposition mismatch. Never mutate an assessment to
+    // manufacture a valid review, or short-circuit the other contract checks.
+    let unknown_conflict = !unresolved && matches!(review.decision, Decision::NeedsClarification);
     ensure!(
-        unresolved != matches!(review.decision, Decision::Supported),
+        unknown_conflict || unresolved != matches!(review.decision, Decision::Supported),
         "Grounding decision must agree with unresolved candidate units"
     );
     match review.decision {
@@ -1137,10 +1127,15 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 !review.findings.is_empty() && fields_valid,
                 "Grounding findings require a concrete clarification question and explanation"
             );
-            let unsupported_units: BTreeSet<_> = review
+            let expected = if unknown_conflict {
+                Classification::Unknown
+            } else {
+                Classification::NeedsClarification
+            };
+            let matching_units: BTreeSet<_> = review
                 .assessments
                 .iter()
-                .filter(|a| a.classification == Classification::NeedsClarification)
+                .filter(|a| a.classification == expected)
                 .map(|a| a.unit_id)
                 .collect();
             for finding in &review.findings {
@@ -1148,10 +1143,24 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                     !finding.reason.trim().is_empty()
                         && finding
                             .unit_id
-                            .is_some_and(|id| unsupported_units.contains(&id)),
+                            .is_some_and(|id| matching_units.contains(&id)),
                     "Grounding finding must identify an unresolved candidate unit and explain the missing support"
                 );
             }
+        }
+    }
+    if unknown_conflict {
+        // These fields can otherwise disappear during scope filtering or
+        // selection of a primary question. Ambiguous findings are not repairable.
+        for f in &review.findings {
+            ensure!(
+                f.question.as_deref().is_none_or(|q| !q.trim().is_empty())
+                    && f.suggestion.as_deref().is_none_or(|q| !q.trim().is_empty())
+                    && !(f.deferred_until.is_some()
+                        && (f.question.is_some()
+                            || f.decision_impact.as_deref() == Some("incidental_management"))),
+                "Invalid question or prerequisite in conflicting review"
+            );
         }
     }
     if packet.delivery_focused {
@@ -1252,6 +1261,15 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             "Identify the unresolved prerequisite that can be asked now"
         );
     }
+    if unknown_conflict {
+        ensure!(
+            matches!(review.decision, Decision::NeedsClarification),
+            "Incidental revision cannot request clarification on unknown units"
+        );
+        return Err(
+            UnknownConflict(review.findings.iter().filter_map(|f| f.unit_id).collect()).into(),
+        );
+    }
     Ok(review)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1304,4 +1322,24 @@ pub struct Observation {
     #[serde(default)]
     pub response: Option<Value>,
     pub error: Option<String>,
+}
+
+impl Observation {
+    /// Older sessions may carry a repair marker from before prerequisite
+    /// validation. Only the original wire response can establish eligibility.
+    pub(crate) fn verify_repair(&self, packet: &Packet) -> Result<()> {
+        let calls: Vec<crate::provider::Call> = serde_json::from_value(
+            self.response.as_ref().context("Missing original review")?["calls"].clone(),
+        )?;
+        let error = parse_calls(packet, &calls)
+            .err()
+            .context("Expected a contradictory review")?;
+        ensure!(
+            error
+                .downcast_ref::<UnknownConflict>()
+                .is_some_and(|c| c.0 == self.conflicting_units),
+            "Saved review is ineligible for repair: {error}"
+        );
+        Ok(())
+    }
 }

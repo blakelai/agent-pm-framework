@@ -2680,6 +2680,7 @@ impl Runtime {
                 prior.next().is_none(),
                 "Grounding contract repair already attempted; discard the pending draft and re-plan"
             );
+            previous.verify_repair(packet)?;
             history.push(json!({"role":"user","content":format!("One contract repair. The previous review returned needs_clarification but had no unresolved assessments and attached findings to unknown units {:?}. Reassess every unit of the unchanged packet under the same policy. Findings must correspond exactly to needs_clarification units. Distinguish a stated unknown from an unsupported assertion. Never infer missing facts, drop real gaps or assume approval. Return one complete review.",previous.conflicting_units)}));
         }
         ensure!(!cancel.is_cancelled(), "Cancelled before grounding review");

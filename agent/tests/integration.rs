@@ -7150,7 +7150,21 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
 
 #[tokio::test]
 async fn public_chat_repairs_only_unknown_conflict_once() {
-    for variant in ["consistent", "twice", "real_gap", "invalid_quote"] {
+    for variant in [
+        "consistent",
+        "twice",
+        "real_gap",
+        "invalid_prerequisite",
+        "double_role",
+        "invalid_quote",
+        "unexpected_field",
+        "missing_impact",
+        "operator_scope",
+        "blank_reason",
+        "mixed_unit",
+        "incidental_prerequisite",
+        "missing_source",
+    ] {
         let (_dir, w) = fixture();
         delivery_focus(&w);
         let mut args = grounding_args(
@@ -7169,6 +7183,26 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
         });
         if variant == "invalid_quote" {
             conflict["assessments"][1]["evidence"] = json!([{"path":"01_Sources/Assets/grounding.txt","quote":"Nonexistent source statement."}]);
+        }
+        let finding = &mut conflict["findings"][1];
+        match variant {
+            "invalid_prerequisite" | "incidental_prerequisite" => {
+                finding.as_object_mut().unwrap().remove("question");
+                finding["deferred_until"] = json!("Nonexistent prerequisite?");
+                if variant == "incidental_prerequisite" {
+                    finding["decision_impact"] = json!("incidental_management");
+                }
+            }
+            "double_role" => finding["deferred_until"] = json!("Which measurements apply?"),
+            "unexpected_field" => finding["claim"] = json!("Unexpected text"),
+            "missing_impact" => {
+                finding.as_object_mut().unwrap().remove("decision_impact");
+            }
+            "operator_scope" => finding["decision_impact"] = json!("operator_requested"),
+            "blank_reason" => finding["reason"] = json!(" "),
+            "mixed_unit" => finding["unit_id"] = json!(1),
+            "missing_source" => conflict["checked_sources"] = json!(["unlisted.md"]),
+            _ => {}
         }
         let mut second = conflict.clone();
         if variant == "consistent" {
@@ -7213,7 +7247,7 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
         let db = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let s: Session = db.load(&db.sessions().unwrap()[0].0).unwrap();
         let req = requests.lock().unwrap().clone();
-        let repaired = variant != "invalid_quote";
+        let repaired = matches!(variant, "consistent" | "twice" | "real_gap");
         assert_eq!(
             s.draft_reviews.len(),
             if repaired { 2 } else { 1 },
@@ -7232,6 +7266,36 @@ async fn public_chat_repairs_only_unknown_conflict_once() {
             "{variant}: {:?}",
             s.error
         );
+        if !repaired {
+            assert!(!out.status.success(), "{variant}");
+            assert_eq!(s.status, Status::Failed, "{variant}");
+            if variant == "invalid_prerequisite" {
+                assert!(
+                    s.error
+                        .as_deref()
+                        .unwrap()
+                        .contains("deferred_until must match"),
+                    "{:?}",
+                    s.error
+                );
+                // A pre-fix session could have persisted the contradictory
+                // unit IDs before checking this invalid prerequisite.
+                let mut old = serde_json::to_value(&s).unwrap();
+                old["draft_reviews"][0]["conflicting_units"] = json!([2, 3]);
+                db.save(&s.id, &old).unwrap();
+                let resumed = run(vec!["--session".into(), s.id.clone()]).await;
+                assert!(!resumed.status.success());
+                assert_eq!(requests.lock().unwrap().len(), 2);
+                let after: Session = db.load(&s.id).unwrap();
+                assert!(
+                    after
+                        .error
+                        .as_deref()
+                        .unwrap()
+                        .contains("ineligible for repair")
+                );
+            }
+        }
         if repaired {
             assert_eq!(req[1]["messages"][0], req[2]["messages"][0]);
             assert_eq!(req[1]["messages"][1], req[2]["messages"][2]);
