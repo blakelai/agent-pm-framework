@@ -7635,3 +7635,227 @@ async fn brownfield_receipt_test_design_round() {
     assert_eq!(after, mappings(cli(&["pm", "coverage"]).await));
     task.abort();
 }
+
+#[tokio::test]
+async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers() {
+    let (_dir, w) = fixture();
+    let facts = "For a valid old booking without a number, print and reprint show 未編號 without allocating or backfilling a number; keep room and time unchanged.";
+    let source = format!("01_Sources/Assets/{}.md", hash(facts.as_bytes()));
+    atomic_write(&w.path(&source).unwrap(), facts.as_bytes()).unwrap();
+    let req = "04_Requirements/REQ-LEGACY.md";
+    let pbi = "05_Backlog/PBI-LEGACY.md";
+    let tc = "08_Verification/Cases/TC-LEGACY.md";
+    let ask = json!({"question":"Where can QA obtain a representative legacy booking?","body":"The sample is needed to execute the paper checks.","blocking_scope":"records","affected_paths":[req]});
+    let (url, queue, requests, task) = server(vec![chat(
+        "",
+        vec![call(0, "ask", "ask_clarification", ask)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/test.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let bin = env!("CARGO_BIN_EXE_pm-agent");
+    let cli = |args: &[&str]| {
+        let mut cmd = tokio::process::Command::new(bin);
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+    assert!(
+        cli(&["chat", "Plan paper receipt QA."])
+            .await
+            .status
+            .success()
+    );
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let session: Session = store.load(&id).unwrap();
+    let q = &session.questions[0].path;
+    let original = w.read(q).unwrap();
+    let resume = ["chat", "--session", &id, "--independent"];
+    for (path, mut meta, body, upstream) in [
+        (
+            req,
+            json!({"type":"requirement","id":"REQ-LEGACY","requirement_kind":"FR"}),
+            facts,
+            vec![],
+        ),
+        (
+            pbi,
+            json!({"type":"pbi","id":"PBI-LEGACY","work_type":"feature","delivery_status":"proposed","satisfies":[req]}),
+            "AC-01: A missing number prints as 未編號 without backfill.",
+            vec![req],
+        ),
+        (
+            tc,
+            json!({"type":"testcase","id":"TC-LEGACY","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-LEGACY#AC-01"]}),
+            "Given an otherwise valid old booking with no number, print and reprint. Expect 未編號 on both copies, unchanged room and time and no backfill.",
+            vec![req, pbi],
+        ),
+    ] {
+        meta["title"] = json!("Legacy paper receipt");
+        meta["doc_status"] = json!("draft");
+        meta["version"] = json!(1);
+        meta["language"] = json!(w.language().unwrap());
+        let content = note(meta, &format!("# Paper\n\n{body}")).unwrap();
+        let mut paths = upstream;
+        paths.push(source.as_str());
+        let pins: Vec<_> = paths
+            .iter()
+            .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+            .collect();
+        let args = json!({"path":path,"content":content,"expected_hash":null,"citations":pins});
+        assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_err());
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "blocked", "write_draft", args.clone())]),
+            chat("Still open.", vec![]),
+        ]);
+        assert!(cli(&resume).await.status.success());
+        assert!(!w.path(path).unwrap().exists());
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .to_string()
+                .contains("blocked_by_clarification")
+        );
+        let cmd = [
+            "questions",
+            "execution-scope",
+            q,
+            "--target",
+            path,
+            "--evidence",
+            &source,
+        ];
+        let preview = cli(&cmd).await;
+        assert!(
+            preview.status.success(),
+            "{}",
+            String::from_utf8_lossy(&preview.stderr)
+        );
+        let preview: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        let digest = preview["review_sha256"].as_str().unwrap();
+        let mut confirm = cmd.to_vec();
+        confirm.extend(["--expect", digest]);
+        assert!(!cli(&confirm).await.status.success()); // No controlling terminal.
+        atomic_write(
+            &w.path(q).unwrap(),
+            format!("{original}\nChanged.").as_bytes(),
+        )
+        .unwrap();
+        let stale = cli(&confirm).await;
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("Scope review changed"));
+        atomic_write(&w.path(q).unwrap(), original.as_bytes()).unwrap();
+        let out = std::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/reviews/execution_scope_pty.py"
+            ))
+            .arg(bin)
+            .arg("--vault")
+            .arg(&w.root)
+            .args(&confirm)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+        let mut wrong = args.clone();
+        wrong["citations"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()["sha256"] = json!("0".repeat(64));
+        assert!(pm_agent::grounding::Packet::prepare(&w, &wrong).is_err());
+        let mut no_pin = args.clone();
+        no_pin["citations"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|c| c["path"] != source);
+        assert!(pm_agent::grounding::Packet::prepare(&w, &no_pin).is_err());
+        atomic_write(&w.path(&source).unwrap(), b"Replaced source").unwrap();
+        assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_err());
+        atomic_write(&w.path(&source).unwrap(), facts.as_bytes()).unwrap();
+        atomic_write(
+            &w.path(q).unwrap(),
+            format!("{original}\nRevised scope.").as_bytes(),
+        )
+        .unwrap();
+        assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_err());
+        atomic_write(&w.path(q).unwrap(), original.as_bytes()).unwrap();
+        if path == tc {
+            let genuine = "07_Decisions/QUESTION-RULE.md";
+            let m=pm_agent::clarification::ask_metadata(&w,&json!({"question":"Which label is intended?","blocking_scope":"records","affected_paths":[req]}),"QUESTION-RULE",&id).unwrap();
+            atomic_write(
+                &w.path(genuine).unwrap(),
+                note(m, "# Unresolved rule").unwrap().as_bytes(),
+            )
+            .unwrap();
+            assert!(pm_agent::grounding::Packet::prepare(&w, &args).is_err());
+            queue.lock().unwrap().extend([
+                chat(
+                    "",
+                    vec![call(0, "other-blocker", "write_draft", args.clone())],
+                ),
+                chat("Blocked.", vec![]),
+            ]);
+            assert!(cli(&resume).await.status.success());
+            assert!(!w.path(tc).unwrap().exists());
+            assert!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("QUESTION-RULE")
+            );
+            // Return the disposable Vault to the positive control.
+            std::fs::remove_file(w.path(genuine).unwrap()).unwrap();
+        }
+        let reviewed = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,&source,facts),"findings":[],"question":"","body":""});
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "save", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "review", "submit_grounding_review", reviewed)],
+            ),
+            chat("Designed only.", vec![]),
+        ]);
+        assert!(cli(&resume).await.status.success());
+        assert_eq!(w.read(path).unwrap(), packet.candidate);
+    }
+    let report: Value = serde_json::from_slice(&cli(&["pm", "coverage"]).await.stdout).unwrap();
+    let row = report["coverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["requirement"] == "REQ-LEGACY")
+        .unwrap();
+    assert_eq!(
+        row["acceptance_criteria"]["PBI-LEGACY"]["AC-01"],
+        json!(["TC-LEGACY"])
+    );
+    assert_eq!(row["passed_runs"], json!([]));
+    assert_eq!(w.read(q).unwrap(), original);
+    assert!(
+        !pm_agent::clarification::blockers(&w, req, None, &[])
+            .unwrap()
+            .is_empty()
+    );
+    task.abort();
+}

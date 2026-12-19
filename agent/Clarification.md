@@ -110,3 +110,13 @@ Without effort or capacity, a planning draft may show, for example, requirements
 Inspect permitted source documents and existing-system evidence first. Ask only if different replies change an identifiable current deliverable. State which decision changes, and which item depends on it. Omit incidental details and bring future decisions to their own gate.
 
 In paused Chat use `/exclude-question QUESTION-ID`. In F12 press Esc to return to the composer first. From the shell use `pm-agent --vault VAULT chat --session SESSION --exclude-question QUESTION-ID`. This explicit operator action records the scope choice in the originating session. The Vault question and its dependencies stay open. Use `/continue-independent` (CLI: `--independent`) for supported work. A changed question version is eligible again; a new operator task can have a different scope. Use `/answer QUESTION-ID TEXT` to explicitly answer later. Ctrl+D in F12 defers an answer for one round; Ctrl+U stages an actual withdrawal. Esc returns without submitting.
+
+### Review an execution-only design scope
+
+When an older record-scoped Question names a draft path, it still blocks that path and dependent records. If the operator verifies that **only execution** needs the missing environment, data, access or time, review the known behavior and each intended design path. Leave genuine behavioral decisions open and blocking. Exit the active Chat writer before confirming in another terminal.
+
+    pm-agent --vault VAULT questions execution-scope QUESTION_PATH --target DRAFT_PATH --evidence EVIDENCE_PATH
+
+Inspect the question, evidence and target. Repeat the command with `--expect REVIEW_SHA256` and type the displayed confirmation at the controlling terminal. Repeat separately for each exact REQ, proposed PBI or draft TC path. Use an archived content-addressed Markdown original, or the **resolved Question path** for a published answer (the tool checks its decision section and cited bytes). Resume the originating Chat with `chat --session SESSION --independent`; include the reviewed evidence path and its current SHA in the draft citations. If the draft already changed, preview the new scope before another edit.
+
+The private receipt records the operator action, time and pinned scope. This is a local terminal interaction, not identity authentication. The Question stays open. Exclusion suppresses repetition only. A classification supplies no answer, test result, formal acceptance or permission for a different target; other questions and ordinary grounding, write and approval checks still apply.

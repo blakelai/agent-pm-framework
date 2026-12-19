@@ -1963,11 +1963,17 @@ impl Runtime {
                         self.save(s)?;
                         continue;
                     }
+                    let content = tools::string(&args, "content")?;
+                    let citations = args["citations"].as_array().context("Missing citations")?;
+                    // Test the same persisted provenance as prepare_draft. Leave malformed
+                    // input on the original diagnostic path; it cannot pass the writer.
+                    let rendered = parse_note(content)
+                        .and_then(|(m, body)| crate::workspace::sourced_note(m, &body, citations));
                     let blocked = clarification::blockers(
                         &self.workspace,
                         path,
-                        Some(tools::string(&args, "content")?),
-                        args["citations"].as_array().context("Missing citations")?,
+                        Some(rendered.as_deref().unwrap_or(content)),
+                        citations,
                     )?;
                     for b in &blocked {
                         if s.later_gate_questions.remove(&b.path).is_some()

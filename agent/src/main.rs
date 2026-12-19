@@ -157,6 +157,16 @@ enum SessionAction {
 
 #[derive(Subcommand)]
 enum QuestionAction {
+    /// Classify an open execution prerequisite for one evidenced design draft (operator terminal).
+    ExecutionScope {
+        question: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        evidence: String,
+        #[arg(long)]
+        expect: Option<String>,
+    },
     /// Preview or confirm a forced withdrawal and preserve the original file.
     ForceWithdraw {
         /// Exact managed question Markdown path relative to the Vault.
@@ -470,6 +480,21 @@ async fn main() -> Result<()> {
     }
     let workspace = Workspace::open(&cli.vault)?;
     let catalog_report = match &cli.command {
+        Some(Command::Questions {
+            action:
+                QuestionAction::ExecutionScope {
+                    question,
+                    target,
+                    evidence,
+                    expect,
+                },
+        }) => Some(pm_agent::clarification::execution::classify(
+            &workspace,
+            question,
+            target,
+            evidence,
+            expect.as_deref(),
+        )?),
         Some(Command::ForecastInput { file, review }) => Some(if *review {
             pm_agent::grounding::package_forecast::review(&workspace, file)?
         } else {
@@ -627,7 +652,10 @@ async fn main() -> Result<()> {
             );
             tui::run(workspace, config_path, lock).await?;
         }
-        Command::ForecastInput { .. }
+        Command::Questions {
+            action: QuestionAction::ExecutionScope { .. },
+        }
+        | Command::ForecastInput { .. }
         | Command::Catalog
         | Command::Context(_)
         | Command::Research { .. }

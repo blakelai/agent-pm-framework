@@ -240,6 +240,22 @@ impl Session {
         Ok(true)
     }
 
+    pub(crate) fn verify_published_source(
+        w: &Workspace,
+        records: &records::Records,
+        d: &Document,
+    ) -> Result<String> {
+        let id = d.id.as_ref().context("Question ID missing")?;
+        let section = Self::published_section(w, records, d, &mut BTreeMap::new())?;
+        let text = w.read(&records::string(&d.metadata, "answer_path")?)?;
+        ensure!(
+            hash(text.as_bytes()) == d.metadata["answer_sha256"]
+                && text.contains(&format!("{section}<!-- decision:{id} -->")),
+            "Stale publication or citation"
+        );
+        Ok(text)
+    }
+
     fn published_section(
         w: &Workspace,
         records: &records::Records,
@@ -343,13 +359,7 @@ impl Session {
                         && path == &format!("07_Decisions/{id}.md"),
                     "Invalid published question identity"
                 );
-                let section = Self::published_section(w, &records, &d, &mut BTreeMap::new())?;
-                let text = w.read(&file)?;
-                ensure!(
-                    hash(text.as_bytes()) == d.metadata["answer_sha256"]
-                        && text.contains(&format!("{section}<!-- decision:{id} -->")),
-                    "Stale publication or citation"
-                );
+                let text = Self::verify_published_source(w, &records, &d)?;
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),

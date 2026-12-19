@@ -1,5 +1,6 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
 pub(crate) mod correction;
+pub mod execution;
 pub mod force_withdrawal;
 pub(crate) mod withdrawal;
 use crate::{
@@ -751,9 +752,18 @@ fn blockers_in(
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),
             Ok(paths) => match &targets {
                 Err(error) => Some(format!("Cannot establish independence: {error:#}")),
-                Ok(targets) => targets
-                    .iter()
-                    .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}"))),
+                Ok(targets) => {
+                    let hit = targets
+                        .iter()
+                        .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}")));
+                    if hit.is_some()
+                        && let Some(text) = content
+                        && execution::permits(&records.workspace, q, path, text, citations)?
+                    {
+                        continue;
+                    }
+                    hit
+                }
             },
         };
         if let Some(reason) = reason {
@@ -793,7 +803,7 @@ pub(crate) fn provisional_questions(
             .iter()
             .filter(|p| affected.contains_key(*p))
             .collect();
-        if intersections.is_empty() {
+        if intersections.is_empty() || execution::permits(w, q, path, content, citations)? {
             continue;
         }
         ensure!(

@@ -1,0 +1,209 @@
+//! An operator can classify one open question for one named design output.
+//! Receipts live outside model-writable paths. No question or source is edited.
+use super::*;
+use crate::workspace::{WorkspaceLock, atomic_write, hash};
+use std::io::{BufReader, Write};
+
+fn kind(target: &str) -> Option<&'static str> {
+    let (dir, file) = target.rsplit_once('/')?;
+    let id = file.strip_suffix(".md")?;
+    records::identifier(id).ok()?;
+    match (dir, id.split_once('-')?.0) {
+        ("04_Requirements" | "04_Requirements/Items", "REQ") => Some("requirement"),
+        ("05_Backlog", "PBI") => Some("pbi"),
+        ("08_Verification/Cases", "TC") => Some("testcase"),
+        _ => None,
+    }
+}
+
+fn receipt(w: &Workspace, q: &Document, target: &str, evidence: &str, sha: &str) -> Result<Value> {
+    let prior = w
+        .path(target)?
+        .try_exists()?
+        .then(|| w.read(target))
+        .transpose()?
+        .map(|text| hash(text.as_bytes()));
+    Ok(
+        json!({"target_before_sha256":prior,"version":1,"classification":"execution_only","question":q.path,"question_sha256":q.hash,
+           "target":target,"kind":kind(target),"evidence":evidence,"evidence_sha256":sha}),
+    )
+}
+fn location(w: &Workspace, receipt: &Value) -> Result<std::path::PathBuf> {
+    w.path(&format!(
+        ".pm-agent/execution-scope/v1/{}.json",
+        hash(receipt.to_string().as_bytes())
+    ))
+}
+
+fn evidence_text(w: &Workspace, path: &str) -> Result<(String, String)> {
+    let text = w.read(path)?;
+    let sha = hash(text.as_bytes());
+    if path == format!("01_Sources/Assets/{sha}.md") {
+        return Ok((sha, text));
+    }
+    let d = records::read(w, path)?;
+    ensure!(
+        d.kind == "question"
+            && d.metadata["clarification_schema"] == PROFILE
+            && d.metadata["workflow_status"] == "resolved"
+            && d.metadata["answer_path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("01_Sources/Assets/CLARIFICATION-"))
+            && d.id
+                .as_ref()
+                .is_some_and(|id| path == format!("07_Decisions/{id}.md")),
+        "Use a content-addressed Markdown original or a resolved Question with its published decision"
+    );
+    let result = answer(w, &d)?;
+    let records = Records::for_edit(w)?;
+    crate::runtime::Session::verify_published_source(w, &records, &d)?;
+    Ok((sha, result))
+}
+
+fn snapshot(w: &Workspace, question: &str, target: &str, evidence: &str) -> Result<Value> {
+    ensure!(
+        kind(target).is_some(),
+        "Expected an exact REQ, PBI or TC Markdown path with its record ID as filename"
+    );
+    super::safe_target(w, target)?;
+    let records = Records::for_edit(w)?;
+    let q = records::read(w, question)?;
+    ensure!(
+        q.kind == "question"
+            && q.metadata["workflow_status"] == "open"
+            && q.metadata["answer_path"].is_null()
+            && q.metadata["blocking_scope"] == "records"
+            && q.id
+                .as_ref()
+                .is_some_and(|id| question == format!("07_Decisions/{id}.md")),
+        "Expected a current open record-scoped Question"
+    );
+    super::affected(&records, &q)?;
+    let (sha, text) = evidence_text(w, evidence)?;
+    Ok(
+        json!({"scope":receipt(w,&q,target,evidence,&sha)?,"question_note":w.read(question)?,"behavior_evidence":text}),
+    )
+}
+
+pub fn classify(
+    w: &Workspace,
+    question: &str,
+    target: &str,
+    evidence: &str,
+    expect: Option<&str>,
+) -> Result<Value> {
+    use crate::operator_terminal::{ask, display, open};
+    let view = snapshot(w, question, target, evidence)?;
+    let digest = hash(view.to_string().as_bytes());
+    let Some(expect) = expect else {
+        return Ok(json!({"review_sha256":digest,"review":view}));
+    };
+    ensure!(expect == digest, "Scope review changed; preview again");
+    let mut tty = open()?;
+    let mut input = BufReader::new(tty.try_clone()?);
+    writeln!(
+        tty,
+        "{}\nClassify only if this question concerns execution prerequisites and does not change the evidenced behavior for this exact draft. The question remains open.",
+        display(&serde_json::to_string_pretty(&view)?)
+    )?;
+    let phrase = format!("CLASSIFY {}", uuid::Uuid::new_v4().simple());
+    ensure!(
+        ask(
+            &mut input,
+            &mut tty,
+            &format!("Type {phrase} to confirm, or press Enter to cancel:")
+        )? == phrase,
+        "Classification cancelled"
+    );
+    let _lock = WorkspaceLock::acquire(w)?;
+    ensure!(
+        snapshot(w, question, target, evidence)? == view,
+        "Scope or source changed during review"
+    );
+    let scope = &view["scope"];
+    let dest = location(w, scope)?;
+    if dest.try_exists()? {
+        let prior: Value = serde_json::from_slice(&std::fs::read(&dest)?)?;
+        ensure!(
+            prior["scope"] == *scope,
+            "Existing receipt differs; inspect private scope state"
+        );
+    } else {
+        atomic_write(
+            &dest,
+            serde_json::to_string_pretty(
+                &json!({"scope":scope,"confirmed_at":records::timestamp()}),
+            )?
+            .as_bytes(),
+        )?;
+    }
+    Ok(json!({"classified":true,"scope":scope}))
+}
+
+pub(super) fn permits(
+    w: &Workspace,
+    q: &Document,
+    target: &str,
+    content: &str,
+    citations: &[Value],
+) -> Result<bool> {
+    let Some(kind) = kind(target) else {
+        return Ok(false);
+    };
+    let (m, _) = workspace::parse_note(content)?;
+    if q.metadata["workflow_status"] != "open"
+        || q.metadata["blocking_scope"] != "records"
+        || m["doc_status"] != "draft"
+        || m["type"] != kind
+        || m["id"].as_str()
+            != std::path::Path::new(target)
+                .file_stem()
+                .and_then(|s| s.to_str())
+    {
+        return Ok(false);
+    }
+    // Only design metadata is eligible. Operational, execution and formal records
+    // and unrecognized fields continue through the existing blocking policy.
+    for (key, v) in m.as_object().context("Expected draft metadata")? {
+        if v.is_null() {
+            continue;
+        }
+        let allowed = match key.as_str() {
+            "id" | "type" | "version" | "title" | "doc_status" | "language" | "contexts"
+            | "evidence" | "sources" | "evidence_paths" => true,
+            "parents" => kind == "requirement" || kind == "pbi",
+            "requirement_kind" => kind == "requirement" && matches!(v.as_str(), Some("FR" | "NFR")),
+            "work_type" | "satisfies" => kind == "pbi",
+            "delivery_status" => kind == "pbi" && v == "proposed",
+            "workflow_status" => v == "draft",
+            "requirements" | "covers_ac" => kind == "testcase",
+            _ => false,
+        };
+        if !allowed {
+            return Ok(false);
+        }
+    }
+    if !w.path(".pm-agent/execution-scope/v1")?.try_exists()? {
+        return Ok(false);
+    }
+    for c in citations {
+        let (Some(path), Some(sha)) = (c["path"].as_str(), c["sha256"].as_str()) else {
+            continue;
+        };
+        let expected = receipt(w, q, target, path, sha)?;
+        let dest = location(w, &expected)?;
+        if dest.try_exists()? {
+            let saved: Value = serde_json::from_slice(&std::fs::read(dest)?)?;
+            ensure!(
+                saved["scope"] == expected,
+                "Changed execution-scope receipt"
+            );
+            ensure!(
+                evidence_text(w, path)?.0 == sha,
+                "Execution-scope evidence changed"
+            );
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

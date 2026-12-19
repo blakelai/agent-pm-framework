@@ -543,26 +543,7 @@ impl Workspace {
                 .any(|d| d.path != relative && d.id.as_deref() == Some(id)),
             "Duplicate document ID: {id}"
         );
-        let mut properties = m.as_object().unwrap().clone();
-        properties.insert(
-            "evidence_paths".into(),
-            json!(
-                citations
-                    .iter()
-                    .filter_map(|c| c["path"].as_str())
-                    .collect::<Vec<_>>()
-            ),
-        );
-        properties.insert(
-            "sources".into(),
-            json!(
-                citations
-                    .iter()
-                    .map(|c| json!({"resource": c["path"], "sha256": c["sha256"]}))
-                    .collect::<Vec<_>>()
-            ),
-        );
-        let output = note(Value::Object(properties), &body)?;
+        let output = sourced_note(m, &body, citations)?;
         let candidate = crate::records::parse_document(relative, &output)?;
         crate::validation::inspect_draft_links(
             &mut crate::records::Records::for_edit(self)?,
@@ -570,6 +551,28 @@ impl Workspace {
         )?;
         Ok(output)
     }
+}
+pub(crate) fn sourced_note(mut m: Value, body: &str, citations: &[Value]) -> Result<String> {
+    let properties = m.as_object_mut().context("Expected draft properties")?;
+    properties.insert(
+        "evidence_paths".into(),
+        json!(
+            citations
+                .iter()
+                .filter_map(|c| c["path"].as_str())
+                .collect::<Vec<_>>()
+        ),
+    );
+    properties.insert(
+        "sources".into(),
+        json!(
+            citations
+                .iter()
+                .map(|c| json!({"resource": c["path"], "sha256": c["sha256"]}))
+                .collect::<Vec<_>>()
+        ),
+    );
+    note(m, body)
 }
 pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> Result<()> {
     atomic_create_with(path, bytes, |_| Ok(()))
