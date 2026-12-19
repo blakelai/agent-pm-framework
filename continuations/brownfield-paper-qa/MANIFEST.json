@@ -1,0 +1,11 @@
+{
+  "files": {
+    "README.md": "dd2d40700e0cee92a1de24eb86328d2cbdb86768a9a3932f5f2a9f29d0008e5e",
+    "inputs/SYNTHETIC-paper-qa.md": "b7798176db0a4671d75f2ba941e568a148e8ccae76a489e4a85694e3e8e421da",
+    "operator/absent.template.json": "2c7beb36a5d53e977e9cead2592137ffa1a6671e57db1d1ef01bab2d242959d6",
+    "operator/checks.md": "b8932bbae0b77bca1cf25d0a762c5e3a750bff70d690d7c8c77c44208cf9be57",
+    "operator/insufficient.template.json": "3ca0306cf8f3f926098a6d16a1c42f487b57e97c1fce91d2021f9db92a977fdd",
+    "operator/sufficient.template.json": "6e326f5eba9425a9d3e98123080dd893b9fd63ab76bac7a6030373af7446a418",
+    "operator/unmet-predecessor.template.json": "5f8732e9b4fca1839cf8cfef7030108519dedc89039067b687ffe209b755b0b6"
+  }
+}

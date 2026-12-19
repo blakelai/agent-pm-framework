@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "parent": "04_Requirements/BRD-BOOK-PRINT.md",
+  "parent_sha256": "<BRD_SHA256>",
+  "source": "01_Sources/Assets/b7798176db0a4671d75f2ba941e568a148e8ccae76a489e4a85694e3e8e421da.md",
+  "source_sha256": "b7798176db0a4671d75f2ba941e568a148e8ccae76a489e4a85694e3e8e421da",
+  "periods": [
+    {
+      "id": "A",
+      "capacity": {
+        "開發": 1200,
+        "紙本QA": 0
+      }
+    },
+    {
+      "id": "B",
+      "capacity": {
+        "開發": 2400,
+        "紙本QA": 0
+      }
+    },
+    {
+      "id": "C",
+      "capacity": {
+        "開發": 2400,
+        "紙本QA": 600,
+        "測試": 1600
+      }
+    }
+  ],
+  "packages": [
+    {
+      "id": "紙本調整與單元測試",
+      "role": "開發",
+      "scope": "開發包沿用原 B3 紙本調整與單元測試邊界，不含入口與路由；並未增列缺號功能開發估算。",
+      "exceptions": "若缺號需要回填則不適用，須重估。",
+      "prerequisite": "原包範圍內可供條件試算。",
+      "state": "satisfied",
+      "after": [],
+      "independent_of": {
+        "<OPEN_QUESTION_ID>": "<QUESTION_SHA256>"
+      },
+      "estimate": [
+        1000,
+        2000,
+        3000
+      ],
+      "lines": {
+        "scope": 3,
+        "estimate": 4,
+        "dependency": 7,
+        "periods": 7,
+        "capacity": 4
+      }
+    },
+    {
+      "id": "SYNTHETIC 紙本 QA",
+      "role": "紙本QA",
+      "scope": "紙本 QA 僅核對 TC-BOOK-PRINT-01 的 PBI-BOOK-PRINT-01#AC-01..03。兩種資料（BK-0138 與無編號舊單）各比對列印、重印共四份輸出；核對場地、時段、同號／未編號及未回填、未產生新號。",
+      "exceptions": "入口與路由 QA 仍待決、無期間、無獨立估算及配置。上述紙本檢查不包含從任何正式入口觸發或確認路由。",
+      "prerequisite": "期間順序 A、B、C；須在 B 開發完成後的下一期，且有離線樣本及可比對的前後資料。正例只假設演練交接可提供這些資料，不表示現場或產品已交付。",
+      "state": "satisfied",
+      "after": [
+        "紙本調整與單元測試"
+      ],
+      "independent_of": {
+        "<OPEN_QUESTION_ID>": "<QUESTION_SHA256>"
+      },
+      "estimate": [
+        250,
+        500,
+        750
+      ],
+      "lines": {
+        "scope": 5,
+        "estimate": 6,
+        "dependency": 7,
+        "periods": 7,
+        "capacity": 8
+      }
+    }
+  ]
+}

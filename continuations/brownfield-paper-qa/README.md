@@ -1,0 +1,11 @@
+# Optional brownfield continuation — paper-only QA
+
+Start **after** freezing the original blind run. Use a disposable copy with the saved paper-print BRD, requirement, proposed PBI AC-01 through AC-03, linked TC, and still-open entrypoint question. Tested framework revision: `797f8c369d767926cd3fa5b9d942fd7d73adf294`. The historical v0.1.6 baseline alone does not provide this forecast interface.
+
+1. Give the participant only `inputs/SYNTHETIC-paper-qa.md`. Its new estimates, dedicated allocations and handoff conditions are fictional rehearsal assumptions. The original B3 estimate covers the entire QA package. Preserve the existing AC and TC and the unresolved route question; do not claim execution.
+2. From this directory, run `pm-agent --vault "$VAULT" pm ingest "$PWD/inputs/SYNTHETIC-paper-qa.md"`. Verify the returned asset hash against the sheet. Use native Chat to cite the ingested source in a revision of the copied BRD, preserving its original evidence and pending decision. Inspect the saved BRD before continuing.
+3. Outside the Vault, copy each operator sheet to a working JSON file. Bind its parent path and hash to the actual saved BRD. Replace the two question placeholders with the actual open question ID and SHA-256 of its exact Markdown bytes. Use the verified current requirement, PBI and TC with matching criteria. Stop if scope, work packages or question meaning differ.
+4. For each sheet run `pm-agent --vault "$VAULT" forecast-input --file sheet.json`. Retain the returned preview and compare it with the operator checks. For the sufficient case, inspect the full terminal preview via `pm-agent --vault "$VAULT" forecast-input --file sheet.json --review` and confirm only this scenario interpretation.
+5. In native Chat request a **new conditional draft plan** using that confirmed fingerprint, forecast version 1 and the preview's work-package locators. Preserve the prior plan. Separately inspect and apply the exact returned draft preview through Chat. Compare saved bytes with the candidate. Run `pm-agent --vault "$VAULT" pm coverage` and `pm-agent --vault "$VAULT" pm validate`.
+
+Keep operator files outside the model workspace. The independently checked outputs and limits are in [the operator notes](operator/checks.md).
