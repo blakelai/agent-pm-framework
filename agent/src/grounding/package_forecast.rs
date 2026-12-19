@@ -332,9 +332,9 @@ fn compose(
         .collect();
     let mut placement: BTreeMap<String, Option<usize>> = BTreeMap::new();
     let mut body = String::from(if zh {
-        "# 條件式工作包試算\n\n依操作者核對的輸入供討論，尚無排程承諾。"
+        "# 條件式工作包試算\n\n依操作者核對的輸入供討論，尚無排程承諾。依清單順序分配容量；調整獨立工作包的順序可能得到不同結果。"
     } else {
-        "# Conditional package forecast\n\nOperator-confirmed inputs. Conditional discussion only."
+        "# Conditional package forecast\n\nOperator-confirmed inputs. Conditional discussion only. Capacity is allocated in list order; changing independent package priorities may yield another placement."
     });
     let mut rows = Vec::new();
     for (p, r) in sheet.packages.iter().zip(requested) {
@@ -367,7 +367,14 @@ fn compose(
                 original.lines().nth((line - 1) as usize).unwrap()
             )?;
         }
-        let mut eligible = p.state == State::Satisfied;
+        let mut reasons = Vec::new();
+        if p.state != State::Satisfied {
+            reasons.push(if zh {
+                format!("前置條件尚未確認：{}", p.prerequisite)
+            } else {
+                format!("prerequisite not confirmed: {}", p.prerequisite)
+            });
+        }
         let mut start = 0;
         for (qid, title, sha) in pending {
             let independent = p.independent_of.get(qid) == Some(sha);
@@ -384,17 +391,28 @@ fn compose(
                     if zh { "待決" } else { "pending" }
                 }
             )?;
-            eligible &= independent;
+            if !independent {
+                reasons.push(if zh {
+                    format!("仍待決策 {qid}")
+                } else {
+                    format!("decision pending: {qid}")
+                });
+            }
         }
         for dep in &p.after {
             match placement[dep] {
                 Some(t) => start = start.max(t + 1),
-                None => eligible = false,
+                None => reasons.push(if zh {
+                    format!("前置工作包尚未排入：{dep}")
+                } else {
+                    format!("predecessor pending: {dep}")
+                }),
             }
         }
         let [o, m, h] = p.estimate.map(u128::from);
         let demand = o + 4 * m + h;
-        let fit = eligible
+        let fit = reasons
+            .is_empty()
             .then(|| {
                 (start..capacity.len())
                     .find(|&i| capacity[i].get(&p.role).is_some_and(|n| *n >= demand))
@@ -414,6 +432,31 @@ fn compose(
             *available -= demand;
             row
         } else {
+            if reasons.is_empty() {
+                reasons.push(
+                    match (start >= capacity.len(), zh) {
+                        (true, true) => "前置工作包之後已無試算期間",
+                        (true, false) => {
+                            "no period follows the assigned predecessors in this order"
+                        }
+                        (false, true) => "依目前優先順序，沒有剩餘角色容量足夠的可用期間",
+                        (false, false) => {
+                            "no eligible period with enough remaining role capacity in this order"
+                        }
+                    }
+                    .to_owned(),
+                );
+            }
+            write!(
+                body,
+                "\n    {}: {}",
+                if zh {
+                    "待排原因"
+                } else {
+                    "Pending because"
+                },
+                reasons.join("; ")
+            )?;
             format!("    {} | {} | pending | — | —", p.id, p.role)
         };
         rows.push(row);
@@ -462,6 +505,40 @@ mod tests {
                 && result.contains("next | Designer | Autumn | 1 | 1")
         );
         assert_eq!(result.matches("Exceptions: No customer exports").count(), 6);
+        for reason in [
+            "prerequisite not confirmed: Permission boundary",
+            "decision pending: QUESTION-X",
+            "predecessor pending: open",
+        ] {
+            assert!(result.contains(reason));
+        }
+        // One day in A, two days in B. Q must follow D strictly.
+        let mut ordered: Sheet=serde_json::from_value(json!({"version":1,"source":"original","source_sha256":"","parent":"","parent_sha256":"","periods":[{"id":"A","capacity":{"Designer":1000}},{"id":"B","capacity":{"Designer":2000}}],"packages":[package("I","satisfied",true,vec![]),package("D","satisfied",true,vec![]),package("Q","satisfied",true,vec!["D"])]})).unwrap();
+        let render = |s: &Sheet| {
+            compose(
+                s,
+                "Original scope and exception",
+                &rows[..3],
+                std::slice::from_ref(&question),
+                false,
+            )
+            .unwrap()
+        };
+        let first = render(&ordered);
+        assert!(
+            first.contains("Q | Designer | pending")
+                && first.contains("no period follows the assigned predecessors in this order")
+        );
+        ordered.packages.swap(0, 1);
+        let other = render(&ordered);
+        for row in ["D | Designer | A", "I | Designer | B", "Q | Designer | B"] {
+            assert!(other.contains(row));
+        }
+        ordered.packages[2].estimate = [3000; 3];
+        assert!(
+            render(&ordered)
+                .contains("no eligible period with enough remaining role capacity in this order")
+        );
         let changed = (question.0, question.1, "b".repeat(64));
         let result = compose(
             &sheet,

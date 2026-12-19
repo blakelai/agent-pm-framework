@@ -7025,7 +7025,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             "08_Verification/Cases/TC-PURCHASE.md",
             json!({"type":"testcase","id":"TC-PURCHASE","covers_ac":["PBI-PURCHASE#AC-01"],"requirements":["REQ-PURCHASE"],"workflow_status":"draft"}),
             req_path,
-            "Given a request, when captured, then its ID is retained per [AC-01](../../05_Backlog/PBI-PURCHASE.md).",
+            "Given a request, capture it and verify that its original ID is retained.",
             false,
         ),
     ] {
@@ -7056,6 +7056,19 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         }
         if target.ends_with("TC-PURCHASE.md") {
             let original = w.read(pbi_path).unwrap();
+            let mut stale = args.clone();
+            stale["citations"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|v| v["path"] == pbi_path)
+                .unwrap()["sha256"] = json!("0".repeat(64));
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, "stale-pbi", "write_draft", stale)]),
+                chat("Reread the PBI.", vec![]),
+            ]);
+            cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+            assert!(!w.path(target).unwrap().exists());
             for (pbi, candidate) in [
                 (original.clone(), content.replace("AC-01", "AC-99")),
                 (
@@ -7964,6 +7977,7 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReviewAttempt {
+    ExplicitRevision,
     Corrected,
     Repeated,
     StillRejected,
@@ -8124,10 +8138,21 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
                 assessments[3] = json!({"unit_id":4,"classification":"needs_clarification","rationale":"No source establishes a stamp requirement.","evidence":[]});
                 findings.push(json!({"unit_id":4,"reason":"The observable reprint output depends on this policy.","question":"Must reprints include a supervisor stamp?"}));
             }
-            let review = json!({"decision":"needs_clarification","checked_sources":paths,"assessments":assessments,"findings":findings,"question":session.questions[0].question,"body":"The verification environment is undecided."});
+            let mut review = json!({"decision":"needs_clarification","checked_sources":paths,"assessments":assessments,"findings":findings,"question":session.questions[0].question,"body":"The verification environment is undecided."});
+            if attempt == ReviewAttempt::ExplicitRevision {
+                review["decision"] = json!("revise_draft");
+                review["question"] = json!("");
+                review["body"] = json!("");
+                review["findings"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("question");
+            }
             for n in 0..if matches!(
                 attempt,
-                ReviewAttempt::Repeated | ReviewAttempt::StillRejected
+                ReviewAttempt::Repeated
+                    | ReviewAttempt::StillRejected
+                    | ReviewAttempt::ExplicitRevision
             ) {
                 2
             } else {
@@ -8148,7 +8173,12 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
                         rejected.clone(),
                     )],
                 ));
-                if n == 1 && attempt == ReviewAttempt::Repeated {
+                if n == 1
+                    && matches!(
+                        attempt,
+                        ReviewAttempt::Repeated | ReviewAttempt::ExplicitRevision
+                    )
+                {
                     continue;
                 }
                 script.push(chat(
@@ -8156,7 +8186,10 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
                     vec![call(0, "flag", "submit_grounding_review", review.clone())],
                 ));
             }
-            if attempt != ReviewAttempt::Corrected {
+            if !matches!(
+                attempt,
+                ReviewAttempt::Corrected | ReviewAttempt::ExplicitRevision
+            ) {
                 break;
             }
         }
@@ -8183,7 +8216,10 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
         upstream.push((path.to_owned(), hash(bytes.as_bytes())));
         expected.push((path, bytes));
     }
-    if attempt == ReviewAttempt::Corrected {
+    if matches!(
+        attempt,
+        ReviewAttempt::Corrected | ReviewAttempt::ExplicitRevision
+    ) {
         script.push(chat("Draft design complete; execution pending.", vec![]));
     }
     queue.lock().unwrap().extend(script);
@@ -8193,6 +8229,18 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    if attempt == ReviewAttempt::ExplicitRevision {
+        let paused: Session = store.load(&id).unwrap();
+        assert!(
+            paused
+                .last_output
+                .contains("already received a revision request")
+        );
+        assert_eq!(paused.questions.len(), 1);
+        assert_eq!(paused.draft_reviews.len(), 2); // REQ and first PBI review only
+        assert!(!w.path(pbi).unwrap().exists());
+        assert!(cli(&resume).await.status.success());
+    }
     let saved: Session = store.load(&id).unwrap();
     assert_eq!(
         saved.questions.len(),
@@ -8222,7 +8270,10 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
     for (path, bytes) in expected {
         assert_eq!(w.read(path).unwrap(), bytes);
     }
-    if attempt != ReviewAttempt::Corrected {
+    if !matches!(
+        attempt,
+        ReviewAttempt::Corrected | ReviewAttempt::ExplicitRevision
+    ) {
         assert_eq!(saved.status, Status::WaitingClarification);
         assert!(!w.path(pbi).unwrap().exists() && !w.path(tc).unwrap().exists());
     } else {
@@ -8281,4 +8332,9 @@ async fn scoped_pbi_review_stale_question_blocks_before_review() {
 #[tokio::test]
 async fn scoped_pbi_review_changed_but_still_rejected_draft_pauses_on_original_decision() {
     run_scoped_pbi_review(ReviewAttempt::StillRejected).await;
+}
+
+#[tokio::test]
+async fn explicit_revision_stops_identical_replay_and_reviews_changed_submission() {
+    run_scoped_pbi_review(ReviewAttempt::ExplicitRevision).await;
 }

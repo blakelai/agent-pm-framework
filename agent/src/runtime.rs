@@ -2151,6 +2151,37 @@ impl Runtime {
                         self.start_questions(s, &call, plan, events)?;
                         return Ok(());
                     }
+                    if let Some(prior) = s.draft_reviews.iter().rev().find(|r| {
+                        r.state == "completed"
+                            && r.execution_id.as_deref().unwrap_or(&r.call_id) != call.local_id()
+                            && r.packet_sha256 == fingerprint
+                            && r.review.as_ref().is_some_and(|review| {
+                                matches!(review.decision, grounding::Decision::ReviseDraft)
+                            })
+                    }) {
+                        let instruction = "This exact draft and its evidence already received a revision request. Revise the draft against the recorded findings before resubmitting.";
+                        let result = json!({"status":"revision_required","instruction":instruction,"findings":prior.review.as_ref().map(|r| &r.findings)});
+                        record_tool(&mut s.history, &call, &result.to_string());
+                        s.pending.remove(0);
+                        for later in s.pending.drain(..) {
+                            record_tool(
+                                &mut s.history,
+                                &later,
+                                r#"{"status":"deferred_until_revision"}"#,
+                            );
+                        }
+                        s.last_output = instruction.into();
+                        s.status = if s.has_pending_decision(&self.workspace)?
+                            || !s.blocked_questions.is_empty()
+                        {
+                            Status::WaitingClarification
+                        } else {
+                            Status::Ready
+                        };
+                        let _ = events.send(Event::Notice(instruction.into()));
+                        self.save(s)?;
+                        return Ok(());
+                    }
                     let first = self
                         .review_draft(s, &call, &packet, events, cancel, steering)
                         .await;

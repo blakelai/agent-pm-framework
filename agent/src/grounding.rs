@@ -366,6 +366,10 @@ fn testcase_acceptance_parent(
         .iter()
         .filter(|d| d.kind == "pbi" && paths.contains(&d.path));
     let Some(pbi) = pbis.next() else {
+        ensure!(
+            candidate.metadata.get("covers_ac").is_none(),
+            "Read and pin the acceptance item named in covers_ac"
+        );
         return Ok(None);
     };
     ensure!(
@@ -400,6 +404,21 @@ fn testcase_acceptance_parent(
             "Acceptance item must retain the same current requirement and PRD"
         );
     }
+    if candidate.metadata.get("covers_ac").is_some() {
+        let criteria = crate::traceability::case_criteria(records, candidate)?;
+        ensure!(
+            !criteria.is_empty() && criteria.iter().all(|(id, _)| Some(id) == pbi.id.as_ref()),
+            "Scoped covers_ac must identify criteria on the single pinned acceptance item"
+        );
+        for ac in crate::traceability::declared_criteria(&candidate.body) {
+            ensure!(
+                criteria.contains(&(pbi.id.clone().context("Missing PBI ID")?, ac.clone())),
+                "Body declares {ac} outside covers_ac"
+            );
+        }
+        return Ok(Some(pbi.clone()));
+    }
+    // Legacy cases identified their acceptance criteria in the body.
     let ids = regex::Regex::new(r"\bAC-[0-9]+\b")?;
     let available = crate::traceability::declared_criteria(&pbi.body);
     let used: BTreeSet<_> = ids.find_iter(&candidate.body).map(|m| m.as_str()).collect();
