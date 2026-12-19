@@ -7779,6 +7779,26 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        if path == req {
+            let dir = w.path(".pm-agent/execution-scope/v1").unwrap();
+            let exact = std::fs::read_dir(&dir)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let receipt = std::fs::read(&exact).unwrap();
+            std::fs::write(&exact, b"invalid").unwrap();
+            let err = pm_agent::grounding::Packet::prepare(&w, &args)
+                .err()
+                .unwrap();
+            assert!(
+                format!("{err:#}").contains("Invalid execution-scope receipt"),
+                "{err:#}"
+            );
+            std::fs::write(exact, receipt).unwrap();
+            std::fs::write(dir.join("unrelated.json"), b"invalid").unwrap();
+        }
         let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
         if path == pbi {
             let (mut fields, body) = pm_agent::workspace::parse_note(&content).unwrap();

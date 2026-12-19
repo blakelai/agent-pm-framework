@@ -156,11 +156,18 @@ pub(crate) fn current_targets(
             index < 4096,
             "Too many execution-scope receipts to inspect safely"
         );
-        let entry = entry?;
-        if !entry.file_type()?.is_file() || entry.metadata()?.len() > 65536 {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_ok_and(|kind| kind.is_file())
+            || !entry.metadata().is_ok_and(|m| m.len() <= 65536)
+        {
             continue;
         }
-        let stored: Value = serde_json::from_slice(&std::fs::read(entry.path())?)?;
+        let Ok(bytes) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(stored) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
         let scope = &stored["scope"];
         let (Some(q), Some(target), Some(source)) = (
             scope["question"].as_str(),
@@ -227,7 +234,8 @@ pub(super) fn permits(
         let expected = receipt(w, q, target, path, sha)?;
         let dest = location(w, &expected)?;
         if dest.try_exists()? {
-            let saved: Value = serde_json::from_slice(&std::fs::read(dest)?)?;
+            let saved: Value = serde_json::from_slice(&std::fs::read(dest)?)
+                .with_context(|| format!("Invalid execution-scope receipt for {} and {target}; review the scope again", q.path))?;
             ensure!(
                 saved["scope"] == expected,
                 "Changed execution-scope receipt"

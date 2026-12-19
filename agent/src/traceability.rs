@@ -9,11 +9,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn declared_criteria(body: &str) -> BTreeSet<String> {
     static DECLARATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?m)^[ \t]*(?:[-*][ \t]+)?(AC-[0-9]+)[ \t]*[:：]").unwrap()
+        regex::Regex::new(r"(?mx)^[\t\x20]*(?: (?:[-*+]|[0-9]+[.)])[\t\x20]+ )?(?:\*\*|__)?(AC-[0-9]+)(?:\*\*|__)?[\t\x20]*[:：]
+            | ^[\t\x20]*\|[\t\x20]*(?:\*\*|__)?(AC-[0-9]+)(?:\*\*|__)?[\t\x20]*\|
+            | ^[\t\x20]*\#{1,6}[\t\x20]+(?:\*\*|__)?(AC-[0-9]+)(?:\*\*|__)?(?:[\t\x20：:]|$)").unwrap()
     });
+    let prose = crate::markdown::Prose::new(body);
+    let text = prose.text();
+    let mut literals = crate::markdown::literal_ranges(text).peekable();
     DECLARATION
-        .captures_iter(body)
-        .map(|c| c[1].to_owned())
+        .captures_iter(text)
+        .filter_map(|c| {
+            let id = c.iter().skip(1).flatten().next()?;
+            while literals.peek().is_some_and(|r| r.end <= id.start()) {
+                literals.next();
+            }
+            (!literals.peek().is_some_and(|r| r.contains(&id.start())))
+                .then(|| id.as_str().to_owned())
+        })
         .collect()
 }
 
@@ -28,25 +40,33 @@ pub(crate) fn case_criteria(
     };
     let requirements = records.targets(case.metadata.get("requirements"), &["requirement"])?;
     for entry in raw.as_array().context("covers_ac must be a list")? {
-        let (id, ac) = entry
-            .as_str()
-            .and_then(|s| s.split_once('#'))
-            .context("Use PBI-ID#AC-01 in covers_ac")?;
-        let pbi = records.by_id(id)?;
-        anyhow::ensure!(
-            pbi.kind == "pbi" && declared_criteria(&pbi.body).contains(ac),
-            "Unknown acceptance criterion {id}#{ac}"
-        );
-        let satisfies = records.targets(pbi.metadata.get("satisfies"), &["requirement"])?;
-        anyhow::ensure!(
-            requirements
-                .iter()
-                .any(|r| satisfies.iter().any(|s| s.path == r.path)),
-            "Test case and PBI must share a requirement"
-        );
-        links.insert((id.to_owned(), ac.to_owned()));
+        links.insert(case_criterion(records, &requirements, entry)?);
     }
     Ok(links)
+}
+
+fn case_criterion(
+    records: &Records,
+    requirements: &[Document],
+    entry: &Value,
+) -> Result<(String, String)> {
+    let (id, ac) = entry
+        .as_str()
+        .and_then(|s| s.split_once('#'))
+        .context("Use PBI-ID#AC-01 in covers_ac")?;
+    let pbi = records.by_id(id)?;
+    anyhow::ensure!(
+        pbi.kind == "pbi" && declared_criteria(&pbi.body).contains(ac),
+        "Unknown acceptance criterion {id}#{ac}"
+    );
+    let satisfies = records.targets(pbi.metadata.get("satisfies"), &["requirement"])?;
+    anyhow::ensure!(
+        requirements
+            .iter()
+            .any(|r| satisfies.iter().any(|s| s.path == r.path)),
+        "Test case and PBI must share a requirement"
+    );
+    Ok((id.to_owned(), ac.to_owned()))
 }
 
 /// Legacy PBI declarations apply only to cases which have not declared their own coverage.
@@ -107,18 +127,27 @@ pub(crate) fn acceptance_map(
 ) -> Result<BTreeMap<String, BTreeSet<String>>> {
     let mut map = reverse_criteria(records, pbi)?;
     for value in pbi.metadata["ac_coverage"].as_array().into_iter().flatten() {
-        let (ac, tc) = value
-            .as_str()
-            .and_then(|s| s.split_once('='))
-            .context("Use AC-01=TC-001 in ac_coverage")?;
-        anyhow::ensure!(
-            declared_criteria(&pbi.body).contains(ac),
-            "Unknown legacy acceptance criterion {ac}"
-        );
-        check_legacy_case(records, pbi, ac, tc)?;
+        let (ac, tc) = legacy_criterion(records, pbi, value)?;
         map.entry(ac.to_owned()).or_default().insert(tc.to_owned());
     }
     Ok(map)
+}
+
+fn legacy_criterion<'a>(
+    records: &Records,
+    pbi: &Document,
+    value: &'a Value,
+) -> Result<(&'a str, &'a str)> {
+    let (ac, tc) = value
+        .as_str()
+        .and_then(|s| s.split_once('='))
+        .context("Use AC-01=TC-001 in ac_coverage")?;
+    anyhow::ensure!(
+        declared_criteria(&pbi.body).contains(ac),
+        "Unknown legacy acceptance criterion {ac}"
+    );
+    check_legacy_case(records, pbi, ac, tc)?;
+    Ok((ac, tc))
 }
 
 pub fn latest_results(
@@ -287,27 +316,79 @@ pub fn report(records: &Records) -> Result<Value> {
     let mut body = "# Atomic requirement coverage\n\nCoverage refers to current requirement versions; historical releases pin their baselines. A passing record must match version and hash and provide execution evidence. Evidence sufficiency still needs review. Simulations do not qualify.\n\n| Requirement | PBI | Test cases | Matching passed runs | Release | Gaps |\n|---|---|---|---|---|---|\n".to_owned();
     let mut rows = vec![];
     let mut has_gaps = false;
+    let mut designs = BTreeMap::<String, BTreeMap<String, BTreeSet<String>>>::new();
+    let mut diagnostics = Vec::new();
+    for case in records
+        .active
+        .iter()
+        .filter(|d| d.kind == "testcase" && d.metadata.get("covers_ac").is_some())
+    {
+        let result = (|| -> Result<()> {
+            let requirements =
+                records.targets(case.metadata.get("requirements"), &["requirement"])?;
+            let id = case.id.as_ref().context("Missing TC ID")?;
+            records.by_id(id)?;
+            for entry in case.metadata["covers_ac"]
+                .as_array()
+                .context("covers_ac must be a list")?
+            {
+                match case_criterion(records, &requirements, entry) {
+                    Ok((pbi, ac)) => {
+                        designs
+                            .entry(pbi)
+                            .or_default()
+                            .entry(ac)
+                            .or_default()
+                            .insert(id.clone());
+                    }
+                    Err(e) => diagnostics
+                        .push(json!({"path":case.path,"entry":entry,"message":e.to_string()})),
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            diagnostics.push(json!({"path":case.path,"message":e.to_string()}));
+        }
+    }
+    for pbi in records.active.iter().filter(|d| d.kind == "pbi") {
+        let Some(id) = &pbi.id else { continue };
+        let map = designs.entry(id.clone()).or_default();
+        for ac in declared_criteria(&pbi.body) {
+            map.entry(ac).or_default();
+        }
+        for value in pbi.metadata["ac_coverage"].as_array().into_iter().flatten() {
+            match legacy_criterion(records, pbi, value) {
+                Ok((ac, tc)) => {
+                    map.entry(ac.to_owned()).or_default().insert(tc.to_owned());
+                }
+                Err(e) => {
+                    diagnostics.push(json!({"path":pbi.path,"entry":value,"message":e.to_string()}))
+                }
+            }
+        }
+    }
     for req in records.active.iter().filter(|d| d.kind == "requirement") {
         let coverage = evidence_for(records, req)?;
-        let mut gaps = vec![];
+        let mut gaps: Vec<String> = vec![];
         if coverage.pbis.is_empty() {
-            gaps.push("No PBI assigned");
+            gaps.push("No PBI assigned".into());
         }
         if coverage
             .pbis
             .iter()
             .any(|d| d.metadata["delivery_status"] != "done")
         {
-            gaps.push("Work incomplete");
+            gaps.push("Work incomplete".into());
         }
         if coverage.cases.is_empty() {
-            gaps.push("Missing test cases");
+            gaps.push("Missing test cases".into());
         }
         if coverage.runs.is_empty() || !coverage.missing.is_empty() {
-            gaps.push("Missing current-version test results");
+            gaps.push("Missing current-version test results".into());
         }
         if coverage.releases.is_empty() {
-            gaps.push("Not released");
+            gaps.push("Not released".into());
         }
         let names = |docs: &[Document]| {
             if docs.is_empty() {
@@ -319,6 +400,18 @@ pub fn report(records: &Records) -> Result<Value> {
                     .join("、")
             }
         };
+        let mut by_item = BTreeMap::new();
+        for pbi in &coverage.pbis {
+            let id = pbi.id.as_ref().context("Missing PBI ID")?;
+            if let Some(map) = designs.get(id) {
+                for (ac, cases) in map {
+                    if cases.is_empty() {
+                        gaps.push(format!("Missing test design for {id}#{ac}"));
+                    }
+                }
+                by_item.insert(id, map);
+            }
+        }
         body.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
             records::link(req),
@@ -338,16 +431,31 @@ pub fn report(records: &Records) -> Result<Value> {
                 .collect::<Vec<_>>()
         };
         has_gaps |= !gaps.is_empty();
-        let mut by_item = BTreeMap::new();
-        for pbi in &coverage.pbis {
-            let mut mapping = acceptance_map(records, pbi)?;
-            for ac in declared_criteria(&pbi.body) {
-                mapping.entry(ac).or_default();
-            }
-            by_item.insert(pbi.id.clone().unwrap(), mapping);
-        }
         rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"releases":ids(&coverage.releases),"acceptance_criteria":by_item,"missing_cases":coverage.missing,"gaps":gaps}));
     }
+    if designs.values().any(|ac| !ac.is_empty()) || !diagnostics.is_empty() {
+        body.push_str("\n## Acceptance criterion design coverage\n");
+        for (id, map) in &designs {
+            for (ac, cases) in map {
+                if cases.is_empty() {
+                    body.push_str(&format!("\n- Missing test design for {id}#{ac}"));
+                } else {
+                    body.push_str(&format!(
+                        "\n- {id}#{ac} → {}",
+                        cases.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ));
+                }
+            }
+        }
+        body.push('\n');
+    }
+    for diagnostic in &diagnostics {
+        body.push_str(&format!(
+            "\n- Invalid AC mapping in {}: {}\n",
+            diagnostic["path"], diagnostic["message"]
+        ));
+    }
+    has_gaps |= !diagnostics.is_empty();
     let summary = if rows.is_empty() {
         "No atomic requirements. No traceability to assess."
     } else if has_gaps {
@@ -359,6 +467,6 @@ pub fn report(records: &Records) -> Result<Value> {
         body.push_str("\nNo atomic requirements.\n");
     }
     Ok(
-        json!({"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"summary":summary}),
+        json!({"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"mapping_diagnostics":diagnostics,"summary":summary}),
     )
 }

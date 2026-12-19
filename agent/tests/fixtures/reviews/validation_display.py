@@ -81,8 +81,12 @@ assert before == {p.name: p.read_bytes() for p in receipts.iterdir()}
 stale = display()
 assert "FOLLOWUP_OWNER" in stale and "Execution remains pending" not in stale
 (root / src).write_bytes(evidence)
-next(receipts.iterdir()).write_bytes(b"invalid")
+damaged = next(receipts.iterdir())
+lost = json.loads(damaged.read_bytes())["scope"]["target"]
+damaged.write_bytes(b"invalid")
 unavailable = display()
-assert "FOLLOWUP_OWNER" in unavailable and "Execution remains pending" not in unavailable
+assert "FOLLOWUP_OWNER" in unavailable and "Execution remains pending" in unavailable
+annotation = next(line for line in unavailable.splitlines() if "Execution remains pending" in line)
+assert lost not in annotation and all(target in annotation for target in targets if target != lost)
 edit(brd, doc_status="in_review")
 assert "ERROR OWNERSHIP" in display(expected=1)

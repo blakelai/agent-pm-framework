@@ -572,18 +572,22 @@ fn pbi(
         .unwrap_or_default();
     let mut mapped: BTreeSet<_> = reverse.keys().cloned().collect();
     let mut case_ids: BTreeSet<_> = reverse.values().flatten().map(String::as_str).collect();
+    let mut required_cases = BTreeSet::new();
+    let mut explicit_acs = BTreeSet::new();
     for value in m["ac_coverage"].as_array().into_iter().flatten() {
         let Some((ac, id)) = value.as_str().and_then(|s| s.split_once('=')) else {
             findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
             continue;
         };
         case_ids.insert(id);
+        required_cases.insert(id);
         if !acs.contains(ac) {
             findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
             continue;
         }
         let checked = traceability::check_legacy_case(records, d, ac, id);
         if findings.check("AC_COVERAGE", &d.path, checked).is_some() {
+            explicit_acs.insert(ac.to_owned());
             mapped.insert(ac.to_owned());
         }
     }
@@ -615,8 +619,12 @@ fn pbi(
                 let runs = records.targets(m.get("acceptance_evidence"), &["test_run"])?;
                 let latest = traceability::latest_results_from(records, &cases, &pinned, &runs)?;
                 ensure!(
-                    latest.keys().map(String::as_str).collect::<BTreeSet<_>>() == case_ids
-                        && latest.values().all(|d| d.metadata["result"] == "passed"),
+                    latest.values().all(|r| r.metadata["result"] == "passed")
+                        && required_cases.iter().all(|id| latest.contains_key(*id))
+                        && reverse.keys().all(|ac| explicit_acs.contains(ac)
+                            || reverse
+                                .get(ac)
+                                .is_some_and(|ids| ids.iter().any(|id| latest.contains_key(id)))),
                     "AC lacks an actual passing run for its execution baseline"
                 );
                 Ok(())
