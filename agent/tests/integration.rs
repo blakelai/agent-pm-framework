@@ -7476,7 +7476,7 @@ async fn brownfield_receipt_test_design_round() {
     let req = "04_Requirements/REQ-PRINT.md";
     let pbi = "05_Backlog/PBI-PRINT.md";
     let tc = "08_Verification/Cases/TC-PRINT.md";
-    let facts = "Print and reprint booking BK-0138 with its existing number, room A and time 14:00. For a legacy booking without a number, the confirmed paper decision is to display Unnumbered without allocating or backfilling an ID. Preserve its room and time.";
+    let facts = "Print and reprint booking BK-0138 with its existing number, room A and time 14:00. For a legacy booking without a number, the confirmed paper decision is to display 未編號 without allocating or backfilling an ID. Preserve its room and time. No representative data or environment is available. The online entry point is undecided.";
     let save = |path, text: &str| atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
     save(source, facts);
     save(
@@ -7487,24 +7487,25 @@ async fn brownfield_receipt_test_design_round() {
         )
         .unwrap(),
     );
-    let backlog = note(json!({"type":"pbi","id":"PBI-PRINT","title":"Paper receipt","satisfies":[req],"delivery_status":"proposed"}),
-        "AC-01: First print retains the existing number.\nAC-02: Reprint retains the number, room and time.\nAC-03: Legacy prints preserve missing identity.\nAC-04: Online entry point awaits a decision.").unwrap();
-    save(pbi, &backlog);
+    let backlog = note(json!({"type":"pbi","id":"PBI-PRINT","title":"Paper receipt","doc_status":"draft","language":w.language().unwrap(),"satisfies":[req],"delivery_status":"proposed"}),
+        "# Receipt backlog\n\nAC-01: First print retains the existing number.\nAC-02: Reprint retains the number, room and time.\nAC-03: Legacy prints preserve missing identity.\nAC-04: Online entry point awaits a decision.").unwrap();
+    let backlog_args = json!({"path":pbi,"expected_hash":null,"content":backlog,"citations":[{"path":req,"sha256":hash(w.read(req).unwrap().as_bytes())},{"path":source,"sha256":hash(facts.as_bytes())}]});
+    let planned_pbi = pm_agent::grounding::Packet::prepare(&w, &backlog_args).unwrap();
     let unrelated = "05_Backlog/PBI-INVENTORY.md";
     let inventory = note(
         json!({"id":"PBI-INVENTORY","type":"pbi","title":"Inventory spike","work_type":"spike","delivery_status":"proposed"}),
         "AC-01: Identify the existing inventory data source.",
     ).unwrap();
     save(unrelated, &inventory);
-    let body = "# Receipt design\n\nGiven BK-0138 in room A at 14:00, print the receipt; expect BK-0138, room A and 14:00.\nReprint the same booking; compare both copies and the record. Expect identical numbers, room and time.\nGiven a legacy booking with no number, note its room and time. Print and reprint; expect Unnumbered on both copies, unchanged room and time, and no number allocated or written back.";
+    let body = "# Receipt design\n\nGiven BK-0138 in room A at 14:00, print the receipt; expect BK-0138, room A and 14:00.\nReprint the same booking; compare both copies and the record. Expect identical numbers, room and time.\nGiven a legacy booking with no number, note its room and time. Print and reprint; expect 未編號 on both copies, unchanged room and time, and no number allocated or written back.\nExecution pending: representative data and an environment are required before running these steps.";
     let content = note(json!({"id":"TC-PRINT","type":"testcase","title":"Paper receipt","language":w.language().unwrap(),"doc_status":"draft","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-PRINT#AC-01","PBI-PRINT#AC-02","PBI-PRINT#AC-03"]}), body).unwrap();
     let paths = [source, req, pbi];
     let pins: Vec<_> = paths
         .iter()
-        .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+        .map(|p| json!({"path":p,"sha256":if *p==pbi {planned_pbi.candidate_sha256.clone()} else {hash(w.read(p).unwrap().as_bytes())}}))
         .collect();
     let args = json!({"path":tc,"expected_hash":null,"content":content,"citations":pins});
-    let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+
     let check = || {
         chat(
             "",
@@ -7516,7 +7517,8 @@ async fn brownfield_receipt_test_design_round() {
             )],
         )
     };
-    let (url,queue,requests,task)=server(vec![check(),chat("",vec![call(0,"design","write_draft",args)]),
+    let (url,queue,requests,task)=server(vec![chat("",vec![call(0,"backlog","write_draft",backlog_args)]),
+        chat("",vec![call(0,"review-pbi","submit_grounding_review",json!({"decision":"supported","checked_sources":[source, req],"assessments":assessment_values(&backlog,source,facts),"findings":[],"question":"","body":""}))]),check(),chat("",vec![call(0,"design","write_draft",args.clone())]),
         chat("",vec![call(0,"review","submit_grounding_review",json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""}))]),check(),chat("Paper cases designed. Entry point pending.",vec![])]).await;
     let cfg = w.path(".pm-agent/receipt.toml").unwrap();
     atomic_write(
@@ -7555,9 +7557,25 @@ async fn brownfield_receipt_test_design_round() {
         row["acceptance_criteria"]["PBI-PRINT"].clone()
     };
     let before = mappings(cli(&["pm", "coverage"]).await);
-    assert_eq!(before["AC-01"], json!([]));
+    assert!(before.is_null());
     cli(&["chat", "Finish the paper receipt backlog."]).await;
-    assert_eq!(w.read(tc).unwrap(), packet.candidate);
+    let saved = w.read(tc).unwrap();
+    assert_eq!(workspace::parse_note(&saved).unwrap().1.trim(), body);
+    assert_eq!(w.read(pbi).unwrap(), planned_pbi.candidate);
+    {
+        let wire = requests.lock().unwrap();
+        let reviewer_prompts: Vec<_> = wire
+            .iter()
+            .filter(|request| request["tools"][0]["function"]["name"] == "submit_grounding_review")
+            .map(|request| request["messages"][0]["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(reviewer_prompts.len(), 2);
+        assert!(
+            reviewer_prompts
+                .iter()
+                .all(|p| p.contains("Missing execution prerequisites alone"))
+        );
+    }
     let after = mappings(cli(&["pm", "coverage"]).await);
     for ac in ["AC-01", "AC-02", "AC-03"] {
         assert_eq!(after[ac], json!(["TC-PRINT"]));
@@ -7574,11 +7592,11 @@ async fn brownfield_receipt_test_design_round() {
         let prompt = reqs.last().unwrap()["messages"][0]["content"]
             .as_str()
             .unwrap();
-        assert!(prompt.contains("Save or update grounded draft cases in the same round"));
+        assert!(prompt.contains("List unavailable representative data, environment, access or scheduling as execution prerequisites"));
     }
     assert_eq!(after, mappings(cli(&["pm", "coverage"]).await));
-    assert_eq!(w.read(tc).unwrap(), packet.candidate);
-    assert_eq!(w.read(pbi).unwrap(), backlog);
+    assert_eq!(w.read(tc).unwrap(), saved);
+    assert_eq!(w.read(pbi).unwrap(), planned_pbi.candidate);
     assert_eq!(w.read(unrelated).unwrap(), inventory);
     let records = pm_agent::records::Records::load(&w).unwrap();
     assert_eq!(
@@ -7589,5 +7607,31 @@ async fn brownfield_receipt_test_design_round() {
             .count(),
         1
     );
+    assert!(
+        !records
+            .active
+            .iter()
+            .any(|d| d.kind == "question" || d.kind == "test_run")
+    );
+    let dependent = "08_Verification/Cases/TC-ENTRY.md";
+    let mut blocked = args;
+    blocked["path"] = json!(dependent);
+    blocked["content"] = json!(note(json!({"type":"testcase","id":"TC-ENTRY","title":"Entry","doc_status":"draft","language":w.language().unwrap(),"requirements":[req],"covers_ac":["PBI-PRINT#AC-04"]}), "# Entry\n\nLaunch printing from the online portal.").unwrap());
+    queue.lock().unwrap().extend([
+        chat("",vec![call(0,"dependent","write_draft",blocked)]),
+        chat("",vec![call(0,"missing-rule","submit_grounding_review",json!({"decision":"needs_clarification","checked_sources":paths,"assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"The entry point is undecided.","evidence":[]}],"findings":[{"unit_id":2,"reason":"The requested entry point changes the expected step."}],"question":"Which entry point should initiate printing?","body":"The paper decision does not establish an online entry point."}))])
+    ]);
+    cli(&["chat", "Design the online entry criterion."]).await;
+    let updated = pm_agent::records::Records::load(&w).unwrap();
+    let questions: Vec<_> = updated
+        .active
+        .iter()
+        .filter(|d| d.kind == "question")
+        .collect();
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].metadata["affected_paths"], json!([dependent]));
+    assert!(!w.path(dependent).unwrap().exists());
+    assert_eq!(w.read(tc).unwrap(), saved);
+    assert_eq!(after, mappings(cli(&["pm", "coverage"]).await));
     task.abort();
 }
