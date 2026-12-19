@@ -250,7 +250,7 @@ pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 | `assistant.text.delta` | `text`, in stream order |
 | `usage.updated` | `usage` with service-reported token counts, or null when unavailable |
 | `tool.updated` | Provider `call_id`, local `execution_id` when available, `tool`, `state`, native PM `exit_code` when available, and `artifacts`. Use `execution_id` to distinguish repeated Provider call IDs. A `stopped` tool includes the execution `status`. A `superseded` tool was withdrawn before dispatch. |
-| `turn.finished` | `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
+| `turn.finished` | Optional `clarification_receipts` for current session decisions, `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
 
 Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `limit_reached`, `waiting_clarification`, `waiting_approval`, `waiting_draft_review`, or `needs_reconciliation`. The pending object identifies the question paths, tool call, or exact draft preview for the associated pause. Reopening a saved clarification, approval, draft review, or reconciliation pause with a bare `--session ID` in JSON mode shows the saved state locally. Supply the corresponding `--answer`, `--approve`, `--apply-draft`, or `--reconcile` option to continue.
 

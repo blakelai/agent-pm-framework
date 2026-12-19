@@ -192,7 +192,42 @@ async fn governance_matches_legacy_reports_and_baseline_decisions_without_python
                 }
                 let (_, body) =
                     parse_note(result["reports"][0]["content"].as_str().unwrap()).unwrap();
-                assert_eq!(body.trim(), case[key].as_str().unwrap(), "{name}/{key}");
+                if command == "coverage" {
+                    // Older Vault reports have no per-AC design findings. Compare every
+                    // original column and gap after removing only the additional details.
+                    let table = body
+                        .split("\n## Acceptance criterion design coverage\n")
+                        .next()
+                        .unwrap();
+                    let normalized = table
+                        .lines()
+                        .map(|line| {
+                            let Some((columns, gaps)) =
+                                line.strip_suffix(" |").and_then(|s| s.rsplit_once(" | "))
+                            else {
+                                return line.to_owned();
+                            };
+                            let original = gaps
+                                .split("；")
+                                .filter(|g| !g.starts_with("Missing test design for "))
+                                .collect::<Vec<_>>();
+                            let gaps = if original.is_empty() {
+                                "Coverage complete".to_owned()
+                            } else {
+                                original.join("；")
+                            };
+                            format!("{columns} | {gaps} |")
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    assert_eq!(
+                        normalized.trim(),
+                        case[key].as_str().unwrap(),
+                        "{name}/{key}"
+                    );
+                } else {
+                    assert_eq!(body.trim(), case[key].as_str().unwrap(), "{name}/{key}");
+                }
             }
         }
         let result = run(&w, "fingerprint", &["REQ-001"]).await;

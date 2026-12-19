@@ -14,3 +14,5 @@ Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the r
 3. Check normal, rejected, timeout, duplicate, partial-success, compensation and manual paths against evidence. Raise unspecified behavior as questions. Use a timeboxed Spike for unresolved technical questions and [Baselines and changes](../../00_Governance/Baselines-and-Changes.md) for approved content.
 
 For each near-term REQ, identify its business purpose, responsible system and observable result. Check each material exception against evidence. Report missing PBI or test links from the coverage result.
+
+Describe each grounded scenario with its starting conditions, action and observable outcome. If stable PBI/AC and shared REQ records already exist in scope, follow [same-round test design](06-Backlog.md#same-round-test-design). Otherwise keep scenarios in the PRD draft until those records exist. Do not create placeholder IDs or links.

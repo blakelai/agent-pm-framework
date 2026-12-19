@@ -1,15 +1,16 @@
 //! Operator-only public CLI. This command is intentionally outside the PM tool registry.
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
+use pm_agent::operator_terminal::{ask, display};
 use pm_agent::{
     editing::{Edit, Preview, Target},
     workspace::{Workspace, WorkspaceLock, hash},
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::fs::File;
 use std::{
-    fs::File,
-    io::{self, BufRead, IsTerminal, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -131,30 +132,6 @@ fn prepare(w: &Workspace, path: &Path) -> Result<Prepared> {
 }
 
 // Escape terminal controls in untrusted document content, preserving line breaks.
-fn display(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            if c != '\n'
-                && (c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-            {
-                c.escape_default().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect()
-}
-
-fn ask(input: &mut impl BufRead, output: &mut File, prompt: &str) -> Result<String> {
-    write!(output, "{prompt} ")?;
-    output.flush()?;
-    let mut line = String::new();
-    ensure!(input.read_line(&mut line)? != 0, "Review cancelled");
-    let answer = line.trim();
-    ensure!(!answer.is_empty(), "Review cancelled");
-    Ok(answer.to_owned())
-}
-
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let cmd = Command::parse_from(
         std::iter::once("pm-agent pm review").chain(args.iter().map(String::as_str)),
@@ -185,14 +162,10 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         }
         Action::Record { proposal, expect } => {
             ensure!(
-                proposal != Path::new("-") && io::stdin().is_terminal(),
+                proposal != Path::new("-"),
                 "Record requires a proposal file and an interactive controlling terminal"
             );
-            let mut tty = File::options()
-                .read(true)
-                .write(true)
-                .open("/dev/tty")
-                .context("Record requires an interactive controlling terminal")?;
+            let mut tty = pm_agent::operator_terminal::open()?;
             let mut input = io::BufReader::new(tty.try_clone()?);
             let mut p = prepare(&w, &proposal)?;
             ensure!(

@@ -1,5 +1,6 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
 pub(crate) mod correction;
+pub mod execution;
 pub mod force_withdrawal;
 pub(crate) mod withdrawal;
 use crate::{
@@ -251,19 +252,22 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
             d.metadata["resolution"] == format!("{path}#{id}"),
             "Missing reviewed conclusion locator"
         );
-        let start = format!("<!-- decision:{id} -->\n");
-        let end = format!("\n<!-- end:{id} -->");
-        ensure!(
-            text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
-            "Ambiguous or missing conclusion section"
-        );
-        let (_, tail) = text.split_once(&start).context("Missing decision start")?;
-        let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
-        ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
-        let decision = decision.to_owned();
-        return Ok(decision);
+        return Ok(conclusion_section(&text, &id)?.to_owned());
     }
     Ok(text)
+}
+
+pub(crate) fn conclusion_section<'a>(text: &'a str, id: &str) -> Result<&'a str> {
+    let start = format!("<!-- decision:{id} -->\n");
+    let end = format!("\n<!-- end:{id} -->");
+    ensure!(
+        text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
+        "Ambiguous or missing conclusion section"
+    );
+    let (_, tail) = text.split_once(&start).context("Missing decision start")?;
+    let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
+    ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
+    Ok(decision)
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
     let d = records::read(w, path)?;
@@ -633,7 +637,7 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
     }
     let eligible = scoped && !lines.is_empty();
     let mut next = if eligible {
-        "Can continue: evidence-backed work outside the listed dependencies. Each proposed write is checked against its targets, sources and dependencies."
+        "Can continue: evidence-backed work outside the listed dependencies. For an explicitly affected BRD or provisional plan, resubmit the original record and path for ordinary grounding review. Preserve pending decisions and qualify conditional work. Each proposed write is checked against its targets, sources and dependencies."
     } else {
         "Independent writes cannot be established. Inspect existing evidence and clarify the scope first."
     }.to_string();
@@ -677,7 +681,7 @@ pub fn blockers(
 }
 
 /// Follow dependencies from the proposed version, the persisted version and citations.
-fn candidate_scope(
+pub(crate) fn candidate_scope(
     records: &Records,
     path: &str,
     content: Option<&str>,
@@ -748,9 +752,18 @@ fn blockers_in(
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),
             Ok(paths) => match &targets {
                 Err(error) => Some(format!("Cannot establish independence: {error:#}")),
-                Ok(targets) => targets
-                    .iter()
-                    .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}"))),
+                Ok(targets) => {
+                    let hit = targets
+                        .iter()
+                        .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}")));
+                    if hit.is_some()
+                        && let Some(text) = content
+                        && execution::permits(&records.workspace, q, path, text, citations)?
+                    {
+                        continue;
+                    }
+                    hit
+                }
             },
         };
         if let Some(reason) = reason {
@@ -763,6 +776,63 @@ fn blockers_in(
     }
     Ok(found)
 }
+/// Determine whether the only intersections are explicit open questions on this
+/// exact draft. Project, inherited, invalid and ambiguous scopes stay blocked.
+pub(crate) fn provisional_questions(
+    w: &Workspace,
+    path: &str,
+    affected_path: &str,
+    lineage: &BTreeSet<&str>,
+    content: &str,
+    citations: &[Value],
+) -> Result<Vec<(String, String, String)>> {
+    let records = Records::for_edit(w)?;
+    let targets = candidate_scope(&records, path, Some(content), citations)?;
+    let mut questions = Vec::new();
+    for q in records
+        .active
+        .iter()
+        .filter(|q| q.kind == "question" && q.metadata.get("clarification_schema").is_some())
+    {
+        let affected = effective_affected(&records, q)?;
+        ensure!(
+            !affected.contains_key("*"),
+            "Project clarification still blocks this draft"
+        );
+        let intersections: Vec<_> = targets
+            .iter()
+            .filter(|p| affected.contains_key(*p))
+            .collect();
+        if intersections.is_empty() || execution::permits(w, q, path, content, citations)? {
+            continue;
+        }
+        ensure!(
+            intersections.iter().any(|p| p.as_str() == affected_path)
+                && intersections
+                    .iter()
+                    .all(|p| p.as_str() == affected_path || lineage.contains(p.as_str()))
+                && q.metadata["workflow_status"] == "open"
+                && q.metadata["blocking_scope"] == "records"
+                && list(&q.metadata, "affected_paths")? == [affected_path]
+                && list(&q.metadata, "affected_ids")?.is_empty(),
+            "Unresolved dependency blocks this draft: {}",
+            q.path
+        );
+        let id = q.id.as_deref().context("Question has no ID")?;
+        ensure!(
+            q.path == format!("07_Decisions/{id}.md") && records.by_id(id)?.path == q.path,
+            "Question identity mismatch"
+        );
+        questions.push((
+            id.to_owned(),
+            q.title.clone(),
+            workspace::hash(w.read(&q.path)?.as_bytes()),
+        ));
+    }
+    questions.sort();
+    Ok(questions)
+}
+
 pub fn ensure_draft(w: &Workspace, path: &str, content: &str, citations: &[Value]) -> Result<()> {
     let blocked = blockers(w, path, Some(content), citations)?;
     ensure!(

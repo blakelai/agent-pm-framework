@@ -280,7 +280,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         let label = if tool_display::failed(&value) {"Project operation reported errors · expand for details"} else {"Project operation finished · review the result"};
                         app.status = label.into();
                         app.progress.finish(label);
-                        app.messages.tool(&call, "Result recorded", Some(&result));
+                        app.messages.tool_at(&call, "Result recorded", Some(&result), Some(&workspace));
                     },
                     Outcome::Probe(observation)=>{
                         app.notice(&observation.markdown());
@@ -1131,6 +1131,21 @@ fn dispatch(
     {
         app.user_message(&input);
     }
+    if input == "/exclude-question" || input.starts_with("/exclude-question ") {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        let id = input
+            .strip_prefix("/exclude-question ")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("Use /exclude-question QUESTION-ID")?;
+        let session = app
+            .session
+            .as_mut()
+            .context("Resume the originating Chat")?;
+        session.exclude_question(workspace, store, id)?;
+        app.notice("Outside current scope / 不在本次範圍。未作答；相依工作仍待決。Use /continue-independent for supported work.");
+        return Ok(None);
+    }
     if input == "/finish-grilling" || input.starts_with("/finish-grilling ") {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
         let session = app
@@ -1787,6 +1802,11 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     app.usage = session.usage.clone();
     app.answer_correction = None;
     app.resume_chat(&session);
+    let hint = app.status.clone();
+    for notice in session.clarification_notices(workspace) {
+        app.notice(&notice);
+    }
+    app.status = hint;
     app.session = Some(session);
     Ok(())
 }
@@ -1978,6 +1998,22 @@ mod tests {
         restored.refresh_questions(&w).unwrap();
         assert!(restored.questions[0].resolved);
         assert!(restored.questions[0].answer.is_none());
+        resume_session(&w, &mut app, &store, &restored.id).unwrap();
+        let text = app
+            .messages
+            .render(240)
+            .0
+            .lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Published, no further confirmation needed"),
+            "{text}"
+        );
+        assert!(text.contains("Unresolved"));
+        assert_eq!(app.session.as_ref().unwrap().history, restored.history);
     }
 
     #[test]

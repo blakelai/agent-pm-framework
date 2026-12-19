@@ -271,7 +271,7 @@ async fn grounding_question_reopens_at_each_publication_boundary_without_review_
         let args = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(b"Deposit unknown.")}]});
         let review = json!({"decision":"needs_clarification","checked_sources":[source],
             "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"No decision","evidence":[]}],
-            "findings":[{"claim":claim,"reason":"Unknown amount"}],"question":QUESTIONS[0].0,"body":QUESTIONS[0].1});
+            "findings":[{"unit_id":2,"reason":"Unknown amount"}],"question":QUESTIONS[0].0,"body":QUESTIONS[0].1});
         let tool = |i, id, name, args: Value| json!({"index":i,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
         let fixtures = [
             vec![
@@ -385,5 +385,73 @@ async fn grounding_question_reopens_at_each_publication_boundary_without_review_
         assert!(!w.path(target).unwrap().exists());
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         server.abort();
+    }
+}
+
+#[tokio::test]
+async fn deferred_question_recovery_retains_the_original_pending_write_once() {
+    for boundary in [0, 1] {
+        let (_dir, w) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:1/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "workflow").unwrap();
+        let args = json!({"question":QUESTIONS[0].0,"body":QUESTIONS[0].1,"blocking_scope":"records","affected_paths":["06_Delivery/Release.md"]});
+        let ask = Call {
+            id: "ask".into(),
+            execution_id: None,
+            name: "ask_clarification".into(),
+            arguments: args.to_string(),
+        };
+        let draft = Call {
+            id: "write".into(),
+            execution_id: None,
+            name: "write_draft".into(),
+            arguments: "{}".into(),
+        };
+        s.pending = vec![ask.clone(), draft.clone()];
+        s.status = Status::Running;
+        rt.save(&s).unwrap();
+        let id = s.id.clone();
+        let mut plan = rt.plan_questions(&s, &args).unwrap();
+        plan.later_gate = true;
+        let q = plan.questions[0].path.clone();
+        rt.store
+            .begin_question_round(&id, &ask, &serde_json::to_string(&plan).unwrap())
+            .unwrap();
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            plan.finish(&w, &rt.store, &mut s, &tx, |n| {
+                if n == boundary {
+                    std::panic::panic_any(Interrupted(n));
+                }
+            })
+            .unwrap();
+        }));
+        assert_eq!(
+            attempt.unwrap_err().downcast_ref::<Interrupted>(),
+            Some(&Interrupted(boundary))
+        );
+        drop(rt);
+        let rt = Runtime::open_chat(w.clone(), cfg).await.unwrap();
+        let mut saved: Session = rt.store.load(&id).unwrap();
+        recover_questions(&w, &rt.store, &mut saved, &tx).unwrap();
+        let recovered: Session = rt.store.load(&id).unwrap();
+        assert_eq!(recovered.pending, vec![draft]);
+        assert_eq!(recovered.status, Status::Running);
+        assert_eq!(
+            recovered.later_gate_questions.get(&q),
+            Some(&hash(w.read(&q).unwrap().as_bytes()))
+        );
+        assert_eq!(recovered.questions.len(), 1);
+        assert_eq!(notes(&w, &id).len(), 1);
+        assert_eq!(rt.store.calls(&id).unwrap().len(), 1);
+        assert!(
+            QuestionIntent::pending(&rt.store, &recovered)
+                .unwrap()
+                .is_none()
+        );
     }
 }

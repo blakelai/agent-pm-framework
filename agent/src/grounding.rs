@@ -1,4 +1,5 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
+pub mod package_forecast;
 use crate::{
     provider::{Completion, ToolSpec},
     tools,
@@ -19,9 +20,10 @@ Keep unknown dependencies unknown; exclusions do not establish absence of all in
 Static code proves only what the inspected code states, not deployment or absence elsewhere.
 Timeout, atomicity, retry, compensation, initial states and business benefits need supplied support
 or explicit premises and reasoning. Unknowns honestly left pending are acceptable in an independent draft.
+For AC and test-case design, check the expected behavior against its supplied source. A hypothetical precondition or proposed step does not assert that representative data, an environment, access or a time slot is available. Missing execution prerequisites alone do not require clarification or revision of a grounded design; accept them as pending execution. Challenge unsupported claims of availability, actual results or authorization. If a missing rule would change the expected result itself, identify the affected unit and decision; keep independent designs eligible.
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
-If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. For those return needs_clarification with the exact
-candidate quotation, explanation and specific questions/material requests. The question and body must use
+If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. Ask only if the missing premise changes an identifiable deliverable now. Inspect the supplied existing-system evidence. For a fact irrelevant to that deliverable, omit or qualify the claim. When a candidate itself lists a question, independently test its necessity: compare plausible answers against the requested observable outcome. Uncertain correspondence between current-system artifacts, labels, or components can stay an explicit evidence limitation when the requested behavior and acceptance criteria remain identical. If the author elevated that limitation into a prerequisite, request a wording revision; do not send the question to the operator. If choosing between genuinely different requested outcomes changes scope or acceptance, ask. For material missing premises return needs_clarification with the affected
+packet unit_id, explanation and specific questions/material requests. The question and body must use
 the packet's document_language. List distinct decisions in impact order with stable ties. For each finding, give its ready question, or set deferred_until to the exact text of a ready material question in this review. For an already-open prerequisite, restate it as a ready question with the same scope. Deferred findings cannot serve as prerequisites. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
 In the body, name what the inspected source establishes, the precise missing premise and the affected work.
 Keep dependent findings for reassessment after actual answers. Include independent ready decisions now. Offer an optional suggestion only with a source-backed rationale in the reason. Invite a free-form answer or pending confirmation.
@@ -36,7 +38,7 @@ representations as quotations. Do not use a generated draft as sole evidence for
 business assertion. A request to create a document is not evidence for facts invented within it.
 Use unknown only when the candidate explicitly leaves the fact unknown. Use structural only for labels,
 headings, markup or navigation without a factual/normative assertion. If any part lacks support, classify
-the entry needs_clarification and include a matching finding. Do not hide an unsupported assertion by
+the entry needs_clarification and include a finding with that unit_id. Each finding identifies exactly one unresolved unit. Several findings may address different issues on the same unit. The application attaches the exact candidate text; do not send a claim or candidate quotation field. Do not hide an unsupported assertion by
 calling it structural or unknown. In particular, an email process does not imply no automated validation;
 a helper function does not prove an end-to-end deployment, or the absence of capabilities elsewhere.
 In checked_sources, copy EVERY packet.sources.path exactly once, including context notes, task inputs and
@@ -53,6 +55,9 @@ pub struct Source {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Packet {
+    /// Populated only after checking the answer against the live Question and session.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolved_answers: BTreeMap<String, ResolvedAnswer>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delivery_focused: bool,
     pub document_language: String,
@@ -64,6 +69,15 @@ pub struct Packet {
     #[serde(default)]
     pub units: Vec<Unit>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ResolvedAnswer {
+    question_sha256: String,
+    answer_path: String,
+    answer_sha256: String,
+    question_id: String,
+    locator: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Unit {
@@ -72,8 +86,8 @@ pub struct Unit {
 }
 /// Keep every nonempty body line, including headings, tables and code. No semantic filtering.
 pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
-    let (_, body) = parse_note(candidate)?;
-    let units: Vec<_> = body
+    let (meta, body) = parse_note(candidate)?;
+    let mut units: Vec<_> = body
         .lines()
         .filter(|line| !line.trim().is_empty())
         .enumerate()
@@ -82,6 +96,13 @@ pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
             text: line.into(),
         })
         .collect();
+    if let Some(packages) = scoped_packages(&meta) {
+        for (i, package) in packages.iter().enumerate() {
+            for field in PACKAGE_FIELDS {
+                units.push(Unit { id: units.len()+1, text: format!("Work package {}: validate {field} at {} line {} in the context of this whole package, its qualifications and all open decisions.", i+1, package["source"], package[field]) });
+            }
+        }
+    }
     ensure!(
         !units.is_empty() && units.len() <= 256,
         "Grounding requires 1 through 256 nonempty body lines; narrow the draft. Nothing was truncated"
@@ -177,12 +198,8 @@ fn check_upstream_pins(
     meta: &Value,
     sources: &BTreeMap<String, Source>,
 ) -> Result<()> {
-    let (field, kind) = match meta["type"].as_str() {
-        Some("prd") => ("parents", "brd"),
-        Some("requirement") => ("parents", "prd"),
-        Some("pbi") => ("satisfies", "requirement"),
-        Some("testcase") => ("requirements", "requirement"),
-        _ => return Ok(()),
+    let Some((field, kind)) = meta["type"].as_str().and_then(design_parent) else {
+        return Ok(());
     };
     if meta[field].is_null() || meta[field].as_array().is_some_and(Vec::is_empty) {
         ensure!(
@@ -203,8 +220,230 @@ fn check_upstream_pins(
     Ok(())
 }
 
+/// A scoped child may follow only one complete, typed design lineage. Operational
+/// states and multi-branch dependencies still use the ordinary blocking gate.
+pub(crate) fn design_parent(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "prd" => Some(("parents", "brd")),
+        "requirement" => Some(("parents", "prd")),
+        "pbi" => Some(("satisfies", "requirement")),
+        "testcase" => Some(("requirements", "requirement")),
+        _ => None,
+    }
+}
+
+const PACKAGE_FIELDS: [&str; 5] = ["scope", "estimate", "dependency", "periods", "capacity"];
+
+fn scoped_packages(meta: &Value) -> Option<&Vec<Value>> {
+    (meta["type"] == "plan"
+        && meta["forecast_version"] == 1
+        && meta.get("pending_decisions").is_some())
+    .then(|| meta["work_packages"].as_array())
+    .flatten()
+}
+
+fn package_quote(packet: &Packet, package: &Value, field: &str, e: &Support) -> bool {
+    let Some(line) = package[field].as_u64().and_then(|n| n.checked_sub(1)) else {
+        return false;
+    };
+    package["source"] == e.path
+        && !e.quote.trim().is_empty()
+        && packet
+            .sources
+            .iter()
+            .find(|s| s.path == e.path)
+            .and_then(|s| s.content.lines().nth(line as usize))
+            .is_some_and(|l| l.trim() == e.quote.trim())
+}
+
+/// Each locator is a one-based line in a pinned, content-addressed participant asset.
+/// Numeric locators keep unchecked free text out of the plan's structured metadata.
+fn package_lines(w: &Workspace, meta: &Value, citations: &[Value]) -> Result<()> {
+    let packages = meta["work_packages"]
+        .as_array()
+        .context("Declare work_packages")?;
+    ensure!(
+        !packages.is_empty(),
+        "Declare the estimate scope of every work package"
+    );
+    for package in packages {
+        let fields = package.as_object().context("Invalid work package")?;
+        ensure!(
+            fields.len() == 6,
+            "Expected source, scope, estimate, dependency, periods and capacity"
+        );
+        let path = tools::string(package, "source")?;
+        let bytes = w.read(path)?;
+        let digest = hash(bytes.as_bytes());
+        ensure!(
+            path == format!("01_Sources/Assets/{digest}.md")
+                && citations
+                    .iter()
+                    .any(|c| c["path"] == path && c["sha256"] == digest),
+            "Pin the original estimate asset at its content address"
+        );
+        let lines: Vec<_> = bytes.lines().collect();
+        for key in PACKAGE_FIELDS {
+            let index = package[key]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1))
+                .context("Use positive one-based source line numbers")?;
+            ensure!(
+                lines.get(index).is_some_and(|l| !l.trim().is_empty()),
+                "Missing work package {key} source line"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn design_lineage(
+    records: &crate::records::Records,
+    meta: &Value,
+    citations: &[Value],
+) -> Result<Vec<crate::workspace::Document>> {
+    let kind = tools::string(meta, "type")?;
+    let mut current = meta;
+    let mut lineage = Vec::new();
+    while let Some((field, expected)) = design_parent(tools::string(current, "type")?) {
+        let mut parents = records.targets(current.get(field), &[expected])?;
+        ensure!(
+            parents.len() == 1,
+            "Scoped design needs one explicit {expected} in {field}"
+        );
+        let parent = parents.remove(0);
+        crate::records::positive_version(&parent.metadata)?;
+        if lineage.is_empty() {
+            ensure!(
+                citations
+                    .iter()
+                    .any(|c| c["path"] == parent.path && c["sha256"] == parent.hash),
+                "Pin the current parent {expected} at {}",
+                parent.path
+            );
+        } else {
+            ensure!(
+                current["sources"].as_array().is_some_and(|links| links
+                    .iter()
+                    .any(|link| link["resource"] == parent.path && link["sha256"] == parent.hash)),
+                "Parent lineage changed or lacks a source pin at {}",
+                parent.path
+            );
+        }
+        lineage.push(parent);
+        current = &lineage.last().unwrap().metadata;
+    }
+    if kind == "pbi" {
+        let parents = records.targets(meta.get("parents"), &["prd"])?;
+        ensure!(
+            parents.len() == 1 && parents[0].path == lineage[1].path,
+            "PBI must retain its requirement's PRD parent"
+        );
+        ensure!(
+            meta["work_type"] == "feature" && meta["delivery_status"] == "proposed",
+            "Only proposed feature design is eligible"
+        );
+    }
+    Ok(lineage)
+}
+
+/// A PBI cited by a test design is a parallel trace to its requirement.
+fn testcase_acceptance_parent(
+    records: &crate::records::Records,
+    candidate: &crate::workspace::Document,
+    citations: &[Value],
+    lineage: &[crate::workspace::Document],
+) -> Result<Option<crate::workspace::Document>> {
+    let claims_coverage = match candidate.metadata.get("covers_ac") {
+        None => false,
+        Some(value) => !value
+            .as_array()
+            .context("covers_ac must be a list")?
+            .is_empty(),
+    };
+    let mut paths = crate::validation::scope_dependencies(records, candidate)?;
+    paths.extend(
+        citations
+            .iter()
+            .filter_map(|c| c["path"].as_str().map(str::to_owned)),
+    );
+    let mut pbis = records
+        .active
+        .iter()
+        .filter(|d| d.kind == "pbi" && paths.contains(&d.path));
+    let Some(pbi) = pbis.next() else {
+        ensure!(
+            !claims_coverage,
+            "Read and pin the acceptance item named in covers_ac"
+        );
+        return Ok(None);
+    };
+    ensure!(
+        pbis.next().is_none(),
+        "Scoped test design requires an unambiguous acceptance item"
+    );
+    ensure!(
+        citations
+            .iter()
+            .any(|c| c["path"] == pbi.path && c["sha256"] == pbi.hash),
+        "Read and pin the current acceptance item {}",
+        pbi.path
+    );
+    let m = &pbi.metadata;
+    if !m["version"].is_null() {
+        crate::records::positive_version(m)?;
+    }
+    ensure!(
+        m["doc_status"] == "draft"
+            && m["delivery_status"] == "proposed"
+            && m["work_type"] == "feature",
+        "Only proposed feature acceptance criteria can enter scoped test design"
+    );
+    for (field, parent) in [("satisfies", &lineage[0]), ("parents", &lineage[1])] {
+        let targets = records.targets(m.get(field), &[&parent.kind])?;
+        ensure!(
+            targets.len() == 1
+                && targets[0].path == parent.path
+                && m["sources"].as_array().is_some_and(|pins| pins
+                    .iter()
+                    .any(|pin| pin["resource"] == parent.path && pin["sha256"] == parent.hash)),
+            "Acceptance item must retain the same current requirement and PRD"
+        );
+    }
+    if claims_coverage {
+        let criteria = crate::traceability::case_criteria(records, candidate)?;
+        ensure!(
+            !criteria.is_empty() && criteria.iter().all(|(id, _)| Some(id) == pbi.id.as_ref()),
+            "Scoped covers_ac must identify criteria on the single pinned acceptance item"
+        );
+        for ac in crate::traceability::declared_criteria(&candidate.body) {
+            ensure!(
+                criteria.contains(&(pbi.id.clone().context("Missing PBI ID")?, ac.clone())),
+                "Body declares {ac} outside covers_ac"
+            );
+        }
+        return Ok(Some(pbi.clone()));
+    }
+    // Legacy cases identified their acceptance criteria in the body.
+    let ids = regex::Regex::new(r"\bAC-[0-9]+\b")?;
+    let available = crate::traceability::declared_criteria(&pbi.body);
+    let used: BTreeSet<_> = ids.find_iter(&candidate.body).map(|m| m.as_str()).collect();
+    ensure!(
+        !used.is_empty() && used.iter().all(|ac| available.contains(*ac)),
+        "Identify the acceptance criteria defined by the pinned PBI"
+    );
+    Ok(Some(pbi.clone()))
+}
+
 impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
+        let (meta, _) = parse_note(tools::string(args, "content")?)?;
+        ensure!(
+            meta["type"] != "plan" || meta.get("forecast_version").is_none(),
+            "Use the scoped package forecast only for an affected BRD; otherwise submit an ordinary draft plan"
+        );
+
         let path = tools::string(args, "path")?;
         let candidate = w.prepare_draft(
             path,
@@ -212,6 +451,201 @@ impl Packet {
             args["expected_hash"].as_str(),
             args["citations"].as_array().context("Missing citations")?,
         )?;
+        Self::from_candidate(w, args, candidate)
+    }
+
+    pub(crate) fn provisional(
+        w: &Workspace,
+        args: &Value,
+        identity: &(String, String),
+    ) -> Result<Self> {
+        let path = tools::string(args, "path")?;
+        let citations = args["citations"].as_array().context("Missing citations")?;
+        let candidate = w.prepare_review_candidate(
+            path,
+            tools::string(args, "content")?,
+            args["expected_hash"].as_str(),
+            citations,
+        )?;
+        let (mut meta, mut body) = parse_note(&candidate)?;
+        ensure!(
+            meta["id"] == identity.0
+                && meta["type"] == identity.1
+                && ((identity.1 == "brd" && path.starts_with("04_Requirements/"))
+                    || (design_parent(&identity.1).is_some()
+                        && path.starts_with(match identity.1.as_str() {
+                            "pbi" => "05_Backlog/",
+                            "testcase" => "08_Verification/Cases/",
+                            _ => "04_Requirements/",
+                        })
+                        && !w.path(path)?.exists())
+                    || (identity.1 == "plan" && path.starts_with("09_Operations/"))),
+            "Provisional review requires the same BRD or planning draft identity"
+        );
+        if w.path(path)?.exists() {
+            let (old, _) = parse_note(&w.read(path)?)?;
+            ensure!(
+                old["type"] == meta["type"],
+                "Preserve the original provisional record type"
+            );
+        }
+        // The IDs and record digests are application-owned. Readiness or routing
+        // fields cannot be smuggled through front matter outside the unit review.
+        let records = crate::records::Records::for_edit(w)?;
+        // Preserve real document version and typed provenance. Valid inputs
+        // do not have to remove their links to enter provisional review.
+        if !meta["version"].is_null() {
+            ensure!(
+                meta["version"].as_u64().is_some_and(|v| v > 0),
+                "Document version must be a positive integer"
+            );
+        }
+        let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
+        let package_plan = identity.1 == "plan" && meta.get("forecast_version").is_some();
+        let lineage = if package_plan {
+            ensure!(
+                !w.path(path)?.exists(),
+                "Scoped package plan must be a new draft"
+            );
+            package_lines(w, &meta, citations)?;
+            ensure!(
+                body.trim() == package_forecast::REQUEST
+                    && meta["title"] == package_forecast::TITLE,
+                "Submit only the fixed conditional forecast heading; application renders all claims"
+            );
+            let parents = records.targets(meta.get("parents"), &["brd"])?;
+            ensure!(
+                parents.len() == 1
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == parents[0].path && c["sha256"] == parents[0].hash),
+                "Pin one versioned BRD parent for a package plan"
+            );
+            crate::records::positive_version(&parents[0].metadata)?;
+            parents
+        } else {
+            design_lineage(&records, &meta, citations)?
+        };
+        if !lineage.is_empty() {
+            ensure!(
+                meta["doc_status"] == "draft"
+                    && (meta["workflow_status"].is_null() || meta["workflow_status"] == "draft"),
+                "Only new design drafts can enter scoped review"
+            );
+        }
+        let affected = lineage.last().map(|d| d.path.clone());
+        let affected_path = affected.as_deref().unwrap_or(path);
+        let mut lineage = lineage;
+        if identity.1 == "testcase"
+            && let Some(pbi) = testcase_acceptance_parent(
+                &records,
+                &crate::records::parse_document(path, &candidate)?,
+                citations,
+                &lineage,
+            )?
+        {
+            lineage.push(pbi);
+        }
+        let lineage_paths: BTreeSet<_> = lineage.iter().map(|d| d.path.as_str()).collect();
+        let pending = crate::clarification::provisional_questions(
+            w,
+            path,
+            affected_path,
+            &lineage_paths,
+            &candidate,
+            citations,
+        )?;
+        ensure!(
+            !pending.is_empty(),
+            "Pending scope changed; resubmit through ordinary review"
+        );
+        if package_plan {
+            body = package_forecast::render(w, &meta, affected_path, &pending)?;
+        }
+        for parent in &lineage {
+            for (id, _, digest) in &pending {
+                ensure!(
+                    citations
+                        .iter()
+                        .any(|c| c["path"] == format!("07_Decisions/{id}.md")
+                            && c["sha256"] == *digest),
+                    "Pin the affected Question alongside its BRD"
+                );
+                ensure!(
+                    parent.metadata["pending_decisions"]
+                        .as_array()
+                        .is_some_and(|entries| entries.iter().any(|entry| entry["id"] == *id
+                            && entry["question_sha256"] == *digest
+                            && entry["affected_path"] == affected_path)),
+                    "Each upstream design record must already record this exact pending decision"
+                );
+            }
+        }
+        for doc in records.targets(meta.get("evidence").filter(|v| !v.is_null()), &["evidence"])? {
+            ensure!(
+                pinned(&doc.path),
+                "Pin the actual EVD record {} alongside the original sources",
+                doc.path
+            );
+        }
+        for name in meta["contexts"].as_array().into_iter().flatten() {
+            let doc = records
+                .active
+                .iter()
+                .find(|d| d.kind == "glossary" && d.metadata["context"] == *name)
+                .context("Unrecognized glossary context")?;
+            ensure!(
+                pinned(&doc.path),
+                "Pin the applicable glossary record {}",
+                doc.path
+            );
+        }
+        for (key, value) in meta.as_object().context("Invalid metadata")? {
+            if (package_plan
+                && matches!(
+                    key.as_str(),
+                    "parents" | "work_packages" | "forecast_version" | "forecast_input"
+                ))
+                || (identity.1 == "testcase" && key == "covers_ac")
+            {
+                continue;
+            }
+            if design_parent(&identity.1).is_some_and(|(field, _)| key == field)
+                || identity.1 == "pbi" && key == "parents"
+                || identity.1 == "requirement"
+                    && key == "requirement_kind"
+                    && matches!(value.as_str(), Some("FR" | "NFR"))
+                || identity.1 == "pbi" && matches!(key.as_str(), "work_type" | "delivery_status")
+            {
+                continue;
+            }
+            if !matches!(
+                key.as_str(),
+                "id" | "type"
+                    | "contexts"
+                    | "evidence"
+                    | "version"
+                    | "title"
+                    | "doc_status"
+                    | "language"
+                    | "sources"
+                    | "evidence_paths"
+                    | "pending_decisions"
+                    | "workflow_status"
+            ) {
+                ensure!(
+                    value.is_null() || value.as_array().is_some_and(Vec::is_empty),
+                    "Leave {key} unset in provisional metadata; cite and review any supported facts in the body"
+                );
+            }
+        }
+        let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
+        meta["pending_decisions"] = json!(entries);
+        Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)
+    }
+
+    fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
+        let path = tools::string(args, "path")?;
         let mut pending: VecDeque<(String, String)> = args["citations"]
             .as_array()
             .unwrap()
@@ -224,6 +658,7 @@ impl Packet {
             })
             .collect::<Result<_>>()?;
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
+        let mut resolved_answers = BTreeMap::new();
         let mut bytes = candidate.len();
         while let Some((source_path, expected)) = pending.pop_front() {
             ensure!(
@@ -256,6 +691,27 @@ impl Packet {
                 if meta.get("clarification_schema").is_some() && meta.get("answer_path").is_some() {
                     let document = crate::records::read(w, &source_path)?;
                     crate::clarification::answer(w, &document)?;
+                    let answer_path = tools::string(&meta, "answer_path")?;
+                    let id = tools::string(&meta, "id")?;
+                    let locator = format!("{answer_path}#{id}");
+                    if source_path == format!("07_Decisions/{id}.md")
+                        && document.kind == "question"
+                        && meta["clarification_schema"] == crate::clarification::PROFILE
+                        && meta["workflow_status"] == "resolved"
+                        && meta["resolution"] == locator
+                        && answer_path.starts_with("01_Sources/Assets/CLARIFICATION-")
+                    {
+                        resolved_answers.insert(
+                            source_path.clone(),
+                            ResolvedAnswer {
+                                question_sha256: digest.clone(),
+                                answer_path: answer_path.into(),
+                                answer_sha256: tools::string(&meta, "answer_sha256")?.into(),
+                                question_id: id.into(),
+                                locator,
+                            },
+                        );
+                    }
                     pending.push_back((
                         tools::string(&meta, "answer_path")?.into(),
                         tools::string(&meta, "answer_sha256")?.into(),
@@ -287,6 +743,7 @@ impl Packet {
         check_upstream_pins(w, &meta, &sources)?;
         check_question_links(w, path, &body, &sources)?;
         Ok(Self {
+            resolved_answers,
             delivery_focused: w.delivery_focused()?,
             document_language: w.language()?,
             path: path.into(),
@@ -296,14 +753,68 @@ impl Packet {
             sources: sources.into_values().collect(),
         })
     }
+    fn independent_quote(&self, path: &str, quote: &str) -> bool {
+        let question = path.starts_with("07_Decisions/QUESTION-");
+        if !question && !path.starts_with("01_Sources/Assets/CLARIFICATION-") {
+            return true;
+        }
+        self.resolved_answers.iter().any(|(question_path, answer)| {
+            let pinned = |path: &str, digest: &str| {
+                self.sources
+                    .iter()
+                    .find(|source| source.path == path && source.sha256 == digest)
+            };
+            let Some(asset) = pinned(&answer.answer_path, &answer.answer_sha256) else {
+                return false;
+            };
+            pinned(question_path, &answer.question_sha256).is_some()
+                && ((path == answer.answer_path
+                    && crate::clarification::conclusion_section(
+                        &asset.content,
+                        &answer.question_id,
+                    )
+                    .is_ok_and(|decision| decision.contains(quote)))
+                    || (path == question_path
+                        && quote == format!("resolution: \"{}\"", answer.locator)))
+        })
+    }
+
     pub fn policy(&self) -> String {
+        let provisional =
+            parse_note(&self.candidate).is_ok_and(|(m, _)| m.get("pending_decisions").is_some());
+        let policy = if provisional {
+            format!(
+                "{POLICY}\nThe application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. A verified resolved Question resolution locator establishes only that its answer was recorded. For its substance quote the corresponding verified decision section in the clarification conclusion, with the resolved Question pinned alongside it. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work."
+            )
+        } else {
+            POLICY.to_owned()
+        };
+        let policy = if provisional
+            && parse_note(&self.candidate)
+                .is_ok_and(|(m, _)| m["type"].as_str().and_then(design_parent).is_some())
+        {
+            format!(
+                "{policy} Separate proposed behavior, acceptance conditions and test designs from unresolved parent decisions. Classify statements explicitly leaving a decision open as unknown. Each supported unit needs original source evidence independent of the BRD. Require revision if a claim assumes any pending answer, including a specific unconfirmed entry point, routing, or authority."
+            )
+        } else {
+            policy
+        };
+        let policy = if parse_note(&self.candidate)
+            .is_ok_and(|(m, _)| m["type"] == "plan" && m["forecast_version"] == 1)
+        {
+            format!(
+                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. The fixed preview includes an operator-confirmed interpretation, not a source declaration or decision approval. Preserve all original restrictions. Rows explicitly pending with no period report an unresolved prerequisite or unavailable capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. For each numbered package input quote its complete original line. For each rendered numeric row include the complete estimate line of its own package."
+            )
+        } else {
+            policy
+        };
         if self.delivery_focused {
             format!(
-                "{POLICY}\n{} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and identify the ready question or unresolved prerequisite for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
+                "{policy}\n{} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and identify the ready question or unresolved prerequisite for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.",
                 crate::clarification::DELIVERY_POLICY
             )
         } else {
-            POLICY.into()
+            policy
         }
     }
     pub fn spec(&self) -> ToolSpec {
@@ -346,6 +857,9 @@ pub enum Decision {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
+    /// Absent on historical observations predating unit-bound findings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_id: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_impact: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -446,7 +960,7 @@ pub fn spec() -> ToolSpec {
                     "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["path","quote"],"properties":{"path":{"type":"string","minLength":1},"quote":{"type":"string","minLength":1,"maxLength":16000}}}}
                 }
             }},
-            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["claim","reason"],"properties":{"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"claim":{"type":"string","minLength":1,"maxLength":3000},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
+            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["unit_id","reason"],"properties":{"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"unit_id":{"type":"integer","minimum":1,"maximum":256},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
             "question":{"type":"string","maxLength":3000},
             "body":{"type":"string","maxLength":16000}
         }}),
@@ -471,13 +985,48 @@ fn normalize_verbatim(text: &mut String, contains: impl Fn(&str) -> bool) -> boo
     false
 }
 
+/// The reviewer requested a decision solely on units it also marked unknown.
+/// No other validation or provider failure is eligible for contract repair.
+#[derive(Debug)]
+pub(crate) struct UnknownConflict(pub Vec<usize>);
+impl std::fmt::Display for UnknownConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Grounding decision must agree with unresolved candidate units (findings on unknown units {:?})",
+            self.0
+        )
+    }
+}
+impl std::error::Error for UnknownConflict {}
+
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
+    parse_calls(packet, &completion.calls)
+}
+
+fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Review> {
     ensure!(
-        completion.calls.len() == 1 && completion.calls[0].name == spec().name,
+        calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
-    let value: Value = serde_json::from_str(&completion.calls[0].arguments)?;
+    let mut value: Value = serde_json::from_str(&calls[0].arguments)?;
     tools::validate_arguments(&packet.spec().parameters, &value)?;
+    // Only the validated wire format crosses this boundary. Historical observations
+    // carry the derived claim; it is never accepted from the reviewer.
+    for finding in value["findings"]
+        .as_array_mut()
+        .context("Expected findings")?
+    {
+        let id = finding["unit_id"]
+            .as_u64()
+            .context("Missing finding unit ID")?;
+        let unit = packet
+            .units
+            .iter()
+            .find(|unit| unit.id as u64 == id)
+            .context("Finding references an unknown candidate unit")?;
+        finding["claim"] = json!(unit.text);
+    }
     let mut review: Review = serde_json::from_value(value)?;
     ensure!(
         review.checked_sources.iter().collect::<BTreeSet<_>>()
@@ -494,15 +1043,8 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
-    for finding in &mut review.findings {
-        ensure!(
-            normalize_verbatim(&mut finding.claim, |text| packet
-                .units
-                .iter()
-                .any(|unit| unit.text.contains(text))),
-            "Grounding finding must quote the actual candidate"
-        );
-    }
+    let (metadata, _) = parse_note(&packet.candidate)?;
+    let provisional = metadata.get("pending_decisions").is_some();
     let mut unresolved = false;
     for assessment in &mut review.assessments {
         ensure!(
@@ -518,31 +1060,84 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 "Grounding evidence must quote the actual supplied source"
             );
         }
+        if let Some(packages) = scoped_packages(&metadata) {
+            let body_units = packet.units.len() - packages.len() * PACKAGE_FIELDS.len();
+            // The renderer owns the layout: the final body lines are the computed
+            // rows, one per package. A reviewer cannot exempt them as headings or unknowns.
+            if assessment.unit_id <= body_units
+                && assessment.unit_id > body_units.saturating_sub(packages.len())
+            {
+                ensure!(
+                    !matches!(review.decision, Decision::Supported)
+                        || (assessment.classification == Classification::Supported
+                            && assessment.evidence.iter().any(|e| package_quote(
+                                packet,
+                                &packages[assessment.unit_id - 1 - (body_units - packages.len())],
+                                "estimate",
+                                e
+                            ))),
+                    "Computed forecast rows must be assessed as supported"
+                );
+            }
+            if let Some(offset) = assessment.unit_id.checked_sub(body_units + 1) {
+                let package = &packages[offset / PACKAGE_FIELDS.len()];
+                let field = PACKAGE_FIELDS[offset % PACKAGE_FIELDS.len()];
+                ensure!(
+                    !matches!(review.decision, Decision::Supported)
+                        || assessment.classification == Classification::Supported
+                            && assessment
+                                .evidence
+                                .iter()
+                                .any(|e| package_quote(packet, package, field, e)),
+                    "Each package input requires affirmative review against its own original line"
+                );
+            }
+        }
         match assessment.classification {
-            Classification::Supported => ensure!(
-                !assessment.evidence.is_empty(),
-                "Supported candidate unit requires source quotations"
-            ),
+            Classification::Supported => {
+                ensure!(
+                    !assessment.evidence.is_empty()
+                        && scoped_packages(&metadata).is_none_or(|packages| packages.iter().any(
+                            |p| PACKAGE_FIELDS.iter().any(|k| assessment
+                                .evidence
+                                .iter()
+                                .any(|e| package_quote(packet, p, k, e)))
+                        ))
+                        && (!provisional
+                            || assessment.evidence.iter().any(|e| (metadata["type"]
+                                .as_str()
+                                .and_then(design_parent)
+                                .is_none()
+                                || [
+                                    "01_Sources/Assets/",
+                                    "03_Systems/Snapshots/",
+                                    "00_Governance/",
+                                    "07_Decisions/QUESTION-"
+                                ]
+                                .iter()
+                                .any(|prefix| e.path.starts_with(prefix)))
+                                && packet.independent_quote(&e.path, &e.quote))),
+                    "Supported candidate unit requires source quotations independent of any pending question"
+                )
+            }
             Classification::NeedsClarification => {
                 unresolved = true;
-                let unit = packet
-                    .units
-                    .iter()
-                    .find(|u| u.id == assessment.unit_id)
-                    .unwrap();
                 ensure!(
                     review
                         .findings
                         .iter()
-                        .any(|f| !f.claim.trim().is_empty() && unit.text.contains(&f.claim)),
+                        .any(|f| f.unit_id == Some(assessment.unit_id)),
                     "Unsupported candidate unit requires a matching finding"
                 );
             }
             Classification::Unknown | Classification::Structural => {}
         }
     }
+    // Defer only the disposition mismatch. Never mutate an assessment to
+    // manufacture a valid review, or short-circuit the other contract checks.
+    let unknown_conflict = !unresolved && matches!(review.decision, Decision::NeedsClarification);
     ensure!(
-        unresolved != matches!(review.decision, Decision::Supported),
+        unknown_conflict || unresolved != matches!(review.decision, Decision::Supported),
         "Grounding decision must agree with unresolved candidate units"
     );
     match review.decision {
@@ -559,23 +1154,40 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
                 !review.findings.is_empty() && fields_valid,
                 "Grounding findings require a concrete clarification question and explanation"
             );
-            let unsupported_units: BTreeSet<_> = review
+            let expected = if unknown_conflict {
+                Classification::Unknown
+            } else {
+                Classification::NeedsClarification
+            };
+            let matching_units: BTreeSet<_> = review
                 .assessments
                 .iter()
-                .filter(|a| a.classification == Classification::NeedsClarification)
+                .filter(|a| a.classification == expected)
                 .map(|a| a.unit_id)
                 .collect();
             for finding in &review.findings {
                 ensure!(
                     !finding.reason.trim().is_empty()
-                        && packet
-                            .units
-                            .iter()
-                            .any(|unit| unsupported_units.contains(&unit.id)
-                                && unit.text.contains(&finding.claim)),
-                    "Grounding finding must quote an unsupported candidate unit and explain the missing support"
+                        && finding
+                            .unit_id
+                            .is_some_and(|id| matching_units.contains(&id)),
+                    "Grounding finding must identify an unresolved candidate unit and explain the missing support"
                 );
             }
+        }
+    }
+    if unknown_conflict {
+        // These fields can otherwise disappear during scope filtering or
+        // selection of a primary question. Ambiguous findings are not repairable.
+        for f in &review.findings {
+            ensure!(
+                f.question.as_deref().is_none_or(|q| !q.trim().is_empty())
+                    && f.suggestion.as_deref().is_none_or(|q| !q.trim().is_empty())
+                    && !(f.deferred_until.is_some()
+                        && (f.question.is_some()
+                            || f.decision_impact.as_deref() == Some("incidental_management"))),
+                "Invalid question or prerequisite in conflicting review"
+            );
         }
     }
     if packet.delivery_focused {
@@ -676,6 +1288,15 @@ pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
             "Identify the unresolved prerequisite that can be asked now"
         );
     }
+    if unknown_conflict {
+        ensure!(
+            matches!(review.decision, Decision::NeedsClarification),
+            "Incidental revision cannot request clarification on unknown units"
+        );
+        return Err(
+            UnknownConflict(review.findings.iter().filter_map(|f| f.unit_id).collect()).into(),
+        );
+    }
     Ok(review)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -719,6 +1340,12 @@ pub struct Observation {
     pub candidate_sha256: String,
     pub sources: Vec<Value>,
     pub request_number: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) conflicting_units: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) execution_revision: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) execution_scopes: Vec<Value>,
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ReviewOutcome>,
@@ -726,4 +1353,24 @@ pub struct Observation {
     #[serde(default)]
     pub response: Option<Value>,
     pub error: Option<String>,
+}
+
+impl Observation {
+    /// Older sessions may carry a repair marker from before prerequisite
+    /// validation. Only the original wire response can establish eligibility.
+    pub(crate) fn verify_repair(&self, packet: &Packet) -> Result<()> {
+        let calls: Vec<crate::provider::Call> = serde_json::from_value(
+            self.response.as_ref().context("Missing original review")?["calls"].clone(),
+        )?;
+        let error = parse_calls(packet, &calls)
+            .err()
+            .context("Expected a contradictory review")?;
+        ensure!(
+            error
+                .downcast_ref::<UnknownConflict>()
+                .is_some_and(|c| c.0 == self.conflicting_units),
+            "Saved review is ineligible for repair: {error}"
+        );
+        Ok(())
+    }
 }

@@ -19,13 +19,21 @@ pub struct Preview {
     pub path: String,
     pub text: String,
     pub(crate) packet_sha256: String,
+    #[serde(default)]
+    pub(crate) scoped_prd: bool,
     call_sha256: String,
     baselines_sha256: String,
     pub(crate) confirmed_at: Option<String>,
 }
 
 impl Preview {
-    pub(crate) fn new(w: &Workspace, call: &Call, args: &Value, packet: &Packet) -> Result<Self> {
+    pub(crate) fn new(
+        w: &Workspace,
+        call: &Call,
+        args: &Value,
+        packet: &Packet,
+        scoped_prd: bool,
+    ) -> Result<Self> {
         let before = if let Some(expected) = args["expected_hash"].as_str() {
             let before = w.read(&packet.path)?;
             ensure!(
@@ -88,18 +96,36 @@ impl Preview {
             path: packet.path.clone(),
             text,
             packet_sha256: packet.fingerprint()?,
+            scoped_prd,
             call_sha256: hash(&serde_json::to_vec(call)?),
             baselines_sha256: hash(&serde_json::to_vec(&baselines)?),
             confirmed_at: None,
         })
     }
 
-    pub(crate) fn ensure_current(&self, w: &Workspace, call: &Call, args: &Value) -> Result<()> {
+    pub(crate) fn ensure_current(
+        &self,
+        w: &Workspace,
+        call: &Call,
+        args: &Value,
+    ) -> Result<Packet> {
         ensure!(
             self.call_sha256 == hash(&serde_json::to_vec(call)?),
             "Draft call changed"
         );
-        let packet = Packet::prepare(w, args)?;
+        let packet = if self.scoped_prd {
+            let (meta, _) = parse_note(crate::tools::string(args, "content")?)?;
+            Packet::provisional(
+                w,
+                args,
+                &(
+                    crate::tools::string(&meta, "id")?.into(),
+                    crate::tools::string(&meta, "type")?.into(),
+                ),
+            )?
+        } else {
+            Packet::prepare(w, args)?
+        };
         ensure!(
             self.packet_sha256 == packet.fingerprint()?,
             "Draft or evidence changed"
@@ -109,7 +135,7 @@ impl Preview {
             self.baselines_sha256 == hash(&serde_json::to_vec(&baselines)?),
             "Applicable baseline versions or decisions changed"
         );
-        Ok(())
+        Ok(packet)
     }
 }
 

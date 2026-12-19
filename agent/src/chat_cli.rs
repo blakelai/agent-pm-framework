@@ -24,6 +24,9 @@ pub struct ChatArgs {
     /// Review the phase conclusion, or supply its exact displayed digest to save.
     #[arg(long, num_args=0..=1, default_missing_value="preview", requires="session",conflicts_with_all=["prompt","answer","images","approve","deny","apply_draft","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
     finish_grilling: Option<String>,
+    /// Skip one unanswered question outside this task, preserving the Vault blocker.
+    #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    exclude_question: Option<String>,
     /// Attach a local PNG or JPEG for the model. Repeat for multiple images.
     #[arg(long = "image", value_name = "PATH", conflicts_with_all = ["approve", "apply_draft", "deny", "discard_pending", "reconcile", "independent"])]
     images: Vec<String>,
@@ -91,6 +94,17 @@ async fn run_chat(
     let default_config = workspace.path(".pm-agent")?.join("config.toml");
     let config = config.unwrap_or(&default_config);
     let _lock = WorkspaceLock::acquire(&workspace)?;
+
+    if let Some(id) = &args.exclude_question {
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut session: Session =
+            store.load(args.session.as_deref().context("Session required")?)?;
+        session.exclude_question(&workspace, &store, id)?;
+        println!(
+            "Outside current scope: {id}. Unanswered; dependent work remains blocked. Use --independent to continue."
+        );
+        return Ok(0);
+    }
 
     if let Some(token) = &args.finish_grilling {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;

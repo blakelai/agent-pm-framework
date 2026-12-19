@@ -313,6 +313,38 @@ fn benefit_measurements_keep_zero_distinct_from_unknown_and_preserve_window() {
     assert!(check(&w, m).is_err());
 }
 #[test]
+fn done_accepts_reverse_criteria_without_editing_item_and_rejects_disagreements() {
+    let (_dir, w) = fixture();
+    let p = "05_Backlog/PBI-1.md";
+    let t = "08_Verification/TC-1.md";
+    let mut item = records::read(&w, p).unwrap().metadata;
+    let mut case = records::read(&w, t).unwrap().metadata;
+    check(&w, uat()).unwrap(); // legacy-only
+    case["covers_ac"] = json!(["PBI-1#AC-01"]);
+    put(&w, t, case.clone());
+    check(&w, uat()).unwrap(); // agreeing dual format
+    item.as_object_mut().unwrap().remove("ac_coverage");
+    put(&w, p, item.clone());
+    let bytes = w.read(p).unwrap();
+    check(&w, uat()).unwrap();
+    let result = traceability::report(&Records::load(&w).unwrap()).unwrap();
+    assert_eq!(
+        result["coverage"][0]["acceptance_criteria"]["PBI-1"]["AC-01"],
+        json!(["TC-1"])
+    );
+    assert_eq!(w.read(p).unwrap(), bytes);
+    for wrong in ["PBI-1#AC-02", "REQ-1#AC-01", "PBI-DELETED#AC-01"] {
+        case["covers_ac"] = json!([wrong]);
+        put(&w, t, case.clone());
+        assert!(check(&w, uat()).is_err());
+    }
+    case["covers_ac"] = json!([]);
+    put(&w, t, case.clone());
+    item["ac_coverage"] = json!(["AC-01=TC-1"]);
+    put(&w, p, item);
+    assert!(check(&w, uat()).is_err()); // empty explicit coverage cannot fall back
+}
+#[test]
 fn done_label_cannot_bypass_existing_pbi_completion_checks() {
     let (_dir, w) = fixture();
     let mut item = records::read(&w, "05_Backlog/PBI-1.md").unwrap().metadata;
@@ -409,4 +441,78 @@ fn ready_release_preserves_go_scope_until_actual_release_is_recorded() {
     let p = e.preview(&w).unwrap();
     e.save(&w, &p).unwrap();
     assert!(Edit::load(&w, &p.path).is_err());
+}
+
+#[test]
+fn alternate_design_does_not_change_pinned_execution_or_cover_an_unexecuted_ac() {
+    let (_dir, w) = fixture();
+    put(&w, "08_Verification/UAT/UAT-1.md", uat());
+    check(&w, release()).unwrap();
+    let path = "05_Backlog/PBI-1.md";
+    let body = w.read(path).unwrap();
+    let mut case = records::read(&w, "08_Verification/TC-1.md")
+        .unwrap()
+        .metadata;
+    case["id"] = json!("TC-ALT");
+    case["covers_ac"] = json!(["PBI-1#AC-01"]);
+    put(&w, "08_Verification/TC-ALT.md", case.clone());
+    check(&w, uat()).unwrap();
+    check(&w, release()).unwrap();
+    let mut selected = records::read(&w, path).unwrap().metadata;
+    selected["ac_coverage"] = json!(["AC-01=TC-1", "AC-01=TC-ALT"]);
+    put(&w, path, selected);
+    assert!(
+        check(&w, uat())
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    );
+    workspace::atomic_write(
+        &w.path(path).unwrap(),
+        format!("{body}\n\n### AC-02 Another outcome\n").as_bytes(),
+    )
+    .unwrap();
+    case["covers_ac"] = json!(["PBI-1#AC-01", "PBI-1#AC-02"]);
+    put(&w, "08_Verification/TC-ALT.md", case);
+    assert!(
+        check(&w, uat())
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    );
+}
+
+#[test]
+fn public_coverage_keeps_valid_entries_and_reports_unmapped_declared_criteria() {
+    let (_dir, w) = fixture();
+    let path = "05_Backlog/PBI-1.md";
+    let mut body = w.read(path).unwrap();
+    body.push_str("\n\n1. **AC-02:** Numbered\n\n| Criterion | Outcome |\n|---|---|\n| AC-03 | visible |\n\n### AC-04 Heading\n\nSee AC-05: reference only.\n\n```\nAC-06: code only\n```\n");
+    workspace::atomic_write(&w.path(path).unwrap(), body.as_bytes()).unwrap();
+    let mut case = records::read(&w, "08_Verification/TC-1.md")
+        .unwrap()
+        .metadata;
+    case["id"] = json!("TC-ALT");
+    case["covers_ac"] = json!(["PBI-1#AC-02", "NO-PBI#AC-01"]);
+    put(&w, "08_Verification/TC-ALT.md", case);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["pm", "coverage"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let map = &result["coverage"][0]["acceptance_criteria"]["PBI-1"];
+    assert_eq!(map["AC-01"], json!(["TC-1"]));
+    assert_eq!(map["AC-02"], json!(["TC-ALT"]));
+    assert_eq!(map["AC-03"], json!([]));
+    assert_eq!(map["AC-04"], json!([]));
+    assert_eq!(map.as_object().unwrap().len(), 4);
+    assert_eq!(result["mapping_diagnostics"][0]["entry"], "NO-PBI#AC-01");
+    let report = result["reports"][0]["content"].as_str().unwrap();
+    assert!(
+        report.contains("PBI-1#AC-02 → TC-ALT")
+            && report.contains("Missing test design for PBI-1#AC-03")
+    );
 }

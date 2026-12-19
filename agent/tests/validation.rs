@@ -588,3 +588,21 @@ fn public_validate_distinguishes_draft_owner_from_context_and_formal_state() {
     }
     assert!(formal.contains(&format!("{pbi}|ERROR|READINESS_RECORD")));
 }
+
+#[test]
+#[cfg(unix)]
+fn terminal_validation_groups_drafts_and_checks_execution_receipts() {
+    let dir = fixtures(true);
+    assert!(
+        Command::new(std::env::var("PM_TEST_PYTHON").unwrap_or_else(|_| "python3".into()))
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/reviews/validation_display.py"
+            ))
+            .arg(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg(dir.path().join("base"))
+            .status()
+            .unwrap()
+            .success()
+    );
+}
