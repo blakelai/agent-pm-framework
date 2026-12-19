@@ -731,7 +731,7 @@ async fn main() -> Result<()> {
             if command == "validate"
                 && !raw
                 && std::io::stdout().is_terminal()
-                && let Some(body) = pm_agent::validation::human_report(&result)
+                && let Some(body) = pm_agent::validation::human_report(&result, Some(&workspace))
             {
                 println!("{body}");
             } else {

@@ -280,7 +280,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         let label = if tool_display::failed(&value) {"Project operation reported errors · expand for details"} else {"Project operation finished · review the result"};
                         app.status = label.into();
                         app.progress.finish(label);
-                        app.messages.tool(&call, "Result recorded", Some(&result));
+                        app.messages.tool_at(&call, "Result recorded", Some(&result), Some(&workspace));
                     },
                     Outcome::Probe(observation)=>{
                         app.notice(&observation.markdown());

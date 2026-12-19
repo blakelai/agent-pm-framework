@@ -1503,9 +1503,72 @@ fn human_findings(findings: &[Finding]) -> String {
     body
 }
 
-pub fn human_report(result: &Value) -> Option<String> {
-    let report = result["reports"][0]["content"].as_str()?;
-    Some(crate::workspace::parse_note(report).ok()?.1.to_owned())
+/// Display projection only. The saved report and the tool response retain all diagnostics.
+pub fn human_report(result: &Value, workspace: Option<&Workspace>) -> Option<String> {
+    let rows = result["findings"].as_array()?;
+    let drafts: BTreeSet<_> = rows
+        .iter()
+        .filter(|r| r["level"] == "WARN" && r["code"] == "DRAFT")
+        .filter_map(|r| r["file"].as_str())
+        .collect();
+    let followups = rows
+        .iter()
+        .filter(|r| {
+            r["level"] == "WARN"
+                && matches!(
+                    r["code"].as_str(),
+                    Some("EVIDENCE_REVIEW" | "FOLLOWUP_OWNER")
+                )
+        })
+        .count();
+    let mut text = format!(
+        "{} errors · {} provisional documents · {} follow-ups\n",
+        result["errors"].as_u64()?,
+        drafts.len(),
+        followups
+    );
+    for row in rows {
+        let path = row["file"].as_str()?;
+        let code = row["code"].as_str()?;
+        let level = row["level"].as_str()?;
+        if level == "WARN"
+            && matches!(code, "DRAFT" | "DRAFT_OWNER_UNKNOWN")
+            && drafts.contains(path)
+        {
+            continue;
+        }
+        let message = if code == "EVIDENCE_REVIEW" {
+            "Review this evidence before approval. Evidence review alone does not establish business approval.".to_owned()
+        } else {
+            row["message"].as_str()?.to_owned()
+        };
+        text.push_str(&format!("\n{level} {code} · {path}: {message}"));
+        if code == "FOLLOWUP_OWNER"
+            && let Some(w) = workspace
+            && let Ok(question) = records::read(w, path)
+            && let Some(session) = question.metadata["session_id"].as_str()
+            && let Ok(scopes) = crate::clarification::execution::current_targets(
+                w,
+                session,
+                &BTreeSet::from([path]),
+            )
+        {
+            let targets: BTreeSet<_> = scopes.iter().filter_map(|s| s["target"].as_str()).collect();
+            if !targets.is_empty() {
+                text.push_str(&format!(" Execution remains pending. For this question only, design may continue for these confirmed targets: {}. Other checks still apply.",targets.into_iter().collect::<Vec<_>>().join(", ")));
+            }
+        }
+    }
+    if let Some(next) = result["source_reviews"]["next_step"].as_str() {
+        text.push_str(&format!("\n{next}"));
+    }
+    if !drafts.is_empty() {
+        text.push_str(
+            "\nProvisional documents still require review and ownership before readiness.",
+        );
+    }
+    text.push_str("\nUse pm validate --json for all diagnostic rows.");
+    Some(text)
 }
 
 pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {

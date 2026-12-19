@@ -63,7 +63,12 @@ fn status(value: &Value) -> String {
     }
 }
 
-pub(super) fn present(call: &Call, state: &str, result: Option<&str>) -> Presentation {
+pub(super) fn present(
+    call: &Call,
+    state: &str,
+    result: Option<&str>,
+    workspace: Option<&crate::workspace::Workspace>,
+) -> Presentation {
     let args = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     let value = result.and_then(|s| serde_json::from_str::<Value>(s).ok());
     let outcome = value.as_ref().map(status).unwrap_or_else(|| state.into());
@@ -158,12 +163,9 @@ pub(super) fn present(call: &Call, state: &str, result: Option<&str>) -> Present
                 body.push_str(&describe_result(value));
             }
             "pm" if args["command"] == "validate"
-                && let Some(report) = crate::validation::human_report(value) =>
+                && let Some(report) = crate::validation::human_report(value, workspace) =>
             {
-                preview = format!(
-                    "Errors: {} · warnings: {}",
-                    value["errors"], value["warnings"]
-                );
+                preview = report.lines().next().unwrap_or_default().into();
                 body.push_str(&report);
             }
             "pm" => {
@@ -371,6 +373,9 @@ fn bound(text: &mut String, limit: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn present(call: &Call, state: &str, result: Option<&str>) -> Presentation {
+        super::present(call, state, result, None)
+    }
     use serde_json::json;
 
     fn call(name: &str, args: Value) -> Call {

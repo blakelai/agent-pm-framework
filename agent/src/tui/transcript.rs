@@ -86,8 +86,17 @@ impl Transcript {
         self.changed();
     }
     pub fn tool(&mut self, call: &Call, state: &str, result: Option<&str>) {
+        self.tool_at(call, state, result, None);
+    }
+    pub fn tool_at(
+        &mut self,
+        call: &Call,
+        state: &str,
+        result: Option<&str>,
+        workspace: Option<&crate::workspace::Workspace>,
+    ) {
         self.boundary();
-        let display = tool_display::present(call, state, result);
+        let display = tool_display::present(call, state, result, workspace);
         if let Some(entry) = self.entries.iter_mut().rev().find(|entry| {
             entry
                 .call
