@@ -355,6 +355,13 @@ fn testcase_acceptance_parent(
     citations: &[Value],
     lineage: &[crate::workspace::Document],
 ) -> Result<Option<crate::workspace::Document>> {
+    let claims_coverage = match candidate.metadata.get("covers_ac") {
+        None => false,
+        Some(value) => !value
+            .as_array()
+            .context("covers_ac must be a list")?
+            .is_empty(),
+    };
     let mut paths = crate::validation::scope_dependencies(records, candidate)?;
     paths.extend(
         citations
@@ -367,7 +374,7 @@ fn testcase_acceptance_parent(
         .filter(|d| d.kind == "pbi" && paths.contains(&d.path));
     let Some(pbi) = pbis.next() else {
         ensure!(
-            candidate.metadata.get("covers_ac").is_none(),
+            !claims_coverage,
             "Read and pin the acceptance item named in covers_ac"
         );
         return Ok(None);
@@ -404,7 +411,7 @@ fn testcase_acceptance_parent(
             "Acceptance item must retain the same current requirement and PRD"
         );
     }
-    if candidate.metadata.get("covers_ac").is_some() {
+    if claims_coverage {
         let criteria = crate::traceability::case_criteria(records, candidate)?;
         ensure!(
             !criteria.is_empty() && criteria.iter().all(|(id, _)| Some(id) == pbi.id.as_ref()),

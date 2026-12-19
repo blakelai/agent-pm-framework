@@ -85,6 +85,44 @@ fn snapshot(w: &Workspace, question: &str, target: &str, evidence: &str) -> Resu
     )
 }
 
+fn receipt_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        metadata.is_file() && metadata.len() <= 65536,
+        "Expected a regular scope receipt of at most 64 KiB"
+    );
+    Ok(Some(std::fs::read(path)?))
+}
+
+fn classification_review(
+    w: &Workspace,
+    question: &str,
+    target: &str,
+    evidence: &str,
+) -> Result<(Value, Option<Vec<u8>>)> {
+    let mut view = snapshot(w, question, target, evidence)?;
+    let scope = &view["scope"];
+    let dest = location(w, scope)?;
+    if let Some(bytes) = receipt_bytes(&dest)? {
+        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|prior| prior["scope"] == *scope) {
+            view["existing_receipt_sha256"] = json!(hash(&bytes));
+            return Ok((view, None));
+        }
+        let sha = hash(&bytes);
+        let backup = format!(
+            ".pm-agent/execution-scope/repairs/{}-{sha}.bak",
+            hash(scope.to_string().as_bytes())
+        );
+        view["repair"] = json!({"action":"Back up and replace this damaged exact-target receipt","prior_sha256":sha,"backup":backup});
+        return Ok((view, Some(bytes)));
+    }
+    Ok((view, None))
+}
+
 pub fn classify(
     w: &Workspace,
     question: &str,
@@ -93,7 +131,7 @@ pub fn classify(
     expect: Option<&str>,
 ) -> Result<Value> {
     use crate::operator_terminal::{ask, display, open};
-    let view = snapshot(w, question, target, evidence)?;
+    let (view, _) = classification_review(w, question, target, evidence)?;
     let digest = hash(view.to_string().as_bytes());
     let Some(expect) = expect else {
         return Ok(json!({"review_sha256":digest,"review":view}));
@@ -116,19 +154,22 @@ pub fn classify(
         "Classification cancelled"
     );
     let _lock = WorkspaceLock::acquire(w)?;
-    ensure!(
-        snapshot(w, question, target, evidence)? == view,
-        "Scope or source changed during review"
-    );
+    let (current, damaged) = classification_review(w, question, target, evidence)?;
+    ensure!(current == view, "Scope or source changed during review");
     let scope = &view["scope"];
     let dest = location(w, scope)?;
-    if dest.try_exists()? {
-        let prior: Value = serde_json::from_slice(&std::fs::read(&dest)?)?;
-        ensure!(
-            prior["scope"] == *scope,
-            "Existing receipt differs; inspect private scope state"
-        );
-    } else {
+    if let Some(bytes) = &damaged {
+        let backup = w.path(crate::tools::string(&view["repair"], "backup")?)?;
+        if let Some(existing) = receipt_bytes(&backup)? {
+            ensure!(
+                existing == *bytes,
+                "Repair backup conflicts; inspect private scope state"
+            );
+        } else {
+            atomic_write(&backup, bytes)?;
+        }
+    }
+    if view.get("existing_receipt_sha256").is_none() {
         atomic_write(
             &dest,
             serde_json::to_string_pretty(
@@ -233,12 +274,12 @@ pub(super) fn permits(
         };
         let expected = receipt(w, q, target, path, sha)?;
         let dest = location(w, &expected)?;
-        if dest.try_exists()? {
-            let saved: Value = serde_json::from_slice(&std::fs::read(dest)?)
-                .with_context(|| format!("Invalid execution-scope receipt for {} and {target}; review the scope again", q.path))?;
+        if let Some(bytes) = receipt_bytes(&dest)? {
+            let saved: Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("Invalid execution-scope receipt for {} and {target}; preview questions execution-scope again to review a repair", q.path))?;
             ensure!(
                 saved["scope"] == expected,
-                "Changed execution-scope receipt"
+                "Changed execution-scope receipt; preview questions execution-scope again to review a repair"
             );
             ensure!(
                 evidence_text(w, path)?.0 == sha,

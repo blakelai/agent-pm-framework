@@ -7015,6 +7015,13 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             false,
         ),
         (
+            "08_Verification/Cases/TC-REQ-ONLY.md",
+            json!({"type":"testcase","id":"TC-REQ-ONLY","covers_ac":[],"requirements":["REQ-PURCHASE"],"workflow_status":"draft"}),
+            req_path,
+            "Capture a request and verify its original ID is retained.",
+            false,
+        ),
+        (
             pbi_path,
             json!({"type":"pbi","id":"PBI-PURCHASE","parents":["PRD-PURCHASE"],"satisfies":["REQ-PURCHASE"],"work_type":"feature","delivery_status":"proposed"}),
             req_path,
@@ -7133,6 +7140,23 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
                 .unwrap()
                 .contains(&json!("TC-PURCHASE"))
     }));
+    let row = data["coverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["requirement"] == "REQ-PURCHASE")
+        .unwrap();
+    assert!(
+        row["cases"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("TC-REQ-ONLY"))
+    );
+    assert_eq!(
+        row["acceptance_criteria"]["PBI-PURCHASE"]["AC-01"],
+        json!(["TC-PURCHASE"])
+    );
+    std::fs::remove_file(w.path("08_Verification/Cases/TC-REQ-ONLY.md").unwrap()).unwrap();
     std::fs::remove_file(w.path("08_Verification/Cases/TC-PURCHASE.md").unwrap()).unwrap();
     std::fs::remove_file(w.path(pbi_path).unwrap()).unwrap();
     std::fs::remove_file(w.path(req_path).unwrap()).unwrap();
@@ -7800,7 +7824,7 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
                 .unwrap()
                 .unwrap()
                 .path();
-            let receipt = std::fs::read(&exact).unwrap();
+
             std::fs::write(&exact, b"invalid").unwrap();
             let err = pm_agent::grounding::Packet::prepare(&w, &args)
                 .err()
@@ -7809,7 +7833,72 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
                 format!("{err:#}").contains("Invalid execution-scope receipt"),
                 "{err:#}"
             );
-            std::fs::write(exact, receipt).unwrap();
+            let repair: Value = serde_json::from_slice(&cli(&cmd).await.stdout).unwrap();
+            let info = &repair["review"]["repair"];
+            assert_eq!(info["prior_sha256"], hash(b"invalid"));
+            let backup = w.path(info["backup"].as_str().unwrap()).unwrap();
+            let run = |mode: &str| {
+                std::process::Command::new("python3")
+                    .arg(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/tests/fixtures/reviews/execution_scope_pty.py"
+                    ))
+                    .arg(bin)
+                    .arg("--vault")
+                    .arg(&w.root)
+                    .args(cmd)
+                    .args(["--expect", repair["review_sha256"].as_str().unwrap()])
+                    .env("SCOPE_FIXTURE_ACTION", mode)
+                    .env("SCOPE_FIXTURE_PATH", &exact)
+                    .output()
+                    .unwrap()
+            };
+            for (mode, expected) in [
+                ("decline", b"invalid".as_slice()),
+                ("change", b"different".as_slice()),
+            ] {
+                let out = run(mode);
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert_eq!(std::fs::read(&exact).unwrap(), expected);
+                assert!(!backup.exists());
+            }
+            std::fs::write(&exact, b"invalid").unwrap();
+            let out = run("repair");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(std::fs::read(&backup).unwrap(), b"invalid");
+            let repaired = std::fs::read(&exact).unwrap();
+            let valid_preview: Value = serde_json::from_slice(&cli(&cmd).await.stdout).unwrap();
+            assert_eq!(
+                valid_preview["review"]["existing_receipt_sha256"],
+                hash(&repaired)
+            );
+            let out = std::process::Command::new("python3")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/reviews/execution_scope_pty.py"
+                ))
+                .arg(bin)
+                .arg("--vault")
+                .arg(&w.root)
+                .args(cmd)
+                .args(["--expect", valid_preview["review_sha256"].as_str().unwrap()])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(std::fs::read(&exact).unwrap(), repaired);
+
             std::fs::write(dir.join("unrelated.json"), b"invalid").unwrap();
         }
         let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
