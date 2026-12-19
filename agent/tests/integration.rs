@@ -8659,3 +8659,114 @@ async fn author_contract_whole_playbook_and_testcase_template() {
     let legacy = tools::run_pm(&w, "validate", &[]).await.unwrap();
     assert_eq!(current["findings"], legacy["findings"]);
 }
+
+#[tokio::test]
+async fn native_source_ref_reopens_and_rechecks_before_review() {
+    let (_dir, w) = fixture();
+    let path = "00_Governance/Project.md";
+    let source = w.read(path).unwrap();
+    let target = "04_Requirements/PRD/PRD-TEST.md";
+    let draft = note(
+        json!({"id":"PRD-TEST","type":"prd","title":"Draft","doc_status":"draft","language":"en"}),
+        "# Draft\n\nThe charter requires confirmed project inputs.",
+    )
+    .unwrap();
+    let read = || {
+        chat(
+            "",
+            vec![call(0, "read", "read_document", json!({"path":path}))],
+        )
+    };
+    let (url, q, requests, task) = server(vec![read(), chat("Inspected.", vec![])]).await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let cfgpath = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(&cfgpath, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    let run = |args: Vec<String>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfgpath)
+            .arg("chat")
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+    assert!(run(vec!["Read the charter.".into()]).await.status.success());
+    let id = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+        .unwrap()
+        .sessions()
+        .unwrap()[0]
+        .0
+        .clone();
+    let receipt: Value = serde_json::from_str(
+        requests.lock().unwrap()[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let key = receipt["source_ref"].as_str().unwrap();
+    let write = |id: &str, pin: Value| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "write_draft",
+                json!({"path":target,"content":draft,"expected_hash":null,"citations":[pin]}),
+            )],
+        )
+    };
+    let resume = || run(vec!["--session".into(), id.clone(), "Draft it.".into()]);
+    atomic_write(&w.path(path).unwrap(), b"Changed after read").unwrap();
+    q.lock().unwrap().extend([
+        write("unknown", json!({"source_ref":"R0000000000000000"})),
+        write(
+            "override",
+            json!({"source_ref":key,"path":path,"sha256":hash(b"Changed after read")}),
+        ),
+        write("stale", json!({"source_ref":key})),
+        chat("Need new evidence.", vec![]),
+    ]);
+    assert!(resume().await.status.success());
+    assert!(!w.path(target).unwrap().exists());
+    let last = requests.lock().unwrap().last().unwrap().to_string();
+    assert!(
+        last.contains("Stale source_ref")
+            && last.contains("Unknown or expired")
+            && last.contains("schema validation")
+    );
+    atomic_write(&w.path(path).unwrap(), source.as_bytes()).unwrap();
+    q.lock().unwrap().extend([
+        write("current", json!({"source_ref":key})),
+        supported_review(path, &draft, &source),
+        chat("Saved.", vec![]),
+    ]);
+    let _ = resume().await;
+    let s: Session = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+        .unwrap()
+        .load(&id)
+        .unwrap();
+    assert_eq!(s.status, Status::WaitingDraftReview, "{:?}", s.error);
+    assert!(!w.path(target).unwrap().exists());
+    assert_eq!(s.draft_reviews.len(), 1);
+    let out = run(vec![
+        "--session".into(),
+        id,
+        "--apply-draft".into(),
+        s.draft_preview.unwrap().id,
+    ])
+    .await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(w.read(target).unwrap(), s.draft_reviews[0].packet.candidate);
+    assert!(w.read(target).unwrap().contains(&hash(source.as_bytes())));
+    task.abort();
+}

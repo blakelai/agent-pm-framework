@@ -516,3 +516,105 @@ fn public_coverage_keeps_valid_entries_and_reports_unmapped_declared_criteria() 
             && report.contains("Missing test design for PBI-1#AC-03")
     );
 }
+
+#[test]
+fn native_coverage_distinguishes_design_from_current_pins_and_preserves_history() {
+    let (_tmp, w) = fixture();
+    let tc = "08_Verification/TC-1.md";
+    let pbi = "05_Backlog/PBI-1.md";
+    let old = w.read(pbi).unwrap();
+    let pin = workspace::hash(old.as_bytes());
+    let (mut metadata, _) = workspace::parse_note(&w.read(tc).unwrap()).unwrap();
+    let historical = w.read("08_Verification/TR-1.md").unwrap();
+    let baseline = baselines::load(&w, "BASE-1").unwrap().1;
+    let cli = |command: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["pm", command])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let legacy = cli("coverage");
+    assert_eq!(
+        legacy["coverage"][0]["design_freshness"]["TC-1"]["status"],
+        "legacy_unpinned"
+    );
+    metadata["covers_ac"] = json!(["PBI-1#AC-01"]);
+    metadata["sources"] = json!([{"resource":pbi,"sha256":pin}]);
+    put(&w, tc, metadata.clone());
+    let tc_bytes = w.read(tc).unwrap();
+    let current = cli("coverage");
+    assert_eq!(
+        current["coverage"][0]["current_pinned_passed_runs"],
+        json!(["TR-1"])
+    );
+    let (mut scheduled, body) = workspace::parse_note(&old).unwrap();
+    scheduled["sprint"] = json!(3);
+    put(&w, pbi, scheduled.clone());
+    let check = |impact: &str| {
+        let report = cli("coverage");
+        let row = &report["coverage"][0];
+        assert_eq!(
+            row["acceptance_criteria"]["PBI-1"]["AC-01"],
+            json!(["TC-1"])
+        );
+        assert_eq!(row["passed_runs"], json!(["TR-1"]));
+        assert_eq!(row["current_pinned_passed_runs"], json!([]));
+        assert_eq!(
+            row["design_freshness"]["TC-1"]["issues"][0]["impact"],
+            impact
+        );
+        let findings = cli("validate");
+        assert!(
+            findings["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == "SOURCE_PIN_STALE"
+                    && f["file"] == tc
+                    && f["message"].as_str().unwrap().contains(&pin))
+        );
+        assert_eq!(w.read(tc).unwrap(), tc_bytes);
+    };
+    check("review_required");
+    // A hash-bound retained review is the only historical source used here.
+    let store =
+        pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let audit = |payload: &str| json!({"draft_reviews":[{"outcome":"supported","packet":{"path":tc,"candidate_sha256":workspace::hash(tc_bytes.as_bytes()),"candidate":tc_bytes,"sources":[{"path":pbi,"sha256":pin,"content":payload}]}}]});
+    store.save("fixture", &audit("Unrelated bytes")).unwrap();
+    check("review_required");
+    store.save("fixture", &audit(&old)).unwrap();
+    check("unchanged_ac_basis");
+    workspace::atomic_write(
+        &w.path(pbi).unwrap(),
+        workspace::note(scheduled, &body.replace("observable", "rejected"))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    check("ac_declarations_changed");
+    for (value, code) in [
+        (
+            json!([{"resource":pbi,"sha256":"bad"}]),
+            "SOURCE_PIN_MALFORMED",
+        ),
+        (
+            json!([{"resource":"01_Sources/Assets/gone.txt","sha256":pin}]),
+            "SOURCE_PIN_MISSING",
+        ),
+    ] {
+        metadata["sources"] = value;
+        put(&w, tc, metadata.clone());
+        assert!(
+            cli("validate")["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == code)
+        );
+    }
+    assert_eq!(w.read("08_Verification/TR-1.md").unwrap(), historical);
+    assert_eq!(baselines::load(&w, "BASE-1").unwrap().1, baseline);
+}

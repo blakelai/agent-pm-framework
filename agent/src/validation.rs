@@ -1134,6 +1134,13 @@ pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
     for d in &records.active {
         inspect_record(&records, focused, d, language, &contexts, &mut findings);
     }
+    for issue in crate::freshness::Inventory::scan(&records)
+        .issues
+        .values()
+        .flatten()
+    {
+        findings.warn(issue.code(), &issue.downstream, issue.message());
+    }
     let profile = profile::inspect_paths(workspace, &paths)?;
     for message in profile.errors {
         findings.error("OKF_PROFILE", "90_Agent/OKF-Profile.md", message);
@@ -1335,6 +1342,10 @@ fn inspect_change(
     // one record must never cancel a newly introduced error elsewhere.
     let mut prior = BTreeMap::new();
     let old = records.active.iter().find(|d| d.path == candidate.path);
+    let entering_done = readiness
+        && candidate.kind == "pbi"
+        && candidate.metadata["delivery_status"] == "done"
+        && old.is_none_or(|prior| prior.metadata["delivery_status"] != "done");
     let mut dependencies = old
         .map(|d| change_references(records, d, &mut Findings::default()))
         .unwrap_or_default();
@@ -1379,6 +1390,13 @@ fn inspect_change(
     }
     records.overlay(candidate);
     let mut checks = Findings::default();
+    if entering_done {
+        checks.check(
+            "DONE_SOURCE_REVIEW",
+            &candidate.path,
+            crate::freshness::check_transition(records, candidate),
+        );
+    }
     impacted.extend(change_references(records, candidate, &mut checks));
     for ((d, error), (previous, previous_findings)) in records.invalid.iter().zip(invalid_before) {
         let mut checks = Findings::default();

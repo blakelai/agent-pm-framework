@@ -4,6 +4,7 @@ mod design_revision;
 mod grilling;
 pub use grilling::ClarificationReceipt;
 mod round;
+mod source_refs;
 use crate::{
     approval::{Decision, GlobalApprovals, Grant},
     clarification,
@@ -171,6 +172,8 @@ pub struct Session {
     pub request_ledger: Option<crate::budget::Ledger>,
     #[serde(default)]
     pub draft_reviews: Vec<grounding::Observation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    read_pins: Vec<source_refs::ReadPin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_approvals: Vec<Grant>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -509,6 +512,7 @@ impl Session {
             usage: None,
             request_ledger: Some(crate::budget::Ledger::default()),
             draft_reviews: vec![],
+            read_pins: vec![],
             tool_approvals: vec![],
             approval_decisions: vec![],
             pending_approval: None,
@@ -1560,7 +1564,7 @@ impl Runtime {
             }
             prompt.push_str(&text);
         }
-        prompt.push_str("\nUse pm with args [\"--help\"] for one command's arguments. Use section only for the guides listed by read_document or a verified answer section. Read Playbooks as whole files. Scoped clarification gates remain open until an actual response is sufficient. Use pm questions to inspect scopes. When asking about a decision, distinguish the documents that supply its evidence from the records whose content depends on the answer. If only a specific planned deliverable depends on it, name its exact managed Markdown path. A broad parent is a target only if the decision actually blocks it. Before drafting, separate unresolved decisions from independently evidenced work. Continue independent local work only when supported by recorded evidence. Do not remove dependencies or choose narrower scopes to evade a question. MCP scope cannot be established locally and is blocked while questions remain.\n");
+        prompt.push_str("\nUse pm with args [\"--help\"] for one command's arguments. Prefer {\"source_ref\":\"R…\"} from read_document for each independent citation. Finish estimates and schedule notes on a PBI before writing its test cases. A later edit changes its hash; inspect coverage freshness and review affected cases. Use section only for the guides listed by read_document or a verified answer section. Read Playbooks as whole files. Scoped clarification gates remain open until an actual response is sufficient. Use pm questions to inspect scopes. When asking about a decision, distinguish the documents that supply its evidence from the records whose content depends on the answer. If only a specific planned deliverable depends on it, name its exact managed Markdown path. A broad parent is a target only if the decision actually blocks it. Before drafting, separate unresolved decisions from independently evidenced work. Continue independent local work only when supported by recorded evidence. Do not remove dependencies or choose narrower scopes to evade a question. MCP scope cannot be established locally and is blocked while questions remain.\n");
         ensure!(
             prompt.len() < 180_000,
             "Governance context too large; review selected instructions"
@@ -1902,7 +1906,7 @@ impl Runtime {
                 if steering.is_cancelled() {
                     return Ok(());
                 }
-                let call = s.pending[0].clone();
+                let mut call = s.pending[0].clone();
                 let _ = events.send(Event::Tool {
                     call: call.clone(),
                     state: ToolState::Requested,
@@ -1912,7 +1916,7 @@ impl Runtime {
                     call.arguments.len() <= 64 * 1024,
                     "Tool arguments exceed 64 KiB; split the operation into reviewable documents"
                 );
-                let args: Value = serde_json::from_str(&call.arguments)
+                let mut args: Value = serde_json::from_str(&call.arguments)
                     .context("Tool arguments are invalid JSON")?;
                 let spec = specs
                     .iter()
@@ -1957,6 +1961,32 @@ impl Runtime {
                 let mut gate = None;
                 let mut provisional_identity = None;
                 if call.name == "write_draft" {
+                    // Freeze the exact expansion before gates, preview or dispatch. Preserve the original wire history.
+                    let has_refs = args["citations"]
+                        .as_array()
+                        .is_some_and(|c| c.iter().any(|pin| pin.get("source_ref").is_some()));
+                    if let Err(error) = s.resolve_pins(&self.workspace, &mut args).and_then(|()| {
+                        ensure!(
+                            !has_refs || serde_json::to_vec(&args)?.len() <= 64 * 1024,
+                            "Expanded draft exceeds 64 KiB"
+                        );
+                        Ok(())
+                    }) {
+                        record_tool(
+                            &mut s.history,
+                            &call,
+                            &json!({"error":error.to_string()}).to_string(),
+                        );
+                        s.pending.remove(0);
+                        s.draft_preview = None;
+                        self.save(s)?;
+                        continue;
+                    }
+                    if has_refs {
+                        call.arguments = serde_json::to_string(&args)?;
+                        s.pending[0] = call.clone();
+                        self.save(s)?;
+                    }
                     let path = tools::string(&args, "path")?;
                     if s.goal.as_ref().is_some_and(|goal| !goal.allows_draft(path)) {
                         record_tool(&mut s.history, &call, &json!({"status":"blocked_by_goal_scope","error":"Draft path is outside the active task goal","path":path}).to_string());
@@ -2514,6 +2544,9 @@ impl Runtime {
                     Ok(v) => v,
                     Err(e) => json!({"error":crate::diagnostics::format_error(&e)}),
                 };
+                if call.name == "read_document" && value["trust"] == "source_data" {
+                    s.offer_pin(&self.workspace, &mut value);
+                }
                 if value["status"] == "draft_saved" {
                     value["grounding_review"] = json!({"decision":"supported","packet_sha256":grounding_receipt,"kind":"automated_model_review","human_semantic_review":"not_run"});
                     if let Some(preview) = &s.draft_preview {
@@ -2975,7 +3008,10 @@ impl Runtime {
         {
             return Ok(false);
         }
-        let draft: Value = serde_json::from_str(&s.pending[1].arguments)?;
+        let mut draft: Value = serde_json::from_str(&s.pending[1].arguments)?;
+        if s.resolve_pins(&self.workspace, &mut draft).is_err() {
+            return Ok(false);
+        }
         let path = tools::string(&draft, "path")?;
         let content = tools::string(&draft, "content")?;
         let (meta, _) = parse_note(content)?;

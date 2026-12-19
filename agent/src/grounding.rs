@@ -187,7 +187,7 @@ fn check_question_links(
             && records::read(w, &target)?.kind == "question"
         {
             anyhow::bail!(
-                "Existing local Question linked without a pinned citation: {target}. Use read_document to inspect this record and retry with its current path and SHA256 alongside the original sources. The operator need not supply the file. Its scope, answer and resolution still require separate evidence."
+                "Existing local Question linked without a pinned citation: {target}. Cite its read_document source_ref. An open question is not an answer. For a published decision, also read and cite the verified conclusion section. Use read_document to inspect this record and retry with its current path and SHA256 alongside the original sources. The operator need not supply the file. Its scope, answer and resolution still require separate evidence."
             );
         }
     }

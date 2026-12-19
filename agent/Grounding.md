@@ -41,3 +41,26 @@ For new test designs, put scoped acceptance links in TC front matter, e.g. `cove
 ### Routing a gap
 
 Use a wording finding for a removable assertion such as “no prerequisite exists” when the source merely omits it. Return revise_draft with empty question and body for wording alone. Leave downstream-only choices open until needed. For an actual decision, explain the effect on this draft and unit, and ask a concrete question or identify its ready prerequisite. In mixed reviews return needs_clarification. Only the material questions enter the scoped interview. All unresolved claims still prevent this write. Neither revision nor contract repair supplies business evidence.
+
+### Reusing a read and checking freshness
+
+For project source data, cite a successful `read_document` result as
+`{"source_ref":"<returned value>"}` or supply the original path and SHA-256.
+A reference is scoped to this Vault and Chat (last 256 distinct read pins).
+Reread and review changes after expiry or drift. The reference expands to
+the original pin before review. It conveys no publication or approval.
+The target's own digest belongs only in `expected_hash`.
+
+`pm validate` reports drift on declared source pins as warnings, with the
+downstream record and the recorded and current hashes when available.
+`pm coverage` keeps structural links and historical `passed_runs`.
+Inspect `design_freshness` per case and `current_pinned_passed_runs` for the
+subset with current design pins. Legacy cases without inventories are
+unverified for this comparison. No automatic pin updates occur.
+
+Before a new done transition, review affected case dependencies. A PBI
+schedule or completion update can leave the AC basis intact only if the
+exact pinned prior bytes are available at transition or from a retained
+supported review of the same case, and the body and all other metadata
+match. Matching declaration labels alone cannot establish this. A stale
+pin still appears in diagnostics. Baseline and execution checks still apply.

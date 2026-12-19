@@ -8,6 +8,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn declared_criteria(body: &str) -> BTreeSet<String> {
+    declarations(body).into_iter().map(|(id, _)| id).collect()
+}
+
+pub(crate) fn declarations(body: &str) -> Vec<(String, String)> {
     static DECLARATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?mx)^[\t\x20]*(?: (?:[-*+]|[0-9]+[.)])[\t\x20]+ )?(?:\*\*|__)?(AC-[0-9]+)(?:\*\*|__)?[\t\x20]*[:：]
             | ^[\t\x20]*\|[\t\x20]*(?:\*\*|__)?(AC-[0-9]+)(?:\*\*|__)?[\t\x20]*\|
@@ -23,8 +27,16 @@ pub(crate) fn declared_criteria(body: &str) -> BTreeSet<String> {
             while literals.peek().is_some_and(|r| r.end <= id.start()) {
                 literals.next();
             }
-            (!literals.peek().is_some_and(|r| r.contains(&id.start())))
-                .then(|| id.as_str().to_owned())
+            (!literals.peek().is_some_and(|r| r.contains(&id.start()))).then(|| {
+                (
+                    id.as_str().to_owned(),
+                    text[c.get(0).unwrap().start()..]
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_owned(),
+                )
+            })
         })
         .collect()
 }
@@ -316,6 +328,7 @@ pub fn report(records: &Records) -> Result<Value> {
     let mut body = "# Atomic requirement coverage\n\nCoverage refers to current requirement versions; historical releases pin their baselines. A passing record must match version and hash and provide execution evidence. Evidence sufficiency still needs review. Simulations do not qualify.\n\n| Requirement | PBI | Test cases | Matching passed runs | Release | Gaps |\n|---|---|---|---|---|---|\n".to_owned();
     let mut rows = vec![];
     let mut has_gaps = false;
+    let index = crate::freshness::Inventory::scan(records);
     let mut designs = BTreeMap::<String, BTreeMap<String, BTreeSet<String>>>::new();
     let mut diagnostics = Vec::new();
     for case in records
@@ -400,6 +413,37 @@ pub fn report(records: &Records) -> Result<Value> {
                     .join("、")
             }
         };
+        let mut freshness = BTreeMap::new();
+        let mut current_runs = BTreeSet::new();
+        for run in &coverage.runs {
+            if records
+                .targets(run.metadata.get("cases"), &["testcase"])?
+                .iter()
+                .all(|tc| tc.metadata.get("sources").is_some() && index.upstream(tc).is_empty())
+            {
+                current_runs.insert(run.id.clone());
+            }
+        }
+        for case in &coverage.cases {
+            let issues = index.upstream(case);
+            let state = if !issues.is_empty() {
+                "review_required"
+            } else if case.metadata.get("sources").is_none() {
+                "legacy_unpinned"
+            } else {
+                "current"
+            };
+            if !issues.is_empty() {
+                gaps.push(format!(
+                    "Review source pins for {}",
+                    case.id.as_deref().unwrap_or(&case.path)
+                ));
+            }
+            freshness.insert(
+                case.id.as_deref().unwrap_or(&case.path),
+                json!({"status":state,"issues":issues}),
+            );
+        }
         let mut by_item = BTreeMap::new();
         for pbi in &coverage.pbis {
             let id = pbi.id.as_ref().context("Missing PBI ID")?;
@@ -431,7 +475,7 @@ pub fn report(records: &Records) -> Result<Value> {
                 .collect::<Vec<_>>()
         };
         has_gaps |= !gaps.is_empty();
-        rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"releases":ids(&coverage.releases),"acceptance_criteria":by_item,"missing_cases":coverage.missing,"gaps":gaps}));
+        rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"current_pinned_passed_runs":current_runs,"design_freshness":freshness,"releases":ids(&coverage.releases),"acceptance_criteria":by_item,"missing_cases":coverage.missing,"gaps":gaps}));
     }
     if designs.values().any(|ac| !ac.is_empty()) || !diagnostics.is_empty() {
         body.push_str("\n## Acceptance criterion design coverage\n");
@@ -449,6 +493,25 @@ pub fn report(records: &Records) -> Result<Value> {
         }
         body.push('\n');
     }
+    body.push_str("\n## Design source freshness\n\nAC links describe design. Matching runs retain their recorded baseline. Neither establishes current verification for stale or unpinned cases.\n");
+    for case in records.active.iter().filter(|d| d.kind == "testcase") {
+        let issues = index.upstream(case);
+        if issues.is_empty() {
+            body.push_str(&format!(
+                "\n- {}: {}",
+                case.path,
+                if case.metadata.get("sources").is_some() {
+                    "current pins"
+                } else {
+                    "legacy, no pins"
+                }
+            ));
+        }
+        for issue in issues {
+            body.push_str(&format!("\n- {}: {}", case.path, issue.message()));
+        }
+    }
+    body.push('\n');
     for diagnostic in &diagnostics {
         body.push_str(&format!(
             "\n- Invalid AC mapping in {}: {}\n",

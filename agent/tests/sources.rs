@@ -91,6 +91,29 @@ async fn imported_sources_preserve_bytes_locators_languages_and_legacy_metadata(
         .iter()
         .find(|v| v["file"].as_str().unwrap().ends_with("原文.txt"))
         .unwrap();
+    let misuse = run(
+        &w,
+        "evidence",
+        &[
+            "--id",
+            "EVD-MATERIAL",
+            "--source",
+            source["meta"]["asset"].as_str().unwrap(),
+            "--locator",
+            "text",
+            "--claim",
+            "Provided claim",
+        ],
+    )
+    .await;
+    assert_eq!(misuse["successful"], false);
+    assert!(
+        misuse["stderr"]
+            .as_str()
+            .unwrap()
+            .contains(source["meta"]["id"].as_str().unwrap())
+    );
+    assert!(!w.root.join("01_Sources/Evidence/EVD-MATERIAL.md").exists());
     let result = run(
         &w,
         "evidence",

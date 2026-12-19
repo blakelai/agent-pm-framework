@@ -6,7 +6,7 @@ use crate::{
     records::{self, Records, string},
     workspace::{Workspace, atomic_create as create, atomic_write, hash, note},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -626,6 +626,26 @@ pub fn evidence(records: &Records, input: Evidence<'_>) -> Result<Value> {
     );
     let mut meta = json!({"id":input.id,"type":"evidence","title":catalog.text("evidence_title")?,"workflow_status":"draft","language":catalog.language,"created_at":records::timestamp()});
     let excerpt = if let Some(source) = input.source {
+        if source.starts_with("01_Sources/Assets/") {
+            let mut matches = records
+                .active
+                .iter()
+                .filter(|d| d.kind == "source" && d.metadata["asset"] == source);
+            let id = matches
+                .next()
+                .and_then(|d| d.id.as_deref())
+                .filter(|id| id.starts_with("SRC-") && records::identifier(id).is_ok());
+            if let Some(id) = id
+                && matches.next().is_none()
+            {
+                bail!(
+                    "--source requires a source note ID, not an asset path. Inspect {id} and retry with --source {id} if intended."
+                );
+            }
+            bail!(
+                "--source requires a unique SRC-… note ID, not an asset path. Inspect list_source_files first."
+            );
+        }
         let d = records.by_id(source)?;
         ensure!(d.kind == "source", "Material evidence needs a source ID");
         let locator = input
