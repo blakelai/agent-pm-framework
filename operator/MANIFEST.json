@@ -1,7 +1,8 @@
 {
   "fixture_version": 1,
   "files": {
-    "OPERATOR-ONLY.md": "83c9e07bb2b8ed0fe5271add950587ae8c1bdf57689cb0d70d8a3c926f478380",
+    "OPERATOR-ONLY.md": "86f155a4196b60d222611602346915701a78c7952dc7d77fc2a10b7f6771f3f7",
+    "check_brownfield_bootstrap.py": "b2ef03c0d3771a344e05d4b39208fe62b87f537cb6de7a81c80cb10e571a3b11",
     "result-example.json": "f907ada962ca260fa53c4ffae023e6f3237b85f2da7b21107709d06448011297"
   }
 }
