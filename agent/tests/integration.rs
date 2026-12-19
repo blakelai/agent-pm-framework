@@ -8427,3 +8427,118 @@ async fn scoped_pbi_review_changed_but_still_rejected_draft_pauses_on_original_d
 async fn explicit_revision_stops_identical_replay_and_reviews_changed_submission() {
     run_scoped_pbi_review(ReviewAttempt::ExplicitRevision).await;
 }
+
+#[tokio::test]
+async fn author_contract_rejects_malformed_pins_and_cycles_before_review() {
+    use pm_agent::grounding::Packet;
+    let (_dir, w) = fixture();
+    let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let path = "04_Requirements/PRD-GROUND.md";
+    let specs = tools::specs();
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let cfg = config("http://127.0.0.1:9999".into(), protocol);
+        let request = Provider::new(cfg.active().unwrap().clone())
+            .unwrap()
+            .request_body("test", &[], &specs);
+        let schema = |name: &str| {
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.get("function").unwrap_or(t))
+                .find(|t| t["name"] == name)
+                .unwrap()["parameters"]
+                .clone()
+        };
+        let draft = schema("write_draft");
+        tools::validate_arguments(&draft, &args).unwrap();
+        for ptr in ["/citations/0/sha256", "/expected_hash"] {
+            let mut bad = args.clone();
+            *bad.pointer_mut(ptr).unwrap() = json!(format!("{}.md", hash(b"source")));
+            let error = tools::validate_arguments(&draft, &bad)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("Malformed SHA256") && error.contains(ptr),
+                "{error}"
+            );
+        }
+        assert!(
+            tools::validate_arguments(
+                &schema("read_document"),
+                &json!({"path":path,"expected_sha256":"bad"})
+            )
+            .is_err()
+        );
+    }
+    let mut stale = args.clone();
+    stale["citations"][0]["sha256"] = json!(hash(b"other"));
+    tools::validate_arguments(
+        &specs
+            .iter()
+            .find(|s| s.name == "write_draft")
+            .unwrap()
+            .parameters,
+        &stale,
+    )
+    .unwrap();
+    let err = Packet::prepare(&w, &stale).err().unwrap();
+    assert!(format!("{err:#}").contains("Source hash mismatch"));
+    assert!(!w.path(path).unwrap().exists());
+    Packet::prepare(&w, &args).unwrap();
+    let old = args["content"].as_str().unwrap().to_owned();
+    atomic_write(&w.path(path).unwrap(), old.as_bytes()).unwrap();
+    let digest = hash(old.as_bytes());
+    args["expected_hash"] = json!(digest);
+    let upstream = "04_Requirements/BRD-LOOP.md";
+    let parent=note(json!({"type":"brd","doc_status":"draft","id":"BRD-LOOP","title":"Parent","language":"en","sources":[{"resource":path,"sha256":digest}]}),"# Parent").unwrap();
+    atomic_write(&w.path(upstream).unwrap(), parent.as_bytes()).unwrap();
+    for source in [path, upstream] {
+        let mut bad = args.clone();
+        bad["citations"] =
+            json!([{"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())}]);
+        let err = Packet::prepare(&w, &bad).err().unwrap();
+        assert!(format!("{err:#}").contains("own source support"), "{err:#}");
+        assert_eq!(w.read(path).unwrap(), old);
+    }
+    Packet::prepare(&w, &args).unwrap();
+}
+
+#[tokio::test]
+async fn author_contract_whole_playbook_and_testcase_template() {
+    let (_dir, w) = fixture();
+    let playbook = "90_Agent/Playbooks/06-Backlog.md";
+    let error = tools::execute(
+        &w,
+        "read_document",
+        &json!({"path":playbook,"section":"Same-round test design"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("Omit section"));
+    let result = tools::execute(&w, "read_document", &json!({"path":playbook}))
+        .await
+        .unwrap();
+    assert_eq!(result["content"], w.read(playbook).unwrap());
+    let template = w
+        .read("80_Templates/TestCase.md")
+        .unwrap()
+        .replace("TC-NEW", "TC-CONTRACT");
+    let (mut m, body) = workspace::parse_note(&template).unwrap();
+    assert_eq!(m["workflow_status"], "draft");
+    assert_eq!(m["doc_status"], "draft");
+    let path = "08_Verification/Cases/TC-CONTRACT.md";
+    let src = json!({"path":playbook,"sha256":result["sha256"]});
+    m.as_object_mut().unwrap().remove("doc_status");
+    let manual = note(m, &body).unwrap();
+    assert!(
+        w.save_draft(path, &manual, None, std::slice::from_ref(&src))
+            .is_err()
+    );
+    assert!(!w.path(path).unwrap().exists());
+    w.save_draft(path, &template, None, &[src]).unwrap();
+    let current = tools::run_pm(&w, "validate", &[]).await.unwrap();
+    atomic_write(&w.path(path).unwrap(), manual.as_bytes()).unwrap();
+    let legacy = tools::run_pm(&w, "validate", &[]).await.unwrap();
+    assert_eq!(current["findings"], legacy["findings"]);
+}

@@ -19,7 +19,7 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 | brd / prd / requirement | id, type, version, doc_status, owner, contexts, evidence, language | Business intent, product behavior and atomic assertions |
 | glossary | id, type, context, version, doc_status, language | Authoritative meaning within one bounded context |
 | pbi | id, type, work_type, delivery_status, owner, contexts, sprint, depends_on, language | Executable work; sprint may be null |
-| testcase | id, type, requirements, language | Test design, separate from execution |
+| testcase | id, type, requirements, language | Test design, separate from execution. Agent writes require `doc_status: draft` in addition to any `workflow_status`. Existing manual cases need no migration. |
 | test_run | id, type, cases, result, executed_at, executed_by, environment, build, evidence, requirement_versions | Actual execution evidence |
 | release | id, type, workflow_status, items, test_runs, baseline_id | Release scope and outcomes |
 | risk / issue / action / question | id, type, workflow_status, owner, due_date | Open management follow-up |

@@ -470,7 +470,7 @@ impl Workspace {
             let current = self.read(path)?;
             ensure!(
                 citation["sha256"] == hash(current.as_bytes()),
-                "Source changed or hash missing: {path}; reread and review the draft"
+                "Source hash mismatch: {path}. Reread this source and review the draft against its current bytes."
             );
         }
         let dest = self.path(relative)?;

@@ -5,6 +5,7 @@ requirements: []
 covers_ac: []
 owner: null
 language: "en"
+doc_status: "draft"
 workflow_status: "draft"
 title: "Test case"
 ---
