@@ -69,3 +69,27 @@ person-days against 80.58 available, high case short by 8.42. This is for
 manual fill in March–June only. It establishes no June 28 fit, July funding,
 QA effort, delivery order or approval. Live extraction from prose remains
 subject to evidence review. The calculation control cannot certify it.
+
+## Conditional comparison in a discussion draft
+
+The optional structured input is an operator-supplied synthetic scenario,
+not a formal estimate. See `tests/fixtures/development-window.txt` for the
+one-line JSON content of an archived Markdown asset. The test transcribes
+the G3 inputs above, independently of the unmodified participant run.
+Use explicit equal per-developer FTE and monthly absence, consecutive months
+from start_month, per-month workdays and distinct development demand ranges
+in person-days. Never infer missing fields, QA work or future availability.
+
+In a new advisory_only delivery_plan draft under 09_Operations, use version
+1, one current draft BRD parent, capacity_source pointing to the archived
+asset, and capacity_question pointing to the resolved BRD Question. Pin
+all three and the published answer. The condition must be the exact short
+plain decision text. The application adds the comparison before review.
+The reviewer checks the generated unit against both the structured source
+and the published decision section. Preview and confirm the complete diff.
+No structured input means no generated comparison. Normal prose still goes
+through ordinary review. The output never changes pm plan or assigns work.
+
+Run `cargo test --test integration conditional_capacity_discussion` for
+ordinary and unresolved-order cases and `cargo test --lib discussion_comparison`
+for malformed inputs. Check persisted bytes, not just a reviewer response.

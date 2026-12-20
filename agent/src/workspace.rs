@@ -381,6 +381,10 @@ impl Workspace {
         expected_hash: Option<&str>,
         citations: &[Value],
     ) -> Result<String> {
+        ensure!(
+            parse_note(content)?.0.get("capacity_source").is_none(),
+            "Capacity comparison requires a confirmed Chat preview"
+        );
         let output = self.prepare_draft(relative, content, expected_hash, citations)?;
         atomic_write(&self.path(relative)?, output.as_bytes())?;
         Ok(hash(output.as_bytes()))
@@ -550,6 +554,85 @@ impl Workspace {
                 .any(|d| d.path != relative && d.id.as_deref() == Some(id)),
             "Duplicate document ID: {id}"
         );
+        let mut body = body;
+        if let Some(src) = m.get("capacity_source") {
+            let path = src
+                .as_str()
+                .context("Expected capacity_source asset path")?;
+            ensure!(
+                crate::grounding::standalone_discussion(&m, relative)
+                    && !dest.exists()
+                    && m["version"] == 1
+                    && [
+                        "owner",
+                        "sprint",
+                        "baseline_id",
+                        "workflow_status",
+                        "delivery_status",
+                        "forecast_version",
+                        "work_packages",
+                        "pending_decisions"
+                    ]
+                    .iter()
+                    .all(|k| m[*k].is_null()),
+                "Capacity comparison requires a new unassigned advisory discussion draft"
+            );
+            ensure!(
+                citations.iter().any(|c| c["path"] == path
+                    && c["sha256"]
+                        .as_str()
+                        .is_some_and(|h| path == format!("01_Sources/Assets/{h}.md"))),
+                "Pin the content-addressed discussion input"
+            );
+            let raw = self.read(path)?;
+            let digest = hash(raw.as_bytes());
+            ensure!(
+                path == format!("01_Sources/Assets/{digest}.md")
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == path && c["sha256"] == digest),
+                "Pin the exact original capacity scenario asset"
+            );
+            let (condition, line) =
+                crate::planning::discussion_comparison(&raw, &self.language()?)?;
+            let records = crate::records::Records::for_edit(self)?;
+            let parents = records.targets(m.get("parents"), &["brd"])?;
+            ensure!(
+                parents.len() == 1
+                    && parents[0].metadata["doc_status"] == "draft"
+                    && parents[0].metadata["baseline_id"].is_null()
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == parents[0].path && c["sha256"] == parents[0].hash),
+                "Pin the current BRD draft for this comparison"
+            );
+            let question = m["capacity_question"]
+                .as_str()
+                .context("Pin capacity_question for this condition")?;
+            ensure!(
+                question.starts_with("07_Decisions/QUESTION-")
+                    && citations.iter().any(|c| c["path"] == question),
+                "Pin the condition question"
+            );
+            let q = crate::records::read(self, question)?;
+            ensure!(
+                q.kind == "question"
+                    && q.metadata["workflow_status"] == "resolved"
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == q.path && c["sha256"] == q.hash)
+                    && crate::clarification::active_roots(&records, &q.metadata)?
+                        .contains(&parents[0].path)
+                    && crate::clarification::answer(self, &q)? == condition,
+                "Expected an exact published condition for this BRD"
+            );
+
+            ensure!(
+                !body.contains(&line),
+                "Omit the generated comparison from authored prose"
+            );
+            body = format!("{}\n\n{line}", body.trim_end());
+        }
         let output = sourced_note(m, &body, citations)?;
         let candidate = crate::records::parse_document(relative, &output)?;
         crate::validation::inspect_draft_links(

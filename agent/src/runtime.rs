@@ -1378,9 +1378,16 @@ impl Runtime {
             .as_ref()
             .filter(|preview| s.status == Status::WaitingDraftReview && preview.id == preview_id)
             .context("Draft preview changed or is unavailable; review the current preview")?;
-        if preview.scoped_prd {
-            let call = s.pending.first().context("Missing pending PRD tool call")?;
-            let args = serde_json::from_str(&call.arguments)?;
+        let call = s
+            .pending
+            .first()
+            .context("Missing pending draft tool call")?;
+        let args: Value = serde_json::from_str(&call.arguments)?;
+        if preview.scoped_prd
+            || args["content"].as_str().is_some_and(|v| {
+                parse_note(v).is_ok_and(|(m, _)| m.get("capacity_source").is_some())
+            })
+        {
             preview
                 .ensure_current(&self.workspace, call, &args, s)
                 .context("Draft preview is stale; discard it and request a new review")?;
@@ -1527,6 +1534,7 @@ impl Runtime {
             prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Leave later-stage decisions pending until their work begins. When proposing a future gate alongside an independent provisional draft, mark decision_timing later_gate and identify its actual downstream target. Questions needed for the present decision are current. Do not propose incidental_management questions.\n");
         }
         if self.preview_prd_drafts {
+            prompt.push_str("Only when an archived one-line development-window-v1 JSON scenario matches a published condition, a new advisory_only delivery_plan v1 in 09_Operations with one BRD parent may set capacity_source to its asset path and capacity_question to the resolved BRD Question path matching the exact condition. Pin the scenario, BRD, resolved question and publication. The app renders the comparison. Never create structured data from prose.\n");
             if s.questions.iter().any(|q| q.is_pending()) {
                 prompt.push_str("For a standalone discussion under an explicitly deferred BRD decision, after a sibling decision was published, propose a new 09_Operations/ delivery_plan with advisory_only: true, version: 1, doc_status: draft, sole BRD parent. Pin BRD, open and resolved Questions, published decision and original sources. Include an explicit separate unknown line for pending order. Only conditional windows, no assignments, forecast or commitments. Where original inputs support it, compare low/high demand with available person-days for the same role, scope and period. Cite the assumptions, calculation and high-case gap. Capacity alone establishes neither sequence nor fit by a date. Preview requires confirmation.\n");
             }
@@ -2015,6 +2023,15 @@ impl Runtime {
                         continue;
                     }
                     let content = tools::string(&args, "content")?;
+                    if !self.preview_prd_drafts
+                        && parse_note(content)
+                            .is_ok_and(|(m, _)| m.get("capacity_source").is_some())
+                    {
+                        record_tool(&mut s.history,&call,&json!({"error":"Interactive draft review required for conditional capacity"}).to_string());
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
+                    }
                     let citations = args["citations"].as_array().context("Missing citations")?;
                     // Test the same persisted provenance as prepare_draft. Leave malformed
                     // input on the original diagnostic path; it cannot pass the writer.
@@ -2394,6 +2411,10 @@ impl Runtime {
                     if self.preview_prd_drafts
                         && (parse_note(&packet.candidate)?.0["type"] == "prd"
                             || packet.partial_line.is_some()
+                            || parse_note(&packet.candidate)?
+                                .0
+                                .get("capacity_source")
+                                .is_some()
                             || provisional_identity.as_ref().is_some_and(|(_, k)| {
                                 matches!(k.as_str(), "plan" | "delivery_plan")
                             }) && {
@@ -2551,6 +2572,28 @@ impl Runtime {
                                 preview.ensure_current(&self.workspace, &call, &args, s)?;
                             }
                             crate::workspace::atomic_write(
+                                &self.workspace.path(&current.path)?,
+                                current.candidate.as_bytes(),
+                            )?;
+                            Ok(
+                                json!({"status":"draft_saved","sha256":current.candidate_sha256,"semantic_review":"required"}),
+                            )
+                        })()
+                    } else if call.name == "write_draft"
+                        && parse_note(tools::string(&args, "content")?)?
+                            .0
+                            .get("capacity_source")
+                            .is_some()
+                    {
+                        (|| {
+                            let preview = s
+                                .draft_preview
+                                .as_ref()
+                                .filter(|p| p.confirmed_at.is_some())
+                                .context("Confirm capacity comparison before saving")?;
+                            let current =
+                                preview.ensure_current(&self.workspace, &call, &args, s)?;
+                            crate::workspace::atomic_create(
                                 &self.workspace.path(&current.path)?,
                                 current.candidate.as_bytes(),
                             )?;

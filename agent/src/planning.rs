@@ -1130,3 +1130,111 @@ fn conditional_manual_fill_capacity() -> Result<()> {
     assert!(available_days(1.5, 20., 0., 0.8, 0.15).is_err());
     Ok(())
 }
+
+// Only an explicitly cited, content-addressed scenario is numeric input.
+// Free-form resource notes and generated plans are never parsed as estimates.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscussionInputs {
+    schema: String,
+    condition: String,
+    start_month: String,
+    workdays: Vec<u8>,
+    developers: u8,
+    fte_each: f64,
+    focus: f64,
+    reserve: f64,
+    absence_each: Vec<f64>,
+    development_ranges: Vec<(String, f64, f64)>,
+}
+
+pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String, String)> {
+    ensure!(
+        raw.lines().count() == 1 && raw.len() <= 1024,
+        "Expected one short JSON scenario line"
+    );
+    let d: DiscussionInputs =
+        serde_json::from_str(raw).context("Expected structured development scenario")?;
+    let n = d.workdays.len();
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.trim() == s
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || " -，。、".contains(c))
+    };
+    ensure!(
+        d.schema == "development-window-v1"
+            && plain(&d.condition)
+            && (1..=12).contains(&n)
+            && d.absence_each.len() == n
+            && d.developers > 0
+            && d.fte_each > 0.
+            && (1..=32).contains(&d.development_ranges.len()),
+        "Incomplete conditional development scenario"
+    );
+    let start = date(&format!("{}-01", d.start_month))?;
+    let mut capacity = 0.;
+    let mut end = start;
+    for (i, (&days, &absence)) in d.workdays.iter().zip(&d.absence_each).enumerate() {
+        end = start
+            .checked_add_months(chrono::Months::new(i as u32))
+            .context("Invalid month")?;
+        let next = end
+            .checked_add_months(chrono::Months::new(1))
+            .context("Invalid month")?;
+        ensure!(
+            days > 0 && i64::from(days) <= (next - end).num_days(),
+            "Invalid workdays"
+        );
+        capacity = finite(
+            capacity
+                + available_days(d.fte_each, days.into(), absence, d.focus, d.reserve)?
+                    * f64::from(d.developers),
+        )?;
+    }
+    let mut ids = BTreeSet::new();
+    for (id, lo, hi) in &d.development_ranges {
+        ensure!(
+            plain(id) && ids.insert(id) && *lo >= 0. && lo <= hi,
+            "Expected distinct, ordered development ranges"
+        );
+    }
+    let low = sum(d.development_ranges.iter().map(|v| v.1))?;
+    let high = sum(d.development_ranges.iter().map(|v| v.2))?;
+    let gap = (-capacity_balance(capacity, high)?).max(0.);
+    ensure!(
+        gap == 0. || gap >= 0.005,
+        "Shortfall below report precision"
+    );
+    let condition = d.condition;
+    let window = format!("{}–{}", d.start_month, end.format("%Y-%m"));
+    let line = if language == "zh-TW" {
+        format!(
+            "條件式開發容量比較（{condition}，{window}）：開發需求 {low:.2}–{high:.2} 人日，容量 {capacity:.2} 人日，高情境缺口 {gap:.2} 人日。測試工作量未知，未含後續月份，不代表順序、指派、日期承諾或核准。"
+        )
+    } else {
+        format!(
+            "Conditional development comparison ({condition}, {window}): demand {low:.2}–{high:.2} person-days, capacity {capacity:.2}, high-case shortfall {gap:.2} person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval."
+        )
+    };
+    Ok((condition, line))
+}
+
+#[test]
+fn discussion_comparison_rejects_prose_and_unusable_inputs() {
+    let raw = include_str!("../tests/fixtures/development-window.txt");
+    for bad in [
+        "Two people at 75% for March through June".to_string(),
+        raw.replace("0.75", "1.5"),
+        raw.replace("20,19", "32,19"),
+        raw.replace("12,18", "18,12"),
+        raw.replace("0,0,0,0", "0,0,0"),
+        raw.replace("課程目錄及管理", "名額及名單"),
+        raw.replace("developers", "qa"),
+        raw.replace("0.15", "1.0"),
+    ] {
+        assert!(discussion_comparison(&bad, "zh-TW").is_err());
+    }
+    let (_, line) = discussion_comparison(raw, "zh-TW").unwrap();
+    assert!(line.contains("高情境缺口 8.42 人日") && line.contains("測試工作量未知"));
+}

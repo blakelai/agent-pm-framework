@@ -727,7 +727,12 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
-            if (standalone && matches!(key.as_str(), "advisory_only" | "parents"))
+            if (standalone
+                && matches!(
+                    key.as_str(),
+                    "advisory_only" | "parents" | "capacity_source"
+                ))
+                || (standalone && key == "capacity_question" && meta["capacity_source"].is_string())
                 || (advisory && key == "advisory_only")
                 || (discussion && identity.1 == "plan" && key == "parents")
                 || (package_plan
@@ -1105,6 +1110,9 @@ impl Packet {
                     .join("\n")
             );
         }
+        if let Some(path) = parse_note(&self.candidate)?.0["capacity_source"].as_str() {
+            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"instruction":"Check conditional arithmetic and applicability. To support the last unit cite the exact scenario line and the matching published decision section for the condition. Never infer schedule, assignment, or approval."});
+        }
         if self.partial_line.is_some() {
             let (heading, expected, pending, source, line) = self.risk_suffix()?;
             packet["risk_supplement"] = json!([
@@ -1419,6 +1427,42 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     );
     let (metadata, _) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
+    if let Some(path) = metadata["capacity_source"].as_str()
+        && matches!(review.decision, Decision::Supported)
+    {
+        let src = packet
+            .sources
+            .iter()
+            .find(|s| s.path == path)
+            .context("Missing capacity scenario")?;
+        let (condition, line) =
+            crate::planning::discussion_comparison(&src.content, &packet.document_language)?;
+        let unit = packet.units.last().context("Missing comparison")?;
+        let receipt = packet
+            .resolved_answers
+            .get(
+                metadata["capacity_question"]
+                    .as_str()
+                    .context("Missing condition question")?,
+            )
+            .context("Missing verified capacity condition")?;
+        ensure!(
+            unit.text == line
+                && review.assessments.iter().any(|a| a.unit_id == unit.id
+                    && matches!(a.classification, Classification::Supported)
+                    && a.evidence.iter().any(|e| e.path == path
+                        && e.start_line == Some(1)
+                        && e.end_line == Some(1))
+                    && a.evidence.iter().any(|e| e
+                        .path
+                        .starts_with("01_Sources/Assets/CLARIFICATION-")
+                        && e.path == receipt.answer_path
+                        && (!provisional || receipt.advisory_basis)
+                        && e.quote == condition
+                        && packet.independent_quote(e, provisional))),
+            "Cite exact scenario line and published condition for the conditional development comparison"
+        );
+    }
     let advisory = provisional
         && metadata["type"] == "plan"
         && metadata["advisory_only"] == true

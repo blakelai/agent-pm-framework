@@ -8877,13 +8877,21 @@ fn prd_first_then_typed_requirement_without_reverse_edge() {
 
 #[tokio::test]
 async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work() {
-    review_discussion(false).await;
+    review_discussion(false, false, false).await;
 }
 #[tokio::test]
 async fn standalone_delivery_discussion_with_deferred_brd_order() {
-    review_discussion(true).await;
+    review_discussion(true, false, false).await;
 }
-async fn review_discussion(new: bool) {
+#[tokio::test]
+async fn conditional_capacity_discussion_saved_with_pending_order() {
+    review_discussion(true, true, false).await;
+}
+#[tokio::test]
+async fn conditional_capacity_discussion_ordinary_preview() {
+    review_discussion(true, true, true).await;
+}
+async fn review_discussion(new: bool, capacity: bool, ordinary: bool) {
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let brd = "04_Requirements/BRD-CLASS.md";
@@ -8914,6 +8922,15 @@ async fn review_discussion(new: bool) {
     } else {
         "Eligibility?"
     })]);
+    if ordinary {
+        let other = "04_Requirements/BRD-OTHER.md";
+        atomic_write(
+            &w.path(other).unwrap(),
+            original("brd", "BRD-OTHER").as_bytes(),
+        )
+        .unwrap();
+        first["related"][0]["affected_paths"] = json!([other]);
+    }
     let (url, queue, _, server) = server(vec![chat(
         "",
         vec![call(0, "both", "ask_clarification", first)],
@@ -8989,6 +9006,9 @@ async fn review_discussion(new: bool) {
     assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
     assert_eq!(w.read(held).unwrap(), before);
     let mut again = ask("Who can enroll?");
+    if ordinary {
+        again["affected_paths"] = json!(["04_Requirements/BRD-OTHER.md"]);
+    }
     again["existing_question"] = json!(held);
     queue.lock().unwrap().extend([
         chat("", vec![call(0, "repeat", "ask_clarification", again)]),
@@ -8997,7 +9017,7 @@ async fn review_discussion(new: bool) {
     run(vec!["--session", &id, "--independent"]).await;
     assert_eq!(load().questions.len(), 2);
     let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
-    if new {
+    if new && !ordinary {
         let mut m = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
         // Synthetic saved BRD checkpoint. The question and its published sibling above are real CLI outputs.
         m["pending_decisions"] = json!([{"id":held.trim_start_matches("07_Decisions/").trim_end_matches(".md"),"question":"Delivery order?","question_sha256":pin(held)["sha256"],"affected_path":brd}]);
@@ -9021,6 +9041,13 @@ async fn review_discussion(new: bool) {
     if new {
         m["advisory_only"] = json!(true);
     }
+    let raw = include_str!("fixtures/development-window.txt");
+    let scenario = format!("01_Sources/Assets/{}.md", hash(raw.as_bytes()));
+    if capacity {
+        atomic_write(&w.path(&scenario).unwrap(), raw.as_bytes()).unwrap();
+        m["capacity_source"] = json!(scenario);
+        m["capacity_question"] = json!(decided);
+    }
     let candidate = note(
         m,
         if new {
@@ -9030,12 +9057,57 @@ async fn review_discussion(new: bool) {
         },
     )
     .unwrap();
-    let args = json!({"path":plan,"content":candidate,"expected_hash":if new {Value::Null}else{json!(hash(old.as_bytes()))},"citations":[pin(brd),pin(held),pin(decided)]});
+    let mut args = json!({"path":plan,"content":candidate,"expected_hash":if new {Value::Null}else{json!(hash(old.as_bytes()))},"citations":[pin(brd),pin(held),pin(decided)]});
     let mut review = json!({"decision":"supported","checked_sources":[brd,held,decided,asset],"assessments":assessment_values(&candidate,&asset,decision),"findings":[],"question":"","body":""});
     review["assessments"][1]["evidence"] =
         json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]);
     review["assessments"][2] =
         json!({"unit_id":3,"classification":"unknown","rationale":"Explicit gate.","evidence":[]});
+    if capacity {
+        queue.lock().unwrap().extend([
+            chat(
+                "",
+                vec![call(0, "no_scenario_pin", "write_draft", args.clone())],
+            ),
+            chat("Missing pin", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        assert!(load().draft_reviews.is_empty() && !w.path(plan).unwrap().exists());
+        args["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(pin(&scenario));
+        assert!(
+            w.save_draft(
+                plan,
+                &candidate,
+                None,
+                args["citations"].as_array().unwrap()
+            )
+            .is_err()
+        );
+        let altered = raw.replace("首波人工補位", "首波自動補位");
+        let other = format!("01_Sources/Assets/{}.md", hash(altered.as_bytes()));
+        atomic_write(&w.path(&other).unwrap(), altered.as_bytes()).unwrap();
+        let mut wrong = args.clone();
+        wrong["content"] = json!(candidate.replace(&scenario, &other));
+        wrong["citations"][3] = pin(&other);
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "wrong_condition", "write_draft", wrong)]),
+            chat("Wrong condition", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        assert!(load().draft_reviews.is_empty() && !w.path(plan).unwrap().exists());
+        review["checked_sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(&scenario));
+        review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":4,"classification":"supported","rationale":"Conditional developer range and capacity only","evidence":[{"path":&scenario,"line":1},{"path":&asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]}));
+    }
+    if ordinary {
+        args["citations"] = json!([pin(brd), pin(decided), pin(&scenario)]);
+        review["checked_sources"] = json!([brd, decided, asset, scenario]);
+    }
     if new {
         for (tag, field) in [
             ("no_question", None),
@@ -9106,11 +9178,39 @@ async fn review_discussion(new: bool) {
         }
         let p = s.draft_preview.as_ref().unwrap();
         if new {
-            for changed in [brd, held, decided, &asset] {
+            if capacity {
+                assert!(p.text.contains("8.42"));
+                let r = s.draft_reviews.last().unwrap();
+                let mut wrong = pm_agent::provider::Completion {
+                    text: String::new(),
+                    reasoning: String::new(),
+                    calls: serde_json::from_value(r.response.as_ref().unwrap()["calls"].clone())
+                        .unwrap(),
+                    items: vec![],
+                    usage: None,
+                };
+                let mut body: Value = serde_json::from_str(&wrong.calls[0].arguments).unwrap();
+                body["assessments"][3]["evidence"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+                wrong.calls[0].arguments = body.to_string();
+                assert!(pm_agent::grounding::parse(&r.packet, &wrong).is_err());
+            }
+            for changed in [brd, held, decided, &asset]
+                .into_iter()
+                .chain(capacity.then_some(scenario.as_str()))
+                .filter(|v| !ordinary || v != held)
+            {
                 let old = w.read(changed).unwrap();
                 atomic_write(
                     &w.path(changed).unwrap(),
-                    format!("{old}\nChanged").as_bytes(),
+                    if changed == scenario {
+                        old.replace("0.75", "0.25")
+                    } else {
+                        format!("{old}\nChanged")
+                    }
+                    .as_bytes(),
                 )
                 .unwrap();
                 let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
@@ -9131,6 +9231,21 @@ async fn review_discussion(new: bool) {
             w.read(plan).unwrap(),
             s.draft_reviews.last().unwrap().packet.candidate
         );
+        if capacity {
+            let actual = w.read(plan).unwrap();
+            for expected in [
+                "首波人工補位",
+                "2027-03–2027-06",
+                "56.00–89.00",
+                "80.58",
+                "8.42",
+                &scenario,
+            ] {
+                assert!(actual.contains(expected), "{actual}");
+            }
+            let (m, _) = workspace::parse_note(&actual).unwrap();
+            assert!(m["sprint"].is_null() && m["owner"].is_null() && m["doc_status"] == "draft");
+        }
         assert!(w.read(plan).unwrap().contains(decision));
         assert_eq!(w.read(held).unwrap(), before);
         assert_eq!(
