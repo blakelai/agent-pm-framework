@@ -9422,13 +9422,52 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
         save(src, "Only conditional capacity.");
         save("07_Decisions/DEC-TEST.md",&note(json!({"id":"DEC-TEST","type":"decision","title":"Test","doc_status":"draft","language":"en"}),"# Test").unwrap());
+        if !split {
+            save(
+                "01_Sources/Evidence/EVD-1.md",
+                &note(
+                    json!({"id":"EVD-1","type":"evidence","title":"Fixture evidence"}),
+                    "# Evidence",
+                )
+                .unwrap(),
+            );
+            save(
+                "04_Requirements/BRD-1.md",
+                &note(
+                    json!({"id":"BRD-1","type":"brd","title":"Fixture BRD"}),
+                    "# BRD",
+                )
+                .unwrap(),
+            );
+            for (path, id, kind, parent) in [
+                ("04_Requirements/PRD/PRD-1.md", "PRD-1", "prd", "[[BRD-1]]"),
+                (
+                    "04_Requirements/REQ-1.md",
+                    "REQ-1",
+                    "requirement",
+                    "[[PRD-1]]",
+                ),
+            ] {
+                save(path,&note(json!({"id":id,"type":kind,"owner":"Fixture actor","contexts":["test"],"evidence":["[[EVD-1]]"],"parents":[parent],"title":id,"language":"en","version":1,"doc_status":"draft"}),"# Synthetic fixture").unwrap());
+            }
+        }
         for (path, id) in [(dev, "PBI-DEV"), (qa, "PBI-QA")] {
             let (role, values, dependencies) = if path == dev {
                 ("Dev", "1 | 2 | 3", json!([]))
             } else {
                 ("QA", "0.5 | 1 | 1.5", json!(["PBI-DEV"]))
             };
-            let m = json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null,"contexts":["test"],"work_type":"enabler","origins":["07_Decisions/DEC-TEST.md"],"depends_on":dependencies});
+            let mut m = json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null,"contexts":["test"],"work_type":"enabler","origins":["07_Decisions/DEC-TEST.md"],"depends_on":dependencies});
+            if !split && path == dev {
+                m["sources"] = json!([{"resource":src,"sha256":pin(src)["sha256"]}]);
+                m["evidence_paths"] = json!([src]);
+            }
+            if !split && path == qa {
+                m["work_type"] = json!("feature");
+                m["parents"] = json!(["[[04_Requirements/PRD/PRD-1]]"]);
+                m["satisfies"] = json!(["[[04_Requirements/REQ-1]]"]);
+                m.as_object_mut().unwrap().remove("origins");
+            }
             save(path,&note(m,&format!("# Work\n\nAC-01: Verify.\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| {role} | {values} |")).unwrap());
         }
         save("02_Domain/test/CONTEXT.md",&note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":"en","version":1,"doc_status":"draft"}),"# Test glossary").unwrap());
@@ -10156,6 +10195,26 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             preview.contains("0.5 | 1 | 1.5") && preview.contains("1 | 2 | 3"),
             "{preview}"
         );
+        // Confirming an old preview after an assignment or an upstream
+        // revision cannot establish a new three-point receipt.
+        let confirm = || {
+            cli(&[
+                "chat",
+                "--session",
+                &id,
+                "--finish-grilling",
+                preview.split_whitespace().last().unwrap(),
+            ])
+        };
+        let proposed = w.read(dev).unwrap();
+        save(dev, &proposed.replace("sprint: null", "sprint: 2"));
+        assert!(!confirm().status.success());
+        save(dev, &proposed);
+        let req = "04_Requirements/REQ-1.md";
+        let initial_req = w.read(req).unwrap();
+        save(req, &format!("{initial_req}\nDifferent requirement."));
+        assert!(!confirm().status.success());
+        save(req, &initial_req);
         assert!(direct(qa).is_err());
         run(vec![
             "--session",
@@ -10213,6 +10272,108 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .sum::<f64>(),
             3.
         );
+        {
+            use pm_agent::editing::{Edit, Target};
+            let source = w.read(src).unwrap();
+            save(src, "Changed fixture source");
+            assert_eq!(calculate()["totals"]["pending_items"], 1);
+            assert!(direct(dev).is_err());
+            save(src, &source);
+            let assigned = w.read(qa).unwrap();
+            for modified in [
+                assigned.replace("depends_on: [\"PBI-DEV\"]", "depends_on: []"),
+                assigned.replace("0.5 | 1 | 1.5", "0.5 | 1 | 2"),
+            ] {
+                assert_ne!(modified, assigned);
+                save(qa, &modified);
+                assert_eq!(calculate()["totals"]["known_remaining"], 2.);
+                assert!(direct(qa).is_err());
+                save(qa, &assigned);
+            }
+            save(req, &format!("{initial_req}\nChanged before baseline."));
+            assert_eq!(calculate()["totals"]["pending_items"], 1);
+            assert!(direct(qa).is_err());
+            save(req, &initial_req);
+            let mut ready = Edit::load(&w, dev).unwrap();
+            for (k, v) in [
+                ("delivery_status", "ready"),
+                ("ready_by", "Synthetic team"),
+                ("ready_at", "2027-01-04"),
+                ("readiness_evidence", "[[07_Decisions/DEC-TEST]]"),
+            ] {
+                ready.apply(&Target::Property(k.into()), v).unwrap();
+            }
+            let preview = ready.preview(&w).unwrap();
+            ready.save(&w, &preview).unwrap();
+            assert_eq!(calculate()["totals"]["total_remaining"], 3.);
+            let mut progress = Edit::load(&w, dev).unwrap();
+            progress
+                .apply(&Target::Property("delivery_status".into()), "in_progress")
+                .unwrap();
+            assert!(progress.preview(&w).is_err());
+            progress.apply(&Target::AddRow(1), "").unwrap();
+            for (column, value) in ["Dev", "0.5", "1", "1.5"].into_iter().enumerate() {
+                progress.apply(&Target::Cell(1, 0, column), value).unwrap();
+            }
+            let preview = progress.preview(&w).unwrap();
+            progress.save(&w, &preview).unwrap();
+            let active = calculate();
+            assert_eq!(active["forecast"]["items"][0]["original"], 2.);
+            assert_eq!(active["forecast"]["items"][0]["remaining"], 1.);
+            assert_eq!(active["forecast"]["caps"][0]["effort"], 1.);
+            let original = w.read(dev).unwrap();
+            for changed in [
+                original.replace("1 | 2 | 3", "1 | 2 | 4"),
+                original.replace("Verify.", "Changed scope."),
+                original.replace("| Dev | 0.5", "| QA | 0.5"),
+                original.replace("DEC-TEST.md", "DEC-OTHER.md"),
+            ] {
+                assert_ne!(changed, original);
+                save(dev, &changed);
+                let invalid = calculate();
+                assert_eq!(invalid["totals"]["pending_items"], 1);
+                assert_eq!(invalid["forecast"]["items"][1]["remaining"], 1.);
+                assert!(direct(dev).is_err());
+                save(dev, &original);
+            }
+            let ready_qa = || {
+                let mut e = Edit::load(&w, qa).unwrap();
+                for (k, v) in [
+                    ("delivery_status", "ready"),
+                    ("ready_by", "Synthetic team"),
+                    ("ready_at", "2027-01-04"),
+                    ("readiness_evidence", "[[07_Decisions/DEC-TEST]]"),
+                    ("baseline_id", "BASE-TEST"),
+                ] {
+                    e.apply(&Target::Property(k.into()), v).unwrap();
+                }
+                e
+            };
+            use pm_agent::{baselines, records::Records};
+            baselines::capture(
+                &Records::load(&w).unwrap(),
+                "BASE-TEST",
+                &["PRD-1".into(), "REQ-1".into(), "LANG-test".into()],
+            )
+            .unwrap();
+            assert!(ready_qa().preview(&w).is_err());
+            let (_, sha) = baselines::load(&w, "BASE-TEST").unwrap();
+            let approval = "07_Decisions/DEC-BASE.md";
+            save(approval,&note(json!({"id":"DEC-BASE","type":"decision","title":"Synthetic approval fixture","language":"en","decision_type":"baseline_approval","baseline_id":"BASE-TEST","baseline_sha256":sha,"workflow_status":"accepted","decided_by":"Synthetic actor","decided_at":"2027-01-03T08:00:00Z","decision_evidence":["[[07_Decisions/DEC-TEST]]"]}),"# Synthetic approval fixture").unwrap());
+            let qa_edit = ready_qa();
+            let review = qa_edit.preview(&w).unwrap();
+            qa_edit.save(&w, &review).unwrap();
+            // A later working copy cannot replace the approved snapshot.
+            save(req, &format!("{initial_req}\nA newer draft."));
+            assert_eq!(calculate()["totals"]["total_remaining"], 2.);
+            save(req, &initial_req);
+            let approved = w.read(approval).unwrap();
+            save(approval, &approved.replace("accepted", "rescinded"));
+            assert_eq!(calculate()["totals"]["pending_items"], 1);
+            save(approval, &approved);
+            assert_eq!(w.read(&answer).unwrap(), publication);
+            assert_eq!(calculate()["totals"]["total_remaining"], 2.);
+        }
         save(
             &answer,
             &format!("{publication}\nChanged after assignment."),

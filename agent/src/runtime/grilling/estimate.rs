@@ -13,6 +13,10 @@ pub(super) struct Estimate {
     pub(super) sibling: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     scope_pins: BTreeMap<String, String>,
+    // Only newly reviewed ranges bind execution inputs. Never derive a
+    // missing historical pin from the current working copy.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    execution_pins: BTreeMap<String, String>,
     pub(super) item: String,
     days: f64,
     pub(super) pins: BTreeMap<String, String>,
@@ -302,6 +306,7 @@ impl Estimate {
         Ok(Self {
             sibling,
             scope_pins,
+            execution_pins: BTreeMap::new(),
             plan,
             item: item.into(),
             days,
@@ -567,6 +572,128 @@ fn semantic_pin(d: &Document) -> Result<String> {
     Ok(hash(note(meta, &d.body)?.as_bytes()))
 }
 
+// Preserve all scope prose, original estimates, roles and dependency metadata.
+// Only progress fields and a parsed remaining-effort table may vary.
+fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
+    use crate::planning::{ESTIMATE, REMAINING, effort, estimate_range, estimate_rows};
+    let m = &d.metadata;
+    let state = records::string(m, "delivery_status")?;
+    ensure!(
+        d.kind == "pbi"
+            && matches!(
+                state.as_str(),
+                "proposed" | "ready" | "in_progress" | "blocked" | "done"
+            ),
+        "Invalid execution state"
+    );
+    let executing = state != "proposed";
+    if executing {
+        ensure!(
+            records::truth(&m["ready_by"])
+                && records::truth(&m["ready_at"])
+                && !records
+                    .targets(m.get("readiness_evidence"), &[])?
+                    .is_empty(),
+            "Missing readiness record"
+        );
+    }
+    let feature = matches!(m["work_type"].as_str(), Some("feature" | "migration"));
+    let baseline = if executing && feature {
+        Some(crate::baselines::approval(records, &records::string(m, "baseline_id")?)?.0)
+    } else {
+        ensure!(m["baseline_id"].is_null(), "Unexpected execution baseline");
+        None
+    };
+    let mut inputs = BTreeMap::new();
+    for key in ["parents", "satisfies", "origins", "evidence"] {
+        for target in records.targets(m.get(key).filter(|v| !v.is_null()), &[])? {
+            inputs.insert(target.path.clone(), target);
+        }
+    }
+    for name in m["contexts"].as_array().into_iter().flatten() {
+        let mut found = records
+            .active
+            .iter()
+            .filter(|g| g.kind == "glossary" && g.metadata["context"] == *name);
+        let g = found.next().context("Missing glossary")?;
+        ensure!(found.next().is_none(), "Ambiguous glossary");
+        inputs.insert(g.path.clone(), g.clone());
+    }
+    let mut upstream = BTreeMap::new();
+    for (path, target) in inputs {
+        let fingerprint = if matches!(target.kind.as_str(), "requirement" | "prd" | "glossary") {
+            if let Some(manifest) = &baseline {
+                let entry =
+                    &manifest["documents"][target.id.as_deref().context("Missing input ID")?];
+                ensure!(
+                    entry["path"] == path,
+                    "Missing execution scope in approved baseline"
+                );
+                records::string(entry, "content_sha256")?
+            } else {
+                records::content_hash(&target.metadata, &target.body)?
+            }
+        } else {
+            target.hash
+        };
+        upstream.insert(path, fingerprint);
+    }
+    if let Some(sources) = m.get("sources").filter(|v| !v.is_null()) {
+        for row in sources.as_array().context("Invalid estimate sources")? {
+            let path = records::string(row, "resource")?;
+            let pinned = records::string(row, "sha256")?;
+            let snapshot = baseline
+                .as_ref()
+                .and_then(|m| m["documents"].as_object())
+                .is_some_and(|docs| {
+                    docs.values()
+                        .any(|v| v["path"] == path && v["file_sha256"] == pinned)
+                });
+            ensure!(
+                snapshot || hash(records.workspace.read(&path)?.as_bytes()) == pinned,
+                "Estimate source changed: {path}"
+            );
+        }
+    }
+    let mut body = d.body.clone();
+    let initial = effort(&body, false)?;
+    if let Some(mut range) = estimate_range(&body, REMAINING)? {
+        if !estimate_rows(&body[range.clone()], REMAINING)?.is_empty()
+            || matches!(state.as_str(), "in_progress" | "blocked")
+        {
+            ensure!(
+                initial.keys().eq(effort(&body, true)?.keys()),
+                "Remaining roles must match the original estimate"
+            );
+        }
+        // Undo only the separator inserted by the structured editor.
+        let original = estimate_range(&body, ESTIMATE)?.context("Missing estimate")?;
+        if original.end + 2 == range.start && &body[original.end..range.start] == "\n\n" {
+            range.start = original.end;
+        }
+        body.replace_range(range, "");
+    } else {
+        ensure!(
+            !matches!(state.as_str(), "in_progress" | "blocked"),
+            "Missing remaining effort"
+        );
+    }
+    let mut meta = m.clone();
+    let fields = meta.as_object_mut().context("Invalid PBI")?;
+    for key in [
+        "owner",
+        "sprint",
+        "delivery_status",
+        "ready_by",
+        "ready_at",
+        "readiness_evidence",
+        "baseline_id",
+    ] {
+        fields.remove(key);
+    }
+    Ok(hash(&serde_json::to_vec(&(note(meta, &body)?, upstream))?))
+}
+
 impl Estimate {
     fn packages(&self) -> impl Iterator<Item = &String> {
         self.pins.keys().filter(|p| p.starts_with("05_Backlog/"))
@@ -580,23 +707,42 @@ impl Estimate {
         self.pins.get(&d.path) == Some(&d.hash)
     }
 
+    fn range_marker(&self, path: &str) -> Result<String> {
+        let scope = self
+            .scope_pins
+            .get(path)
+            .context("Missing reviewed package")?;
+        let pin = match self.execution_pins.get(path) {
+            Some(execution) => hash(&serde_json::to_vec(&(scope, execution))?),
+            None => scope.clone(),
+        };
+        Ok(format!("{path} ({pin})"))
+    }
     pub(super) fn ranges(&self, w: &Workspace) -> Result<String> {
         let mut text=if w.language()?=="zh-TW" {"確認以下工作包的現行範圍適用所列三點估算（人日），不代表指派或承諾。"}else{"The following three-point estimates (person-days) apply to current scope. No assignment or commitment."}.to_owned();
+        let records = records::Records::for_edit(w)?;
         for path in self.packages() {
             let d = records::read(w, path)?;
             ensure!(
                 d.kind == "pbi"
                     && d.metadata["delivery_status"] == "proposed"
-                    && d.metadata["baseline_id"].is_null(),
+                    && d.metadata["baseline_id"].is_null()
+                    && d.metadata["sprint"].is_null()
+                    && self.current(&d),
                 "Expected unassigned proposed packages"
             );
+            if !self.execution_pins.is_empty() {
+                ensure!(
+                    self.execution_pins.get(path) == Some(&execution_pin(&records, &d)?),
+                    "Execution scope changed; review the estimates again"
+                );
+            }
             let table = crate::planning::estimate_range(&d.body, &["Role", "O", "M", "P"])?
                 .context("Missing estimate")?;
             crate::planning::effort(&d.body, false)?;
             text += &format!(
-                "\n\n{} ({})\n\n{}",
-                path,
-                semantic_pin(&d)?,
+                "\n\n{}\n\n{}",
+                self.range_marker(path)?,
                 d.body[table].trim()
             );
         }
@@ -625,8 +771,12 @@ impl Session {
         );
         let mut scope = previous.scope;
         let paths: Vec<_> = scope.packages().cloned().collect();
+        let records = records::Records::for_edit(w)?;
         for p in paths {
             let d = records::read(w, &p)?;
+            scope
+                .execution_pins
+                .insert(p.clone(), execution_pin(&records, &d)?);
             ensure!(
                 d.metadata["sprint"].is_null(),
                 "Review unassigned packages only"
@@ -681,6 +831,7 @@ pub(crate) fn applicability(
             .and_modify(|existing: &mut Applicability| existing.state = EstimateState::Pending)
             .or_insert(value);
     };
+    let index = std::cell::OnceCell::new();
     // A removed/replaced Question cannot silently restore old table values.
     for (session, phase) in published_phases(w)? {
         for key in phase.estimate_keys() {
@@ -705,8 +856,16 @@ pub(crate) fn applicability(
                     && if b.full {
                         q.metadata["workflow_status"] == "resolved"
                             && q.metadata["answer_path"] == *asset
-                            && clarification::answer(w, q)
-                                .is_ok_and(|answer| b.scope.ranges(w).is_ok_and(|t| t == answer))
+                            // The exact published asset and resolved Question above
+                            // bind the reviewed section, not a new proposal rendered
+                            // from today's lifecycle state of both packages.
+                            && clarification::answer(w,q).is_ok_and(|answer| {
+                                b.scope.packages().all(|p| {
+                                    b.scope.range_marker(p).is_ok_and(|marker| {
+                                        answer.lines().any(|line| line == marker)
+                                    })
+                                })
+                            })
                     } else if let Some((other, h)) = &b.scope.sibling {
                         q.metadata["workflow_status"] == "resolved"
                             && q.metadata["answer_path"] == *asset
@@ -743,7 +902,21 @@ pub(crate) fn applicability(
                     }
             });
             for path in b.scope.packages() {
-                let current = valid && docs.iter().any(|d| d.path == *path && b.scope.current(d));
+                let current = valid
+                    && docs.iter().find(|d| d.path == *path).is_some_and(|d| {
+                        if b.full && !b.scope.execution_pins.is_empty() {
+                            index
+                                .get_or_init(|| records::Records::for_edit(w).ok())
+                                .as_ref()
+                                .is_some_and(|r| {
+                                    execution_pin(r, d).is_ok_and(|pin| {
+                                        b.scope.execution_pins.get(path) == Some(&pin)
+                                    })
+                                })
+                        } else {
+                            b.scope.current(d)
+                        }
+                    });
                 let second = transition.filter(|_| *path != b.scope.item);
                 let state = if current && b.full {
                     EstimateState::ThreePoint
