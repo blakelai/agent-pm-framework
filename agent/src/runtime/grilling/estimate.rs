@@ -595,13 +595,21 @@ impl Session {
         })
     }
 
+    pub(in crate::runtime) fn has_reviewed_risk_update(&self, w: &Workspace) -> bool {
+        self.phase.estimate_keys().any(|key| {
+            self.phase.previous_basis(key).is_some_and(|b| !b.full)
+                && self.completed_source_context(w, key).is_some()
+                && self.estimate_update(w, key, UPDATE).is_ok()
+        })
+    }
+
     pub(in crate::runtime) fn estimate_context(&self, w: &Workspace) -> String {
         self.phase.estimate_keys().filter(|p|self.phase.previous_basis(p).is_some_and(|b|!b.full)).map(|path|{
             match self.estimate_update(w,path,UPDATE){
                 Ok(Update {wire,old_units:prior,..})=>{
                 let old=serde_json::to_string(&prior).unwrap_or_default();
                 let current=self.completed_source_context(w,path).unwrap_or_default();
-                format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. Check each unit. Select only plain clauses, never links, formulas, other topics or replacement text. Plain prose after a single inline formula is eligible. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. If a split estimate has stale inputs, tell the operator to inspect pm validate source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
+                format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. Check each unit. Select only plain clauses, never links, formulas, other topics or replacement text. Plain prose after a single inline formula is eligible. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. Only if current pm validate lists a relevant stale step, tell the operator to inspect source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
                 Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
             }
         }).collect()

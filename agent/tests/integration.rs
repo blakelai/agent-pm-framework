@@ -10332,6 +10332,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                         .filter(|m| m.contains("Pinned old units"))
                 })
                 .unwrap();
+            assert!(session.history.iter().any(|item| {
+                item["role"] == "user"
+                    && item["content"].as_str().is_some_and(|t| {
+                        t.contains("Resume the verified risk update")
+                            && !t.contains("Ask independently answerable")
+                    })
+            }));
             assert!(prompt.contains("Current source re-review complete"));
             assert!(prompt.contains(&pin(case)["sha256"].as_str().unwrap().to_owned()));
         }

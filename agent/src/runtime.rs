@@ -1254,7 +1254,11 @@ impl Runtime {
             .map(|q| q.path.as_str())
             .collect();
         let scopes = clarification::execution::current_targets(&self.workspace, &s.id, &paths)?;
-        let instruction = if scopes.is_empty() {
+        let resume_risk = scopes.is_empty() && s.has_reviewed_risk_update(&self.workspace);
+        let sizing = if resume_risk { "" } else { ESTIMATE_SCOPE };
+        let instruction = if resume_risk {
+            "Resume the verified risk update using the current application-supplied write_draft command. Source re-review was completed at this checkpoint. Check current pm validate before relying on earlier conversation. Review every old unit for outdated applicability, including clauses after formulas. If returned for wording, address every affected unit and resubmit while supported. Keep all outstanding estimates open.".to_owned()
+        } else if scopes.is_empty() {
             "Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body.".to_owned()
         } else {
             format!(
@@ -1262,7 +1266,7 @@ impl Runtime {
                 serde_json::to_string(&scopes)?
             )
         };
-        s.history.push(json!({"role":"user","content":format!("[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. {instruction} Leave unresolved routing and approvals pending. {ESTIMATE_SCOPE}]")}));
+        s.history.push(json!({"role":"user","content":format!("[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. {instruction} Leave unresolved routing and approvals pending. {sizing}]")}));
         s.status = Status::Ready;
         self.save(s)
     }
