@@ -9896,17 +9896,47 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 // the resolved Question are written. Each CLI invocation reloads SQLite.
                 let db = rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
                     .unwrap();
+                let mut active = load();
+                let same_as_disk = |session: &Session| {
+                    assert!(
+                        serde_json::to_value(session).unwrap()
+                            == serde_json::to_value(load()).unwrap()
+                    )
+                };
+                let current_asset = format!("01_Sources/Assets/CLARIFICATION-{token2}.md");
+                db.execute_batch(
+                    "CREATE TRIGGER interrupt_journal BEFORE UPDATE ON sessions
+                    BEGIN SELECT RAISE(ABORT, 'interrupt journal'); END;",
+                )
+                .unwrap();
+                let blocked = active
+                    .finish_grilling(&w, &store, Some(token2))
+                    .unwrap_err();
+                assert!(format!("{blocked:#}").contains("interrupt journal"));
+                same_as_disk(&active);
+                assert!(!w.path(&current_asset).unwrap().exists());
+                assert_eq!(w.read(sibling).unwrap(), unchanged);
+                db.execute_batch("DROP TRIGGER interrupt_journal").unwrap();
                 db.execute_batch(r#"CREATE TRIGGER interrupt_finish BEFORE UPDATE ON sessions
                     WHEN instr(OLD.payload, '"publishing":{') > 0 AND instr(NEW.payload, '"publishing":{') = 0
                     BEGIN SELECT RAISE(ABORT, 'interrupt final commit'); END;"#).unwrap();
                 let confirm = || cli(&["chat", "--session", &id, "--finish-grilling", token2]);
-                let stopped = load()
+                let stopped = active
                     .finish_grilling(&w, &store, Some(token2))
                     .unwrap_err();
                 assert!(
                     format!("{stopped:#}").contains("interrupt final commit"),
                     "{stopped:#}"
                 );
+                same_as_disk(&active);
+                assert!(serde_json::to_value(&active).unwrap()["phase"]["publishing"].is_object());
+                // The TUI keeps the same session on error. A second failure
+                // must not take the already-published success branch.
+                let retry = active
+                    .finish_grilling(&w, &store, Some(token2))
+                    .unwrap_err();
+                assert!(format!("{retry:#}").contains("interrupt final commit"));
+                same_as_disk(&active);
                 db.execute_batch("DROP TRIGGER interrupt_finish").unwrap();
                 let resolved = w.read(sibling).unwrap();
                 assert_eq!(
@@ -9917,7 +9947,6 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 // A changed history still passes the ordinary answer-basis
                 // check. Recovery must require byte identity, not just a valid answer.
                 let (meta, body) = workspace::parse_note(&resolved).unwrap();
-                let current_asset = format!("01_Sources/Assets/CLARIFICATION-{token2}.md");
                 let publication = w.read(&current_asset).unwrap();
                 for (key, value) in [
                     ("session_id", json!("another-session")),
@@ -9939,12 +9968,27 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 }
                 assert_eq!(w.read(&current_asset).unwrap(), publication);
                 assert!(load().questions[1].is_pending());
-                let resumed = confirm();
-                assert!(
-                    resumed.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&resumed.stderr)
-                );
+                if reverse {
+                    // Process restart: use a new CLI instance.
+                    let resumed = confirm();
+                    assert!(
+                        resumed.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&resumed.stderr)
+                    );
+                } else {
+                    // TUI-style retry without reloading the retained Session.
+                    for _ in 0..2 {
+                        assert_eq!(
+                            active.finish_grilling(&w, &store, Some(token2)).unwrap(),
+                            format!("Saved {current_asset}")
+                        );
+                        same_as_disk(&active);
+                    }
+                }
+                assert!(serde_json::to_value(load()).unwrap()["phase"]["publishing"].is_null());
+                assert!(load().questions[1].resolved);
+                assert_eq!(w.read(&current_asset).unwrap(), publication);
                 assert_eq!(w.read(sibling).unwrap(), resolved);
             }
             run(vec!["--session", &id, "--finish-grilling", token2]).await;

@@ -958,8 +958,12 @@ impl Session {
             p.postimages.insert(d.path.clone(), digest.clone());
             final_hashes.insert(d.path.clone(), digest);
         }
-        self.phase.publishing = Some(p.clone());
-        store.save(&self.id, self)?;
+        // Keep the retained TUI session at the last durable boundary. If
+        // either save fails, retry must still perform the unfinished work.
+        let mut next = self.clone();
+        next.phase.publishing = Some(p.clone());
+        store.save(&self.id, &next)?;
+        self.phase.publishing = next.phase.publishing.take();
         if !published {
             crate::workspace::atomic_create(&file, p.text.as_bytes())?;
         }
@@ -974,7 +978,15 @@ impl Session {
                 "Question changed during publication: {q}"
             );
         }
-        self.phase.closed.extend(final_hashes);
+        next.phase.closed.extend(final_hashes);
+        next.complete_publication(&p, digest);
+        next.refresh_questions(w)?;
+        store.save(&next.id, &next)?;
+        *self = next;
+        Ok(format!("Saved {}", p.path))
+    }
+
+    fn complete_publication(&mut self, p: &Publication, digest: &str) {
         for (path, mut reply) in std::mem::take(&mut self.phase.replies) {
             if let Some(scope) = reply.estimate.as_ref().or(reply.ranges.as_ref()) {
                 self.phase.sizing.insert(
@@ -1018,11 +1030,7 @@ impl Session {
                 self.phase.held.insert(path, reply);
             }
         }
-        self.phase.publishing = None;
         self.phase.last = Some((digest.into(), p.path.clone(), hash(p.text.as_bytes())));
-        self.refresh_questions(w)?;
-        store.save(&self.id, self)?;
-        Ok(format!("Saved {}", p.path))
     }
 }
 
