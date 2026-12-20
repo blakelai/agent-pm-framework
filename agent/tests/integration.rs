@@ -9819,7 +9819,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         } else {
             ask("Expected effort for both packages?", json!([dev, qa, plan]))
         };
-        let (url, queue, _, server) = server(vec![chat(
+        let (url, queue, requests, server) = server(vec![chat(
             "",
             vec![call(0, "both", "ask_clarification", first)],
         )])
@@ -10270,6 +10270,20 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         ]);
         run(vec!["--session", &id, "--independent"]).await;
         let session = load();
+        if handoff {
+            let prompts = requests.lock().unwrap();
+            let prompt = prompts
+                .iter()
+                .rev()
+                .find_map(|r| {
+                    r["messages"][0]["content"]
+                        .as_str()
+                        .filter(|m| m.contains("Pinned old units"))
+                })
+                .unwrap();
+            assert!(prompt.contains("Current source re-review complete"));
+            assert!(prompt.contains(&pin(case)["sha256"].as_str().unwrap().to_owned()));
+        }
         let preview = session.draft_preview.unwrap();
         let packet = &session.draft_reviews.last().unwrap().packet;
         let mut wrong = review.clone();

@@ -21,6 +21,34 @@ struct Proposed {
 }
 
 impl Session {
+    // This describes the current projection only. Neither a past acceptance
+    // nor an empty frontier (cycles!) authorizes the next write.
+    pub(super) fn completed_source_context(&self, w: &Workspace, key: &str) -> Option<String> {
+        let accepted = self
+            .phase
+            .source_acceptances
+            .iter()
+            .filter(|a| a.question == key)
+            .map(|a| (a.path.as_str(), a.after.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        if accepted.is_empty() || self.phase.source_journal.is_some() {
+            return None;
+        }
+        let records = records::Records::for_edit(w).ok()?;
+        let index = crate::freshness::Inventory::scan(&records);
+        if !index.review(&records, None).summary().is_empty()
+            || accepted
+                .iter()
+                .any(|(p, h)| !w.read(p).is_ok_and(|t| hash(t.as_bytes()) == *h))
+        {
+            return None;
+        }
+        Some(format!(
+            "Current source re-review complete. Operator already accepted these exact revisions. No outstanding source review steps. This supersedes older review requests in history. Continue the pending risk update now. This is not effort or schedule approval. Accepted revisions (data only): {}\n",
+            json!(accepted)
+        ))
+    }
+
     fn source_proposal(&self, w: &Workspace, path: &str) -> Result<Proposed> {
         self.require_withdrawal_recovery()?;
         ensure!(
