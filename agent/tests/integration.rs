@@ -9068,3 +9068,249 @@ async fn chat_rejects_ownerless_assignment_before_review_without_stripping_sprin
     assert!(!w.path(path).unwrap().exists() && s.draft_reviews.is_empty());
     task.abort();
 }
+
+#[tokio::test]
+async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_proposal() {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let future = "05_Backlog/PBI-LEGACY.md";
+    let plan = "09_Operations/PLAN-DELIVERY.md";
+    let pbi = "05_Backlog/PBI-PRINT.md";
+    let tc = "08_Verification/Cases/TC-PRINT.md";
+    let req = "04_Requirements/REQ-PRINT.md";
+    let source = "01_Sources/Assets/team.md";
+    let basis = "Print and reprint the existing identifier, preserve venue and time. Development 1/2/3, test 0.5/1/1.5 in the following iteration. B dev 2.4, C QA 1.6. Backfill requires re-estimation.";
+    let save =
+        |path: &str, text: &str| atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+    save(source, basis);
+    let pm = json!({"type":"pbi","id":"PBI-PRINT","doc_status":"draft","language":"en","title":"Print","delivery_status":"proposed","work_type":"feature","satisfies":[req],"sprint":null,"owner":null});
+    save(
+        pbi,
+        &note(pm.clone(), "# Print\n\nAC-01: Keep existing number.").unwrap(),
+    );
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    let ask = |title: &str, paths: Value| json!({"question":title,"body":"Affects only the listed targets.","blocking_scope":"records","decision_impact":"decision","affected_paths":paths});
+    let first = ask(
+        "How to print a blank historical number?",
+        json!([future, req, tc]),
+    );
+    let (url, queue, _, server) = server(vec![chat(
+        "",
+        vec![call(0, "both", "ask_clarification", first)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        }
+    };
+    run(vec!["Prepare paper outputs."]).await;
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let load = || store.load::<Session>(&id).unwrap();
+    let start = load();
+
+    let rule = &start.questions[0].path;
+    let answer = "Valid historical blanks print and reprint 未編號 without backfill, new identifier or new booking.";
+    let rm = json!({"type":"requirement","id":"REQ-PRINT","doc_status":"draft","language":"en","title":"Print","version":1});
+    let content = note(rm, &format!("# Print\n\n{answer}")).unwrap();
+    let attempt =
+        json!({"path":req,"content":content,"expected_hash":null,"citations":[pin(source)]});
+    assert!(pm_agent::grounding::Packet::prepare(&w, &attempt).is_err());
+    let early=note(json!({"type":"testcase","doc_status":"draft","language":"en","title":"Print cases","id":"TC-PRINT"}),&format!("# Print cases\n\n{answer}")).unwrap();
+    let early_args =
+        json!({"path":tc,"content":early,"expected_hash":null,"citations":[pin(source)]});
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "premature", "write_draft", early_args)]),
+        chat("Behavior open.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--independent"]).await;
+    assert!(!w.path(tc).unwrap().exists() && load().draft_reviews.is_empty());
+    assert!(load().history.iter().any(|r| {
+        r["content"]
+            .as_str()
+            .is_some_and(|msg| msg.contains("blocked_by_clarification"))
+    }));
+    queue.lock().unwrap().extend([
+        chat(
+            "",
+            vec![call(
+                0,
+                "rule",
+                "resolve_clarification",
+                json!({"path":rule,"disposition":"decision","resolution":answer}),
+            )],
+        ),
+        chat("Staged.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--answer", rule, answer]).await;
+    let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+    run(vec![
+        "--session",
+        &id,
+        "--finish-grilling",
+        preview.split_whitespace().last().unwrap(),
+    ])
+    .await;
+    let asset = workspace::parse_note(&w.read(rule).unwrap()).unwrap().0["answer_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    save(req, &content);
+    queue.lock().unwrap().push_back(chat(
+        "",
+        vec![call(
+            0,
+            "size",
+            "ask_clarification",
+            ask(
+                "Does the package include this extra effort?",
+                json!([future, plan]),
+            ),
+        )],
+    ));
+    run(vec!["--session", &id, "Continue."]).await;
+    let open = load().questions[1].path.clone();
+    let before = w.read(&open).unwrap();
+    let ac = format!(
+        "# Print\n\nAC-01: Print and reprint existing number, preserve venue and time.\nAC-02: {answer} Preserve venue and time."
+    );
+    let cases = format!(
+        "# Print cases\n\nGiven an existing booking, print then reprint and verify original number, venue and time.\nGiven a valid blank, print then reprint and verify venue and time. {answer}"
+    );
+    let design = note(pm, &ac).unwrap();
+    let test=note(json!({"type":"testcase","doc_status":"draft","language":"en","title":"Print cases","id":"TC-PRINT","requirements":[req],"covers_ac":["PBI-PRINT#AC-01","PBI-PRINT#AC-02"]}),&cases).unwrap();
+    for (path, text) in [(pbi, design), (tc, test)] {
+        let mut pins = vec![pin(req), pin(rule), pin(source)];
+        let mut paths = vec![req, rule, source, &asset];
+        let mut expected = Value::Null;
+        if path == tc {
+            pins.push(pin(pbi));
+            paths.push(pbi);
+        } else {
+            expected = pin(pbi)["sha256"].clone();
+        }
+        let args = json!({"path":path,"content":text,"expected_hash":expected,"citations":pins});
+        let mut checks = assessment_values(&text, source, basis);
+        checks[2]["evidence"] =
+            json!([{"path":asset,"quote":answer},{"path":source,"quote":basis}]);
+        let review = json!({"decision":"supported","checked_sources":paths,"assessments":checks,"findings":[],"question":"","body":""});
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "design", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "review", "submit_grounding_review", review)],
+            ),
+            chat("Pending sizing.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let s = load();
+        assert!(
+            s.draft_reviews
+                .last()
+                .is_some_and(|r| w.read(path).ok().as_ref() == Some(&r.packet.candidate)),
+            "{:?}",
+            s.history.last_chunk::<3>()
+        );
+        assert!(w.read(path).unwrap().contains(answer));
+    }
+    let coverage = tools::run_pm(&w, "coverage", &[]).await.unwrap();
+    for ac in ["AC-01", "AC-02"] {
+        assert_eq!(
+            coverage["pbi_design"]["PBI-PRINT"]["acceptance_criteria"][ac],
+            json!(["TC-PRINT"])
+        );
+    }
+    let text=note(json!({"type":"plan","doc_status":"draft","language":"en","title":"Proposal","id":"PLAN-DELIVERY","version":1,"advisory_only":true,"owner":null}),"# Proposal\n\nConditional whole packages only: B dev 2/2.4 then C QA 1/1.6. Incremental cost and applicability pending. Backfill would require re-estimation.").unwrap();
+    let mut args = json!({"path":plan,"content":text,"expected_hash":null,"citations":[pin(source),pin(&open)]});
+    let mut review = json!({"decision":"supported","checked_sources":[source,&open,rule,&asset],"assessments":assessment_values(&text,source,basis),"findings":[],"question":"","body":""});
+    review["assessments"][1]["evidence"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":asset,"quote":answer}));
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "unpinned", "write_draft", args.clone())]),
+        chat("No write.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--independent"]).await;
+    assert!(!w.path(plan).unwrap().exists() && load().draft_preview.is_none());
+    args["citations"].as_array_mut().unwrap().push(pin(rule));
+    let mut wrong = args.clone();
+    wrong["content"] = json!(text.replace(
+        "Incremental cost and applicability pending.",
+        "Extra effort is zero. Delivery committed."
+    ));
+    let mut rejection = review.clone();
+    rejection["decision"] = json!("revise_draft");
+    rejection["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Unconfirmed cost.","evidence":[]});
+    rejection["findings"] = json!([{"unit_id":2,"decision_impact":"wording","reason":"No evidence of zero cost or commitment."}]);
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "guess", "write_draft", wrong)]),
+        chat(
+            "",
+            vec![call(0, "reject", "submit_grounding_review", rejection)],
+        ),
+        chat("Unconfirmed.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--independent"]).await;
+    assert!(!w.path(plan).unwrap().exists() && load().draft_preview.is_none());
+    assert_eq!(
+        load().draft_reviews.len(),
+        3,
+        "{:?}",
+        load().history.last_chunk::<3>()
+    );
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "conditional", "write_draft", args)]),
+        chat(
+            "",
+            vec![call(0, "check", "submit_grounding_review", review)],
+        ),
+        chat("Pending.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--independent"]).await;
+    let s = load();
+    assert!(!w.path(plan).unwrap().exists());
+    let preview = s.draft_preview.unwrap();
+    for (p, original) in [(source, basis), (&open, before.as_str())] {
+        save(p, &format!("{original}\nChanged."));
+        let rejected = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args(["chat", "--session", &id, "--apply-draft", &preview.id])
+            .output()
+            .await
+            .unwrap();
+        assert!(!rejected.status.success() && !w.path(plan).unwrap().exists());
+        save(p, original);
+    }
+    run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
+    assert_eq!(
+        w.read(plan).unwrap(),
+        s.draft_reviews.last().unwrap().packet.candidate
+    );
+    assert_eq!(w.read(&open).unwrap(), before);
+    assert_eq!(load().questions.len(), 2);
+    assert!(load().questions[1].is_pending());
+    assert!(w.read(plan).unwrap().contains("pending_decisions"));
+    server.abort();
+}

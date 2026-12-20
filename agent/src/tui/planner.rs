@@ -433,6 +433,9 @@ impl Planner {
                 "- Assignment: {}\n",
                 i.assignment_status.replace('_', " ")
             ));
+            if let Some(issue) = &i.estimate_issue {
+                body.push_str(&format!("- Estimate ({}): {}\n", issue.kind, issue.message));
+            }
         }
         for key in [
             "sprint",
@@ -770,6 +773,7 @@ mod tests {
                     original: None,
                     remaining: None,
                     assignment_status: "unestimated".into(),
+                    estimate_issue: None,
                 }],
                 messages: vec![],
             }),

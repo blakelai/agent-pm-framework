@@ -323,3 +323,117 @@ fn advisory_simulation_does_not_schedule_an_unassigned_estimate() {
         "Planning inputs changed",
     );
 }
+
+#[test]
+fn native_estimate_headers_preserve_bytes_and_distinguish_unknown_effort() {
+    let (_dir, w) = fixture();
+    let (mut meta, _) = workspace::parse_note(&w.read(A).unwrap()).unwrap();
+    meta["sprint"] = Value::Null;
+    let plan = || {
+        Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["--config", "/missing-provider.toml", "pm", "plan"])
+            .output()
+            .unwrap()
+    };
+    let write_est = |meta: &Value, table: &str| {
+        put(
+            &w,
+            A,
+            meta.clone(),
+            &format!("# Work\n\n- AC-01: Outcome.\n\n## Estimates and assumptions\n\n{table}"),
+        )
+    };
+    let row = |h: &str, n: &str| format!("| {h} |\n|---|---|---|---|\n| 開發 | {n} |");
+    let good = row("Role | O | M | P", "1 | 2 | 3");
+    let alias = row("角色 | O | M | P", "1 | 2 | 3");
+    let sample = format!("## Examples\n\n{good}");
+    let unrelated = "| Person | Role |\n|---|---|\n| Team | QA |";
+    for (t, state) in [
+        (good.clone(), "ok"),
+        (alias.clone(), "ok"),
+        (format!("{alias}\n\n{sample}"), "ok"),
+        (format!("{good}\n\n{alias}"), "invalid"),
+        (row("role | O | M | P", "1 | 2 | 3"), "invalid"),
+        (row("Team | O | M | P", "1 | 2 | 3"), "invalid"),
+        (row("角色 | M | O | P", "1 | 2 | 3"), "invalid"),
+        (row("Role | O | M | P", "1 | bad | 3"), "invalid"),
+        (row("角色 | O | M | P", "3 | 2 | 1"), "invalid"),
+        (row("角色 | O | M | P", " | | "), "missing"),
+        (String::new(), "missing"),
+        (sample, "missing"),
+        (unrelated.into(), "missing"),
+        (format!("```md\n{alias}\n```"), "missing"),
+    ] {
+        write_est(&meta, &t);
+        let before = w.read(A).unwrap();
+        let result = value(plan());
+        assert_eq!(before, w.read(A).unwrap());
+        let f = &result["forecast"];
+        let a = f["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == "PBI-A")
+            .unwrap();
+        assert!(
+            f["caps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| !c["items"].as_array().unwrap().contains(&json!("PBI-A")))
+        );
+        if state == "ok" {
+            assert_eq!(a["original"], 2.0, "{t} {a}");
+            assert_eq!(a["assignment_status"], "estimated_unassigned");
+        } else {
+            assert_eq!(a["estimate_issue"]["kind"], state, "{t} {a}");
+            assert!(a["remaining"].is_null() && a["sprint"].is_null());
+            let message = a["estimate_issue"]["message"].as_str().unwrap();
+            assert!(message.contains("PBI-A") && message.contains("Role | O | M | P"));
+            let mut assigned = meta.clone();
+            assigned["sprint"] = json!(1);
+            write_est(&assigned, &t);
+            let bad = plan();
+            assert!(!bad.status.success());
+            let problem: Value = serde_json::from_slice(&bad.stdout).unwrap();
+            assert!(
+                problem["forecast"].is_null()
+                    && problem["stderr"].as_str().unwrap().contains("PBI-A")
+            );
+        }
+    }
+    let people = "06_Delivery/People.md";
+    write(
+        &w,
+        people,
+        &w.read(people).unwrap().replace("Backend", "開發"),
+    );
+    let b = w.read(B).unwrap().replace("Backend", "開發");
+    write(&w, B, &b);
+    meta["delivery_status"] = json!("in_progress");
+    meta["sprint"] = json!(1);
+    for h in ["Role", "角色"] {
+        let remaining = row(
+            &format!("{h} | Remaining O | Remaining M | Remaining P"),
+            "0 | 1 | 2",
+        );
+        write_est(&meta, &format!("{alias}\n\n{remaining}"));
+        let result = value(plan());
+        let f = &result["forecast"];
+        assert_eq!(f["caps"][0]["effort"], 1.);
+        assert_eq!(f["items"][0]["original"], 2.);
+    }
+    write_est(
+        &meta,
+        &format!(
+            "{alias}\n\n{}",
+            row(
+                "角色 | Remaining M | Remaining O | Remaining P",
+                "0 | 1 | 2"
+            )
+        ),
+    );
+    assert!(!plan().status.success());
+}

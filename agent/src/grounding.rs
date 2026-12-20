@@ -476,6 +476,20 @@ impl Packet {
             citations,
         )?;
         let (mut meta, mut body) = parse_note(&candidate)?;
+        let advisory = identity.1 == "plan" && meta["advisory_only"] == true;
+        if advisory {
+            ensure!(
+                path.starts_with("09_Operations/")
+                    && !w.path(path)?.exists()
+                    && meta["doc_status"] == "draft"
+                    && meta["workflow_status"].is_null()
+                    && meta.get("forecast_version").is_none()
+                    && meta["work_packages"].is_null()
+                    && meta["owner"].is_null(),
+                "Only a new unassigned advisory plan is eligible"
+            );
+            crate::records::positive_version(&meta)?;
+        }
         let discussion = (discussion_pair(&meta, path) && w.path(path)?.exists())
             || (identity.1 == "brd"
                 && citations.iter().any(|c| {
@@ -671,7 +685,8 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
-            if (discussion && identity.1 == "plan" && key == "parents")
+            if (advisory && key == "advisory_only")
+                || (discussion && identity.1 == "plan" && key == "parents")
                 || (package_plan
                     && matches!(
                         key.as_str(),
@@ -713,7 +728,7 @@ impl Packet {
         let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
         let packet = Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)?;
-        if discussion {
+        if discussion || advisory {
             ensure!(
                 !packet.resolved_answers.is_empty(),
                 "A verified conclusion section is required"
@@ -869,6 +884,15 @@ impl Packet {
             )
         } else {
             POLICY.to_owned()
+        };
+        let policy = if parse_note(&self.candidate)
+            .is_ok_and(|(m, _)| m["type"] == "plan" && m["advisory_only"] == true)
+        {
+            format!(
+                "{policy} Verify the original whole package assumptions, scope, conditional arithmetic, capacity and handoff. Require revision for invented zero, inclusion, ownership, assignments, commitment, treating a re-estimation trigger as met without evidence, or relying on any pending behavior. Require explicit residual uncertainty. For a scoped advisory use supported for every line except the first heading, quote the original resource evidence for each, and also quote the published decision section establishing the relevant behavior in a supported line. Reject substantive claims hidden in headings. Open questions establish no facts."
+            )
+        } else {
+            policy
         };
         let policy = if provisional
             && parse_note(&self.candidate)
@@ -1192,6 +1216,11 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     );
     let (metadata, _) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
+    let advisory = provisional
+        && metadata["type"] == "plan"
+        && metadata["advisory_only"] == true
+        && matches!(review.decision, Decision::Supported);
+    let mut cites_decision = false;
     let mut unresolved = false;
     for assessment in &mut review.assessments {
         ensure!(
@@ -1205,6 +1234,28 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                     .content
                     .contains(text))),
                 "Grounding evidence must quote the actual supplied source"
+            );
+        }
+        if advisory {
+            cites_decision |= matches!(assessment.classification, Classification::Supported)
+                && assessment.evidence.iter().any(|e| {
+                    e.path.starts_with("01_Sources/Assets/CLARIFICATION-")
+                        && packet.independent_quote(&e.path, &e.quote)
+                });
+            let heading = assessment.unit_id == 1
+                && packet
+                    .units
+                    .first()
+                    .is_some_and(|u| u.text.trim_start().starts_with("# "));
+            ensure!(
+                (heading && matches!(assessment.classification, Classification::Structural))
+                    || (matches!(assessment.classification, Classification::Supported)
+                        && assessment
+                            .evidence
+                            .iter()
+                            .any(|e| e.path.starts_with("01_Sources/Assets/")
+                                && !e.path.starts_with("01_Sources/Assets/CLARIFICATION-"))),
+                "Advisory plan lines require direct original evidence. Use one heading and cite the conditional basis for each line."
             );
         }
         if let Some(packages) = scoped_packages(&metadata) {
@@ -1283,6 +1334,10 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             Classification::Unknown | Classification::Structural => {}
         }
     }
+    ensure!(
+        !advisory || cites_decision,
+        "Ground a conditional premise in the verified published decision section"
+    );
     // Defer only the disposition mismatch. Never mutate an assessment to
     // manufacture a valid review, or short-circuit the other contract checks.
     let unknown_conflict = !unresolved && matches!(review.decision, Decision::NeedsClarification);

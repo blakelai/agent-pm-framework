@@ -11,7 +11,8 @@ Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the r
 
 1. Split vertically by verifiable outcome, including required integration, authorization and testing. Have the team confirm that near-term items fit a Sprint.
 2. Use the [work-type and acceptance contract](../../00_Governance/Schema.md#pbis-and-verification) for origins, status evidence and execution pins. Start at `proposed`. Use the [PBI template](../../80_Templates/PBI.md) when drafting. Give each item stable AC IDs and each Spike a measurable learning outcome.
-3. Record dependencies, external readiness and role O/M/P estimates with estimator, date and assumptions. Use [Planning](../../06_Delivery/Planning.md) for unscheduled work and unknown effort.
+3. Cover confirmed normal and exception behavior with AC and linked test designs before resolving sizing. Prefer one product item for one outcome. Missing estimate inclusion does not make behavior unknown. Keep separate proposed work unestimated and unassigned when necessary. Never infer a missing behavior from an estimate.
+4. Record dependencies, external readiness and role O/M/P estimates with estimator, date and assumptions. Use [Planning](../../06_Delivery/Planning.md) for unscheduled work and unknown effort.
 
 If only a PBI’s REQ mapping changed, rerun `coverage` and inspect the affected REQ and AC links. Confirm that near-term work is understandable, estimable and verifiable, with justified types, origins and dependencies.
 

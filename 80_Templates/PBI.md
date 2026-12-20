@@ -32,7 +32,7 @@ Use the [work-type table](../00_Governance/Schema.md#pbis-and-verification) to c
 | Role | O | M | P |
 |---|---:|---:|---:|
 
-For in-progress/blocked work add a Remaining O/Remaining M/Remaining P table. Unknown is blank, not zero. For a spike, add research_question and numeric timebox_days to Properties. Describe the measurable learning outcome under acceptance criteria.
+Keep the header in English. Use the exact local role name from People, including for zh-TW projects. For the localized row example, run `pm plan --help`. For in-progress/blocked work add a `| Role | Remaining O | Remaining M | Remaining P |` table. Unknown is blank, not zero. For a spike, add research_question and numeric timebox_days to Properties. Describe the measurable learning outcome under acceptance criteria.
 
 Synthetic spike Properties excerpt. Replace the example with the actual question link and agreed timebox when drafting. A matching learning outcome would be a cited comparison identifying which export format preserves timestamps.
 

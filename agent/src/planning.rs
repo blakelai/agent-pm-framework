@@ -58,7 +58,15 @@ pub struct Item {
     pub remaining: Option<f64>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub assignment_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_issue: Option<EstimateIssue>,
 }
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EstimateIssue {
+    pub kind: String,
+    pub message: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Forecast {
     pub as_of: NaiveDate,
@@ -130,14 +138,132 @@ fn number(s: &str) -> Result<f64> {
 fn sum(values: impl Iterator<Item = f64>) -> Result<f64> {
     finite(values.fold(0., |total, value| total + value))
 }
-fn effort(body: &str, remaining: bool) -> Result<BTreeMap<String, f64>> {
-    let headers = if remaining {
-        ["Role", "Remaining O", "Remaining M", "Remaining P"]
-    } else {
-        ["Role", "O", "M", "P"]
-    };
+pub(crate) const ESTIMATE: &[&str] = &["Role", "O", "M", "P"];
+pub(crate) const REMAINING: &[&str] = &["Role", "Remaining O", "Remaining M", "Remaining P"];
+
+fn estimate_heading(title: &str) -> bool {
+    matches!(
+        title,
+        "Effort"
+            | "Effort and assumptions"
+            | "Estimation"
+            | "Three-point estimate"
+            | "Estimates and assumptions"
+            | "Estimate and assumptions"
+            | "Remaining effort"
+            | "估算與前提"
+            | "工作量估算"
+            | "三點估算與假設"
+            | "剩餘工作估算"
+            | "Estimates"
+            | "Estimate"
+            | "Three-point estimates"
+            | "Remaining estimates"
+            | "估算"
+            | "三點估算"
+            | "估算與假設"
+            | "估算及假設"
+            | "剩餘估算"
+            | "剩餘工作量"
+    )
+}
+
+// Share the exact Markdown range with the editor. Never search data rows,
+// fenced examples or comments for a header. Legacy unsectioned PBIs may
+// identify an estimate by the exact column signature alone.
+pub(crate) fn estimate_range(
+    body: &str,
+    columns: &[&str],
+) -> Result<Option<std::ops::Range<usize>>> {
+    use pulldown_cmark::{Event, Tag};
+    let prose = crate::markdown::Prose::new(body);
+    let headings = prose.headings();
+    let designated = headings
+        .iter()
+        .any(|h| h.path.last().is_some_and(|t| estimate_heading(t)));
+    let mut found = None;
+    for (event, span) in prose.parser().into_offset_iter() {
+        if !matches!(event, Event::Start(Tag::Table(_))) {
+            continue;
+        }
+        let Some(range) = prose.source_range(span) else {
+            continue;
+        };
+        let section = headings.iter().rev().find(|h| h.content_end <= range.start);
+        let in_block = section.is_some_and(|h| h.path.iter().any(|t| estimate_heading(t)));
+        if !in_block && (designated || section.is_some_and(|h| h.path.len() > 1)) {
+            continue;
+        }
+        let raw = &body[range.clone()];
+        let first = raw.lines().next().unwrap_or_default().trim();
+        let cells = first
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        if cells.len() == 4 && matches!(cells[0], "Role" | "角色") && cells[1..] == columns[1..] {
+            ensure!(
+                first.starts_with('|') && raw.lines().all(|l| l.trim_start().starts_with('|')),
+                "Use leading pipes on estimate rows"
+            );
+            ensure!(found.is_none(), "Duplicate estimate tables");
+            found = Some(range);
+        } else {
+            let attempted = columns[1..].iter().filter(|v| cells.contains(v)).count() >= 2;
+            let unknown = in_block
+                && columns == ESTIMATE
+                && cells.len() == 4
+                && matches!(cells[0], "Role" | "角色")
+                && !cells.iter().any(|c| c.starts_with("Remaining "));
+            ensure!(
+                !(unknown || attempted && (in_block || cells.len() == 4)),
+                "Invalid estimate header or order"
+            );
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn estimate_rows(block: &str, columns: &[&str]) -> Result<Vec<Vec<String>>> {
+    let mut actual = columns.to_vec();
+    if block.lines().next().is_some_and(|line| {
+        line.trim()
+            .trim_matches('|')
+            .split('|')
+            .next()
+            .is_some_and(|name| name.trim() == "角色")
+    }) {
+        actual[0] = "角色";
+    }
+    table(block, &actual)
+}
+
+#[derive(Debug)]
+struct MissingEstimate;
+impl std::fmt::Display for MissingEstimate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Missing estimate")
+    }
+}
+impl std::error::Error for MissingEstimate {}
+
+pub(crate) fn effort(body: &str, remaining: bool) -> Result<BTreeMap<String, f64>> {
+    let headers = if remaining { REMAINING } else { ESTIMATE };
+    parse_effort(body, headers).with_context(|| {
+        format!(
+            "Provide one | {} | table with numeric 0 <= O <= M <= P per role",
+            headers.join(" | ")
+        )
+    })
+}
+fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
+    let range = estimate_range(body, headers)?.context(MissingEstimate)?;
+    let rows = estimate_rows(&body[range], headers)?;
+    if rows.iter().all(|r| r[1..].iter().all(String::is_empty)) {
+        return Err(MissingEstimate.into());
+    }
     let mut result = BTreeMap::new();
-    for row in table(body, &headers)? {
+    for row in rows {
         let role = &row[0];
         ensure!(
             !role.is_empty() && !result.contains_key(role),
@@ -500,6 +626,7 @@ fn calculate_from(
             original: None,
             remaining: None,
             assignment_status: "inactive".into(),
+            estimate_issue: None,
         };
         if matches!(state, "done" | "cancelled") {
             item.remaining = Some(0.);
@@ -525,7 +652,18 @@ fn calculate_from(
                 Some(remaining)
             }
             Err(e) if sprint.is_some() => return Err(e.context(id.clone())),
-            Err(_) => None,
+            Err(e) => {
+                let kind = if e.is::<MissingEstimate>() {
+                    "missing"
+                } else {
+                    "invalid"
+                };
+                item.estimate_issue = Some(EstimateIssue {
+                    kind: kind.into(),
+                    message: format!("{id}: {e:#}"),
+                });
+                None
+            }
         };
         item.assignment_status = match (sprint, &estimate) {
             (Some(_), _) => "assigned",
@@ -705,6 +843,14 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
                 .unwrap_or(t.text("unscheduled")?)
         ));
     }
+    for issue in plan
+        .items
+        .iter()
+        .filter_map(|i| i.estimate_issue.as_ref())
+        .filter(|e| e.kind == "invalid")
+    {
+        body.push_str(&format!("\n> {}\n", issue.message));
+    }
     let messages = if plan.messages.is_empty() {
         t.text("no_conflict")?
     } else {
@@ -727,8 +873,9 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
 /// Generate a report and the same tool envelope as the PM helper. No Python process is started.
 pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
     if args == ["--help"] {
+        let help = "plan: Recalculate effort and capacity from Markdown tables. No arguments.\nUse | Role | O | M | P | and | Role | Remaining O | Remaining M | Remaining P |. Only Role also accepts 角色. zh-TW example row (illustrative only): | 開發 | 2 | 4 | 6 |. Match the People role and replace all figures with sourced effort.\n";
         return Ok(
-            json!({"exit_code":0,"successful":true,"stdout":"plan: Recalculate effort and capacity from Markdown tables. No arguments.\n","stderr":"","reports":[],"engine":"rust"}),
+            json!({"exit_code":0,"successful":true,"stdout":help,"stderr":"","reports":[],"engine":"rust"}),
         );
     }
     ensure!(args.is_empty(), "plan accepts no arguments (use --help)");

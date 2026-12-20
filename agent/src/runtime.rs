@@ -39,6 +39,7 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withdrawn: bool,
 }
+const ESTIMATE_SCOPE: &str = " Separate product behavior from sizing. If behavior is evidenced, complete all its AC and linked TC designs in this round, including exceptions. A sizing gap alone does not require a separate PBI: prefer the existing product item. If a distinct item is needed, propose it unestimated and unassigned. Keep undecided behavior, authorization and execution gated. Keep the exact English estimate header | Role | O | M | P | in the estimates section, using the capacity record’s role values. Apply estimates only to the original whole packages under their documented conditions. A counterfactual re-estimation trigger is not a current change. Never assume additional effort is zero or allocate the package to a subset. For requested delivery, save a separate conditional plan draft under 09_Operations with sourced effort, capacity, sequence, assumptions and residual unknowns before asking only for missing estimates that affect a firmer forecast. Leave owner and sprint null without actual assignment. Scope any sizing question to the dependent sizing or commitment only. If an earlier question covers the exact plan and a future work item, use advisory_only: true on a new versioned plan, pin the open question, published behavior question covering that item and original resource evidence. Use one heading and concise conditional lines citing original resource evidence and the exact decision section. Keep unresolved costs explicit. Do not rename affected records.";
 impl Question {
     pub fn is_pending(&self) -> bool {
         !self.resolved && !self.withdrawn
@@ -1260,7 +1261,7 @@ impl Runtime {
                 serde_json::to_string(&scopes)?
             )
         };
-        s.history.push(json!({"role":"user","content":format!("[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. {instruction} Leave unresolved routing and approvals pending.]")}));
+        s.history.push(json!({"role":"user","content":format!("[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. {instruction} Leave unresolved routing and approvals pending. {ESTIMATE_SCOPE}]")}));
         s.status = Status::Ready;
         self.save(s)
     }
@@ -1518,6 +1519,10 @@ impl Runtime {
         prompt.push_str("Before asking for a missing business rule, inspect the supplied upstream record first. Within the authorized source scope, use the known ID/path or query_documents_v2 with current scope, an exact type (brd, prd or requirement), the task term, and limit 5. Inspect relevant matches with read_document at their returned SHA256. Follow their recorded parents and original evidence when needed. Cite the inspected paths and hashes in write_draft. Ask a scoped question only for a premise still missing or conflicting after that inspection. A record requested as output is not missing input: design a new test case from existing requirements and acceptance criteria, without referencing a future test case or implying execution.\n");
         if self.workspace.delivery_focused()? {
             prompt.push_str(clarification::DELIVERY_POLICY);
+            prompt.push_str(ESTIMATE_SCOPE);
+            if self.workspace.language()? == "zh-TW" {
+                prompt.push_str(" Example row syntax only: | 開發 | 2 | 4 | 6 |. Replace the role and all values with actual evidence. Never use example estimates.");
+            }
             prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Leave later-stage decisions pending until their work begins. When proposing a future gate alongside an independent provisional draft, mark decision_timing later_gate and identify its actual downstream target. Questions needed for the present decision are current. Do not propose incidental_management questions.\n");
         }
         if self.preview_prd_drafts {
@@ -2040,6 +2045,12 @@ impl Runtime {
                             && let Some(kind) = m["type"].as_str()
                             && (grounding::design_parent(kind).is_some()
                                 || kind == "plan" && m.get("forecast_version").is_some()
+                                || kind == "plan"
+                                    && m["advisory_only"] == true
+                                    && blocked.len() == 1
+                                    && s.questions
+                                        .iter()
+                                        .any(|q| q.is_pending() && q.path == blocked[0].path)
                                 || (grounding::discussion_pair(&m, path)
                                     || (kind == "brd"
                                         && self.workspace.path(path)?.exists()
@@ -2368,6 +2379,7 @@ impl Runtime {
                                 && {
                                     let m = parse_note(&packet.candidate)?.0;
                                     m.get("forecast_version").is_some()
+                                        || m["advisory_only"] == true
                                         || grounding::discussion_pair(&m, &packet.path)
                                 })
                     {

@@ -804,6 +804,7 @@ pub(crate) fn provisional_questions(
 ) -> Result<Vec<(String, String, String)>> {
     let records = Records::for_edit(w)?;
     let targets = candidate_scope(&records, path, Some(content), citations)?;
+    let meta = records::parse_document(path, content)?.metadata;
     let mut questions = Vec::new();
     for q in records
         .active
@@ -822,7 +823,42 @@ pub(crate) fn provisional_questions(
         if intersections.is_empty() || execution::permits(w, q, path, content, citations)? {
             continue;
         }
-        if let Some((brd, plan)) = discussion {
+        if meta["type"] == "plan" && meta["advisory_only"] == true {
+            let pins = |d: &Document| {
+                citations
+                    .iter()
+                    .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
+            };
+            let targets = list(&q.metadata, "affected_paths")?;
+            let future = targets
+                .iter()
+                .find(|p| p.starts_with("05_Backlog/"))
+                .context("Expected a scoped future work item")?;
+            ensure!(
+                questions.is_empty()
+                    && pins(q)
+                    && q.metadata["workflow_status"] == "open"
+                    && q.metadata["blocking_scope"] == "records"
+                    && list(&q.metadata, "affected_ids")?.is_empty()
+                    && targets.len() == 2
+                    && targets.iter().any(|p| p == path)
+                    && !w.path(future)?.exists()
+                    && intersections.iter().all(|p| p.as_str() == path),
+                "Only the proposal itself may intersect this pinned open scope"
+            );
+            let session = records::string(&q.metadata, "session_id")?;
+            ensure!(
+                records.active.iter().any(|r| r.kind == "question"
+                    && pins(r)
+                    && r.metadata["session_id"] == session
+                    && r.metadata["workflow_status"] == "resolved"
+                    && list(&r.metadata, "affected_paths")
+                        .is_ok_and(|paths| paths.contains(future))
+                    && cleared(&records, r)
+                    && crate::runtime::Session::verify_published_source(w, &records, r).is_ok()),
+                "Pin the published decision for the same proposed work. This does not settle the open question."
+            );
+        } else if let Some((brd, plan)) = discussion {
             ensure!(
                 q.metadata["workflow_status"] == "open"
                     && joint_scope(&records, q, brd, plan)?
