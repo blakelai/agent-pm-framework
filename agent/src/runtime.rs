@@ -2348,6 +2348,32 @@ impl Runtime {
                         .review_draft(s, &call, &packet, events, cancel, steering)
                         .await;
                     let Some(review) = (match first {
+                        Err(error) if error.is::<grounding::RejectedWording>() => {
+                            ensure!(
+                                !cancel.is_cancelled(),
+                                "Cancelled before returning revision"
+                            );
+                            if steering.is_cancelled() {
+                                return Ok(());
+                            }
+                            ensure!(
+                                prepare(s)?.fingerprint()? == packet.fingerprint()?,
+                                "Changed draft or evidence before returning revision"
+                            );
+                            let rejected =
+                                error.downcast_ref::<grounding::RejectedWording>().unwrap();
+                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":rejected.0,"instruction":"Rejected. The review also cited blank rows, so none of it establishes support. Recheck all claims against the original sources and resubmit the complete revised draft. Preserve pending decisions."}).to_string());
+                            s.pending.remove(0);
+                            for later in s.pending.drain(..) {
+                                record_tool(
+                                    &mut s.history,
+                                    &later,
+                                    r#"{"status":"deferred_until_revision"}"#,
+                                );
+                            }
+                            self.save(s)?;
+                            continue;
+                        }
                         Err(error) if error.is::<grounding::ContractConflict>() => {
                             ensure!(!cancel.is_cancelled(), "Cancelled before review repair");
                             if steering.is_cancelled() {

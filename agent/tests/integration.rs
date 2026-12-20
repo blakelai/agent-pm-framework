@@ -11586,3 +11586,89 @@ fn enabler_origin_type_is_checked_before_review_or_waiting_on_estimates() {
         assert!(!w.path(target).unwrap().exists());
     }
 }
+
+#[tokio::test]
+async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
+    for mode in ["revision", "supported", "twice", "out_of_range"] {
+        let (_dir, w) = fixture();
+        let source = "01_Sources/Assets/grounding.txt";
+        let claim = if mode == "revision" {
+            "Print numbers.\nNo tests have ever run."
+        } else {
+            "Print numbers.\nExecution status unknown."
+        };
+        let mut args = grounding_args(&w, claim);
+        let original = "# Print\n\nPrint numbers.";
+        atomic_write(&w.path(source).unwrap(), original.as_bytes()).unwrap();
+        args["citations"][0]["sha256"] = json!(hash(original.as_bytes()));
+        let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+        let mut bad = json!({"decision":"revise_draft","checked_sources":[source],"question":"","body":"","findings":[{"unit_id":3,"decision_impact":"wording","reason":"Report only the missing evidence."}],"assessments":[
+ {"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},
+ {"unit_id":2,"classification":"supported","rationale":"Print","evidence":[{"path":source,"line":2}]},
+ {"unit_id":3,"classification":"needs_clarification","rationale":"Unsupported absence","evidence":[]}]});
+        if mode == "out_of_range" {
+            bad["assessments"][1]["evidence"][0]["line"] = json!(99);
+        }
+        let repair = matches!(mode, "supported" | "twice");
+        if repair {
+            bad["decision"] = json!("supported");
+            bad["findings"] = json!([]);
+            bad["assessments"][2] = json!({"unit_id":3,"classification":"unknown","rationale":"Not confirmed","evidence":[]});
+        }
+        let review = |v| chat("", vec![call(0, "check", "submit_grounding_review", v)]);
+        let mut script = vec![
+            chat("", vec![call(0, "first", "write_draft", args)]),
+            review(bad.clone()),
+        ];
+        if repair {
+            if mode == "supported" {
+                bad["assessments"][1]["evidence"][0]["line"] = json!(3);
+            }
+            script.push(review(bad));
+        }
+        script.push(chat("Done", vec![]));
+        let (url, _, requests, task) = server(script).await;
+        let cfg = config(url, Protocol::ChatCompletions);
+        let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "prd").unwrap();
+        rt.input(&mut s, "Prepare draft.").unwrap();
+        let (tx, _rx) = events();
+        let result = rt.run(&mut s, None, &tx, &CancellationToken::new()).await;
+        assert_eq!(
+            result.is_ok() && s.status != Status::Failed,
+            matches!(mode, "revision" | "supported"),
+            "{mode} {:?}",
+            s.error
+        );
+        assert_eq!(s.draft_reviews.len(), if repair { 2 } else { 1 });
+        assert_eq!(
+            s.draft_reviews[0].outcome,
+            Some(pm_agent::grounding::ReviewOutcome::InvalidResponse)
+        );
+        assert!(s.draft_reviews[0].review.is_none() && s.questions.is_empty());
+        if mode == "revision" {
+            let history = serde_json::to_string(&s.history).unwrap();
+            assert!(
+                history.contains("revision_required")
+                    && history.contains("Report only the missing evidence.")
+            );
+            assert_eq!(requests.lock().unwrap().len(), 3);
+        }
+        if mode == "supported" {
+            assert_eq!(
+                s.draft_reviews[0].packet_sha256,
+                s.draft_reviews[1].packet_sha256
+            );
+            assert_eq!(
+                s.draft_reviews[1].outcome,
+                Some(pm_agent::grounding::ReviewOutcome::Supported)
+            );
+        }
+        if mode == "supported" {
+            assert_eq!(w.read(&packet.path).unwrap(), packet.candidate);
+        } else {
+            assert!(!w.path(&packet.path).unwrap().exists(), "{mode}");
+        }
+        task.abort();
+    }
+}

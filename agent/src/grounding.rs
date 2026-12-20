@@ -1213,9 +1213,7 @@ impl Packet {
                     .map(|(n, line)| {
                         // This label is display metadata only. Evidence decoding uses
                         // the original pinned bytes, including interior blank rows.
-                        if capacity_source == Some(self.sources[i].path.as_str())
-                            && line.trim().is_empty()
-                        {
+                        if line.trim().is_empty() {
                             format!("{}: [blank row; not evidence]", n + 1)
                         } else {
                             format!("{}: {line}", n + 1)
@@ -1413,6 +1411,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 
 #[derive(Debug)]
 pub(crate) enum ContractConflict {
+    BlankRows(Vec<(usize, usize, usize, usize)>),
     RiskShape(Vec<String>),
     DecisionLines(Vec<String>),
     ScenarioSpan(usize, usize, usize, usize),
@@ -1423,6 +1422,10 @@ pub(crate) enum ContractConflict {
 impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::BlankRows(rows) => write!(
+                f,
+                "Empty or oversized evidence (blank only) at [unit,source,start,end] {rows:?}. Use the printed physical coordinates. Recheck each claim and report any real evidence gap."
+            ),
             Self::RiskShape(rows) => write!(
                 f,
                 "{} . For acceptance copy risk_supplement classifications and evidence arrays exactly. Retain your independent rationale. Report substantive disagreement through findings instead.",
@@ -1454,7 +1457,24 @@ impl std::fmt::Display for ContractConflict {
 }
 impl std::error::Error for ContractConflict {}
 
-fn decode_sources(packet: &Packet, value: &mut Value) -> Result<Vec<usize>> {
+/// This error can return validated editorial findings to the author, never
+/// a positive review, a decision, or a request to reconsider a rejection.
+#[derive(Debug)]
+pub(crate) struct RejectedWording(pub Vec<Finding>);
+impl std::fmt::Display for RejectedWording {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Draft rejected for wording. Blank reviewer spans cannot substantiate claims."
+        )
+    }
+}
+impl std::error::Error for RejectedWording {}
+fn decode_sources(
+    packet: &Packet,
+    value: &mut Value,
+    blanks: &mut Vec<(usize, usize, usize, usize)>,
+) -> Result<Vec<usize>> {
     let checked = value["checked_sources"]
         .as_array_mut()
         .context("Missing checked_sources")?;
@@ -1490,6 +1510,7 @@ fn decode_sources(packet: &Packet, value: &mut Value) -> Result<Vec<usize>> {
         .as_array_mut()
         .context("Expected assessments")?
     {
+        let unit = a["unit_id"].as_u64().context("Missing unit ID")? as usize;
         let mut spans = Vec::new();
         for q in a["evidence"].as_array_mut().context("Expected evidence")? {
             let n = q["source_id"].as_u64().context("Invalid quote source")? as usize;
@@ -1514,9 +1535,18 @@ fn decode_sources(packet: &Packet, value: &mut Value) -> Result<Vec<usize>> {
             spans.push((n, start, end));
             let quote = &source.content[rows[start - 1].start..rows[end - 1].end];
             ensure!(
-                !quote.trim().is_empty() && quote.chars().count() <= 16000,
+                quote.chars().count() <= 16000,
                 "Empty or oversized evidence in source {n} lines {start}..{end}"
             );
+            if quote.trim().is_empty() {
+                ensure!(
+                    start == end
+                        && !source.question_context()
+                        && !source.path.starts_with("01_Sources/Assets/CLARIFICATION-"),
+                    "Empty or oversized evidence in source {n} lines {start}..{end}"
+                );
+                blanks.push((unit, n, start, end));
+            }
             q.as_object_mut().unwrap().remove("source_id");
             q["quote"] = json!(quote);
             q["sha256"] = json!(source.sha256);
@@ -1537,7 +1567,8 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     );
     let mut value: Value = serde_json::from_str(&calls[0].arguments)?;
     tools::validate_arguments(&packet.spec().parameters, &value)?;
-    let bad_roster = decode_sources(packet, &mut value)?;
+    let mut blanks = vec![];
+    let bad_roster = decode_sources(packet, &mut value, &mut blanks)?;
     // Only the validated wire format crosses this boundary. Historical observations
     // carry the derived claim; it is never accepted from the reviewer.
     for finding in value["findings"]
@@ -1913,6 +1944,38 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                 && (!f.wording() || (f.question.is_none() && f.deferred_until.is_none())),
             "Invalid question or prerequisite in grounding review"
         );
+    }
+    // No blank span ever reaches a valid Review. Keep malformed geometry,
+    // specialized proof, other contract errors and actual decisions fail-closed.
+    if !blanks.is_empty() {
+        ensure!(
+            bad_roster.is_empty()
+                && !provisional
+                && metadata.get("capacity_source").is_none()
+                && scoped_packages(&metadata).is_none()
+                && !advisory
+                && risk_errors.is_empty()
+                && marker_errors.is_empty()
+                && review.decision_impact.is_none()
+                && short_span.is_none()
+                && packet.partial_line.is_none()
+                && blanks.len() <= 32
+                && blanks.iter().all(|(u, _, _, _)| review
+                    .assessments
+                    .iter()
+                    .any(|a| a.unit_id == *u && a.classification == Classification::Supported)),
+            "Empty or oversized evidence in a restricted review"
+        );
+        if matches!(review.decision, Decision::ReviseDraft)
+            && review.findings.iter().all(Finding::wording)
+        {
+            return Err(RejectedWording(review.findings).into());
+        }
+        ensure!(
+            matches!(review.decision, Decision::Supported),
+            "Empty or oversized evidence with unresolved findings"
+        );
+        return Err(ContractConflict::BlankRows(blanks).into());
     }
     if !bad_roster.is_empty() {
         ensure!(
