@@ -6971,26 +6971,31 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
                 .contains("Computed forecast rows")
         );
     }
-    let mut wrong_line = accepted;
-    wrong_line["assessments"][body_units + 1]["evidence"][0]["line"] = json!(6);
-    let wire = pm_agent::provider::Completion {
-        reasoning: String::new(),
-        text: String::new(),
-        items: vec![],
-        usage: None,
-        calls: vec![Call {
-            execution_id: None,
-            id: "check".into(),
-            name: "submit_grounding_review".into(),
-            arguments: review_wire(wrong_line).to_string(),
-        }],
-    };
-    assert!(
-        pm_agent::grounding::parse(packet, &wire)
-            .unwrap_err()
-            .to_string()
-            .contains("own original line")
-    );
+    // First package estimate is line 2. Neither the other package's valid
+    // estimate nor a range including both estimates identifies that field.
+    for (start, end) in [(6, 6), (3, 3), (2, 3)] {
+        let mut wrong_line = accepted.clone();
+        wrong_line["assessments"][body_units + 1]["evidence"] =
+            json!([{"path":asset,"start_line":start,"end_line":end}]);
+        let wire = pm_agent::provider::Completion {
+            reasoning: String::new(),
+            text: String::new(),
+            items: vec![],
+            usage: None,
+            calls: vec![Call {
+                execution_id: None,
+                id: "check".into(),
+                name: "submit_grounding_review".into(),
+                arguments: review_wire(wrong_line).to_string(),
+            }],
+        };
+        assert!(
+            pm_agent::grounding::parse(packet, &wire)
+                .unwrap_err()
+                .to_string()
+                .contains("own original line")
+        );
+    }
     atomic_write(&w.path(&asset).unwrap(), b"Changed capacity.").unwrap();
     let refused = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
         .arg("--vault")
@@ -7251,13 +7256,16 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     assert_eq!(w.read(&resolved_path).unwrap(), resolved);
     let final_session: Session = reopened.load(&id).unwrap();
     let packet = &final_session.draft_reviews.last().unwrap().packet;
-    for (quoted_path, line) in [
-        (&asset, 5),
-        (&asset, 6), // Identical text outside the verified decision.
-        (&resolved_path, fixture_line(&resolved, "# Reference field")),
+    let heading = fixture_line(&resolved, "# Reference field");
+    for (quoted_path, start, end) in [
+        (&asset, 2, 5), // Verified decision plus a pending neighbor.
+        (&asset, 5, 5),
+        (&asset, 6, 6), // Identical text outside the verified decision.
+        (&resolved_path, heading, heading),
     ] {
         let mut wire = checked.clone();
-        wire["assessments"][1]["evidence"] = json!([{"path":quoted_path,"line":line}]);
+        wire["assessments"][1]["evidence"] =
+            json!([{"path":quoted_path,"start_line":start,"end_line":end}]);
         let review = pm_agent::provider::Completion {
             reasoning: String::new(),
             text: String::new(),
