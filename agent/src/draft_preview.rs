@@ -69,6 +69,31 @@ impl Preview {
         for source in &packet.sources {
             writeln!(text, "- {} · SHA256 {}", source.path, source.sha256)?;
         }
+        let meta = parse_note(&packet.candidate)?.0;
+        if let Some(obs) = meta.get("capacity_observation") {
+            let src = packet
+                .sources
+                .iter()
+                .find(|s| s.path == meta["capacity_source"])
+                .context("Missing original observation")?;
+            let (_, _, lo, hi) =
+                crate::planning::discussion_input(&meta, &src.content, &packet.document_language)?;
+            writeln!(
+                text,
+                "\nCheck the proposed transcription against {} lines {lo}-{hi}. Reject any mismatch, missing range or unsupported assumption. Discussion draft only.\n{}",
+                src.path,
+                serde_json::to_string_pretty(obs)?
+            )?;
+            for (i, line) in src
+                .content
+                .lines()
+                .enumerate()
+                .skip(lo - 1)
+                .take(hi - lo + 1)
+            {
+                writeln!(text, "  {} | {}", i + 1, line)?;
+            }
+        }
         if !baselines.is_empty() {
             text.push_str("\nApplicable baseline manifests\n");
             for baseline in &baselines {

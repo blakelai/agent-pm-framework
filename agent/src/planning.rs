@@ -1224,6 +1224,96 @@ struct DiscussionInputs {
     development_ranges: Vec<(String, f64, f64)>,
 }
 
+// The author may propose a transcription, never approve an estimate. The
+// original source lines, published premise, independent review and explicit
+// operator preview remain required. Do not parse prose into official effort.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    start_line: usize,
+    end_line: usize,
+    scenario: DiscussionInputs,
+}
+
+pub(crate) fn discussion_input(
+    meta: &Value,
+    raw: &str,
+    language: &str,
+) -> Result<(String, String, usize, usize)> {
+    let Some(value) = meta.get("capacity_observation") else {
+        let (condition, line) = discussion_comparison(raw, language)?;
+        return Ok((condition, line, 1, 1));
+    };
+    let obs:Observation=serde_json::from_value(value.clone()).context("Expected capacity_observation {start_line,end_line,scenario} with development-window-v1 fields")?;
+    let Observation {
+        start_line,
+        end_line,
+        scenario: d,
+    } = obs;
+    ensure!(
+        start_line > 0 && start_line <= end_line && end_line <= raw.lines().count(),
+        "Invalid capacity source line interval"
+    );
+    let excerpt = raw
+        .lines()
+        .skip(start_line - 1)
+        .take(end_line - start_line + 1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    ensure!(
+        excerpt.len() <= 2048
+            && !excerpt.trim().is_empty()
+            && serde_json::to_vec(value)?.len() <= 3072,
+        "Use one short, inspectable capacity passage"
+    );
+    // Require the concrete numeric inputs and each named range in the
+    // evidence. Presence cannot prove interpretation, so show both to users.
+    let numbers: Vec<_> = excerpt
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .filter_map(|v| v.trim_end_matches('.').parse::<f64>().ok())
+        .collect();
+    let mut cursor = 0;
+    for day in &d.workdays {
+        cursor += numbers[cursor..]
+            .iter()
+            .position(|n| *n == f64::from(*day))
+            .context("Workdays must appear in order in the cited passage")?
+            + 1;
+    }
+    let year = d
+        .start_month
+        .split('-')
+        .next()
+        .context("Missing scenario year")?;
+    ensure!(
+        excerpt.contains(year)
+            && [d.fte_each, d.focus, d.reserve]
+                .iter()
+                .all(|n| numbers.contains(n))
+            && d.absence_each
+                .iter()
+                .all(|n| *n == 0. || numbers.contains(n)),
+        "Recheck capacity assumptions against the cited lines"
+    );
+    for (label, low, high) in &d.development_ranges {
+        let tail = excerpt
+            .split_once(label)
+            .context("Copy each development range label verbatim")?
+            .1;
+        let range: Vec<_> = tail
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .filter_map(|v| v.trim_end_matches('.').parse::<f64>().ok())
+            .take(2)
+            .collect();
+        ensure!(
+            range == [*low, *high],
+            "Range does not match the cited source for {label}"
+        );
+    }
+    let (condition, line) = calculate_discussion(d, language, true)?;
+    Ok((condition, line, start_line, end_line))
+}
+
 pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String, String)> {
     ensure!(
         raw.lines().count() == 1 && raw.len() <= 1024,
@@ -1231,6 +1321,13 @@ pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String
     );
     let d: DiscussionInputs =
         serde_json::from_str(raw).context("Expected structured development scenario")?;
+    calculate_discussion(d, language, false)
+}
+fn calculate_discussion(
+    d: DiscussionInputs,
+    language: &str,
+    transcription: bool,
+) -> Result<(String, String)> {
     let n = d.workdays.len();
     let plain = |s: &str| {
         !s.is_empty()
@@ -1240,7 +1337,12 @@ pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String
     };
     ensure!(
         d.schema == "development-window-v1"
-            && plain(&d.condition)
+            && (plain(&d.condition)
+                || transcription
+                    && !d.condition.trim().is_empty()
+                    && d.condition
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || " ，。；：、（）,.!;-".contains(c)))
             && (1..=12).contains(&n)
             && d.absence_each.len() == n
             && d.developers > 0
@@ -1271,7 +1373,10 @@ pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String
     let mut ids = BTreeSet::new();
     for (id, lo, hi) in &d.development_ranges {
         ensure!(
-            plain(id) && ids.insert(id) && *lo >= 0. && lo <= hi,
+            (plain(id) || transcription && plain(&id.replace(['/', '／'], " ")))
+                && ids.insert(id)
+                && *lo >= 0.
+                && lo <= hi,
             "Expected distinct, ordered development ranges"
         );
     }

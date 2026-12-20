@@ -555,6 +555,10 @@ impl Workspace {
             "Duplicate document ID: {id}"
         );
         let mut body = body;
+        ensure!(
+            m.get("capacity_observation").is_none() || m["capacity_source"].is_string(),
+            "capacity_observation requires a pinned capacity_source"
+        );
         if let Some(src) = m.get("capacity_source") {
             let path = src
                 .as_str()
@@ -593,8 +597,8 @@ impl Workspace {
                         .any(|c| c["path"] == path && c["sha256"] == digest),
                 "Pin the exact original capacity scenario asset"
             );
-            let (condition, line) =
-                crate::planning::discussion_comparison(&raw, &self.language()?)?;
+            let (condition, line, _, _) =
+                crate::planning::discussion_input(&m, &raw, &self.language()?)?;
             let records = crate::records::Records::for_edit(self)?;
             let parents = records.targets(m.get("parents"), &["brd"])?;
             ensure!(

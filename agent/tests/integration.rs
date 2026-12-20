@@ -8896,21 +8896,25 @@ fn prd_first_then_typed_requirement_without_reverse_edge() {
 
 #[tokio::test]
 async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work() {
-    review_discussion(false, false, false).await;
+    review_discussion(false, false, false, false).await;
 }
 #[tokio::test]
 async fn standalone_delivery_discussion_with_deferred_brd_order() {
-    review_discussion(true, false, false).await;
+    review_discussion(true, false, false, false).await;
 }
 #[tokio::test]
 async fn conditional_capacity_discussion_saved_with_pending_order() {
-    review_discussion(true, true, false).await;
+    review_discussion(true, true, false, false).await;
 }
 #[tokio::test]
 async fn conditional_capacity_discussion_ordinary_preview() {
-    review_discussion(true, true, true).await;
+    review_discussion(true, true, true, false).await;
 }
-async fn review_discussion(new: bool, capacity: bool, ordinary: bool) {
+#[tokio::test]
+async fn narrative_development_capacity_requires_operator_review() {
+    review_discussion(true, true, false, true).await;
+}
+async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative: bool) {
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let brd = "04_Requirements/BRD-CLASS.md";
@@ -9060,7 +9064,14 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool) {
     if new {
         m["advisory_only"] = json!(true);
     }
-    let raw = include_str!("fixtures/development-window.txt");
+    let structured = include_str!("fixtures/development-window.txt");
+    let raw = if narrative {
+        let scenario: Value = serde_json::from_str(structured).unwrap();
+        m["capacity_observation"] = json!({"start_line":2,"end_line":3,"scenario":scenario});
+        "# Capacity\n2027-03 to June, 20/19/21/19 days. Two developers at 0.75, focus 0.8, reserve 0.15, no absence.\n首波人工補位。課程目錄及管理 12～18、報名及狀態 18～26、名額及名單 10～16、初期候補流程 8～14、串接與試辦修正 8～15"
+    } else {
+        structured
+    };
     let scenario = format!("01_Sources/Assets/{}.md", hash(raw.as_bytes()));
     if capacity {
         atomic_write(&w.path(&scenario).unwrap(), raw.as_bytes()).unwrap();
@@ -9109,7 +9120,13 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool) {
         let other = format!("01_Sources/Assets/{}.md", hash(altered.as_bytes()));
         atomic_write(&w.path(&other).unwrap(), altered.as_bytes()).unwrap();
         let mut wrong = args.clone();
-        wrong["content"] = json!(candidate.replace(&scenario, &other));
+        wrong["content"] = json!(if narrative {
+            candidate
+                .replace(&scenario, &other)
+                .replace("首波人工補位", "首波自動補位")
+        } else {
+            candidate.replace(&scenario, &other)
+        });
         wrong["citations"][3] = pin(&other);
         queue.lock().unwrap().extend([
             chat("", vec![call(0, "wrong_condition", "write_draft", wrong)]),
@@ -9121,7 +9138,7 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool) {
             .as_array_mut()
             .unwrap()
             .push(json!(&scenario));
-        review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":4,"classification":"supported","rationale":"Conditional developer range and capacity only","evidence":[{"path":&scenario,"line":1},{"path":&asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]}));
+        review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":4,"classification":"supported","rationale":"Conditional developer range and capacity only","evidence":[{"path":&scenario,"start_line":if narrative {2}else{1},"end_line":if narrative {3}else{1}},{"path":&asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]}));
     }
     if ordinary {
         args["citations"] = json!([pin(brd), pin(decided), pin(&scenario)]);
@@ -9155,11 +9172,11 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool) {
     }
     let mut bad = args.clone();
     bad["content"] = json!(candidate.replace(
-        "首波人工補位",
+        "\n首波人工補位",
         if new {
-            "Resident workflow approved to ship first."
+            "\nResident workflow approved to ship first."
         } else {
-            "Everyone eligible for live rollout."
+            "\nEveryone eligible for live rollout."
         }
     ));
     let mut rejected = review.clone();
@@ -9199,6 +9216,12 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool) {
         if new {
             if capacity {
                 assert!(p.text.contains("8.42"));
+                if narrative {
+                    assert!(
+                        p.text.contains("Check the proposed transcription")
+                            && p.text.contains("Two developers")
+                    );
+                }
                 let r = s.draft_reviews.last().unwrap();
                 let mut wrong = pm_agent::provider::Completion {
                     text: String::new(),

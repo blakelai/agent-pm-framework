@@ -753,7 +753,9 @@ impl Packet {
                     key.as_str(),
                     "advisory_only" | "parents" | "capacity_source"
                 ))
-                || (standalone && key == "capacity_question" && meta["capacity_source"].is_string())
+                || (standalone
+                    && matches!(key.as_str(), "capacity_question" | "capacity_observation")
+                    && meta["capacity_source"].is_string())
                 || (advisory && key == "advisory_only")
                 || (discussion && identity.1 == "plan" && key == "parents")
                 || (package_plan
@@ -1186,7 +1188,16 @@ impl Packet {
             );
         }
         if let Some(path) = parse_note(&self.candidate)?.0["capacity_source"].as_str() {
-            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"instruction":"Check conditional arithmetic and applicability. To support the last unit cite the exact scenario line and the matching published decision section for the condition. Never infer schedule, assignment, or approval."});
+            let meta = parse_note(&self.candidate)?.0;
+            let (i, src) = self
+                .sources
+                .iter()
+                .enumerate()
+                .find(|(_, s)| s.path == path)
+                .context("Missing capacity scenario")?;
+            let (_, _, lo, hi) =
+                crate::planning::discussion_input(&meta, &src.content, &self.document_language)?;
+            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"instruction":"Verify every proposed capacity_observation field including month, people, absence, workday and effort ranges against the original. Reject unsupported mappings or omissions. To support the final computed comparison cite this exact source interval AND the matching published decision body, excluding markers. Never infer formal scheduling or approval."});
         }
         if self.partial_line.is_some() {
             let (heading, expected, pending, source, line) = self.risk_suffix()?;
@@ -1516,8 +1527,8 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             .iter()
             .find(|s| s.path == path)
             .context("Missing capacity scenario")?;
-        let (condition, line) =
-            crate::planning::discussion_comparison(&src.content, &packet.document_language)?;
+        let (condition, line, lo, hi) =
+            crate::planning::discussion_input(&metadata, &src.content, &packet.document_language)?;
         let unit = packet.units.last().context("Missing comparison")?;
         let receipt = packet
             .resolved_answers
@@ -1532,8 +1543,8 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                 && review.assessments.iter().any(|a| a.unit_id == unit.id
                     && matches!(a.classification, Classification::Supported)
                     && a.evidence.iter().any(|e| e.path == path
-                        && e.start_line == Some(1)
-                        && e.end_line == Some(1))
+                        && e.start_line == Some(lo)
+                        && e.end_line == Some(hi))
                     && a.evidence.iter().any(|e| e
                         .path
                         .starts_with("01_Sources/Assets/CLARIFICATION-")
