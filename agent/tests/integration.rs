@@ -9876,7 +9876,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let original = if handoff {
             let brd = "04_Requirements/BRD-1.md";
             save(brd,&note(json!({"id":"BRD-1","type":"brd","title":"Fixture BRD","doc_status":"draft","language":"en"}),"# BRD").unwrap());
-            note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"advisory_only":true,"parents":[brd],"sources":[{"resource":src,"sha256":pin(src)["sha256"]},{"resource":brd,"sha256":pin(brd)["sha256"]}],"evidence_paths":[src,brd]}),"# Risk\n\nEstimate applicability unconfirmed. No assignment.").unwrap()
+            note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"advisory_only":true,"parents":[brd],"sources":[{"resource":src,"sha256":pin(src)["sha256"]},{"resource":brd,"sha256":pin(brd)["sha256"]}],"evidence_paths":[src,brd]}),"# Risk\n\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.").unwrap()
         } else {
             original
         };
@@ -10592,7 +10592,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         assert_eq!(m["version"], 2);
         if handoff {
             assert!(
-                b.contains("Original wording: Estimate applicability unconfirmed. No assignment.")
+                b.contains("Original wording: [Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.")
             );
         } else if replace {
             assert!(b.contains("historical comparison only, see the confirmed expected value below: “Estimate applicability unconfirmed”]. No assignment."));

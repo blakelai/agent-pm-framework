@@ -12,6 +12,28 @@ pub(crate) fn estimate_command(args: &Value) -> bool {
         .is_some_and(|v| v.starts_with(UPDATE))
 }
 
+// A paragraph may start with its citation. Require visible prose after
+// inline markup. Do not prefix definitions, images, or a bare link.
+fn linked_prose(text: &str) -> bool {
+    use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+    let mut events = Parser::new(text);
+    if !matches!(events.next(), Some(Event::Start(Tag::Paragraph)))
+        || !matches!(
+            events.next(),
+            Some(Event::Start(Tag::Link {
+                link_type: LinkType::Inline,
+                ..
+            }))
+        )
+    {
+        return false;
+    }
+    events
+        .skip_while(|e| !matches!(e, Event::End(TagEnd::Link)))
+        .nth(1)
+        .is_some_and(|e| matches!(e, Event::Text(s) if s.contains(char::is_alphanumeric)))
+}
+
 // The wire may select old wording, never supply replacement prose. Keep
 // the original visible for review. The plan hash binds the unit numbering.
 fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
@@ -76,7 +98,7 @@ fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
                     fenced.is_none()
                         && !line.starts_with("    ")
                         && !line.starts_with('\t')
-                        && text.starts_with(char::is_alphanumeric)
+                        && (text.starts_with(char::is_alphanumeric) || linked_prose(text))
                         && !line.contains(['|', '<'])
                         && !text.starts_with("    "),
                     "Select a prose line in comparison_units, not markup or headings (unit {unit})"
@@ -1255,6 +1277,19 @@ mod revision_tests {
     fn plan_comparison_lines_keep_links_and_formulas() {
         let raw = "# 原計畫\n\n依[原決定](../07_Decisions/QUESTION-A.md)，以 `(O+4M+P)/6` 計，兩包期望分別 2 與 1 人日。\n\n- B 開發、C 測試僅為可討論的順序。\n\n排除電子郵件。";
         let cmd = |ids: Value| format!("{UPDATE}\n{}", json!({"comparison_units":ids}));
+        let linked = "[團隊會議原文](../01_Sources/Assets/cap.md)的原整包估算：開發 1／2／3 人日；測試尚待確認。";
+        let prefixed = qualify(linked, &cmd(json!([1])), "zh-TW").unwrap();
+        assert!(prefixed.starts_with("【歷史情境") && prefixed.ends_with(linked));
+        for invalid in [
+            "[id]: destination",
+            "[only](doc.md)",
+            "![image](doc.md)",
+            "[link](doc.md) | column",
+            "[ ] task",
+            "[broken](path",
+        ] {
+            assert!(qualify(invalid, &cmd(json!([1])), "en").is_err());
+        }
         let candidate = qualify(raw, &cmd(json!([2, 3])), "zh-TW").unwrap();
         assert_eq!(candidate.matches("歷史情境").count(), 2);
         assert!(candidate.contains("依[原決定](../07_Decisions/QUESTION-A.md)，以 `(O+4M+P)/6` 計，兩包期望分別 2 與 1 人日。"));
