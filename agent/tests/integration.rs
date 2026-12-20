@@ -9004,7 +9004,11 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
     let decided = &start.questions[0].path;
     let held = &start.questions[1].path;
     let before = w.read(held).unwrap();
-    let decision = "首波人工補位";
+    let decision = if narrative {
+        "首波人工補位。初期候補流程 8～14 開發人日以人工補位為前提。"
+    } else {
+        "首波人工補位"
+    };
     for (q, reply, category, summary) in [
         (decided, "不，首波人工補位", "decision", decision),
         (held, "錄取資格尚未定案", "deferred", "未決"),
@@ -9081,7 +9085,8 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
     }
     let structured = include_str!("fixtures/development-window.txt");
     let raw = if narrative {
-        let scenario: Value = serde_json::from_str(structured).unwrap();
+        let mut scenario: Value = serde_json::from_str(structured).unwrap();
+        scenario["condition"] = json!(decision);
         m["capacity_observation"] = json!({"start_line":2,"end_line":4,"scenario":scenario});
         "# Capacity\n2027-03 to June, 20/19/21/19 days. Two developers at 0.75, focus 0.8, reserve 0.15, no absence.\n\n首波人工補位。課程目錄及管理 12～18、報名及狀態 18～26、名額及名單 10～16、初期候補流程 8～14、串接與試辦修正 8～15"
     } else {

@@ -1335,14 +1335,18 @@ fn calculate_discussion(
             && s.chars()
                 .all(|c| c.is_alphanumeric() || " -，。、".contains(c))
     };
+    // A transcript must match the published decision byte for byte. Accept
+    // ordinary range and date punctuation without enabling Markdown markup.
+    ensure!(
+        plain(&d.condition)
+            || transcription
+                && !d.condition.trim().is_empty()
+                && d.condition.chars().all(|c| c.is_alphanumeric()
+                    || " ，。；：、（）,.!;-～〜–—／/「」『』％%:？?".contains(c)),
+        "Expected a single plain-text published condition. Keep the exact decision, without Markdown or control characters"
+    );
     ensure!(
         d.schema == "development-window-v1"
-            && (plain(&d.condition)
-                || transcription
-                    && !d.condition.trim().is_empty()
-                    && d.condition
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || " ，。；：、（）,.!;-".contains(c)))
             && (1..=12).contains(&n)
             && d.absence_each.len() == n
             && d.developers > 0
