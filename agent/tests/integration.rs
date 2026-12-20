@@ -6639,7 +6639,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         )
     };
     let write = |id: &str, line: &str| chat("", vec![call(0, id, "write_draft", draft(line))]);
-    let (url, queue, _, server) = server(vec![
+    let (url, queue, observed, server) = server(vec![
         write("initial", unsupported),
         review(false),
         write("repeat", unsupported),
@@ -7273,6 +7273,21 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         previous.packet_sha256,
         final_session.draft_reviews.last().unwrap().packet_sha256
     );
+    let requests = observed.lock().unwrap().clone();
+    let correction = requests
+        .iter()
+        .find_map(|r| {
+            r["messages"][1]["content"]
+                .as_str()
+                .filter(|s| s.contains("allowed lines 13-13"))
+        })
+        .expect("decision repair feedback");
+    assert!(
+        correction.contains("Prior non-decision locators")
+            && correction.contains("physical line")
+            && correction.contains(&format!("[3,3,{0},{0}]", fixture_line(&resolved, &marker)))
+    );
+    assert!(!correction.contains("[2,2,12,14]"));
     let packet = &final_session.draft_reviews.last().unwrap().packet;
     let heading = fixture_line(&resolved, "# Reference field");
     for (quoted_path, start, end) in [

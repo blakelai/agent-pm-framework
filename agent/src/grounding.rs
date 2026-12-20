@@ -2106,6 +2106,40 @@ impl Observation {
                 && self.contract_repair.as_deref() == Some(error.to_string().as_str()),
             "Saved review is ineligible for repair: {error}"
         );
-        Ok(error.to_string())
+        let mut feedback = error.to_string();
+        if matches!(
+            error.downcast_ref::<ContractConflict>(),
+            Some(ContractConflict::DecisionLines(_))
+        ) {
+            // Only relay numeric locators from the already schema-checked response.
+            // No model-authored text, rejected decision spans or inferred corrections.
+            let original: Value = serde_json::from_str(&calls[0].arguments)?;
+            let bodies = packet.decision_bodies();
+            let mut rows = Vec::new();
+            for unit in original["assessments"]
+                .as_array()
+                .context("Missing assessments")?
+            {
+                for span in unit["evidence"]
+                    .as_array()
+                    .context("Missing evidence list")?
+                {
+                    let source = span["source_id"].as_u64().context("Missing source ID")?;
+                    if !bodies.iter().any(|b| b.source_id as u64 == source) {
+                        rows.push(json!([
+                            unit["unit_id"],
+                            source,
+                            span["start_line"],
+                            span["end_line"]
+                        ]));
+                    }
+                }
+            }
+            feedback.push_str(" Keep the printed physical line numbers, including blank rows. Never renumber by nonblank text or cite a blank row alone. Recheck all evidence; retain unchanged citations wherever supported.");
+            if !rows.is_empty() && rows.len() <= 128 {
+                feedback.push_str(&format!(" Prior non-decision locators [unit,source,start,end] for comparison only, not proof: {}",Value::Array(rows)));
+            }
+        }
+        Ok(feedback)
     }
 }
