@@ -589,22 +589,33 @@ async fn manual_cancellation_stops_long_running_chat_and_preserves_completed_too
     rt.input(&mut s, "Continue until cancelled").unwrap();
     let cancel = CancellationToken::new();
     let (tx, _) = events();
-    let (result, ()) = tokio::join!(rt.run(&mut s, None, &tx, &cancel), async {
-        // Bound inactivity, not the cumulative duration of 40 persisted
-        // tool turns on a shared runner. Only request 41 hangs on purpose.
-        loop {
-            let seen = *requests.borrow_and_update();
-            if seen == 41 {
-                break;
+    let (result, ()) = tokio::join!(
+        async {
+            let run = rt.run(&mut s, None, &tx, &cancel);
+            tokio::pin!(run);
+            tokio::select! {
+                result = &mut run => result,
+                () = cancel.cancelled() => tokio::time::timeout(std::time::Duration::from_secs(10), run)
+                    .await.expect("Runtime did not stop within 10 seconds after cancellation"),
             }
-            assert!(seen < 41);
-            tokio::time::timeout(std::time::Duration::from_secs(10), requests.changed())
-                .await
-                .unwrap_or_else(|_| panic!("No fixture progress after request {seen}"))
-                .expect("Fixture stopped before the cancellation point");
+        },
+        async {
+            // Bound inactivity, not the cumulative duration of 40 persisted
+            // tool turns on a shared runner. Only request 41 hangs on purpose.
+            loop {
+                let seen = *requests.borrow_and_update();
+                if seen == 41 {
+                    break;
+                }
+                assert!(seen < 41);
+                tokio::time::timeout(std::time::Duration::from_secs(10), requests.changed())
+                    .await
+                    .unwrap_or_else(|_| panic!("No fixture progress after request {seen}"))
+                    .expect("Fixture stopped before the cancellation point");
+            }
+            cancel.cancel();
         }
-        cancel.cancel();
-    });
+    );
     result.unwrap();
     assert_eq!(s.status, Status::Cancelled);
     assert_eq!(count.load(Ordering::SeqCst), 41);
