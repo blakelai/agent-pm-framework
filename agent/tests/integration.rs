@@ -9576,7 +9576,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let packet = &session.draft_reviews.last().unwrap().packet;
         let mut wrong = review.clone();
         wrong["assessments"][2]["evidence"][0]["line"] = json!(line + 1);
-        let bad = pm_agent::provider::Completion {
+        let mut bad = pm_agent::provider::Completion {
             reasoning: String::new(),
             text: String::new(),
             items: vec![],
@@ -9589,6 +9589,46 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             }],
         };
         assert!(pm_agent::grounding::parse(packet, &bad).is_err());
+        // A literal restatement of pending scope does not make it evidence.
+        let pending_line = fixture_line(&text, &packet.units[3].text);
+        for (i, lo, hi) in [
+            (1, line, pending_line),
+            (3, pending_line, pending_line),
+            (2, line, pending_line),
+        ] {
+            let mut response = review.clone();
+            response["assessments"][i]["classification"] = json!("supported");
+            response["assessments"][i]["evidence"] =
+                json!([{"path":asset,"start_line":lo,"end_line":hi}]);
+            bad.calls[0].arguments = review_wire(response).to_string();
+            let err = pm_agent::grounding::parse(packet, &bad).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(&format!("Risk supplement unit {}", i + 1)),
+                "{err}"
+            );
+        }
+        let mut substituted = packet.clone();
+        substituted.candidate = substituted.candidate.replace(
+            &packet.units[3].text,
+            "QA confirmed at 1 day, delivery Friday.",
+        );
+        substituted.candidate_sha256 = hash(substituted.candidate.as_bytes());
+        substituted.units = pm_agent::grounding::review_units(&substituted.candidate).unwrap();
+        bad.calls[0].arguments = review_wire(review.clone()).to_string();
+        assert!(pm_agent::grounding::parse(packet, &bad).is_ok());
+        assert!(
+            pm_agent::grounding::parse(&substituted, &bad)
+                .unwrap_err()
+                .to_string()
+                .contains("pinned pending notice")
+        );
+        let mut bogus = bad;
+        let mut unpinned = review_wire(review.clone());
+        unpinned["assessments"][2]["evidence"][0]["source_id"] = json!(999);
+        bogus.calls[0].arguments = unpinned.to_string();
+        assert!(pm_agent::grounding::parse(packet, &bogus).is_err());
+        assert_eq!(w.read(plan).unwrap(), original);
         for path in [plan, src, dev, qa, rule, &asset] {
             let saved = w.read(path).unwrap();
             save(path, &format!("{saved}\nChanged."));

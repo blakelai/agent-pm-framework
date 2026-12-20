@@ -223,11 +223,7 @@ impl Session {
         );
         meta["pending_decisions"] =
             json!([{"id":id,"question":e.risk,"question_sha256":q.hash,"affected_path":e.plan}]);
-        let heading = if w.language()? == "zh-TW" {
-            "估算風險更新（取代上文對估算適用性的待辦，非指派）"
-        } else {
-            "Estimate risk update (supersedes earlier sizing questions only)"
-        };
+        let heading = grounding::risk_heading(&w.language()?);
         let content = note(
             meta,
             &format!("{body}\n\n## {heading}\n\n{}\n\n{}", e.line, e.risk),
