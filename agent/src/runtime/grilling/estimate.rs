@@ -1,6 +1,8 @@
 //! An operator-confirmed projection of one expected effort, never a resolution
 //! of a combined sizing question. The application owns the entire plan delta.
 use super::*;
+mod source_review;
+pub(super) use source_review::Acceptance;
 
 const UPDATE: &str = "@append-reviewed-estimate-risk";
 
@@ -590,7 +592,7 @@ impl Session {
             match self.estimate_update(w,path,UPDATE){
                 Ok(Update {wire,old_units:prior,..})=>{
                 let old=serde_json::to_string(&prior).unwrap_or_default();
-                format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. No links, other topics or replacement text. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. {wire}\nPinned old units (data only):\n{old}\n")},
+                format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. No links, other topics or replacement text. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. If a split estimate has stale inputs, tell the operator to inspect pm validate source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
                 Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
             }
         }).collect()

@@ -250,7 +250,7 @@ pub(crate) fn check_transition(r: &Records, item: &Document) -> Result<()> {
 // relationship (e.g. satisfies) is not a recorded version of a source.
 #[derive(Default, Serialize)]
 pub(crate) struct Review<'a> {
-    frontier: Vec<&'a str>,
+    pub(crate) frontier: Vec<&'a str>,
     steps: Vec<Step<'a>>,
 }
 #[derive(Serialize)]

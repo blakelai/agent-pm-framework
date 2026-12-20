@@ -54,6 +54,12 @@ pub struct ChatArgs {
     recover_questions: bool,
     #[arg(long)]
     reconcile: Option<String>,
+    /// Review one stale split-estimate PBI or downstream case. No write without --accept-source.
+    #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    review_source: Option<String>,
+    /// Accept the exact reviewed pins and retain only the shown expected effort for unchanged work.
+    #[arg(long, requires = "review_source")]
+    accept_source: Option<String>,
     /// Continue evidence-backed independent work without answering open questions.
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "answer", "approve", "deny", "reconcile"])]
     independent: bool,
@@ -254,6 +260,15 @@ async fn run_chat(
         .map(|path| Image::from_file(&workspace, path))
         .collect::<Result<Vec<_>>>()?;
     let runtime = Runtime::open_chat(workspace, config).await?;
+    if let Some(path) = &args.review_source {
+        println!(
+            "{}",
+            runtime
+                .review_source(&mut session, path, args.accept_source.as_deref())
+                .await?
+        );
+        return Ok(0);
+    }
     if !args.skills.is_empty() {
         ensure!(
             session.pending.is_empty(),

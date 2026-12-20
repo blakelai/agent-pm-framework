@@ -9630,13 +9630,19 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
-    for (split, days) in [
-        (false, 2.),
-        (true, 2.),
-        (true, 2.25),
-        (true, 2.5),
-        (true, 1.75),
+    for (split, days, handoff) in [
+        (false, 2., false),
+        (true, 2., false),
+        (true, 2.25, false),
+        (true, 2.5, false),
+        (true, 1.75, false),
+        (true, 2., true),
     ] {
+        let input = "04_Requirements/REQ-CURRENT.md";
+        let case = "08_Verification/Cases/TC-CURRENT.md";
+        let requirement = |body: &str| {
+            note(json!({"id":"REQ-CURRENT","title":"Paper","type":"requirement","doc_status":"draft","language":"en"}),body).unwrap()
+        };
         let (_dir, w) = fixture();
         delivery_focus(&w);
         let plan = "09_Operations/PLAN-TEST.md";
@@ -9683,6 +9689,22 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 ("QA", "0.5 | 1 | 1.5", json!(["PBI-DEV"]))
             };
             let mut m = json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null,"contexts":["test"],"work_type":"enabler","origins":["07_Decisions/DEC-TEST.md"],"depends_on":dependencies});
+            if handoff {
+                save(input, &requirement("# Paper\n\nAC-01: Verify."));
+                m["work_type"] = json!("feature");
+                m["satisfies"] = json!(["REQ-CURRENT"]);
+                m.as_object_mut().unwrap().remove("origins");
+                let mut ps = vec![input];
+                if path == qa {
+                    ps.push(dev);
+                }
+                m["sources"] = json!(
+                    ps.iter()
+                        .map(|p| json!({"resource":p,"sha256":pin(p)["sha256"]}))
+                        .collect::<Vec<_>>()
+                );
+                m["evidence_paths"] = json!(ps);
+            }
             if !split && path == dev {
                 m["sources"] = json!([{"resource":src,"sha256":pin(src)["sha256"]}]);
                 m["evidence_paths"] = json!([src]);
@@ -9997,6 +10019,136 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!(sibling));
+        }
+        if handoff {
+            let before = w.read(dev).unwrap();
+            let current = &requirement(
+                "# Paper\n\nAC-01: Verify. Dev 1 / 2 / 3, QA 0.5 / 1 / 1.5 historical comparison.",
+            );
+            let ps = [input, dev, qa];
+            let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),"# Test\n\nVerify.").unwrap();
+            save(case, &case_doc);
+            save(input, current);
+            let rejected = |params: Vec<&str>| {
+                let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+                cmd.arg("--vault")
+                    .arg(&w.root)
+                    .arg("--config")
+                    .arg(&cfg)
+                    .args(["chat", "--session", &id])
+                    .args(params);
+                async move {
+                    let o = cmd.output().await.unwrap();
+                    assert!(!o.status.success());
+                    String::from_utf8(o.stderr).unwrap()
+                }
+            };
+            assert!(
+                rejected(vec!["--review-source", plan])
+                    .await
+                    .contains("frontier")
+            );
+            assert!(
+                rejected(vec!["--review-source", qa])
+                    .await
+                    .contains("frontier")
+            );
+            let unrelated = "05_Backlog/PBI-OTHER.md";
+            save(unrelated, &before.replace("PBI-DEV", "PBI-OTHER"));
+            assert!(
+                rejected(vec!["--review-source", unrelated])
+                    .await
+                    .contains("No matching split")
+            );
+            for p in [dev, qa, case] {
+                let old = w.read(p).unwrap();
+                let mut checked = vec![input];
+                if p != dev {
+                    checked.push(dev);
+                    if p == case {
+                        checked.push(qa);
+                    }
+                }
+                let v = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&old,input,current),"findings":[],"question":"","body":""});
+                if p == dev {
+                    queue.lock().unwrap().push_back(chat(
+                        "",
+                        vec![call(0, "decline", "submit_grounding_review", v.clone())],
+                    ));
+                    let first = run(vec!["--session", &id, "--review-source", dev]).await;
+                    let token = first.split("--accept-source ").last().unwrap().trim();
+                    run(vec![
+                        "--session",
+                        &id,
+                        "--review-source",
+                        dev,
+                        "--accept-source",
+                        "cancel",
+                    ])
+                    .await;
+                    rejected(vec!["--review-source", dev, "--accept-source", token]).await;
+                    assert_eq!(w.read(dev).unwrap(), old);
+                }
+                queue.lock().unwrap().push_back(chat(
+                    "",
+                    vec![call(0, "check", "submit_grounding_review", v)],
+                ));
+                let preview = run(vec!["--session", &id, "--review-source", p]).await;
+                let token = preview
+                    .split("--accept-source ")
+                    .last()
+                    .unwrap()
+                    .split_whitespace()
+                    .next()
+                    .unwrap();
+                assert_eq!(token.len(), 64);
+                assert_eq!(w.read(p).unwrap(), old);
+                let apply = vec!["--review-source", p, "--accept-source", token];
+                rejected(vec!["--review-source", p, "--accept-source", "declined"]).await;
+                rejected(vec!["--review-source", p, "--independent"]).await;
+                assert_eq!(w.read(p).unwrap(), old);
+                save(
+                    input,
+                    &requirement("# Paper\n\nChange print behavior, effort and dependency."),
+                );
+                rejected(apply.clone()).await;
+                save(input, current);
+                save(sibling, &format!("{unchanged}\nChanged"));
+                rejected(apply.clone()).await;
+                save(sibling, &unchanged);
+                save(p, &format!("{old}\nChanged"));
+                rejected(apply.clone()).await;
+                save(p, &old);
+                assert_eq!(w.read(p).unwrap(), old);
+                run(vec![
+                    "--session",
+                    &id,
+                    "--review-source",
+                    p,
+                    "--accept-source",
+                    token,
+                ])
+                .await;
+                assert_eq!(
+                    w.read(p).unwrap(),
+                    load().draft_reviews.last().unwrap().packet.candidate
+                );
+                rejected(apply).await;
+                assert_eq!(w.read(plan).unwrap(), original);
+                assert_eq!(w.read(sibling).unwrap(), unchanged);
+            }
+            assert_ne!(before, w.read(dev).unwrap());
+            assert_eq!(
+                w.read(unrelated).unwrap(),
+                before.replace("PBI-DEV", "PBI-OTHER")
+            );
+            std::fs::remove_file(w.path(unrelated).unwrap()).unwrap();
+            let stats = pm_agent::validation::run(&w, false).unwrap();
+            assert_eq!(stats["source_review"]["steps"], json!([]));
+            review["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(input));
         }
         queue.lock().unwrap().extend([
             chat("", vec![call(0, "risk", "write_draft", args)]),

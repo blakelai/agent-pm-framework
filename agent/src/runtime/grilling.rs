@@ -135,6 +135,10 @@ impl Hold {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Phase {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_acceptances: Vec<estimate::Acceptance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_preview: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sizing: BTreeMap<String, estimate::Basis>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

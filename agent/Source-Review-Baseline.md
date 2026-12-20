@@ -34,3 +34,20 @@ For live observation freeze a separate synthetic copy before operator actions. L
 * Reopen with the same session and re-read any stale pin. Never apply an old preview to changed inputs. The queue cannot restore an expired estimate receipt, authorize baseline replacement, choose a prose edit range, or confirm an operator decision.
 
 Run `cargo test --locked --offline --test integration source_review` to exercise the shared branch, controlled and ambiguous records, native Chat resubmission, confirmation replay, unrelated missing source and manual Question controls. The synthetic chain checks exact writes from PBI to case to plan and a downstream PRD preview. These are separate from a live model choosing to perform the work.
+
+## From a published partial estimate back to the risk draft
+
+Use this Chat CLI path when the original session is waiting on the other half of a split estimate. Stop pending tools and finish any in-flight confirmation first. Inspect the corrected requirement and its effect on scope, effort and dependencies before accepting anything.
+
+```sh
+pm-agent --vault "$V" pm validate --json
+pm-agent --vault "$V" chat --session "$S" --review-source "$P"
+pm-agent --vault "$V" chat --session "$S" --review-source "$P" --accept-source "$TOKEN"
+pm-agent --vault "$V" pm coverage
+```
+
+Choose one eligible frontier path P at a time. The review sends the unchanged draft with proposed current source digests to the normal grounding reviewer. Inspect the diff, identified sources, open question and expectation. The token accepts only that reviewed revision and explicitly renews the shown expected effort for unchanged work. To decline, use cancel in place of TOKEN. Closing the terminal after preview writes no draft. If the rule, estimate, prerequisites or work scope actually changed, decline and obtain a new decision. The operator must judge applicability. No model response can accept a preview.
+
+Repeat discovery after each save. The action only handles the original proposed package pair and directly mapped draft cases. It only updates existing typed requirement references or a package reviewed in this pair. Legacy combined questions, edited work, immutable evidence, unrelated decisions and other document types need separate review. Previous receipts remain in the session audit. If the final session save fails after the atomic file replacement, stop and reconcile the changed document and old receipt. A stale estimate cannot authorize the risk update.
+
+Then use `chat --session "$S" --independent` on the same Vault and review the new plan preview separately with `--apply-draft`. The outstanding sibling, missing total and allocation gates still apply. Replay with `cargo test --locked --offline --test integration partial_estimate_review_whole_history_and_split_round`. The fixed reviewer tests the protocol and changes to exact bytes, not independent semantic judgment.
