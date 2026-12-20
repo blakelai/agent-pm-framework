@@ -10497,6 +10497,40 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 "{err}"
             );
         }
+        if handoff {
+            // Replay the partial advisory plan with a capacity unit. A real
+            // planning row alone cannot replace the original source.
+            let mut p = packet.clone();
+            let people = "06_Delivery/People.md";
+            let content = w.read(people).unwrap();
+            let n = content.lines().position(|l| l.contains("Test A")).unwrap() + 1;
+            p.sources.push(pm_agent::grounding::Source {
+                path: people.into(),
+                sha256: hash(content.as_bytes()),
+                content,
+            });
+            p.sources.sort_by(|a, b| a.path.cmp(&b.path));
+            let mut r = review.clone();
+            r["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(people));
+            r["assessments"][1]["classification"] = json!("supported");
+            r["assessments"][1]["evidence"] = json!([{"path":people,"line":n}]);
+            bad.calls[0].arguments = review_wire(r.clone()).to_string();
+            let err = pm_agent::grounding::parse(&p, &bad).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("Planning-only evidence for units [2]"),
+                "{err}"
+            );
+            r["assessments"][1]["evidence"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"path":src,"line":1}));
+            bad.calls[0].arguments = review_wire(r).to_string();
+            pm_agent::grounding::parse(&p, &bad).unwrap();
+        }
         let mut substituted = packet.clone();
         substituted.candidate = substituted.candidate.replace(
             &packet.units[3 + offset].text,

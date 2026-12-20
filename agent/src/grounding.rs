@@ -1108,6 +1108,16 @@ impl Packet {
             POLICY.to_owned()
         };
         let policy = if provisional
+            && self.partial_line.is_some()
+            && parse_note(&self.candidate).is_ok_and(|(m, _)| standalone_discussion(&m, &self.path))
+        {
+            format!(
+                "{policy} For EVERY supported unit, including each capacity table row, cite independent original evidence from source assets, system snapshots, governance or the applicable verified decision body. Planning, people and iteration files can supplement but never replace that evidence. Check original dates, availability, resource fractions and arithmetic. Report missing support rather than attaching unrelated references."
+            )
+        } else {
+            policy
+        };
+        let policy = if provisional
             && self.partial_line.is_none()
             && parse_note(&self.candidate).is_ok_and(|(m, _)| standalone_discussion(&m, &self.path))
         {
@@ -1411,6 +1421,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 
 #[derive(Debug)]
 pub(crate) enum ContractConflict {
+    PlanningOnly(Vec<usize>),
     EmptySupport(Vec<usize>),
     BlankRows(Vec<(usize, usize, usize, usize)>),
     RiskShape(Vec<String>),
@@ -1423,6 +1434,10 @@ pub(crate) enum ContractConflict {
 impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PlanningOnly(ids) => write!(
+                f,
+                "Planning-only evidence for units {ids:?}. Recheck against independent original sources for each row. Cite the actual inputs to the calculation or report missing support. Do not add unrelated citations."
+            ),
             Self::EmptySupport(ids) => write!(
                 f,
                 "Supported units {ids:?} have no evidence. Recheck those units against independent sources. Include actual supporting line ranges or report the gap. Use unknown only for explicitly unknown facts. Never supply unrelated evidence."
@@ -1746,6 +1761,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         && matches!(review.decision, Decision::Supported);
     let mut cites_decision = false;
     let bodies = packet.decision_bodies();
+    let mut planning_only = Vec::new();
     let mut empty_support = Vec::new();
     let mut marker_errors = Vec::new();
     let mut unresolved = false;
@@ -1848,6 +1864,23 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             Classification::Supported => {
                 if assessment.evidence.is_empty() {
                     empty_support.push(assessment.unit_id);
+                    continue;
+                }
+                // Defer this contract error until all other checks have run.
+                // Never accept a planning row as the sole original evidence.
+                if standalone
+                    && packet.partial_line.is_some()
+                    && scoped_packages(&metadata).is_none()
+                    && assessment.evidence.iter().all(|e| {
+                        matches!(
+                            e.path.as_str(),
+                            "06_Delivery/People.md"
+                                | "06_Delivery/Iterations.md"
+                                | "06_Delivery/Planning.md"
+                        )
+                    })
+                {
+                    planning_only.push(assessment.unit_id);
                     continue;
                 }
                 ensure!(
@@ -2145,6 +2178,9 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     }
     if let Some(error) = short_span {
         return Err(error.into());
+    }
+    if !planning_only.is_empty() {
+        return Err(ContractConflict::PlanningOnly(planning_only).into());
     }
     Ok(review)
 }
