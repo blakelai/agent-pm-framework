@@ -65,15 +65,37 @@ impl Hold {
         .iter()
         .find_map(|modifier| clause.strip_prefix(modifier))
         .unwrap_or(clause);
-        let predicate = ["規則", "政策", "方案", "決策"]
+        let predicate = [
+            "規則",
+            "政策",
+            "方案",
+            "決策",
+            "人力配置",
+            "人力",
+            "人員指派",
+            "指派",
+            "qa 估算",
+            "qa估算",
+            "測試估算",
+        ]
+        .iter()
+        .find_map(|subject| subject_clause.strip_prefix(subject))
+        .or_else(|| {
+            [
+                "the policy is ",
+                "the rule is ",
+                "it is ",
+                "this is ",
+                "staffing is ",
+                "assignment is ",
+                "the assignment is ",
+                "qa estimate is ",
+                "the qa estimate is ",
+            ]
             .iter()
-            .find_map(|subject| subject_clause.strip_prefix(subject))
-            .or_else(|| {
-                ["the policy is ", "the rule is ", "it is ", "this is "]
-                    .iter()
-                    .find_map(|subject| clause.strip_prefix(subject))
-            })
-            .unwrap_or(clause);
+            .find_map(|subject| clause.strip_prefix(subject))
+        })
+        .unwrap_or(clause);
         if matches!(
             predicate,
             "尚未定案"

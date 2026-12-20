@@ -637,6 +637,21 @@ mod tests {
                 "The policy is no longer undecided. Reprints keep the original number.",
                 "Reprints keep the original number.",
             ),
+            (
+                "Staffing is no longer undecided.",
+                "Staffing has been decided.",
+            ),
+            ("人力不是尚未定案。", "人力已定案。"),
+            (
+                "If staffing is undecided, keep the date open.",
+                "Keep the date open if staffing is undecided.",
+            ),
+            ("如果人力尚未定案，就保留日期。", "人力未定案時保留日期。"),
+            (
+                "The QA estimate is undecided, but the scope is fixed.",
+                "The scope is fixed.",
+            ),
+            ("QA 估算尚未決定；範圍已確定。", "範圍已確定。"),
             ("不是尚未定案。重印保留原號。", "重印保留原號。"),
             (
                 "Staffing is undecided, but reprints keep the original number.",
@@ -666,6 +681,12 @@ mod tests {
     async fn held_replies_cannot_be_promoted_by_rephrasing() {
         for text in [
             "尚未定案；請標明影響",
+            "Staffing is undecided.",
+            "人力尚未定案。",
+            "Assignment is undecided.",
+            "人員指派未定案。",
+            "The QA estimate is undecided.",
+            "QA 估算尚未決定。",
             "The policy is undecided.",
             "重印規則尚未定案。",
             "Undecided.",
