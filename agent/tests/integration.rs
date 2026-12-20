@@ -9203,11 +9203,26 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
         (bad, rejected, "unsupported"),
         (args, review, "conditional"),
     ] {
-        queue.lock().unwrap().extend([
-            chat("", vec![call(0, tag, "write_draft", a)]),
-            chat("", vec![call(0, "review", "submit_grounding_review", r)]),
-            chat("Still pending.", vec![]),
-        ]);
+        let repair = narrative && tag == "conditional";
+        if repair {
+            let mut subset = r.clone();
+            subset["assessments"][3]["evidence"][0]["start_line"] = json!(3);
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, tag, "write_draft", a)]),
+                chat(
+                    "",
+                    vec![call(0, "subset", "submit_grounding_review", subset)],
+                ),
+                chat("", vec![call(0, "review", "submit_grounding_review", r)]),
+                chat("Still pending.", vec![]),
+            ]);
+        } else {
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, tag, "write_draft", a)]),
+                chat("", vec![call(0, "review", "submit_grounding_review", r)]),
+                chat("Still pending.", vec![]),
+            ]);
+        }
         run(vec!["--session", &id, "--independent"]).await;
         let s = load();
         if new {
@@ -9219,13 +9234,32 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
         assert_eq!(w.read(held).unwrap(), before);
         assert_eq!(
             s.draft_reviews.len(),
-            if tag == "unsupported" { 1 } else { 2 },
+            if tag == "unsupported" {
+                1
+            } else if repair {
+                3
+            } else {
+                2
+            },
             "{:?}",
             s.history.last_chunk::<3>()
         );
         if tag == "unsupported" {
             assert!(s.draft_preview.is_none());
             continue;
+        }
+        if repair {
+            assert_eq!(
+                s.draft_reviews[1].packet_sha256,
+                s.draft_reviews[2].packet_sha256
+            );
+            assert!(
+                s.draft_reviews[1]
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("exact scenario lines 2-3")
+            );
         }
         let p = s.draft_preview.as_ref().unwrap();
         if new {

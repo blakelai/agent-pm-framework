@@ -1404,6 +1404,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 pub(crate) enum ContractConflict {
     RiskShape(Vec<String>),
     DecisionLines(Vec<String>),
+    ScenarioSpan(usize, usize, usize, usize),
     Unknown(Vec<usize>),
     Roster(Vec<usize>),
     Disposition(Vec<usize>),
@@ -1415,6 +1416,10 @@ impl std::fmt::Display for ContractConflict {
                 f,
                 "{} . For acceptance copy risk_supplement classifications and evidence arrays exactly. Retain your independent rationale. Report substantive disagreement through findings instead.",
                 rows.join(". ")
+            ),
+            Self::ScenarioSpan(unit, source, lo, hi) => write!(
+                f,
+                "Unit {unit} source {source} requires exact scenario lines {lo}-{hi} inclusive. Check the complete pinned interval including title and blank rows, plus the exact published condition. If unsupported, report the gap."
             ),
             Self::DecisionLines(rows) => write!(
                 f,
@@ -1551,6 +1556,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     );
     let (metadata, _) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
+    let mut short_span = None;
     if let Some(path) = metadata["capacity_source"].as_str()
         && matches!(review.decision, Decision::Supported)
     {
@@ -1570,22 +1576,40 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                     .context("Missing condition question")?,
             )
             .context("Missing verified capacity condition")?;
+        let a = review
+            .assessments
+            .iter()
+            .find(|a| a.unit_id == unit.id)
+            .context("Missing comparison assessment")?;
         ensure!(
             unit.text == line
-                && review.assessments.iter().any(|a| a.unit_id == unit.id
-                    && matches!(a.classification, Classification::Supported)
-                    && a.evidence.iter().any(|e| e.path == path
-                        && e.start_line == Some(lo)
-                        && e.end_line == Some(hi))
-                    && a.evidence.iter().any(|e| e
-                        .path
-                        .starts_with("01_Sources/Assets/CLARIFICATION-")
-                        && e.path == receipt.answer_path
-                        && (!provisional || receipt.advisory_basis)
-                        && e.quote == condition
-                        && packet.independent_quote(e, provisional))),
+                && matches!(a.classification, Classification::Supported)
+                && a.evidence.iter().any(|e| e
+                    .path
+                    .starts_with("01_Sources/Assets/CLARIFICATION-")
+                    && e.path == receipt.answer_path
+                    && (!provisional || receipt.advisory_basis)
+                    && e.quote == condition
+                    && packet.independent_quote(e, provisional)),
             "Cite exact scenario line and published condition for the conditional development comparison"
         );
+        let mut citations = a.evidence.iter().filter(|e| e.path == path);
+        let span = citations.next().context("Missing scenario evidence")?;
+        if span.start_line != Some(lo) || span.end_line != Some(hi) {
+            ensure!(
+                citations.next().is_none()
+                    && span.start_line.is_some_and(|v| v >= lo)
+                    && span.end_line.is_some_and(|v| v <= hi),
+                "Wrong scenario interval"
+            );
+            let id = packet
+                .sources
+                .iter()
+                .position(|s| s.path == path)
+                .context("Missing capacity source")?
+                + 1;
+            short_span = Some(ContractConflict::ScenarioSpan(unit.id, id, lo, hi));
+        }
     }
     let advisory = provisional
         && metadata["type"] == "plan"
@@ -2030,6 +2054,9 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     }
     if !marker_errors.is_empty() {
         return Err(ContractConflict::DecisionLines(marker_errors).into());
+    }
+    if let Some(error) = short_span {
+        return Err(error.into());
     }
     Ok(review)
 }
