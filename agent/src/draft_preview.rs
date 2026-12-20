@@ -212,3 +212,9 @@ fn baseline_versions(records: &Records, packet: &Packet) -> Result<Vec<BaselineV
         })
         .collect()
 }
+
+pub(crate) fn baseline_digest(records: &Records, packet: &Packet) -> Result<String> {
+    Ok(hash(&serde_json::to_vec(&baseline_versions(
+        records, packet,
+    )?)?))
+}

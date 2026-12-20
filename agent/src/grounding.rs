@@ -105,6 +105,15 @@ pub struct ResolvedAnswer {
     advisory_basis: bool,
 }
 
+#[derive(Debug, Serialize)]
+struct DecisionBody {
+    source_id: usize,
+    question_id: String,
+    start_line: usize,
+    end_line: usize,
+    advisory_basis: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Unit {
@@ -923,6 +932,37 @@ impl Packet {
             sources: sources.into_values().collect(),
         })
     }
+    // Use the same canonical, pinned question/asset pair as independent_quote.
+    // The two HTML delimiters are navigation, never part of a decision.
+    fn decision_bodies(&self) -> Vec<DecisionBody> {
+        self.resolved_answers
+            .iter()
+            .filter_map(|(path, a)| {
+                self.sources
+                    .iter()
+                    .find(|s| s.path == *path && s.sha256 == a.question_sha256)?;
+                let (i, source) = self
+                    .sources
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.path == a.answer_path && s.sha256 == a.answer_sha256)?;
+                let body =
+                    crate::clarification::conclusion_section(&source.content, &a.question_id)
+                        .ok()?;
+                let marker = format!("<!-- decision:{} -->", a.question_id);
+                let start_line = source.content.lines().position(|s| s == marker)? + 2;
+                let end_line = start_line + body.lines().count() - 1;
+                Some(DecisionBody {
+                    source_id: i + 1,
+                    question_id: a.question_id.clone(),
+                    start_line,
+                    end_line,
+                    advisory_basis: a.advisory_basis,
+                })
+            })
+            .collect()
+    }
+
     fn independent_quote(&self, e: &Support, require_advisory_basis: bool) -> bool {
         if !require_advisory_basis
             && self.partial_line.as_ref().is_some_and(|(p, n, t)| {
@@ -1120,6 +1160,13 @@ impl Packet {
     /// needs short identifiers, ordered by the prepared source inventory.
     pub(crate) fn wire(&self) -> Result<Value> {
         let mut packet = serde_json::to_value(self)?;
+        let bodies = self.decision_bodies();
+        if !bodies.is_empty() {
+            packet["decision_bodies"] = json!(bodies);
+            packet["decision_citation_rule"] = json!(
+                "For verified decisions quote only inside the matching decision_bodies interval (inclusive). Exclude both HTML marker lines, neighboring decisions and pending text. A locator records publication only. Do not infer additional scope or approval."
+            );
+        }
         for (i, source) in packet["sources"]
             .as_array_mut()
             .context("Missing source inventory")?
@@ -1318,6 +1365,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 
 #[derive(Debug)]
 pub(crate) enum ContractConflict {
+    DecisionLines(Vec<String>),
     Unknown(Vec<usize>),
     Roster(Vec<usize>),
     Disposition(Vec<usize>),
@@ -1325,6 +1373,11 @@ pub(crate) enum ContractConflict {
 impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::DecisionLines(rows) => write!(
+                f,
+                "Decision citation must be independent of any pending question. Exclude HTML markers. {}. Recheck the actual decision before citing.",
+                rows.join("; ")
+            ),
             Self::Unknown(ids) => write!(
                 f,
                 "Grounding decision must agree with unresolved candidate units (findings on unknown units {ids:?}). Distinguish explicit unknowns from unsupported assertions."
@@ -1533,6 +1586,8 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         && standalone_discussion(&metadata, &packet.path)
         && matches!(review.decision, Decision::Supported);
     let mut cites_decision = false;
+    let bodies = packet.decision_bodies();
+    let mut marker_errors = Vec::new();
     let mut unresolved = false;
     for assessment in &mut review.assessments {
         ensure!(
@@ -1545,6 +1600,32 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                 source.is_some_and(|s| s.content.contains(&evidence.quote)),
                 "Grounding evidence must quote the actual supplied source"
             );
+        }
+        let mut marker_only = false;
+        if assessment.classification == Classification::Supported
+            && matches!(review.decision, Decision::Supported)
+        {
+            for e in &assessment.evidence {
+                let Some(body) = bodies.iter().find(|b| {
+                    packet.sources[b.source_id - 1].path == e.path
+                        && e.start_line
+                            .is_some_and(|lo| lo == b.start_line || lo + 1 == b.start_line)
+                        && e.end_line
+                            .is_some_and(|hi| hi == b.end_line || hi == b.end_line + 1)
+                        && (e.start_line != Some(b.start_line) || e.end_line != Some(b.end_line))
+                }) else {
+                    continue;
+                };
+                marker_only = true;
+                marker_errors.push(format!(
+                    "unit {} source {} ({}) allowed lines {}-{}",
+                    assessment.unit_id,
+                    body.source_id,
+                    body.question_id,
+                    body.start_line,
+                    body.end_line
+                ));
+            }
         }
         if advisory || standalone {
             cites_decision |= matches!(assessment.classification, Classification::Supported)
@@ -1613,19 +1694,23 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                                 .iter()
                                 .any(|e| package_quote(packet, p, k, e)))
                         ))
-                        && assessment.evidence.iter().any(|e| (!provisional
-                            || !standalone
-                                && !discussion_pair(&metadata, &packet.path)
-                                && metadata["type"].as_str().and_then(design_parent).is_none()
-                            || [
-                                "01_Sources/Assets/",
-                                "03_Systems/Snapshots/",
-                                "00_Governance/",
-                                "07_Decisions/QUESTION-"
-                            ]
-                            .iter()
-                            .any(|prefix| e.path.starts_with(prefix)))
-                            && packet.independent_quote(e, false)),
+                        && (marker_only
+                            || assessment.evidence.iter().any(|e| (!provisional
+                                || !standalone
+                                    && !discussion_pair(&metadata, &packet.path)
+                                    && metadata["type"]
+                                        .as_str()
+                                        .and_then(design_parent)
+                                        .is_none()
+                                || [
+                                    "01_Sources/Assets/",
+                                    "03_Systems/Snapshots/",
+                                    "00_Governance/",
+                                    "07_Decisions/QUESTION-"
+                                ]
+                                .iter()
+                                .any(|prefix| e.path.starts_with(prefix)))
+                                && packet.independent_quote(e, false))),
                     "Supported candidate unit requires source quotations independent of any pending question"
                 )
             }
@@ -1851,6 +1936,9 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             review.findings.iter().filter_map(|f| f.unit_id).collect(),
         )
         .into());
+    }
+    if !marker_errors.is_empty() {
+        return Err(ContractConflict::DecisionLines(marker_errors).into());
     }
     Ok(review)
 }

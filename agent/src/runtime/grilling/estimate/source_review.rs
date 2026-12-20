@@ -175,6 +175,13 @@ impl Runtime {
         accept: Option<&str>,
     ) -> Result<String> {
         self.check_provider(s)?;
+        if s.phase.source_journal.is_some() {
+            return self.finish_source_review(
+                s,
+                path,
+                accept.context("Resume using the same --accept-source token")?,
+            );
+        }
         if accept == Some("cancel") {
             ensure!(
                 s.phase
@@ -209,10 +216,26 @@ impl Runtime {
         if accept.is_none() {
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
             let cancel = CancellationToken::new();
-            let review = self
+            let first = self
                 .review_draft(s, &call, &proposal.packet, &tx, &cancel, &cancel)
-                .await?
-                .context("Source review paused")?;
+                .await;
+            let review = match first {
+                Err(e) if e.is::<grounding::ContractConflict>() => {
+                    let fresh = s.source_proposal(w, path)?;
+                    ensure!(
+                        fresh.context == proposal.context
+                            && fresh.before == proposal.before
+                            && fresh.packet.fingerprint()? == digest
+                            && DraftPreview::new(w, &call, &fresh.args, &fresh.packet, false)?.text
+                                == preview.text,
+                        "Inputs changed before source review repair"
+                    );
+                    self.review_draft(s, &call, &proposal.packet, &tx, &cancel, &cancel)
+                        .await?
+                }
+                other => other?,
+            }
+            .context("Source review paused")?;
             ensure!(
                 matches!(review.decision, grounding::Decision::Supported),
                 "Source review needs revision or a decision: {:?}",
@@ -264,32 +287,143 @@ impl Runtime {
                     .is_some_and(|(p, t)| p == path && t == confirmed),
             "Source preview changed. Review again"
         );
+        let mut staged = s.clone();
+        staged.phase.source_journal = Some(Journal {
+            acceptance: Acceptance {
+                question: fresh.key.clone(),
+                original: s.phase.sizing[&fresh.key].clone(),
+                path: path.to_owned(),
+                before: fresh.before,
+                after: fresh.packet.candidate_sha256,
+                review: last.call_id.clone(),
+                confirmation: token,
+            },
+            packet: digest,
+            basis: String::new(),
+        });
+        let stamp = staged.recovery_stamp(w, path)?;
+        staged.phase.source_journal.as_mut().unwrap().basis = stamp;
+        self.save(&staged)?;
+        *s = staged;
+        self.finish_source_review(s, path, confirmed)
+    }
+}
+// Persist the approved intent before replacement. The candidate bytes and all
+// source pins already live in the matching completed review observation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(in crate::runtime::grilling) struct Journal {
+    acceptance: Acceptance,
+    packet: String,
+    basis: String,
+}
+
+impl Session {
+    fn recovery_stamp(&self, w: &Workspace, path: &str) -> Result<String> {
+        let mut session = self.clone();
+        session
+            .phase
+            .source_journal
+            .as_mut()
+            .context("Missing approved application")?
+            .basis
+            .clear();
+        let r = records::Records::for_edit(w)?;
+        let latest = self.draft_reviews.last().context("Missing review")?;
+        let mut pins = BTreeMap::new();
+        let target = records::read(w, path)?;
+        for d in &r.active {
+            if d.path != path
+                && (d.kind == "question"
+                    || d.path.starts_with("00_Governance/")
+                    || d.id == target.id)
+            {
+                pins.insert(d.path.clone(), d.hash.clone());
+            }
+        }
+        for src in &latest.packet.sources {
+            ensure!(
+                hash(w.read(&src.path)?.as_bytes()) == src.sha256,
+                "Reviewed input changed: {}",
+                src.path
+            );
+        }
+        let baseline = crate::draft_preview::baseline_digest(&r, &latest.packet)?;
+        Ok(hash(&serde_json::to_vec(&(session, pins, baseline))?))
+    }
+}
+
+impl Runtime {
+    fn finish_source_review(&self, s: &mut Session, path: &str, confirmed: &str) -> Result<String> {
+        let w = &self.workspace;
+        let journal = s
+            .phase
+            .source_journal
+            .as_ref()
+            .context("No source application pending")?;
+        let a = &journal.acceptance;
+        let last = s.draft_reviews.last().context("Missing source review")?;
+        let saved: Session = self.store.load(&s.id)?;
+        ensure!(
+            serde_json::to_value(&saved)? == serde_json::to_value(&*s)?
+                && a.path == path
+                && a.confirmation == confirmed
+                && a.review == last.call_id
+                && last.packet.path == path
+                && last.packet.fingerprint()? == journal.packet
+                && last.packet_sha256 == journal.packet
+                && last.state == "completed"
+                && last.outcome == Some(grounding::ReviewOutcome::Supported)
+                && hash(last.packet.candidate.as_bytes()) == a.after
+                && s.phase.source_preview.as_ref()
+                    == Some(&(path.to_string(), confirmed.to_string()))
+                && !s
+                    .phase
+                    .source_acceptances
+                    .iter()
+                    .any(|r| r.review == a.review)
+                && s.recovery_stamp(w, path)? == journal.basis,
+            "Source journal, session or reviewed evidence changed. Stop and reconcile"
+        );
         let mut next = s.clone();
         next.phase.source_preview = None;
-        let after = fresh.packet.candidate_sha256.clone();
-        let basis = next.phase.sizing.get_mut(&fresh.key).unwrap();
-        let original = basis.clone();
+        next.phase.source_journal = None;
+        let basis = next
+            .phase
+            .sizing
+            .get_mut(&a.question)
+            .context("Missing estimate basis")?;
+        ensure!(
+            serde_json::to_value(&*basis)? == serde_json::to_value(&a.original)?,
+            "Changed estimate receipt"
+        );
         if basis.scope.packages().any(|p| p == path) {
-            let d = records::parse_document(path, &fresh.packet.candidate)?;
-            basis.scope.pins.insert(path.to_owned(), after.clone());
+            let d = records::parse_document(path, &last.packet.candidate)?;
+            basis.scope.pins.insert(path.to_owned(), a.after.clone());
             basis
                 .scope
                 .scope_pins
                 .insert(path.to_owned(), semantic_pin(&d)?);
         }
-        next.phase.source_acceptances.push(Acceptance {
-            question: fresh.key,
-            original,
-            path: path.to_owned(),
-            before: fresh.before,
-            after: after.clone(),
-            review: last.call_id.clone(),
-            confirmation: token,
-        });
-        atomic_write(&w.path(path)?, fresh.packet.candidate.as_bytes())?;
-        self.save(&next).context(
-            "Draft written but estimate renewal did not persist. Stop and review before continuing",
-        )?;
+        next.phase.source_acceptances.push(a.clone());
+        let dest = w.path(path)?;
+        let current = hash(w.read(path)?.as_bytes());
+        if current == a.before {
+            let mut original = s.clone();
+            original.phase.source_journal = None;
+            let checked = original.source_proposal(w, path)?;
+            ensure!(
+                checked.packet.fingerprint()? == journal.packet && checked.before == a.before,
+                "Review changed before source replacement"
+            );
+            atomic_write(&dest, last.packet.candidate.as_bytes())?;
+        }
+        ensure!(
+            w.read(path)? == last.packet.candidate && s.recovery_stamp(w, path)? == journal.basis,
+            "Unexpected source target or inputs. No renewal recorded"
+        );
+        next.estimate_update(w, &a.question, UPDATE)?;
+        self.save(&next).context("Draft written; source confirmation pending. Retry with the same --review-source and --accept-source")?;
+        let after = a.after.clone();
         *s = next;
         Ok(format!(
             "Reviewed {path} {after}. Recheck pm validate source_review.frontier and coverage. After all relevant reviews, return with --independent."

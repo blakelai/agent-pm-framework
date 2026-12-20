@@ -338,6 +338,10 @@ impl Session {
 impl Session {
     pub(crate) fn require_withdrawal_recovery(&self) -> Result<()> {
         ensure!(
+            !self.phase.applying_source(),
+            "Resume the pending --review-source with its original --accept-source token first"
+        );
+        ensure!(
             !self.phase.publishing(),
             "Recover the reviewed conclusion with /finish-grilling before continuing"
         );

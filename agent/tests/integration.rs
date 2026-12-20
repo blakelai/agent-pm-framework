@@ -7215,7 +7215,8 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     pm_agent::clarification::record_answer(&w, &resolved_path, &id, capture).unwrap();
     // Construct the persisted consolidated conclusion fixture using the actual question basis.
     let summary = format!(
-        "<!-- decision:{resolved_id} -->\n{fact}\n<!-- end:{resolved_id} -->\n\nStill pending: approval routing.\n{fact}"
+        "{}<!-- decision:{resolved_id} -->\n{fact}\n<!-- end:{resolved_id} -->\n\nStill pending: approval routing.\n{fact}",
+        "context\n".repeat(11)
     );
     let digest = hash(summary.as_bytes());
     let asset = format!("01_Sources/Assets/CLARIFICATION-{digest}.md");
@@ -7239,11 +7240,17 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     update["content"] = json!(content);
     let checked = json!({"decision":"supported","checked_sources":[source,asset,resolved_path],"assessments":[
         {"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},
-        {"unit_id":2,"classification":"supported","rationale":"Explicit confirmed decision.","evidence":[{"path":asset,"line":2}]},
+        {"unit_id":2,"classification":"supported","rationale":"Explicit confirmed decision.","evidence":[{"path":asset,"line":13}]},
         {"unit_id":3,"classification":"supported","rationale":"Exact resolution locator.","evidence":[{"path":resolved_path,"line":fixture_line(&resolved,&marker)}]}
     ],"findings":[],"question":"","body":""});
+    let mut malformed = checked.clone();
+    malformed["assessments"][1]["evidence"] = json!([{"path":asset,"start_line":12,"end_line":14}]);
     queue.lock().unwrap().extend([
         chat("", vec![call(0, "reference", "write_draft", update)]),
+        chat(
+            "",
+            vec![call(0, "marker", "submit_grounding_review", malformed)],
+        ),
         chat(
             "",
             vec![call(0, "check", "submit_grounding_review", checked.clone())],
@@ -7255,12 +7262,24 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     assert_eq!(w.read(q).unwrap(), question);
     assert_eq!(w.read(&resolved_path).unwrap(), resolved);
     let final_session: Session = reopened.load(&id).unwrap();
+    let previous = &final_session.draft_reviews[final_session.draft_reviews.len() - 2];
+    assert!(
+        previous
+            .error
+            .as_ref()
+            .is_some_and(|e| e.contains("unit 2 source") && e.contains("allowed lines 13-13"))
+    );
+    assert_eq!(
+        previous.packet_sha256,
+        final_session.draft_reviews.last().unwrap().packet_sha256
+    );
     let packet = &final_session.draft_reviews.last().unwrap().packet;
     let heading = fixture_line(&resolved, "# Reference field");
     for (quoted_path, start, end) in [
-        (&asset, 2, 5), // Verified decision plus a pending neighbor.
-        (&asset, 5, 5),
-        (&asset, 6, 6), // Identical text outside the verified decision.
+        (&asset, 12, 14),
+        (&asset, 13, 16), // Verified decision plus a pending neighbor.
+        (&asset, 16, 16),
+        (&asset, 17, 17), // Identical text outside the verified decision.
         (&resolved_path, heading, heading),
     ] {
         let mut wire = checked.clone();
@@ -10120,6 +10139,74 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 rejected(apply.clone()).await;
                 save(p, &old);
                 assert_eq!(w.read(p).unwrap(), old);
+                if p == dev || p == qa {
+                    let db =
+                        rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                            .unwrap();
+                    let rt = Runtime::open_chat(w.clone(), Config::load(&cfg).unwrap())
+                        .await
+                        .unwrap();
+                    let mut active = load();
+                    let same = |a: &Session| {
+                        assert!(
+                            serde_json::to_value(a).unwrap()
+                                == serde_json::to_value(load()).unwrap()
+                        )
+                    };
+                    db.execute_batch("CREATE TRIGGER before_apply BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'intent blocked'); END;").unwrap();
+                    let e = rt
+                        .review_source(&mut active, p, Some(token))
+                        .await
+                        .unwrap_err();
+                    assert!(format!("{e:#}").contains("intent blocked"), "{e:#}");
+                    same(&active);
+                    assert_eq!(w.read(p).unwrap(), old);
+                    db.execute_batch(r#"DROP TRIGGER before_apply;
+                        CREATE TRIGGER after_apply BEFORE UPDATE ON sessions
+                        WHEN instr(OLD.payload,'"source_journal":{')>0 AND instr(NEW.payload,'"source_journal":{')=0
+                        BEGIN SELECT RAISE(ABORT,'confirmation blocked'); END;"#).unwrap();
+                    for _ in 0..2 {
+                        let e = rt
+                            .review_source(&mut active, p, Some(token))
+                            .await
+                            .unwrap_err();
+                        assert!(format!("{e:#}").contains("confirmation blocked"), "{e:#}");
+                        same(&active);
+                        assert!(
+                            serde_json::to_value(&active).unwrap()["phase"]["source_journal"]
+                                .is_object()
+                        );
+                        assert_eq!(
+                            w.read(p).unwrap(),
+                            active.draft_reviews.last().unwrap().packet.candidate
+                        );
+                    }
+                    db.execute_batch("DROP TRIGGER after_apply").unwrap();
+                    rejected(vec!["--independent"]).await;
+                    rejected(vec!["--review-source", p, "--accept-source", "cancel"]).await;
+                    for target in [input, p, plan, rule, sibling, &asset] {
+                        let original = w.read(target).unwrap();
+                        let altered = format!("{original}\nOther.");
+                        save(target, &altered);
+                        rejected(apply.clone()).await;
+                        assert_eq!(w.read(target).unwrap(), altered);
+                        save(target, &original);
+                    }
+                    same(&active);
+                    if p == dev {
+                        rt.review_source(&mut active, p, Some(token)).await.unwrap();
+                        same(&active);
+                        assert_eq!(
+                            serde_json::to_value(&active).unwrap()["phase"]["source_acceptances"]
+                                .as_array()
+                                .unwrap()
+                                .len(),
+                            1
+                        );
+                        rejected(apply).await;
+                        continue;
+                    }
+                }
                 run(vec![
                     "--session",
                     &id,

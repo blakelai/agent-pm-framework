@@ -2,7 +2,7 @@
 //! of a combined sizing question. The application owns the entire plan delta.
 use super::*;
 mod source_review;
-pub(super) use source_review::Acceptance;
+pub(super) use source_review::{Acceptance, Journal};
 
 const UPDATE: &str = "@append-reviewed-estimate-risk";
 
