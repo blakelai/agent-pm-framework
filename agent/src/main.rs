@@ -157,6 +157,12 @@ enum SessionAction {
 
 #[derive(Subcommand)]
 enum QuestionAction {
+    /// Review a split effort question against the package's evidenced AC for draft test design only.
+    EstimateScope {
+        question: String,
+        #[arg(long)]
+        expect: Option<String>,
+    },
     /// Classify an open execution prerequisite for one evidenced design draft (operator terminal).
     ExecutionScope {
         question: String,
@@ -481,6 +487,13 @@ async fn main() -> Result<()> {
     let workspace = Workspace::open(&cli.vault)?;
     let catalog_report = match &cli.command {
         Some(Command::Questions {
+            action: QuestionAction::EstimateScope { question, expect },
+        }) => Some(pm_agent::clarification::execution::classify_estimate(
+            &workspace,
+            question,
+            expect.as_deref(),
+        )?),
+        Some(Command::Questions {
             action:
                 QuestionAction::ExecutionScope {
                     question,
@@ -653,7 +666,7 @@ async fn main() -> Result<()> {
             tui::run(workspace, config_path, lock).await?;
         }
         Command::Questions {
-            action: QuestionAction::ExecutionScope { .. },
+            action: QuestionAction::ExecutionScope { .. } | QuestionAction::EstimateScope { .. },
         }
         | Command::ForecastInput { .. }
         | Command::Catalog

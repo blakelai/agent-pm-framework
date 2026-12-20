@@ -1,6 +1,7 @@
 //! An operator can classify one open question for one named design output.
 //! Receipts live outside model-writable paths. No question or source is edited.
 use super::*;
+mod estimate;
 use crate::workspace::{WorkspaceLock, atomic_write, hash};
 use std::io::{BufReader, Write};
 
@@ -98,13 +99,7 @@ fn receipt_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(std::fs::read(path)?))
 }
 
-fn classification_review(
-    w: &Workspace,
-    question: &str,
-    target: &str,
-    evidence: &str,
-) -> Result<(Value, Option<Vec<u8>>)> {
-    let mut view = snapshot(w, question, target, evidence)?;
+fn classification_review(w: &Workspace, mut view: Value) -> Result<(Value, Option<Vec<u8>>)> {
     let scope = &view["scope"];
     let dest = location(w, scope)?;
     if let Some(bytes) = receipt_bytes(&dest)? {
@@ -130,8 +125,29 @@ pub fn classify(
     evidence: &str,
     expect: Option<&str>,
 ) -> Result<Value> {
+    confirm_scope(
+        w,
+        || snapshot(w, question, target, evidence),
+        expect,
+        "Classify only if this question concerns execution prerequisites and does not change the evidenced behavior for this exact draft. The question remains open.",
+    )
+}
+pub fn classify_estimate(w: &Workspace, question: &str, expect: Option<&str>) -> Result<Value> {
+    confirm_scope(
+        w,
+        || estimate::view(w, question),
+        expect,
+        "Classify only if effort alone is pending. Cancel for any uncertain behavior, criterion or missing evidence.",
+    )
+}
+fn confirm_scope(
+    w: &Workspace,
+    view_fn: impl Fn() -> Result<Value>,
+    expect: Option<&str>,
+    message: &str,
+) -> Result<Value> {
     use crate::operator_terminal::{ask, display, open};
-    let (view, _) = classification_review(w, question, target, evidence)?;
+    let (view, _) = classification_review(w, view_fn()?)?;
     let digest = hash(view.to_string().as_bytes());
     let Some(expect) = expect else {
         return Ok(json!({"review_sha256":digest,"review":view}));
@@ -141,7 +157,7 @@ pub fn classify(
     let mut input = BufReader::new(tty.try_clone()?);
     writeln!(
         tty,
-        "{}\nClassify only if this question concerns execution prerequisites and does not change the evidenced behavior for this exact draft. The question remains open.",
+        "{}\n{message}",
         display(&serde_json::to_string_pretty(&view)?)
     )?;
     let phrase = format!("CLASSIFY {}", uuid::Uuid::new_v4().simple());
@@ -154,7 +170,7 @@ pub fn classify(
         "Classification cancelled"
     );
     let _lock = WorkspaceLock::acquire(w)?;
-    let (current, damaged) = classification_review(w, question, target, evidence)?;
+    let (current, damaged) = classification_review(w, view_fn()?)?;
     ensure!(current == view, "Scope or source changed during review");
     let scope = &view["scope"];
     let dest = location(w, scope)?;
@@ -213,7 +229,9 @@ pub(crate) fn current_targets(
         let (Some(q), Some(target), Some(source)) = (
             scope["question"].as_str(),
             scope["target"].as_str(),
-            scope["evidence"].as_str(),
+            scope["evidence"]
+                .as_str()
+                .or_else(|| (scope["kind"] == "case_design").then_some("")),
         ) else {
             continue;
         };
@@ -224,8 +242,11 @@ pub(crate) fn current_targets(
         if question.metadata["session_id"] != session {
             continue;
         }
-        if let Ok(view) = snapshot(w, q, target, source)
-            && view["scope"] == *scope
+        if let Ok(view) = (if scope["kind"] == "case_design" {
+            estimate::view(w, q)
+        } else {
+            snapshot(w, q, target, source)
+        }) && view["scope"] == *scope
         {
             scopes.push(scope.clone());
             ensure!(
@@ -285,37 +306,41 @@ pub(super) fn permits(
                 evidence_text(w, path)?.0 == sha,
                 "Execution-scope evidence changed"
             );
-            // Only design metadata is eligible. Operational, execution and formal records
-            // and unrecognized fields continue through the existing blocking policy.
-            for (key, v) in m.as_object().context("Expected draft metadata")? {
-                if v.is_null() {
-                    continue;
-                }
-                let allowed = match key.as_str() {
-                    "id" | "type" | "version" | "title" | "doc_status" | "language"
-                    | "contexts" | "evidence" | "sources" | "evidence_paths" => true,
-                    "parents" => kind == "requirement" || kind == "pbi",
-                    "requirement_kind" => {
-                        kind == "requirement" && matches!(v.as_str(), Some("FR" | "NFR"))
-                    }
-                    "depends_on" => kind == "pbi" && v.as_array().is_some_and(Vec::is_empty),
-                    "work_type" | "satisfies" => kind == "pbi",
-                    "delivery_status" => kind == "pbi" && v == "proposed",
-                    "workflow_status" => v == "draft",
-                    "requirements" | "covers_ac" => kind == "testcase",
-                    _ => false,
-                };
-                if !allowed {
-                    anyhow::bail!(
-                        "Execution-only design scope does not permit field {} with this value. Preserve real dependencies and use the ordinary decision workflow.",
-                        serde_json::to_string(key)?
-                    );
-                }
-            }
-            return Ok(true);
+            return design_fields(&m, kind);
         }
     }
+    if kind == "testcase" && estimate::permits(w, q, target, &m, citations)? {
+        return design_fields(&m, kind);
+    }
     Ok(false)
+}
+fn design_fields(m: &Value, kind: &str) -> Result<bool> {
+    // Only design metadata is eligible. Operational, execution and formal records
+    // and unrecognized fields continue through the existing blocking policy.
+    for (key, v) in m.as_object().context("Expected draft metadata")? {
+        if v.is_null() {
+            continue;
+        }
+        let allowed = match key.as_str() {
+            "id" | "type" | "version" | "title" | "doc_status" | "language" | "contexts"
+            | "evidence" | "sources" | "evidence_paths" => true,
+            "parents" => kind == "requirement" || kind == "pbi",
+            "requirement_kind" => kind == "requirement" && matches!(v.as_str(), Some("FR" | "NFR")),
+            "depends_on" => kind == "pbi" && v.as_array().is_some_and(Vec::is_empty),
+            "work_type" | "satisfies" => kind == "pbi",
+            "delivery_status" => kind == "pbi" && v == "proposed",
+            "workflow_status" => v == "draft",
+            "requirements" | "covers_ac" => kind == "testcase",
+            _ => false,
+        };
+        if !allowed {
+            anyhow::bail!(
+                "Execution-only design scope does not permit field {} with this value. Preserve real dependencies and use the ordinary decision workflow.",
+                serde_json::to_string(key)?
+            );
+        }
+    }
+    Ok(true)
 }
 
 /// Only include receipts whose exact pinned input is present and whose question

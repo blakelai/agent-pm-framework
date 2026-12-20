@@ -1311,7 +1311,12 @@ impl Runtime {
         let scopes = clarification::execution::current_targets(&self.workspace, &s.id, &paths)?;
         let resume_risk = scopes.is_empty() && s.has_reviewed_risk_update(&self.workspace);
         let sizing = if resume_risk { "" } else { ESTIMATE_SCOPE };
-        let instruction = if resume_risk {
+        let instruction = if scopes.iter().any(|s| s["kind"] == "case_design") {
+            format!(
+                "Continue the current risk update if due using the application command. Also complete independent test design in this task. Inspect pm coverage, read the listed packages, requirements and original behavior evidence. For each uncovered declared criterion, revise matching existing draft cases or create missing cases with covers_ac for every applicable package. Preserve existing coverage. Cite each mapped package, each linked requirement and the directly supporting listed originals. Recheck coverage. The operator reviewed effort-only scope for case design, not any behavior change, execution or scheduling. Do not change the packages. Reviewed scopes: {}",
+                serde_json::to_string(&scopes)?
+            )
+        } else if resume_risk {
             "Resume the verified risk update using the current application-supplied write_draft command. Source re-review was completed at this checkpoint. Check current pm validate before relying on earlier conversation. Review every old unit for outdated applicability, including clauses after formulas. If returned for wording, address every affected unit and resubmit while supported. Keep all outstanding estimates open.".to_owned()
         } else if scopes.is_empty() {
             "Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body.".to_owned()

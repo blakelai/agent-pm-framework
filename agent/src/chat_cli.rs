@@ -128,6 +128,16 @@ async fn run_chat(
             );
         } else {
             println!("{result}");
+            for q in session.questions.iter().filter(|q| q.is_pending()) {
+                if pm_agent::clarification::execution::classify_estimate(&workspace, &q.path, None)
+                    .is_ok()
+                {
+                    println!(
+                        "If only effort is undecided, review independent test design with questions estimate-scope {} then confirm with --expect <review_sha256> before chat --session {} --independent.",
+                        q.path, session.id
+                    );
+                }
+            }
         }
         return Ok(0);
     }

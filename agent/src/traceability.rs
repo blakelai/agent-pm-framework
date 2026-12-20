@@ -46,11 +46,17 @@ pub(crate) fn case_criteria(
     records: &Records,
     case: &Document,
 ) -> Result<BTreeSet<(String, String)>> {
+    metadata_criteria(records, &case.metadata)
+}
+pub(crate) fn metadata_criteria(
+    records: &Records,
+    metadata: &Value,
+) -> Result<BTreeSet<(String, String)>> {
     let mut links = BTreeSet::new();
-    let Some(raw) = case.metadata.get("covers_ac") else {
+    let Some(raw) = metadata.get("covers_ac") else {
         return Ok(links);
     };
-    let requirements = records.targets(case.metadata.get("requirements"), &["requirement"])?;
+    let requirements = records.targets(metadata.get("requirements"), &["requirement"])?;
     for entry in raw.as_array().context("covers_ac must be a list")? {
         links.insert(case_criterion(records, &requirements, entry)?);
     }

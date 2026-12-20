@@ -1150,6 +1150,62 @@ fn published_phases(w: &Workspace) -> Result<Vec<(String, Phase)>> {
     .collect()
 }
 
+impl Session {
+    // A pending projection alone can also indicate an invalid receipt. Require
+    // the live split pair, its original sibling pin and a valid first decision.
+    pub(crate) fn design_pair(
+        w: &Workspace,
+        r: &records::Records,
+        q: &Document,
+    ) -> Result<(String, String, Value)> {
+        let states = applicability(w, &r.active)?;
+        let mut pair = None;
+        for (session, phase) in published_phases(w)? {
+            if q.metadata["session_id"] != session
+                || phase.closed.get(&q.path) != Some(&q.hash)
+                || phase.has_reply(&q.path)
+            {
+                continue;
+            }
+            for key in phase.estimate_keys() {
+                let Some(b) = phase.previous_basis(key) else {
+                    continue;
+                };
+                let s = &b.scope;
+                if b.full
+                    || !s
+                        .sibling
+                        .as_ref()
+                        .is_some_and(|(p, h)| p == &q.path && h == &q.hash)
+                {
+                    continue;
+                }
+                let path = s
+                    .packages()
+                    .find(|p| **p != s.item)
+                    .context("Missing second package")?;
+                let first = states.get(&s.item).context("Missing published estimate")?;
+                let pending = states.get(path).context("Missing pending estimate")?;
+                ensure!(
+                    pair.is_none()
+                        && first.state == EstimateState::ExpectedOnly(s.days)
+                        && first.question == *key
+                        && pending.state == EstimateState::Pending
+                        && pending.question == q.path
+                        && pending.source == first.source
+                        && pending.sha256 == first.sha256
+                        && s.pins.get(path) == Some(&records::read(w, path)?.hash)
+                        && clarification::active_roots(r, &q.metadata)?
+                            == [path.clone(), s.plan.clone()].into_iter().collect(),
+                    "Expected one current split estimate publication"
+                );
+                pair = Some((path.clone(), s.plan.clone(), json!(first)));
+            }
+        }
+        pair.context("Requires a published split estimate with its original unanswered sibling")
+    }
+}
+
 #[cfg(test)]
 mod revision_tests {
     use super::*;

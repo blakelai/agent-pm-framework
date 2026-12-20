@@ -9818,6 +9818,12 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 save(path,&note(json!({"id":id,"type":kind,"owner":"Fixture actor","contexts":["test"],"evidence":["[[EVD-1]]"],"parents":[parent],"title":id,"language":"en","version":1,"doc_status":"draft"}),"# Synthetic fixture").unwrap());
             }
         }
+        let design = split && days == 2.25;
+        let behavior = "Verify the printed number.";
+        let archive = format!("01_Sources/Assets/{}.md", hash(behavior.as_bytes()));
+        if design {
+            save(&archive, behavior);
+        }
         for (path, id) in [(dev, "PBI-DEV"), (qa, "PBI-QA")] {
             let (role, values, dependencies) = if path == dev {
                 ("Dev", "1 | 2 | 3", json!([]))
@@ -9825,12 +9831,15 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 ("QA", "0.5 | 1 | 1.5", json!(["PBI-DEV"]))
             };
             let mut m = json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null,"contexts":["test"],"work_type":"enabler","origins":["07_Decisions/DEC-TEST.md"],"depends_on":dependencies});
-            if handoff {
+            if handoff || design {
                 save(input, &requirement("# Paper\n\nAC-01: Verify."));
                 m["work_type"] = json!("feature");
                 m["satisfies"] = json!(["REQ-CURRENT"]);
                 m.as_object_mut().unwrap().remove("origins");
                 let mut ps = vec![input];
+                if design {
+                    ps.push(&archive);
+                }
                 if path == qa {
                     ps.push(dev);
                 }
@@ -10367,6 +10376,12 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .unwrap()
                 .push(json!(input));
         }
+        if design {
+            review["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!(input), json!(archive)]);
+        }
         queue
             .lock()
             .unwrap()
@@ -10582,6 +10597,83 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             serde_json::from_slice::<Value>(&o.stdout).unwrap()
         };
         let calculate = || success(&["pm", "plan"]);
+        #[cfg(unix)]
+        if design {
+            let content=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","language":"en","doc_status":"draft","workflow_status":"draft","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"]}),"# Paper\n\nVerify the printed number.").unwrap();
+            let write = json!({"path":case,"content":content,"expected_hash":null,"citations":[pin(input),pin(dev),pin(qa),pin(&archive)]});
+            let prepare = || pm_agent::grounding::Packet::prepare(&w, &write);
+            assert!(prepare().is_err());
+            let review = success(&["questions", "estimate-scope", sibling]);
+            let digest = review["review_sha256"].as_str().unwrap();
+            let confirm = ["questions", "estimate-scope", sibling, "--expect", digest];
+            assert!(!cli(&confirm).status.success());
+            let out = std::process::Command::new("python3")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/reviews/execution_scope_pty.py"
+                ))
+                .arg(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .args(confirm)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let packet = prepare().unwrap();
+            let other = "07_Decisions/QUESTION-OTHER.md";
+            let (mut meta, _) = workspace::parse_note(&unchanged).unwrap();
+            meta["id"] = json!("QUESTION-OTHER");
+            meta["title"] = json!("Which behavior?");
+            meta["affected_ids"] = json!([]);
+            for (path, blocked) in [(qa, true), ("07_Decisions/DEC-TEST.md", false)] {
+                meta["affected_paths"] = json!([path]);
+                save(other, &note(meta.clone(), "# Which behavior?").unwrap());
+                assert_eq!(prepare().is_err(), blocked, "{path}");
+            }
+            std::fs::remove_file(w.path(other).unwrap()).unwrap();
+
+            for path in [input, qa, sibling, &archive] {
+                let old = w.read(path).unwrap();
+                save(path, &format!("{old}\nChanged."));
+                assert!(prepare().is_err());
+                save(path, &old);
+            }
+            let mut no_origin = write.clone();
+            no_origin["citations"].as_array_mut().unwrap().pop();
+            assert!(pm_agent::grounding::Packet::prepare(&w, &no_origin).is_err());
+            let checked = packet.sources.iter().map(|s| &s.path).collect::<Vec<_>>();
+            let verdict = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&content,&archive,behavior),"findings":[],"question":"","body":""});
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, "tc", "write_draft", write.clone())]),
+                chat(
+                    "",
+                    vec![call(0, "checktc", "submit_grounding_review", verdict)],
+                ),
+                chat("Designed.", vec![]),
+            ]);
+            let result = run(vec!["--session", &id, "--independent"]).await;
+            assert_eq!(
+                w.read(case).unwrap_or_default(),
+                packet.candidate,
+                "{result}"
+            );
+            assert_eq!(w.read(sibling).unwrap(), unchanged);
+            assert!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v.to_string().contains("case_design"))
+            );
+            let mut dropped = write.clone();
+            dropped["expected_hash"] = pin(case)["sha256"].clone();
+            dropped["content"] = json!(content.replace("\"PBI-DEV#AC-01\",", ""));
+            assert!(pm_agent::grounding::Packet::prepare(&w, &dropped).is_err());
+        }
         let f = calculate();
         if split {
             assert_eq!(
