@@ -1139,7 +1139,7 @@ mod revision_tests {
     use super::*;
     #[test]
     fn partial_estimate_review_captured_plan_units() {
-        assert!(grounding::risk_heading("zh-TW").contains("僅確認預期值"));
+        assert_eq!(grounding::risk_heading("zh-TW"), "估算風險更新");
         let standalone = format!("{UPDATE}\n{}", json!([[1, "尚未確認"]]));
         let original = "依 `(FTE × 5 − 0) × 0.8`，估算尚未確認。";
         let marked = qualify(original, &standalone, "zh-TW").unwrap();

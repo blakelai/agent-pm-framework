@@ -10271,6 +10271,17 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 extra["assessments"][index]["evidence"] =
                     review["assessments"][2 + offset]["evidence"].clone();
             }
+            let pointer = w
+                .read(rule)
+                .unwrap()
+                .lines()
+                .position(|l| l.starts_with("resolution: "))
+                .unwrap()
+                + 1;
+            extra["assessments"][2 + offset]["evidence"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"path":rule,"line":pointer}));
             queue.lock().unwrap().push_back(chat(
                 "",
                 vec![call(0, "risk-shape", "submit_grounding_review", extra)],
