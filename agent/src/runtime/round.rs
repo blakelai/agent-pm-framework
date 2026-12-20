@@ -810,6 +810,40 @@ mod tests {
             );
             let mut reopened: Session = rt.store.load(&session.id).unwrap();
             assert!(reopened.require_withdrawal_recovery().is_err());
+            // Older pending journals did not record output digests. Verify
+            // the original unpinned recovery route on a persisted copy.
+            if boundary == 1 {
+                let mut old: Value = rt.store.load(&session.id).unwrap();
+                old["phase"]["publishing"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("postimages")
+                    .unwrap();
+                rt.store.save(&session.id, &old).unwrap();
+                reopened = rt.store.load(&session.id).unwrap();
+            }
+            if boundary == 0 {
+                let first = &replies[0].path;
+                let original = rt.workspace.read(first).unwrap();
+                atomic_write(
+                    &rt.workspace.path(first).unwrap(),
+                    format!("{original}\nEdited.").as_bytes(),
+                )
+                .unwrap();
+                assert!(
+                    reopened
+                        .finish_grilling(&rt.workspace, &rt.store, Some(token))
+                        .is_err()
+                );
+                atomic_write(&rt.workspace.path(first).unwrap(), original.as_bytes()).unwrap();
+                let mut changed: Session = rt.store.load(&session.id).unwrap();
+                changed.history.clear();
+                assert!(
+                    changed
+                        .finish_grilling(&rt.workspace, &rt.store, Some(token))
+                        .is_err()
+                );
+            }
             for _ in 0..2 {
                 reopened
                     .finish_grilling(&rt.workspace, &rt.store, Some(token))

@@ -150,6 +150,10 @@ pub(super) struct Phase {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Publication {
+    // Persist exact planned Question bytes by hash before writing the asset.
+    // Older journals have no postimage and receive no exception to source pins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    postimages: BTreeMap<String, String>,
     path: String,
     text: String,
     pins: BTreeMap<String, String>,
@@ -780,6 +784,7 @@ impl Session {
             serde_json::to_vec(&(&self.id, &questions, &text, &self.phase.replies))?.as_slice(),
         );
         Ok(Publication {
+            postimages: BTreeMap::new(),
             path: format!("01_Sources/Assets/CLARIFICATION-{digest}.md"),
             text,
             pins,
@@ -815,7 +820,8 @@ impl Session {
                 && self.draft_preview.is_none(),
             "Handle the pending operation first"
         );
-        let p = if let Some(p) = &self.phase.publishing {
+        let recovering = self.phase.publishing.is_some();
+        let mut p = if let Some(p) = &self.phase.publishing {
             p.clone()
         } else {
             if self.phase.replies.is_empty()
@@ -859,24 +865,60 @@ impl Session {
         if published {
             ensure!(w.read(&p.path)? == p.text, "Published conclusion changed");
         }
-        for (path, digest) in &p.pins {
-            ensure!(
-                hash(w.read(path)?.as_bytes()) == *digest,
-                "Cited source changed: {path}"
-            );
-        }
+        ensure!(
+            hash(&serde_json::to_vec(&(
+                &self.id,
+                &p.questions,
+                &p.text,
+                &self.phase.replies
+            ))?) == digest,
+            "Publication no longer matches the confirmed preview"
+        );
         let mut writes = Vec::new();
+        let mut recovered = BTreeMap::new();
+        let mut final_hashes: BTreeMap<_, _> = p.questions.iter().cloned().collect();
         for (path, expected) in &p.questions {
             let d = records::read(w, path)?;
             let decision = p.notes.iter().find(|(q, _, _)| q == path);
-            if published
-                && let Some((_, _, decision)) = decision
-                && d.metadata["workflow_status"] == "resolved"
-                && d.metadata["session_id"] == self.id
-                && d.metadata["answer_path"] == p.path
-                && clarification::answer(w, &d).is_ok_and(|saved| saved == *decision)
-            {
-                continue;
+            if let Some((_, before, answer)) = decision {
+                let reply = self
+                    .phase
+                    .replies
+                    .get(path)
+                    .context("Missing reviewed reply")?;
+                ensure!(
+                    before == expected
+                        && reply.question_hash == *expected
+                        && self
+                            .history
+                            .get(reply.turn)
+                            .is_some_and(|msg| msg["role"] == "user"
+                                && hash(msg.to_string().as_bytes()) == reply.text_hash),
+                    "Question or transcript changed: {path}"
+                );
+                if d.hash != *expected {
+                    ensure!(
+                        recovering
+                            && published
+                            && d.kind == "question"
+                            && d.metadata["workflow_status"] == "resolved"
+                            && d.metadata["session_id"] == self.id
+                            && d.metadata["answer_path"] == p.path
+                            && clarification::answer(w, &d).is_ok_and(|saved| saved == *answer),
+                        "Question changed: {path}"
+                    );
+                    if p.postimages.get(path) == Some(&d.hash) {
+                        recovered.insert(path.clone(), (expected.clone(), d.hash.clone()));
+                    } else {
+                        // Old unpinned journals retain their existing recovery path.
+                        ensure!(
+                            !p.postimages.contains_key(path) && !p.pins.contains_key(path),
+                            "Question changed: {path}"
+                        );
+                    }
+                    final_hashes.insert(path.clone(), d.hash);
+                    continue;
+                }
             }
             ensure!(&d.hash == expected, "Question changed: {path}");
             if decision.is_some() {
@@ -900,6 +942,22 @@ impl Session {
                 writes.push((d.clone(), note(m, &d.body)?));
             }
         }
+        for (path, pin) in &p.pins {
+            let actual = hash(w.read(path)?.as_bytes());
+            ensure!(
+                if let Some((before, after)) = recovered.get(path) {
+                    pin == before && &actual == after
+                } else {
+                    actual == *pin
+                },
+                "Cited source changed: {path}"
+            );
+        }
+        for (d, text) in &writes {
+            let digest = hash(text.as_bytes());
+            p.postimages.insert(d.path.clone(), digest.clone());
+            final_hashes.insert(d.path.clone(), digest);
+        }
         self.phase.publishing = Some(p.clone());
         store.save(&self.id, self)?;
         if !published {
@@ -910,11 +968,13 @@ impl Session {
             clarification::write_version(w, &d, &text)?;
             checkpoint(i + 1)?;
         }
-        for (q, _) in &p.questions {
-            self.phase
-                .closed
-                .insert(q.clone(), records::read(w, q)?.hash);
+        for (q, expected) in &final_hashes {
+            ensure!(
+                records::read(w, q)?.hash == *expected,
+                "Question changed during publication: {q}"
+            );
         }
+        self.phase.closed.extend(final_hashes);
         for (path, mut reply) in std::mem::take(&mut self.phase.replies) {
             if let Some(scope) = reply.estimate.as_ref().or(reply.ranges.as_ref()) {
                 self.phase.sizing.insert(

@@ -9891,6 +9891,62 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     save(path, &old);
                 }
             }
+            if typed {
+                // Interrupt only the final session commit after the asset and
+                // the resolved Question are written. Each CLI invocation reloads SQLite.
+                let db = rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                    .unwrap();
+                db.execute_batch(r#"CREATE TRIGGER interrupt_finish BEFORE UPDATE ON sessions
+                    WHEN instr(OLD.payload, '"publishing":{') > 0 AND instr(NEW.payload, '"publishing":{') = 0
+                    BEGIN SELECT RAISE(ABORT, 'interrupt final commit'); END;"#).unwrap();
+                let confirm = || cli(&["chat", "--session", &id, "--finish-grilling", token2]);
+                let stopped = load()
+                    .finish_grilling(&w, &store, Some(token2))
+                    .unwrap_err();
+                assert!(
+                    format!("{stopped:#}").contains("interrupt final commit"),
+                    "{stopped:#}"
+                );
+                db.execute_batch("DROP TRIGGER interrupt_finish").unwrap();
+                let resolved = w.read(sibling).unwrap();
+                assert_eq!(
+                    workspace::parse_note(&resolved).unwrap().0["workflow_status"],
+                    "resolved"
+                );
+                assert!(load().questions[1].is_pending());
+                // A changed history still passes the ordinary answer-basis
+                // check. Recovery must require byte identity, not just a valid answer.
+                let (meta, body) = workspace::parse_note(&resolved).unwrap();
+                let current_asset = format!("01_Sources/Assets/CLARIFICATION-{token2}.md");
+                let publication = w.read(&current_asset).unwrap();
+                for (key, value) in [
+                    ("session_id", json!("another-session")),
+                    ("answer_path", json!(&asset)),
+                    ("previous_answers", json!([{"path":"changed"}])),
+                    ("resolution_at", json!("2026-01-01T00:00:00Z")),
+                ] {
+                    let mut changed = meta.clone();
+                    changed[key] = value;
+                    save(sibling, &note(changed, &body).unwrap());
+                    assert!(!confirm().status.success());
+                    save(sibling, &resolved);
+                }
+                for target in [&current_asset, &asset, rule, plan, src, qa, sibling] {
+                    let old = w.read(target).unwrap();
+                    save(target, &format!("{old}\nExternal edit."));
+                    assert!(!confirm().status.success());
+                    save(target, &old);
+                }
+                assert_eq!(w.read(&current_asset).unwrap(), publication);
+                assert!(load().questions[1].is_pending());
+                let resumed = confirm();
+                assert!(
+                    resumed.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&resumed.stderr)
+                );
+                assert_eq!(w.read(sibling).unwrap(), resolved);
+            }
             run(vec!["--session", &id, "--finish-grilling", token2]).await;
             assert!(load().questions[1].resolved, "{next}");
             let after = calculate();
@@ -9904,6 +9960,17 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             );
             let asset2 = format!("01_Sources/Assets/CLARIFICATION-{token2}.md");
             assert_ne!(asset, asset2);
+            assert_eq!(
+                std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+                    .unwrap()
+                    .flatten()
+                    .filter(|p| p
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("CLARIFICATION-"))
+                    .count(),
+                2
+            );
             let items = &after["forecast"]["items"];
             assert_eq!(items[first_index]["applicability"]["source"], asset);
             assert_eq!(items[second_index]["applicability"]["source"], asset2);
