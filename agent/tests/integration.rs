@@ -11595,7 +11595,14 @@ fn enabler_origin_type_is_checked_before_review_or_waiting_on_estimates() {
 
 #[tokio::test]
 async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
-    for mode in ["revision", "supported", "twice", "out_of_range"] {
+    for mode in [
+        "revision",
+        "supported",
+        "twice",
+        "out_of_range",
+        "empty",
+        "empty_twice",
+    ] {
         let (_dir, w) = fixture();
         let source = "01_Sources/Assets/grounding.txt";
         let claim = if mode == "revision" {
@@ -11615,7 +11622,10 @@ async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
         if mode == "out_of_range" {
             bad["assessments"][1]["evidence"][0]["line"] = json!(99);
         }
-        let repair = matches!(mode, "supported" | "twice");
+        let repair = matches!(mode, "supported" | "twice" | "empty" | "empty_twice");
+        if mode.starts_with("empty") {
+            bad["assessments"][1]["evidence"] = json!([]);
+        }
         if repair {
             bad["decision"] = json!("supported");
             bad["findings"] = json!([]);
@@ -11627,8 +11637,8 @@ async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
             review(bad.clone()),
         ];
         if repair {
-            if mode == "supported" {
-                bad["assessments"][1]["evidence"][0]["line"] = json!(3);
+            if matches!(mode, "supported" | "empty") {
+                bad["assessments"][1]["evidence"] = json!([{"path":source,"line":3}]);
             }
             script.push(review(bad));
         }
@@ -11642,7 +11652,7 @@ async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
         let result = rt.run(&mut s, None, &tx, &CancellationToken::new()).await;
         assert_eq!(
             result.is_ok() && s.status != Status::Failed,
-            matches!(mode, "revision" | "supported"),
+            matches!(mode, "revision" | "supported" | "empty"),
             "{mode} {:?}",
             s.error
         );
@@ -11660,7 +11670,7 @@ async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
             );
             assert_eq!(requests.lock().unwrap().len(), 3);
         }
-        if mode == "supported" {
+        if matches!(mode, "supported" | "empty") {
             assert_eq!(
                 s.draft_reviews[0].packet_sha256,
                 s.draft_reviews[1].packet_sha256
@@ -11670,7 +11680,7 @@ async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
                 Some(pm_agent::grounding::ReviewOutcome::Supported)
             );
         }
-        if mode == "supported" {
+        if matches!(mode, "supported" | "empty") {
             assert_eq!(w.read(&packet.path).unwrap(), packet.candidate);
         } else {
             assert!(!w.path(&packet.path).unwrap().exists(), "{mode}");

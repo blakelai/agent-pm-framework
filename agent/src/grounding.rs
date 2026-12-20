@@ -39,7 +39,7 @@ Do not answer the questions or invent owners/dates. If all assertions are suppor
 return supported with no findings and empty question/body. Report exactly once with submit_grounding_review.
 Assess EVERY packet.units entry exactly once. Each entry is one nonempty body line, not necessarily
 one claim: check every assertion in that line, including qualifications, conjunctions and absence claims.
-For supported entries explain how the cited source lines support ALL claims in the entry.
+For supported entries provide one or more independent evidence spans and explain how the cited source lines support ALL claims in the entry. Never return supported with an empty evidence array. An explicitly undecided mapping is unknown. The draft itself cannot establish absence.
 Each source's numbered_lines presents one-based physical lines as N: text, including blanks.
 Cite inclusive start_line and end_line (equal for one line). Use one minimal contiguous span for
 adjacent table rows or related lines, separate spans for gaps or different sources. Never overlap.
@@ -1411,6 +1411,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 
 #[derive(Debug)]
 pub(crate) enum ContractConflict {
+    EmptySupport(Vec<usize>),
     BlankRows(Vec<(usize, usize, usize, usize)>),
     RiskShape(Vec<String>),
     DecisionLines(Vec<String>),
@@ -1422,6 +1423,10 @@ pub(crate) enum ContractConflict {
 impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::EmptySupport(ids) => write!(
+                f,
+                "Supported units {ids:?} have no evidence. Recheck those units against independent sources. Include actual supporting line ranges or report the gap. Use unknown only for explicitly unknown facts. Never supply unrelated evidence."
+            ),
             Self::BlankRows(rows) => write!(
                 f,
                 "Empty or oversized evidence (blank only) at [unit,source,start,end] {rows:?}. Use the printed physical coordinates. Recheck each claim and report any real evidence gap."
@@ -1741,6 +1746,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         && matches!(review.decision, Decision::Supported);
     let mut cites_decision = false;
     let bodies = packet.decision_bodies();
+    let mut empty_support = Vec::new();
     let mut marker_errors = Vec::new();
     let mut unresolved = false;
     for assessment in &mut review.assessments {
@@ -1840,31 +1846,32 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         }
         match assessment.classification {
             Classification::Supported => {
+                if assessment.evidence.is_empty() {
+                    empty_support.push(assessment.unit_id);
+                    continue;
+                }
                 ensure!(
-                    !assessment.evidence.is_empty()
-                        && scoped_packages(&metadata).is_none_or(|packages| packages.iter().any(
-                            |p| PACKAGE_FIELDS.iter().any(|k| assessment
+                    scoped_packages(&metadata).is_none_or(|packages| packages.iter().any(|p| {
+                        PACKAGE_FIELDS.iter().any(|k| {
+                            assessment
                                 .evidence
                                 .iter()
-                                .any(|e| package_quote(packet, p, k, e)))
-                        ))
-                        && (marker_only
-                            || assessment.evidence.iter().any(|e| (!provisional
-                                || !standalone
-                                    && !discussion_pair(&metadata, &packet.path)
-                                    && metadata["type"]
-                                        .as_str()
-                                        .and_then(design_parent)
-                                        .is_none()
-                                || [
-                                    "01_Sources/Assets/",
-                                    "03_Systems/Snapshots/",
-                                    "00_Governance/",
-                                    "07_Decisions/QUESTION-"
-                                ]
-                                .iter()
-                                .any(|prefix| e.path.starts_with(prefix)))
-                                && packet.independent_quote(e, false))),
+                                .any(|e| package_quote(packet, p, k, e))
+                        })
+                    })) && (marker_only
+                        || assessment.evidence.iter().any(|e| (!provisional
+                            || !standalone
+                                && !discussion_pair(&metadata, &packet.path)
+                                && metadata["type"].as_str().and_then(design_parent).is_none()
+                            || [
+                                "01_Sources/Assets/",
+                                "03_Systems/Snapshots/",
+                                "00_Governance/",
+                                "07_Decisions/QUESTION-"
+                            ]
+                            .iter()
+                            .any(|prefix| e.path.starts_with(prefix)))
+                            && packet.independent_quote(e, false))),
                     "Supported candidate unit requires source quotations independent of any pending question"
                 )
             }
@@ -1947,7 +1954,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     }
     // No blank span ever reaches a valid Review. Keep malformed geometry,
     // specialized proof, other contract errors and actual decisions fail-closed.
-    if !blanks.is_empty() {
+    if !blanks.is_empty() || !empty_support.is_empty() {
         ensure!(
             bad_roster.is_empty()
                 && !provisional
@@ -1966,6 +1973,13 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                     .any(|a| a.unit_id == *u && a.classification == Classification::Supported)),
             "Empty or oversized evidence in a restricted review"
         );
+        if !empty_support.is_empty() {
+            ensure!(
+                blanks.is_empty() && matches!(review.decision, Decision::Supported),
+                "Supported candidate unit requires source quotations independent of any pending question"
+            );
+            return Err(ContractConflict::EmptySupport(empty_support).into());
+        }
         if matches!(review.decision, Decision::ReviseDraft)
             && review.findings.iter().all(Finding::wording)
         {
