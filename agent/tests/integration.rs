@@ -10260,8 +10260,23 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .unwrap()
                 .push(json!(input));
         }
+        queue
+            .lock()
+            .unwrap()
+            .push_back(chat("", vec![call(0, "risk", "write_draft", args)]));
+        if handoff {
+            let mut extra = review.clone();
+            extra["assessments"][1 + offset]["classification"] = json!("supported");
+            for index in [1 + offset, 3 + offset] {
+                extra["assessments"][index]["evidence"] =
+                    review["assessments"][2 + offset]["evidence"].clone();
+            }
+            queue.lock().unwrap().push_back(chat(
+                "",
+                vec![call(0, "risk-shape", "submit_grounding_review", extra)],
+            ));
+        }
         queue.lock().unwrap().extend([
-            chat("", vec![call(0, "risk", "write_draft", args)]),
             chat(
                 "",
                 vec![call(0, "review", "submit_grounding_review", review.clone())],
@@ -10271,6 +10286,20 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         run(vec!["--session", &id, "--independent"]).await;
         let session = load();
         if handoff {
+            let attempts = session
+                .draft_reviews
+                .iter()
+                .rev()
+                .take(2)
+                .collect::<Vec<_>>();
+            assert_eq!(attempts[0].packet_sha256, attempts[1].packet_sha256);
+            assert!(
+                attempts[1]
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("Risk supplement")
+            );
             let prompts = requests.lock().unwrap();
             let prompt = prompts
                 .iter()

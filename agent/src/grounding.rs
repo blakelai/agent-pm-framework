@@ -1090,7 +1090,7 @@ impl Packet {
             )
         } else if self.partial_line.is_some() {
             format!(
-                "{policy} Review every unit, including the application-generated risk_supplement. Its required classifications and evidence apply only to acceptance. Check the text and source independently; report a disagreement through normal findings. The heading is structural. Only the exact single expected-effort line is confirmed. The pending notice is unknown, even when repeated verbatim in the conclusion. Use empty evidence for the heading and pending notice. Never cite the pending section as a decision. Earlier ranges remain historical comparisons, not commitments. Verify each superseded excerpt concerns only old estimate applicability. Reject relabeling unrelated conditions, commitments or exclusions. Review all surrounding claims normally."
+                "{policy} Review every unit, including the application-generated risk_supplement. Its required classifications and evidence apply only to acceptance. Check the text and source independently; report a disagreement through normal findings. The heading is structural. Only the exact single expected-effort line is confirmed. The pending notice is unknown, even when repeated verbatim in the conclusion. For acceptance, copy the risk_supplement classification and evidence arrays EXACTLY. Do not attach contextual citations to either the heading or the pending notice. Explain them in rationale only. Never cite the pending section as a decision. Earlier ranges remain historical comparisons, not commitments. Verify each superseded excerpt concerns only old estimate applicability. Reject relabeling unrelated conditions, commitments or exclusions. Review all surrounding claims normally."
             )
         } else {
             policy
@@ -1376,6 +1376,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 
 #[derive(Debug)]
 pub(crate) enum ContractConflict {
+    RiskShape(Vec<String>),
     DecisionLines(Vec<String>),
     Unknown(Vec<usize>),
     Roster(Vec<usize>),
@@ -1384,6 +1385,11 @@ pub(crate) enum ContractConflict {
 impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::RiskShape(rows) => write!(
+                f,
+                "{} . For acceptance copy risk_supplement classifications and evidence arrays exactly. Retain your independent rationale. Report substantive disagreement through findings instead.",
+                rows.join(". ")
+            ),
             Self::DecisionLines(rows) => write!(
                 f,
                 "Decision citation must be independent of any pending question. Exclude HTML markers. {}. Recheck the actual decision before citing.",
@@ -1559,6 +1565,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         && metadata["type"] == "plan"
         && metadata["advisory_only"] == true
         && matches!(review.decision, Decision::Supported);
+    let mut risk_errors = Vec::new();
     if let Some((path, line, text)) = &packet.partial_line
         && matches!(review.decision, Decision::Supported)
     {
@@ -1575,12 +1582,29 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             (pending, Classification::Unknown, "unknown"),
         ] {
             let a = assessment(unit)?;
-            ensure!(
-                a.classification == kind && a.evidence.is_empty(),
-                "Risk supplement unit {}: expected {label} with empty evidence. Only unit {} may use source {source} line {line} as the confirmed estimate; pending text cannot confirm a decision",
-                unit.id,
-                expected.id
-            );
+            if a.classification != kind || !a.evidence.is_empty() {
+                let message = format!(
+                    "Risk supplement unit {}: expected {label} with empty evidence. Only unit {} may use source {source} line {line} as the confirmed estimate; pending text cannot confirm a decision",
+                    unit.id, expected.id
+                );
+                // Allow one protocol correction for redundant context on the
+                // exact rendered heading or notice, never positive pending claims.
+                ensure!(
+                    (a.classification == kind
+                        || (unit.id == heading.id
+                            && a.classification == Classification::Supported))
+                        && !a.evidence.is_empty()
+                        && a.evidence.iter().all(|e| if e.path == *path {
+                            e.start_line == Some(*line)
+                                && e.end_line == Some(*line)
+                                && e.quote == *text
+                        } else {
+                            packet.independent_quote(e, false)
+                        }),
+                    "{message}"
+                );
+                risk_errors.push(message);
+            }
         }
         let a = assessment(expected)?;
         ensure!(
@@ -1947,6 +1971,9 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             review.findings.iter().filter_map(|f| f.unit_id).collect(),
         )
         .into());
+    }
+    if !risk_errors.is_empty() {
+        return Err(ContractConflict::RiskShape(risk_errors).into());
     }
     if !marker_errors.is_empty() {
         return Err(ContractConflict::DecisionLines(marker_errors).into());
