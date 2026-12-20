@@ -437,3 +437,52 @@ fn native_estimate_headers_preserve_bytes_and_distinguish_unknown_effort() {
     );
     assert!(!plan().status.success());
 }
+
+#[test]
+fn p2_only_unsectioned_or_designated_estimates_reach_the_move_preview() {
+    let (_dir, w) = fixture();
+    let (mut m, _) = workspace::parse_note(&w.read(A).unwrap()).unwrap();
+    m["sprint"] = Value::Null;
+    for (prefix, valid) in [
+        ("## Example", false),
+        ("### Example", false),
+        ("# Work\n\n## Example", false),
+        ("", true),
+        ("# Work", true),
+        ("# Work\n\n## Estimates", true),
+        ("# Work\n\n## 估算", true),
+        ("## Estimates", true),
+        ("## 估算", true),
+    ] {
+        let text = format!(
+            "{prefix}\n\n- AC-01: Fixture outcome.\n\n| 角色 | O | M | P |\n|---|---|---|---|\n| Backend | 1 | 2 | 3 |"
+        );
+        put(&w, A, m.clone(), &text);
+        let before = w.read(A).unwrap();
+        let f = value(
+            Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .args(["--config", "/missing-provider.toml", "pm", "plan"])
+                .output()
+                .unwrap(),
+        );
+        let item = &f["forecast"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == "PBI-A")
+            .unwrap();
+        assert_eq!(item["original"].as_f64(), valid.then_some(2.), "{prefix}");
+        let e = pm_agent::schedule::propose(&w, A, &workspace::hash(before.as_bytes()), Some(1))
+            .unwrap();
+        let r = e.preview(&w);
+        if prefix.starts_with("# ") {
+            assert_eq!(r.is_ok(), valid, "{prefix}: {:?}", r.err());
+        } else {
+            // Legacy inputs are readable. Editing still requires a document title.
+            assert!(r.err().unwrap().to_string().contains("document heading"));
+        }
+        assert_eq!(before, w.read(A).unwrap());
+    }
+}

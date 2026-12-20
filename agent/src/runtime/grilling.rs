@@ -38,6 +38,7 @@ impl Hold {
             .next()?
             .trim()
             .to_lowercase();
+        // Match standalone replies, not a suffix in a qualified or negated sentence.
         if [
             "尚未定案",
             "未決定",
@@ -47,8 +48,7 @@ impl Hold {
             "undecided",
             "to be decided",
         ]
-        .iter()
-        .any(|s| clause.ends_with(s))
+        .contains(&clause.as_str())
         {
             return Some(Self::Deferred);
         }

@@ -79,6 +79,8 @@ pub struct ResolvedAnswer {
     answer_sha256: String,
     question_id: String,
     locator: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    advisory_basis: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -634,7 +636,10 @@ impl Packet {
             lineage.push(pbi);
         }
         let lineage_paths: BTreeSet<_> = lineage.iter().map(|d| d.path.as_str()).collect();
-        let pending = crate::clarification::provisional_questions(
+        let crate::clarification::ProvisionalScope {
+            questions: pending,
+            advisory_pins,
+        } = crate::clarification::provisional_questions(
             w,
             path,
             affected_path,
@@ -731,7 +736,17 @@ impl Packet {
         }
         let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
-        let packet = Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)?;
+        let mut packet = Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)?;
+        if advisory {
+            for (path, digest) in advisory_pins {
+                let answer = packet
+                    .resolved_answers
+                    .get_mut(&path)
+                    .filter(|a| a.question_sha256 == digest)
+                    .context("Matching advisory decision changed or missing")?;
+                answer.advisory_basis = true;
+            }
+        }
         if discussion || advisory {
             ensure!(
                 !packet.resolved_answers.is_empty(),
@@ -803,6 +818,7 @@ impl Packet {
                         resolved_answers.insert(
                             source_path.clone(),
                             ResolvedAnswer {
+                                advisory_basis: false,
                                 question_sha256: digest.clone(),
                                 answer_path: answer_path.into(),
                                 answer_sha256: tools::string(&meta, "answer_sha256")?.into(),
@@ -853,7 +869,7 @@ impl Packet {
             sources: sources.into_values().collect(),
         })
     }
-    fn independent_quote(&self, e: &Support) -> bool {
+    fn independent_quote(&self, e: &Support, require_advisory_basis: bool) -> bool {
         let path = e.path.as_str();
         let quote = e.quote.as_str();
         let question = path.starts_with("07_Decisions/QUESTION-");
@@ -861,6 +877,9 @@ impl Packet {
             return true;
         }
         self.resolved_answers.iter().any(|(question_path, answer)| {
+            if require_advisory_basis && !answer.advisory_basis {
+                return false;
+            }
             let pinned = |path: &str, digest: &str| {
                 self.sources
                     .iter()
@@ -920,7 +939,7 @@ impl Packet {
             .is_ok_and(|(m, _)| m["type"] == "plan" && m["advisory_only"] == true)
         {
             format!(
-                "{policy} Verify the original whole package assumptions, scope, conditional arithmetic, capacity and handoff. Require revision for invented zero, inclusion, ownership, assignments, commitment, treating a re-estimation trigger as met without evidence, or relying on any pending behavior. Require explicit residual uncertainty. For a scoped advisory use supported for every line except the first heading, cite the original resource evidence for each, and also cite the published decision section establishing the relevant behavior in a supported line. Reject substantive claims hidden in headings. Open questions establish no facts."
+                "{policy} Verify the original whole package assumptions, scope, conditional arithmetic, capacity and handoff. Require revision for invented zero, inclusion, ownership, assignments, commitment, treating a re-estimation trigger as met without evidence, or relying on any pending behavior. Require explicit residual uncertainty. For a scoped advisory use supported for every line except the first heading, cite the original resource evidence for each, and also cite the exact decision section for a resolved_answers entry marked advisory_basis=true in a supported line. Reject substantive claims hidden in headings. Open questions establish no facts."
             )
         } else {
             policy
@@ -1318,7 +1337,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             cites_decision |= matches!(assessment.classification, Classification::Supported)
                 && assessment.evidence.iter().any(|e| {
                     e.path.starts_with("01_Sources/Assets/CLARIFICATION-")
-                        && packet.independent_quote(e)
+                        && packet.independent_quote(e, true)
                 });
             let heading = assessment.unit_id == 1
                 && packet
@@ -1395,7 +1414,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                                 ]
                                 .iter()
                                 .any(|prefix| e.path.starts_with(prefix)))
-                                && packet.independent_quote(e))),
+                                && packet.independent_quote(e, false))),
                     "Supported candidate unit requires source quotations independent of any pending question"
                 )
             }
@@ -1414,7 +1433,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
     }
     ensure!(
         !advisory || cites_decision,
-        "Ground a conditional premise in the verified published decision section"
+        "Ground a conditional premise in the verified published decision section for the affected work"
     );
     // Defer only the disposition mismatch. Never mutate an assessment to
     // manufacture a valid review, or short-circuit the other contract checks.

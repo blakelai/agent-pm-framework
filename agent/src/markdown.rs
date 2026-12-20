@@ -59,6 +59,7 @@ pub(crate) struct Prose<'a> {
 }
 
 pub(crate) struct Heading {
+    pub(crate) level: HeadingLevel,
     pub(crate) path: Vec<String>,
     pub(crate) content_end: usize,
 }
@@ -187,6 +188,7 @@ impl<'a> Prose<'a> {
                         && let Some(source) = self.source_range(last_byte..end)
                     {
                         headings.push(Heading {
+                            level,
                             path: ancestors.iter().map(|(_, title)| title.clone()).collect(),
                             content_end: source.end,
                         });

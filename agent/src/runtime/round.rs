@@ -631,9 +631,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn p2_negated_holds_can_be_reviewed_but_not_automatically_confirmed() {
+        for (reply, decision) in [
+            (
+                "The policy is no longer undecided. Reprints keep the original number.",
+                "Reprints keep the original number.",
+            ),
+            ("不是尚未定案。重印保留原號。", "重印保留原號。"),
+            (
+                "Staffing is undecided, but reprints keep the original number.",
+                "Reprints keep the original number.",
+            ),
+            ("人力尚未定案；重印保留原號。", "重印保留原號。"),
+        ] {
+            let (_dir, rt, mut s, mut replies) = round_fixture().await;
+            let w = &rt.workspace;
+            replies[1].answer = Some(reply.into());
+            let q = &replies[1].path;
+            let before = w.read(q).unwrap();
+            s.submit_round(w, &rt.store, &replies).unwrap();
+            assert!(s.stage_decision(w, q, decision).unwrap(), "{reply}");
+            let preview = s.finish_grilling(w, &rt.store, None).unwrap();
+            assert!(preview.contains(decision));
+            assert_eq!(w.read(q).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
     async fn held_replies_cannot_be_promoted_by_rephrasing() {
         for text in [
             "尚未定案；請標明影響",
+            "Undecided.",
+            "Not decided",
+            "尚未決定。",
             "不知道",
             "/defer revisit after discovery",
         ] {

@@ -189,9 +189,14 @@ pub(crate) fn estimate_range(
         let Some(range) = prose.source_range(span) else {
             continue;
         };
-        let section = headings.iter().rev().find(|h| h.content_end <= range.start);
+        let preceding = headings.partition_point(|h| h.content_end <= range.start);
+        let section = headings[..preceding].last();
         let in_block = section.is_some_and(|h| h.path.iter().any(|t| estimate_heading(t)));
-        if !in_block && (designated || section.is_some_and(|h| h.path.len() > 1)) {
+        // A lone H2 has no ancestors either. Only the first H1 can be a
+        // document title in a legacy PBI with no explicit estimate section.
+        let unsectioned = preceding == 0
+            || (preceding == 1 && headings[0].level == pulldown_cmark::HeadingLevel::H1);
+        if !in_block && (designated || !unsectioned) {
             continue;
         }
         let raw = &body[range.clone()];

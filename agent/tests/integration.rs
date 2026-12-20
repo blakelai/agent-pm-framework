@@ -9121,10 +9121,14 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
     );
     let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
     let ask = |title: &str, paths: Value| json!({"question":title,"body":"Affects only the listed targets.","blocking_scope":"records","decision_impact":"decision","affected_paths":paths});
-    let first = ask(
+    let mut first = ask(
         "How to print a blank historical number?",
         json!([future, req, tc]),
     );
+    first["related"] = json!([ask(
+        "Which separate export format?",
+        json!(["05_Backlog/PBI-EXPORT.md"])
+    )]);
     let (url, queue, _, server) = server(vec![chat(
         "",
         vec![call(0, "both", "ask_clarification", first)],
@@ -9192,6 +9196,21 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         chat("Staged.", vec![]),
     ]);
     run(vec!["--session", &id, "--answer", rule, answer]).await;
+    let unrelated = &start.questions[1].path;
+    let export = "Use CSV for the unrelated export.";
+    queue.lock().unwrap().extend([
+        chat(
+            "",
+            vec![call(
+                0,
+                "export",
+                "resolve_clarification",
+                json!({"path":unrelated,"disposition":"decision","resolution":export}),
+            )],
+        ),
+        chat("Staged.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--answer", unrelated, export]).await;
     let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
     run(vec![
         "--session",
@@ -9204,6 +9223,12 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         .as_str()
         .unwrap()
         .to_owned();
+    assert_eq!(
+        workspace::parse_note(&w.read(unrelated).unwrap())
+            .unwrap()
+            .0["answer_path"],
+        asset
+    );
     save(req, &content);
     queue.lock().unwrap().push_back(chat(
         "",
@@ -9218,7 +9243,7 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         )],
     ));
     run(vec!["--session", &id, "Continue."]).await;
-    let open = load().questions[1].path.clone();
+    let open = load().questions[2].path.clone();
     let before = w.read(&open).unwrap();
     let ac = format!(
         "# Print\n\nAC-01: Print and reprint existing number, preserve venue and time.\nAC-02: {answer} Preserve venue and time."
@@ -9269,8 +9294,8 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         );
     }
     let text=note(json!({"type":"plan","doc_status":"draft","language":"en","title":"Proposal","id":"PLAN-DELIVERY","version":1,"advisory_only":true,"owner":null}),"# Proposal\n\nConditional whole packages only: B dev 2/2.4 then C QA 1/1.6. Incremental cost and applicability pending. Backfill would require re-estimation.").unwrap();
-    let mut args = json!({"path":plan,"content":text,"expected_hash":null,"citations":[pin(source),pin(&open)]});
-    let mut review = json!({"decision":"supported","checked_sources":[source,&open,rule,&asset],"assessments":assessment_values(&text,source,basis),"findings":[],"question":"","body":""});
+    let mut args = json!({"path":plan,"content":text,"expected_hash":null,"citations":[pin(source),pin(&open),pin(unrelated)]});
+    let mut review = json!({"decision":"supported","checked_sources":[source,&open,rule,unrelated,&asset],"assessments":assessment_values(&text,source,basis),"findings":[],"question":"","body":""});
     review["assessments"][1]["evidence"]
         .as_array_mut()
         .unwrap()
@@ -9311,13 +9336,46 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         chat("", vec![call(0, "conditional", "write_draft", args)]),
         chat(
             "",
-            vec![call(0, "check", "submit_grounding_review", review)],
+            vec![call(0, "check", "submit_grounding_review", review.clone())],
         ),
         chat("Pending.", vec![]),
     ]);
     run(vec!["--session", &id, "--independent"]).await;
     let s = load();
     assert!(!w.path(plan).unwrap().exists());
+    let packet = &s.draft_reviews.last().unwrap().packet;
+    assert_eq!(packet.resolved_answers.len(), 2);
+    let evidence = &review["assessments"][1]["evidence"][1];
+    let relevant = evidence["line"].as_u64().unwrap();
+    let unrelated = fixture_line(&w.read(&asset).unwrap(), export) as u64;
+    for (lo, hi) in [
+        (unrelated, unrelated),
+        (relevant.min(unrelated), relevant.max(unrelated)),
+    ] {
+        let mut other = review.clone();
+        other["assessments"][1]["evidence"][1] =
+            json!({"path":asset,"start_line":lo,"end_line":hi});
+        let unsupported = pm_agent::provider::Completion {
+            reasoning: String::new(),
+            text: String::new(),
+            items: vec![],
+            usage: None,
+            calls: vec![Call {
+                execution_id: None,
+                id: "unrelated".into(),
+                name: "submit_grounding_review".into(),
+                arguments: review_wire(other).to_string(),
+            }],
+        };
+        let err = pm_agent::grounding::parse(packet, &unsupported)
+            .expect_err("Unrelated or cross-section evidence must fail");
+        assert!(
+            err.to_string()
+                .contains("verified published decision section")
+                || (lo != hi && err.to_string().contains("independent")),
+            "{err}"
+        );
+    }
     let preview = s.draft_preview.unwrap();
     for (p, original) in [(source, basis), (&open, before.as_str())] {
         save(p, &format!("{original}\nChanged."));
@@ -9339,8 +9397,8 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         s.draft_reviews.last().unwrap().packet.candidate
     );
     assert_eq!(w.read(&open).unwrap(), before);
-    assert_eq!(load().questions.len(), 2);
-    assert!(load().questions[1].is_pending());
+    assert_eq!(load().questions.len(), 3);
+    assert!(load().questions[2].is_pending());
     assert!(w.read(plan).unwrap().contains("pending_decisions"));
     server.abort();
 }
