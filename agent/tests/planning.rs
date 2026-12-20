@@ -170,3 +170,75 @@ fn invalid_locales_preserve_report_and_inputs_cannot_escape_workspace() {
         assert!(result["stderr"].as_str().unwrap().contains("symlinks"));
     }
 }
+
+#[tokio::test]
+async fn report_pins_survive_recalculation_but_not_input_changes() -> anyhow::Result<()> {
+    const REPORT: &str = "06_Delivery/Plan-Report.md";
+    let dir = cases();
+    let root = dir.path().join("english");
+    let w = Workspace::open(&root)?;
+    let run = || -> anyhow::Result<Value> {
+        let out = Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&root)
+            .args(["pm", "plan"])
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let value: Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(value["reports"][0]["content"], w.read(REPORT)?);
+        assert_eq!(
+            value["reports"][0]["sha256"],
+            pm_agent::workspace::hash(w.read(REPORT)?.as_bytes())
+        );
+        Ok(value)
+    };
+    let original = run()?;
+    let pin = json!({"path":REPORT,"expected_sha256":original["reports"][0]["sha256"]});
+    let repeat = tools::execute(&w, "pm", &json!({"command":"plan","args":[]})).await?;
+    assert_eq!(original["reports"], repeat["reports"]);
+    tools::execute(&w, "read_document", &pin).await?;
+    let old = w.read(REPORT)?;
+    fs::write(w.path(REPORT)?, format!("{old}\nEdited\n"))?;
+    assert!(tools::execute(&w, "read_document", &pin).await.is_err());
+    assert_eq!(run()?["reports"], original["reports"]);
+    let mut previous = old;
+    for (path, from, to) in [
+        (
+            "05_Backlog/PBI-001.md",
+            "| 2.25 | 3 | 4.5 |",
+            "| 2.25 | 2.999999 | 4.5 |",
+        ),
+        ("06_Delivery/People.md", "| 0.8 |", "| 0.799999 |"),
+        ("00_Governance/Settings.md", "\n", "\n\n"),
+        ("06_Delivery/Planning.md", "2026-10-09", "2026-10-10"),
+    ] {
+        let text = w.read(path)?;
+        assert!(text.contains(from));
+        fs::write(w.path(path)?, text.replacen(from, to, 1))?;
+        let next = run()?;
+        let current = w.read(REPORT)?;
+        assert_ne!(
+            parse_note(&previous)?.0["plan_snapshot_sha256"],
+            parse_note(&current)?.0["plan_snapshot_sha256"],
+            "{path}"
+        );
+        if path.ends_with("Planning.md") {
+            assert_eq!(next["forecast"]["as_of"], "2026-10-10");
+        } else {
+            assert_eq!(parse_note(&previous)?.1, parse_note(&current)?.1, "{path}");
+        }
+        assert!(
+            tools::execute(&w, "read_document", &pin)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("pinned version")
+        );
+        previous = current;
+    }
+    Ok(())
+}

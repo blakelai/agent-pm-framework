@@ -1,6 +1,6 @@
 //! Deterministic rolling forecasts from the existing Markdown contract.
 //! Unknown effort is represented explicitly; this module never assigns work or dates.
-use crate::workspace::{Document, Workspace, atomic_write, hash, note, parse_note};
+use crate::workspace::{Document, Workspace, atomic_write_with, hash, note, parse_note};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -1032,15 +1032,34 @@ pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
     }
     ensure!(args.is_empty(), "plan accepts no arguments (use --help)");
     crate::scenarios::require_no_pending_apply(workspace)?;
-    // Invalid or unavailable translations leave the previous report intact.
-    let catalog = Catalog::load(workspace)?;
+    run_at(workspace, Utc::now())
+}
+
+// Only the tool envelope has a wall clock. The citable file is a deterministic
+// projection of one captured planning snapshot, including blocked outcomes.
+fn run_at(workspace: &Workspace, now: chrono::DateTime<Utc>) -> Result<Value> {
+    let generated_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let dest = workspace.path(REPORT)?;
+    let previous = read_report(&dest)?;
+    let inputs = match PinnedInputs::capture(workspace) {
+        Ok(p) => p,
+        Err(error) => {
+            // Locale problems are hard failures as before. Without a safe
+            // capture there is no verifiable report to publish.
+            Catalog::load(workspace)?;
+            return Ok(
+                json!({"exit_code":2,"successful":false,"stdout":"","stderr":format!("{error:#}"),"reports":[],"forecast":null,"totals":null,"engine":"rust","generated_at":generated_at}),
+            );
+        }
+    };
+    let catalog = &inputs.catalog;
     let title = catalog.text("plan_title")?;
-    let result = calculate_with(workspace, &catalog, None)
+    let result=inputs.forecast(&BTreeMap::new())
         .and_then(|plan| {
             let known=sum(plan.items.iter().filter_map(|i|i.remaining)).context("Total remaining effort overflow")?;
             let pending=plan.items.iter().filter(|i|i.remaining.is_none()).count();
             let totals=json!({"known_remaining":known,"pending_items":pending,"total_remaining":(pending==0).then_some(known)});
-            Ok((render(&plan,&catalog)?,plan,totals))
+            Ok((render(&plan,catalog)?,plan,totals))
         });
     let (body, status, error, forecast, totals) = match result {
         Ok((body, plan, totals)) => (body, "forecast", String::new(), Some(plan), totals),
@@ -1058,14 +1077,71 @@ pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
             )
         }
     };
+    let snapshot = hash(&serde_json::to_vec(&(
+        "pm-plan-v1",
+        &inputs.pins,
+        &forecast,
+        &totals,
+        status,
+        &body,
+    ))?);
     let content = note(
-        json!({"id":"REPORT-PLAN","type":"report","title":title,"language":catalog.language,"workflow_status":status,"generated_at":Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)}),
+        json!({"id":"REPORT-PLAN","type":"report","title":title,"language":catalog.language,"workflow_status":status,"plan_snapshot_sha256":snapshot}),
         &body,
     )?;
-    atomic_write(&workspace.path(REPORT)?, content.as_bytes())?;
+    publish_report(
+        workspace,
+        &dest,
+        previous.as_deref(),
+        &inputs.pins,
+        &content,
+    )?;
     Ok(
-        json!({"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
+        json!({"generated_at":generated_at,"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
     )
+}
+
+fn publish_report(
+    workspace: &Workspace,
+    dest: &std::path::Path,
+    previous: Option<&[u8]>,
+    pins: &BTreeMap<String, String>,
+    content: &str,
+) -> Result<()> {
+    let verify = || -> Result<()> {
+        crate::scenarios::require_no_pending_apply(workspace)?;
+        ensure!(
+            PinnedInputs::capture(workspace)?.pins == *pins,
+            "Planning inputs changed during calculation; rerun pm plan"
+        );
+        ensure!(
+            workspace.path(REPORT)? == dest && read_report(dest)?.as_deref() == previous,
+            "Plan report changed during calculation; rerun pm plan"
+        );
+        Ok(())
+    };
+    if previous == Some(content.as_bytes()) {
+        verify()?;
+    } else {
+        atomic_write_with(dest, content.as_bytes(), |_| verify())?;
+    }
+    Ok(())
+}
+
+fn read_report(dest: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(dest) {
+        Ok(bytes) => {
+            let (meta, _) = parse_note(std::str::from_utf8(&bytes)?)?;
+            ensure!(
+                meta["type"] == "report"
+                    && (meta.get("id").is_none() || meta["id"] == "REPORT-PLAN"),
+                "The report path contains a different record"
+            );
+            Ok(Some(bytes))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Used by Chat, structured editing, individual moves and batch review.
@@ -1237,4 +1313,96 @@ fn discussion_comparison_rejects_prose_and_unusable_inputs() {
     }
     let (_, line) = discussion_comparison(raw, "zh-TW").unwrap();
     assert!(line.contains("高情境缺口 8.42 人日") && line.contains("測試工作量未知"));
+}
+
+#[test]
+fn report_clock_is_not_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = Workspace::at(dir.path().to_owned());
+    let save =
+        |path: &str, bytes: &str| atomic_write_with(&w.path(path)?, bytes.as_bytes(), |_| Ok(()));
+    save(
+        "tools/locales/en.json",
+        include_str!("../../tools/locales/en.json"),
+    )?;
+    save(
+        "00_Governance/Settings.md",
+        &note(
+            json!({"type":"settings","agent_language":"en","document_language":"en"}),
+            "# Settings",
+        )?,
+    )?;
+    for path in INPUTS {
+        save(
+            path,
+            &note(
+                json!({"type":"Reference","title":"Input","language":"en"}),
+                "# Input",
+            )?,
+        )?;
+    }
+    let first = run_at(&w, "2026-01-01T00:00:00Z".parse()?)?;
+    let later = run_at(&w, "2030-02-01T00:00:00Z".parse()?)?;
+    assert_ne!(first["generated_at"], later["generated_at"]);
+    assert_eq!(first["exit_code"], 2);
+    assert_eq!(first["reports"], later["reports"]);
+    assert_eq!(later["reports"][0]["content"], w.read(REPORT)?);
+    save(
+        crate::schedule::ITERATIONS,
+        &note(
+            json!({"type":"Reference"}),
+            "| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 1 | 2026-01-02 | 2026-01-05 | Test |",
+        )?,
+    )?;
+    save(
+        crate::schedule::PLANNING,
+        &note(json!({"as_of":"2026-01-01"}), "# Planning")?,
+    )?;
+    save(
+        "00_Governance/Project.md",
+        &note(json!({"id":"PROJECT-TEST"}), "# Project")?,
+    )?;
+    save(
+        crate::schedule::PEOPLE,
+        &note(
+            json!({"type":"Reference"}),
+            "| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| X | Dev | 1 | PROJECT-TEST | 1 | 2 | 0.8 | 1 | 0 |",
+        )?,
+    )?;
+    let a = run_at(&w, "2026-01-01T00:00:00Z".parse()?)?;
+    let b = run_at(&w, "2030-02-01T00:00:00Z".parse()?)?;
+    assert_eq!(a["exit_code"], 0, "{}", a["stderr"]);
+    assert_ne!(a["generated_at"], b["generated_at"]);
+    assert_eq!(a["reports"], b["reports"]);
+    let pins = PinnedInputs::capture(&w)?.pins;
+    let bytes = w.read(REPORT)?;
+    save(
+        crate::schedule::PLANNING,
+        &note(json!({"as_of":"2026-01-02"}), "# Planning")?,
+    )?;
+    let err =
+        publish_report(&w, &w.path(REPORT)?, Some(bytes.as_bytes()), &pins, "stale").unwrap_err();
+    assert!(err.to_string().contains("inputs changed"));
+    assert_eq!(w.read(REPORT)?, bytes);
+    let pins = PinnedInputs::capture(&w)?.pins;
+    save(REPORT, &format!("{bytes}\nExternal edit"))?;
+    let err =
+        publish_report(&w, &w.path(REPORT)?, Some(bytes.as_bytes()), &pins, "stale").unwrap_err();
+    assert!(err.to_string().contains("report changed"));
+    assert!(w.read(REPORT)?.ends_with("External edit"));
+    for meta in [
+        json!({"type":"report","id":"REPORT-OTHER"}),
+        json!({"type":"pbi","id":"PBI-OTHER"}),
+    ] {
+        let other = note(meta, "# Other")?;
+        save(REPORT, &other)?;
+        assert!(
+            run(&w, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("different record")
+        );
+        assert_eq!(w.read(REPORT)?, other);
+    }
+    Ok(())
 }

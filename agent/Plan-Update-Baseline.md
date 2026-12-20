@@ -18,6 +18,7 @@ artifacts. A stage score cannot prove publication, durability or allocation.
 | Revision to preview | Pinned plan version, selected old wording and program-owned risk text | Whole candidate reviewed, old assumption visibly historical | Unknown selector, change to other fields, stale target |
 | Confirmation to disk | draft_preview.rs, runtime.rs | Reviewed bytes once, reload same version | Changed asset, question, PBI or plan |
 | Discussion | Pinned BRD, manual fallback and open order | Conditional windows only | Settled order or formal commitment |
+| Citable plan report | planning.rs and tests/planning.rs | Report bytes bind exact planning inputs, effective estimate state, business as-of and deterministic forecast. Wall time stays in the command result. | A no-op preserves the exact citation. Even a change hidden by rounding invalidates it. The first rebuild of a legacy timestamped report changes its hash once. Review older pins explicitly. |
 | Projection to scheduling | planning.rs, schedule.rs and editing.rs | Separate owner, role range, capacity and dependency checks | Expected-only or stale estimates cannot authorize assignment |
 | Execution | Current remaining role effort, preserved original scope | Valid progress keeps original receipt | Changed scope or original range requires review |
 
