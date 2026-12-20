@@ -8877,19 +8877,43 @@ fn prd_first_then_typed_requirement_without_reverse_edge() {
 
 #[tokio::test]
 async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work() {
+    review_discussion(false).await;
+}
+#[tokio::test]
+async fn standalone_delivery_discussion_with_deferred_brd_order() {
+    review_discussion(true).await;
+}
+async fn review_discussion(new: bool) {
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let brd = "04_Requirements/BRD-CLASS.md";
-    let plan = "04_Requirements/PLAN-CLASS.md";
+    let plan = if new {
+        "09_Operations/PLAN-CLASS.md"
+    } else {
+        "04_Requirements/PLAN-CLASS.md"
+    };
     let original = |kind: &str, id: &str| {
         note(json!({"id":id,"type":kind,"doc_status":"draft","language":w.language().unwrap(),"title":"Discussion","version":1}),"# Discussion\n\nEligibility pending.").unwrap()
     };
     for (p, k, i) in [(brd, "brd", "BRD-CLASS"), (plan, "plan", "PLAN-CLASS")] {
+        if new && p == plan {
+            continue;
+        }
         atomic_write(&w.path(p).unwrap(), original(k, i).as_bytes()).unwrap();
     }
-    let ask = |title: &str| json!({"question":title,"body":"Affects enrollment.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-CLASS","PLAN-CLASS"]});
+    let ask = |title: &str| {
+        if new {
+            json!({"question":title,"body":"Affects delivery order.","blocking_scope":"records","decision_impact":"decision","affected_paths":[brd]})
+        } else {
+            json!({"question":title,"body":"Affects enrollment.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-CLASS","PLAN-CLASS"]})
+        }
+    };
     let mut first = ask("Automatic waitlist?");
-    first["related"] = json!([ask("Eligibility?")]);
+    first["related"] = json!([ask(if new {
+        "Delivery order?"
+    } else {
+        "Eligibility?"
+    })]);
     let (url, queue, _, server) = server(vec![chat(
         "",
         vec![call(0, "both", "ask_clarification", first)],
@@ -8973,23 +8997,80 @@ async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work
     run(vec!["--session", &id, "--independent"]).await;
     assert_eq!(load().questions.len(), 2);
     let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
-    let old = w.read(plan).unwrap();
+    if new {
+        let mut m = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+        // Synthetic saved BRD checkpoint. The question and its published sibling above are real CLI outputs.
+        m["pending_decisions"] = json!([{"id":held.trim_start_matches("07_Decisions/").trim_end_matches(".md"),"question":"Delivery order?","question_sha256":pin(held)["sha256"],"affected_path":brd}]);
+        atomic_write(
+            &w.path(brd).unwrap(),
+            note(m, "# Discussion\n\n首波人工補位").unwrap().as_bytes(),
+        )
+        .unwrap();
+    }
+    let old = if new {
+        original("delivery_plan", "PLAN-CLASS")
+    } else {
+        w.read(plan).unwrap()
+    };
     let mut m = workspace::parse_note(&old).unwrap().0;
-    m["parents"] = json!(["BRD-CLASS"]);
+    m["parents"] = if new {
+        json!([brd])
+    } else {
+        json!(["BRD-CLASS"])
+    };
+    if new {
+        m["advisory_only"] = json!(true);
+    }
     let candidate = note(
         m,
-        "# Discussion\n\n首波人工補位\n\nEligibility and live data authorization pending.",
+        if new {
+            "# Discussion\n\n首波人工補位\n\n3–6 月討論階段，交付先後與正式資料使用仍待決。"
+        } else {
+            "# Discussion\n\n首波人工補位\n\nEligibility and live data authorization pending."
+        },
     )
     .unwrap();
-    let args = json!({"path":plan,"content":candidate,"expected_hash":hash(old.as_bytes()),"citations":[pin(brd),pin(held),pin(decided)]});
+    let args = json!({"path":plan,"content":candidate,"expected_hash":if new {Value::Null}else{json!(hash(old.as_bytes()))},"citations":[pin(brd),pin(held),pin(decided)]});
     let mut review = json!({"decision":"supported","checked_sources":[brd,held,decided,asset],"assessments":assessment_values(&candidate,&asset,decision),"findings":[],"question":"","body":""});
     review["assessments"][1]["evidence"] =
         json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]);
     review["assessments"][2] =
         json!({"unit_id":3,"classification":"unknown","rationale":"Explicit gate.","evidence":[]});
+    if new {
+        for (tag, field) in [
+            ("no_question", None),
+            ("schedule", Some("sprint")),
+            ("approval", Some("workflow_status")),
+        ] {
+            let mut invalid = args.clone();
+            if let Some(field) = field {
+                let (mut meta, body) = workspace::parse_note(&candidate).unwrap();
+                meta[field] = if field == "sprint" {
+                    json!(1)
+                } else {
+                    json!("approved")
+                };
+                invalid["content"] = json!(note(meta, &body).unwrap());
+            } else {
+                invalid["citations"] = json!([pin(brd), pin(decided)]);
+            }
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, tag, "write_draft", invalid)]),
+                chat("Not written.", vec![]),
+            ]);
+            run(vec!["--session", &id, "--independent"]).await;
+            assert!(load().draft_reviews.is_empty() && !w.path(plan).unwrap().exists());
+        }
+    }
     let mut bad = args.clone();
-    bad["content"] =
-        json!(candidate.replace("首波人工補位", "Everyone eligible for live rollout."));
+    bad["content"] = json!(candidate.replace(
+        "首波人工補位",
+        if new {
+            "Resident workflow approved to ship first."
+        } else {
+            "Everyone eligible for live rollout."
+        }
+    ));
     let mut rejected = review.clone();
     rejected["decision"] = json!("revise_draft");
     rejected["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Unconfirmed eligibility.","evidence":[]});
@@ -9006,7 +9087,11 @@ async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work
         ]);
         run(vec!["--session", &id, "--independent"]).await;
         let s = load();
-        assert_eq!(w.read(plan).unwrap(), old);
+        if new {
+            assert!(!w.path(plan).unwrap().exists())
+        } else {
+            assert_eq!(w.read(plan).unwrap(), old);
+        }
         assert_eq!(s.questions.len(), 2);
         assert_eq!(w.read(held).unwrap(), before);
         assert_eq!(
@@ -9020,6 +9105,27 @@ async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work
             continue;
         }
         let p = s.draft_preview.as_ref().unwrap();
+        if new {
+            for changed in [brd, held, decided, &asset] {
+                let old = w.read(changed).unwrap();
+                atomic_write(
+                    &w.path(changed).unwrap(),
+                    format!("{old}\nChanged").as_bytes(),
+                )
+                .unwrap();
+                let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                    .arg("--vault")
+                    .arg(&w.root)
+                    .arg("--config")
+                    .arg(&cfg)
+                    .args(["chat", "--session", &id, "--apply-draft", &p.id])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(!out.status.success() && !w.path(plan).unwrap().exists());
+                atomic_write(&w.path(changed).unwrap(), old.as_bytes()).unwrap();
+            }
+        }
         run(vec!["--session", &id, "--apply-draft", &p.id]).await;
         assert_eq!(
             w.read(plan).unwrap(),
@@ -9033,6 +9139,10 @@ async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work
         );
     }
 
+    if new {
+        server.abort();
+        return;
+    }
     let old_brd = w.read(brd).unwrap();
     let revised = note(
         workspace::parse_note(&old_brd).unwrap().0,
@@ -9479,7 +9589,28 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let reverse = days == 1.75;
         let (dev, qa) = if reverse { (qa, dev) } else { (dev, qa) };
         let (first_index, second_index) = if reverse { (1, 0) } else { (0, 1) };
-        let ask = |t: &str, paths: Value| json!({"question":t,"body":"Expected effort changes the proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":paths});
+        let ask = |t: &str, paths: Value| {
+            // Exercise ID-only, path-only and mixed scopes through the same lifecycle.
+            let mut a = json!({"question":t,"body":"Expected effort changes the proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":paths});
+            if split && days != 2.25 {
+                let mut targets = paths.as_array().unwrap().clone();
+                let keep = usize::from(reverse);
+                let ids = targets
+                    .drain(keep..)
+                    .map(|p| {
+                        std::path::Path::new(p.as_str().unwrap())
+                            .file_stem()
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .to_string()
+                    })
+                    .collect::<Vec<_>>();
+                a["affected_ids"] = json!(ids);
+                a["affected_paths"] = json!(targets);
+            }
+            a
+        };
         let first = if split {
             let mut a = ask(
                 if reverse {
@@ -9639,11 +9770,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             assert_eq!(start.questions.len(), 2);
             for (q, item) in start.questions.iter().zip([dev, qa]) {
                 let m = workspace::parse_note(&w.read(&q.path).unwrap()).unwrap().0;
-                let paths = m["affected_paths"].as_array().unwrap();
-                assert!(
-                    paths.len() == 2
-                        && paths.contains(&json!(item))
-                        && paths.contains(&json!(plan))
+                let expected = ask("scope", json!([item, plan]));
+                assert_eq!(m["affected_paths"], expected["affected_paths"]);
+                assert_eq!(
+                    m["affected_ids"],
+                    expected["affected_ids"]
+                        .as_array()
+                        .map_or(json!([]), |v| json!(v))
                 );
             }
             assert!(load().questions[0].resolved && load().questions[1].is_pending());

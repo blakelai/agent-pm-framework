@@ -174,6 +174,36 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Resolve only explicitly named, existing records. A downstream dependency
+/// or a planned path cannot authorize an estimate or a discussion parent.
+pub(crate) fn active_roots(records: &Records, meta: &Value) -> Result<BTreeSet<String>> {
+    scope(records, meta)?;
+    ensure!(
+        meta["blocking_scope"] == "records",
+        "Expected bounded record scope"
+    );
+    let mut paths = BTreeSet::new();
+    for id in list(meta, "affected_ids")? {
+        paths.insert(records.by_id(&id)?.path.clone());
+    }
+    for path in list(meta, "affected_paths")? {
+        let path = records.scope_path(&path)?;
+        let doc = records
+            .active
+            .iter()
+            .find(|d| d.path == path)
+            .context("Expected existing affected record")?;
+        ensure!(
+            records
+                .by_id(doc.id.as_deref().context("Missing affected record ID")?)?
+                .path
+                == path
+                && paths.insert(path),
+            "Ambiguous or repeated affected record"
+        );
+    }
+    Ok(paths)
+}
 #[derive(Debug)]
 pub(crate) struct InvalidQuestionScope;
 impl std::fmt::Display for InvalidQuestionScope {
@@ -876,6 +906,40 @@ pub(crate) fn provisional_questions(
                 !advisory_pins.is_empty(),
                 "Pin the published decision for the same proposed work. This does not settle the open question."
             );
+        } else if crate::grounding::standalone_discussion(&meta, path) {
+            let only_parent = |d: &Document| {
+                active_roots(&records, &d.metadata)
+                    .is_ok_and(|roots| roots.len() == 1 && roots.contains(affected_path))
+            };
+            let pinned = |d: &Document| {
+                citations
+                    .iter()
+                    .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
+            };
+            ensure!(
+                q.metadata["workflow_status"] == "open"
+                    && only_parent(q)
+                    && pinned(q)
+                    && intersections.iter().all(|p| p.as_str() == affected_path),
+                "Pin the open BRD decision; other dependencies remain blocked"
+            );
+            let session = records::string(&q.metadata, "session_id")?;
+            let mut found = false;
+            for d in records.active.iter().filter(|d| {
+                d.kind == "question"
+                    && d.metadata["session_id"] == session
+                    && d.metadata["workflow_status"] == "resolved"
+                    && pinned(d)
+                    && only_parent(d)
+            }) {
+                if cleared(&records, d)
+                    && crate::runtime::Session::verify_published_source(w, &records, d).is_ok()
+                {
+                    advisory_pins.insert(d.path.clone(), d.hash.clone());
+                    found = true;
+                }
+            }
+            ensure!(found, "Pin a published decision on this same BRD");
         } else if let Some((brd, plan)) = discussion {
             ensure!(
                 q.metadata["workflow_status"] == "open"

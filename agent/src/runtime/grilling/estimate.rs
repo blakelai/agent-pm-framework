@@ -190,20 +190,17 @@ impl Estimate {
             m["workflow_status"] == "open"
                 && m["blocking_scope"] == "records"
                 && m["decision_impact"] == "decision"
-                && m["affected_ids"] == json!([])
                 && m["clarification_schema"] == clarification::PROFILE
                 && days.is_finite()
                 && days > 0.,
             "Expected an open scoped question and positive expected effort"
         );
-        let paths = m["affected_paths"]
-            .as_array()
-            .context("Missing affected paths")?;
-        let mut paths = paths.clone();
+        let records = records::Records::load(w)?;
+        let mut paths = clarification::active_roots(&records, m)?;
         let sibling = if let Some(path) = pending {
             let other = records::read(w, path)?;
             clarification::validate_recipient(
-                &records::Records::load(w)?,
+                &records,
                 &other,
                 &records::string(m, "session_id")?,
             )?;
@@ -217,31 +214,23 @@ impl Estimate {
                     && meta["answer_path"].is_null()
                     && meta["clarification_schema"] == clarification::PROFILE
                     && meta["decision_impact"] == "decision"
-                    && meta["blocking_scope"] == "records"
-                    && meta["affected_ids"] == json!([]),
+                    && meta["blocking_scope"] == "records",
                 "Expected a separate unanswered sizing question in this session"
             );
-            let affected = meta["affected_paths"]
-                .as_array()
-                .context("Missing pending scope")?;
+            let affected = clarification::active_roots(&records, meta)?;
             let shared = paths
                 .iter()
-                .find(|v| v.as_str().is_some_and(|s| s.starts_with("09_Operations/")))
+                .find(|v| v.starts_with("09_Operations/"))
                 .context("Missing shared plan")?;
             ensure!(
                 paths.len() == 2
-                    && paths.contains(&json!(item))
+                    && paths.contains(item)
                     && affected.len() == 2
                     && affected.contains(shared)
-                    && !affected.contains(&json!(item)),
+                    && !affected.contains(item),
                 "Require distinct package questions with the same plan"
             );
-            let additional = affected
-                .iter()
-                .find(|v| *v != shared)
-                .context("Missing other package")?
-                .clone();
-            paths.push(additional);
+            paths.extend(affected);
             Some((other.path, other.hash))
         } else {
             None
@@ -250,8 +239,8 @@ impl Estimate {
         let mut scope_pins = BTreeMap::new();
         let mut work = BTreeMap::new();
         let mut plan = None;
-        for p in paths {
-            let path = p.as_str().context("Expected path")?;
+        for path in &paths {
+            let path = path.as_str();
             let d = records::read(w, path)?;
             ensure!(
                 d.metadata["doc_status"] == "draft"
@@ -986,7 +975,13 @@ pub(crate) fn applicability(
             let affected = docs
                 .iter()
                 .find(|d| d.path == question)
-                .and_then(|q| q.metadata["affected_paths"].as_array());
+                .filter(|q| q.kind == "question")
+                .and_then(|q| {
+                    let records = index
+                        .get_or_init(|| records::Records::for_edit(w).ok())
+                        .as_ref()?;
+                    clarification::active_roots(records, &q.metadata).ok()
+                });
             for pin in pins {
                 let Some(path) = pin["resource"]
                     .as_str()
@@ -994,7 +989,7 @@ pub(crate) fn applicability(
                 else {
                     continue;
                 };
-                if affected.is_some_and(|list| !list.iter().any(|p| p == path)) {
+                if affected.as_ref().is_some_and(|list| !list.contains(path)) {
                     continue;
                 }
                 let entry = output.entry(path.into()).or_insert_with(|| Applicability {

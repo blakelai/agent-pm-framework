@@ -1527,6 +1527,9 @@ impl Runtime {
             prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Leave later-stage decisions pending until their work begins. When proposing a future gate alongside an independent provisional draft, mark decision_timing later_gate and identify its actual downstream target. Questions needed for the present decision are current. Do not propose incidental_management questions.\n");
         }
         if self.preview_prd_drafts {
+            if s.questions.iter().any(|q| q.is_pending()) {
+                prompt.push_str("For a standalone discussion under an explicitly deferred BRD decision, after a sibling decision was published, propose a new 09_Operations/ delivery_plan with advisory_only: true, version: 1, doc_status: draft, sole BRD parent. Pin BRD, open and resolved Questions, published decision and original sources. Include an explicit separate unknown line for pending order. Only conditional windows, no assignments, forecast or commitments. Preview requires confirmation.\n");
+            }
             prompt.push_str("Chat pauses a supported PRD write_draft call for user review. Use one PRD candidate per call. Only the application records confirmation after showing the exact proposal. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
         }
         if let Some(goal) = s.goal.as_ref().filter(|goal| goal.is_active()) {
@@ -2063,7 +2066,8 @@ impl Runtime {
                                     && s.questions
                                         .iter()
                                         .any(|q| q.is_pending() && q.path == blocked[0].path)
-                                || (grounding::discussion_pair(&m, path)
+                                || (grounding::standalone_discussion(&m, path)
+                                    || grounding::discussion_pair(&m, path)
                                     || (kind == "brd"
                                         && self.workspace.path(path)?.exists()
                                         && blocked.iter().all(|b| {
@@ -2081,7 +2085,13 @@ impl Runtime {
                                             .iter()
                                             .any(|q| q.is_pending() && q.path == b.path)
                                             && crate::records::read(&self.workspace, &b.path)
-                                                .is_ok_and(|q| s.held_reply(&q).is_some())
+                                                .is_ok_and(|q| match s.held_reply(&q) {
+                                                    Some(grilling::Hold::Deferred) => true,
+                                                    Some(grilling::Hold::Ambiguous) => {
+                                                        !grounding::standalone_discussion(&m, path)
+                                                    }
+                                                    None => false,
+                                                })
                                     }))
                             && let Some(id) = m["id"].as_str()
                         {
@@ -2384,15 +2394,14 @@ impl Runtime {
                     if self.preview_prd_drafts
                         && (parse_note(&packet.candidate)?.0["type"] == "prd"
                             || packet.partial_line.is_some()
-                            || provisional_identity
-                                .as_ref()
-                                .is_some_and(|(_, k)| k == "plan")
-                                && {
-                                    let m = parse_note(&packet.candidate)?.0;
-                                    m.get("forecast_version").is_some()
-                                        || m["advisory_only"] == true
-                                        || grounding::discussion_pair(&m, &packet.path)
-                                })
+                            || provisional_identity.as_ref().is_some_and(|(_, k)| {
+                                matches!(k.as_str(), "plan" | "delivery_plan")
+                            }) && {
+                                let m = parse_note(&packet.candidate)?.0;
+                                m.get("forecast_version").is_some()
+                                    || m["advisory_only"] == true
+                                    || grounding::discussion_pair(&m, &packet.path)
+                            })
                     {
                         match DraftPreview::new(
                             &self.workspace,

@@ -453,6 +453,13 @@ fn testcase_acceptance_parent(
     Ok(Some(pbi.clone()))
 }
 
+pub(crate) fn standalone_discussion(meta: &Value, path: &str) -> bool {
+    meta["type"] == "delivery_plan"
+        && meta["advisory_only"] == true
+        && meta["parents"].as_array().is_some_and(|p| p.len() == 1)
+        && path.starts_with("09_Operations/")
+}
+
 pub(crate) fn discussion_pair(meta: &Value, path: &str) -> bool {
     meta["type"] == "plan"
         && meta.get("forecast_version").is_none()
@@ -492,8 +499,9 @@ impl Packet {
             citations,
         )?;
         let (mut meta, mut body) = parse_note(&candidate)?;
+        let standalone = standalone_discussion(&meta, path);
         let advisory = identity.1 == "plan" && meta["advisory_only"] == true;
-        if advisory {
+        if advisory || standalone {
             ensure!(
                 path.starts_with("09_Operations/")
                     && !w.path(path)?.exists()
@@ -522,7 +530,8 @@ impl Packet {
         ensure!(
             meta["id"] == identity.0
                 && meta["type"] == identity.1
-                && ((identity.1 == "brd" && path.starts_with("04_Requirements/"))
+                && (standalone
+                    || (identity.1 == "brd" && path.starts_with("04_Requirements/"))
                     || (design_parent(&identity.1).is_some()
                         && path.starts_with(match identity.1.as_str() {
                             "pbi" => "05_Backlog/",
@@ -556,7 +565,21 @@ impl Packet {
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
         let package_plan = identity.1 == "plan" && meta.get("forecast_version").is_some();
         let mut pair = None;
-        let lineage = if discussion {
+        let lineage = if standalone {
+            let parents = records.targets(meta.get("parents"), &["brd"])?;
+            ensure!(
+                parents.len() == 1
+                    && parents[0].path.starts_with("04_Requirements/")
+                    && parents[0].metadata["doc_status"] == "draft"
+                    && parents[0].metadata["baseline_id"].is_null()
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == parents[0].path && c["sha256"] == parents[0].hash),
+                "Pin one current unbaselined BRD draft"
+            );
+            crate::records::positive_version(&parents[0].metadata)?;
+            parents
+        } else if discussion {
             let prior = crate::records::read(w, path)?;
             ensure!(
                 prior.kind == identity.1
@@ -704,7 +727,8 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
-            if (advisory && key == "advisory_only")
+            if (standalone && matches!(key.as_str(), "advisory_only" | "parents"))
+                || (advisory && key == "advisory_only")
                 || (discussion && identity.1 == "plan" && key == "parents")
                 || (package_plan
                     && matches!(
@@ -747,7 +771,7 @@ impl Packet {
         let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
         let mut packet = Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)?;
-        if advisory {
+        if advisory || standalone {
             for (path, digest) in advisory_pins {
                 let answer = packet
                     .resolved_answers
@@ -757,7 +781,7 @@ impl Packet {
                 answer.advisory_basis = true;
             }
         }
-        if discussion || advisory {
+        if discussion || advisory || standalone {
             ensure!(
                 !packet.resolved_answers.is_empty(),
                 "A verified conclusion section is required"
@@ -994,7 +1018,13 @@ impl Packet {
         } else {
             POLICY.to_owned()
         };
-        let policy = if self.partial_line.is_some() {
+        let policy = if provisional
+            && parse_note(&self.candidate).is_ok_and(|(m, _)| standalone_discussion(&m, &self.path))
+        {
+            format!(
+                "{policy} Review discussion windows only. Require a supported premise citing the exact published decision section, and an explicit unknown unit for pending order. Reject settled sequence, assignments, approval or commitments. Cite independent original evidence for each supported unit."
+            )
+        } else if self.partial_line.is_some() {
             format!(
                 "{policy} Review every unit, including the application-generated risk_supplement. Its required classifications and evidence apply only to acceptance. Check the text and source independently; report a disagreement through normal findings. The heading is structural. Only the exact single expected-effort line is confirmed. The pending notice is unknown, even when repeated verbatim in the conclusion. Use empty evidence for the heading and pending notice. Never cite the pending section as a decision. Earlier ranges remain historical comparisons, not commitments."
             )
@@ -1427,6 +1457,9 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             expected.id
         );
     }
+    let standalone = provisional
+        && standalone_discussion(&metadata, &packet.path)
+        && matches!(review.decision, Decision::Supported);
     let mut cites_decision = false;
     let mut unresolved = false;
     for assessment in &mut review.assessments {
@@ -1441,12 +1474,14 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                 "Grounding evidence must quote the actual supplied source"
             );
         }
-        if advisory {
+        if advisory || standalone {
             cites_decision |= matches!(assessment.classification, Classification::Supported)
                 && assessment.evidence.iter().any(|e| {
                     e.path.starts_with("01_Sources/Assets/CLARIFICATION-")
                         && packet.independent_quote(e, true)
                 });
+        }
+        if advisory {
             let heading = assessment.unit_id == 1
                 && packet
                     .units
@@ -1507,13 +1542,9 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                                 .any(|e| package_quote(packet, p, k, e)))
                         ))
                         && (!provisional
-                            || assessment.evidence.iter().any(|e| (!discussion_pair(
-                                &metadata,
-                                &packet.path
-                            ) && metadata["type"]
-                                .as_str()
-                                .and_then(design_parent)
-                                .is_none()
+                            || assessment.evidence.iter().any(|e| (!standalone
+                                && !discussion_pair(&metadata, &packet.path)
+                                && metadata["type"].as_str().and_then(design_parent).is_none()
                                 || [
                                     "01_Sources/Assets/",
                                     "03_Systems/Snapshots/",
@@ -1540,8 +1571,16 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         }
     }
     ensure!(
-        !advisory || cites_decision,
+        !(advisory || standalone) || cites_decision,
         "Ground a conditional premise in the verified published decision section for the affected work"
+    );
+    ensure!(
+        !standalone
+            || review
+                .assessments
+                .iter()
+                .any(|a| a.classification == Classification::Unknown),
+        "Explicitly retain the outstanding decision as unknown"
     );
     // Defer only the disposition mismatch. Never mutate an assessment to
     // manufacture a valid review, or short-circuit the other contract checks.
