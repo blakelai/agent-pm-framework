@@ -642,6 +642,11 @@ mod tests {
                 "Staffing is undecided, but reprints keep the original number.",
                 "Reprints keep the original number.",
             ),
+            (
+                "Undecided, correction: reprints retain the number.",
+                "Reprints retain the number.",
+            ),
+            ("未定案；更正，重印保留原號。", "重印保留原號。"),
             ("人力尚未定案；重印保留原號。", "重印保留原號。"),
         ] {
             let (_dir, rt, mut s, mut replies) = round_fixture().await;
@@ -661,6 +666,8 @@ mod tests {
     async fn held_replies_cannot_be_promoted_by_rephrasing() {
         for text in [
             "尚未定案；請標明影響",
+            "The policy is undecided.",
+            "重印規則尚未定案。",
             "Undecided.",
             "Not decided",
             "尚未決定。",

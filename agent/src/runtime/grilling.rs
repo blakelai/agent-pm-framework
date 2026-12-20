@@ -33,27 +33,61 @@ impl Hold {
         if text.split_whitespace().next() == Some("/defer") {
             return Some(Self::Deferred);
         }
-        let clause = text
-            .split(['；', ';', '。', '!', '！', '.', ',', '，'])
-            .next()?
-            .trim()
-            .to_lowercase();
-        // Match standalone replies, not a suffix in a qualified or negated sentence.
-        if [
-            "尚未定案",
-            "未決定",
-            "未定案",
-            "尚未決定",
-            "not decided",
-            "undecided",
-            "to be decided",
+        let reply = text.to_lowercase();
+        let mut clauses = reply
+            .split(['；', ';', '。', '!', '！', '.', ',', '，', '\n'])
+            .map(str::trim)
+            .filter(|clause| !clause.is_empty());
+        let status = Self::status_clause(clauses.next()?)?;
+        // A request to document impact does not supply a decision. Any other
+        // continuation may contain substantive input: review the original reply.
+        clauses
+            .all(|clause| {
+                Self::status_clause(clause).is_some()
+                    || matches!(clause, "請標明影響" | "please note the impact")
+            })
+            .then_some(status)
+    }
+
+    fn status_clause(clause: &str) -> Option<Self> {
+        // Strip only complete, neutral subjects. A negation, condition or
+        // other qualifier must never disappear while extracting the predicate.
+        let subject_clause = [
+            "目前的",
+            "這項",
+            "重印",
+            "列印",
+            "審核",
+            "交付",
+            "驗收",
+            "發布",
         ]
-        .contains(&clause.as_str())
-        {
+        .iter()
+        .find_map(|modifier| clause.strip_prefix(modifier))
+        .unwrap_or(clause);
+        let predicate = ["規則", "政策", "方案", "決策"]
+            .iter()
+            .find_map(|subject| subject_clause.strip_prefix(subject))
+            .or_else(|| {
+                ["the policy is ", "the rule is ", "it is ", "this is "]
+                    .iter()
+                    .find_map(|subject| clause.strip_prefix(subject))
+            })
+            .unwrap_or(clause);
+        if matches!(
+            predicate,
+            "尚未定案"
+                | "未決定"
+                | "未定案"
+                | "尚未決定"
+                | "not decided"
+                | "undecided"
+                | "to be decided"
+        ) {
             return Some(Self::Deferred);
         }
-        if matches!(
-            clause.as_str(),
+        matches!(
+            clause,
             "不確定"
                 | "不知道"
                 | "不清楚"
@@ -62,10 +96,8 @@ impl Hold {
                 | "maybe"
                 | "tbd"
                 | "unknown"
-        ) {
-            return Some(Self::Ambiguous);
-        }
-        None
+        )
+        .then_some(Self::Ambiguous)
     }
 }
 
