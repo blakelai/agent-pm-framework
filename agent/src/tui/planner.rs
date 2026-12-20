@@ -774,6 +774,8 @@ mod tests {
                     remaining: None,
                     assignment_status: "unestimated".into(),
                     estimate_issue: None,
+                    applicability: None,
+                    historical_comparison: None,
                 }],
                 messages: vec![],
             }),

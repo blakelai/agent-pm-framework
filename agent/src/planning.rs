@@ -48,6 +48,22 @@ pub struct Capacity {
     pub effort: f64,
     pub items: Vec<String>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateState {
+    ThreePoint,
+    ExpectedOnly(f64),
+    Pending,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Applicability {
+    pub question: String,
+    pub question_hash: String,
+    pub source: String,
+    pub sha256: String,
+    pub state: EstimateState,
+}
+type Decisions = BTreeMap<String, Applicability>;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
@@ -60,6 +76,10 @@ pub struct Item {
     pub assignment_status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_issue: Option<EstimateIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<Applicability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub historical_comparison: Option<f64>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EstimateIssue {
@@ -348,7 +368,7 @@ fn calculate_with(
             read(workspace, path)
         }
     };
-    let documents = || {
+    let documents = || -> Result<Vec<Document>> {
         let mut documents = workspace.documents()?;
         if let Some((path, content)) = replacement {
             let (metadata, body) = parse_note(content)?;
@@ -365,7 +385,9 @@ fn calculate_with(
         }
         Ok(documents)
     };
-    calculate_from(t, read_input, documents)
+    let docs = documents()?;
+    let decisions = crate::runtime::applicability(workspace, &docs)?;
+    calculate_from(t, read_input, || Ok(docs), &decisions, &BTreeMap::new())
 }
 
 fn check_links(workspace: &Workspace) -> Result<()> {
@@ -395,6 +417,7 @@ const INPUTS: [&str; 4] = [
 pub(crate) struct PinnedInputs {
     pub pins: BTreeMap<String, String>,
     pub items: Vec<Document>,
+    decisions: Decisions,
     notes: BTreeMap<&'static str, String>,
     catalog: Catalog,
 }
@@ -412,14 +435,22 @@ impl PinnedInputs {
             pins.insert(path.into(), hash(text.as_bytes()));
             notes.insert(path, text);
         }
-        let items: Vec<_> = w
-            .documents()?
+        let docs = w.documents()?;
+        let decisions = crate::runtime::applicability(w, &docs)?;
+        for (path, decision) in &decisions {
+            pins.insert(
+                format!("estimate:{path}"),
+                hash(&serde_json::to_vec(decision)?),
+            );
+        }
+        let items: Vec<_> = docs
             .into_iter()
             .filter(|d| managed(d) && d.kind == "pbi")
             .collect();
         pins.extend(items.iter().map(|d| (d.path.clone(), d.hash.clone())));
         Ok(Self {
             pins,
+            decisions,
             items,
             notes,
             catalog,
@@ -427,7 +458,7 @@ impl PinnedInputs {
     }
 
     pub fn forecast(&self, moves: &BTreeMap<String, Option<i64>>) -> Result<Forecast> {
-        self.calculate(|| {
+        self.calculate(moves, || {
             let mut docs = self.items.clone();
             for doc in &mut docs {
                 if let Some(sprint) = doc.id.as_ref().and_then(|id| moves.get(id)) {
@@ -439,7 +470,7 @@ impl PinnedInputs {
     }
 
     pub fn forecast_edits(&self, changes: &BTreeMap<&str, &str>) -> Result<Forecast> {
-        self.calculate(|| {
+        self.calculate(&BTreeMap::new(), || {
             let mut docs = self.items.clone();
             for doc in &mut docs {
                 if let Some(content) = changes.get(doc.path.as_str()) {
@@ -450,11 +481,17 @@ impl PinnedInputs {
         })
     }
 
-    fn calculate(&self, documents: impl FnOnce() -> Result<Vec<Document>>) -> Result<Forecast> {
+    fn calculate(
+        &self,
+        moves: &BTreeMap<String, Option<i64>>,
+        documents: impl FnOnce() -> Result<Vec<Document>>,
+    ) -> Result<Forecast> {
         calculate_from(
             &self.catalog,
             |path| parse_note(&self.notes[path]).with_context(|| path.to_owned()),
             documents,
+            &self.decisions,
+            moves,
         )
     }
 }
@@ -463,6 +500,8 @@ fn calculate_from(
     t: &Catalog,
     read_input: impl Fn(&str) -> Result<(Value, String)>,
     documents: impl FnOnce() -> Result<Vec<Document>>,
+    decisions: &Decisions,
+    moves: &BTreeMap<String, Option<i64>>,
 ) -> Result<Forecast> {
     let (_, body) = read_input("06_Delivery/Iterations.md")?;
     let mut periods = BTreeMap::new();
@@ -632,6 +671,8 @@ fn calculate_from(
             remaining: None,
             assignment_status: "inactive".into(),
             estimate_issue: None,
+            applicability: None,
+            historical_comparison: None,
         };
         if matches!(state, "done" | "cancelled") {
             item.remaining = Some(0.);
@@ -650,30 +691,85 @@ fn calculate_from(
             };
             Ok((sum(initial.values().copied())?, remaining))
         })();
-        let estimate = match estimates {
-            Ok((initial, remaining)) => {
-                item.original = Some(initial);
-                item.remaining = Some(sum(remaining.values().copied())?);
-                Some(remaining)
+        let mut comparison = false;
+        let estimate = if let Some(basis) = decisions
+            .get(&d.path)
+            .filter(|b| b.state != EstimateState::ThreePoint)
+        {
+            item.applicability = Some(basis.clone());
+            item.historical_comparison = estimates.as_ref().ok().map(|v| v.0);
+            if let EstimateState::ExpectedOnly(days) = basis.state {
+                item.remaining = Some(days);
             }
-            Err(e) if sprint.is_some() => return Err(e.context(id.clone())),
-            Err(e) => {
-                let kind = if e.is::<MissingEstimate>() {
-                    "missing"
-                } else {
-                    "invalid"
-                };
-                item.estimate_issue = Some(EstimateIssue {
-                    kind: kind.into(),
-                    message: format!("{id}: {e:#}"),
-                });
+            comparison = sprint.is_some() && moves.contains_key(id);
+            let label = match (&basis.state, t.language.as_str()) {
+                (EstimateState::ExpectedOnly(days), "zh-TW") => {
+                    format!("僅確認預期工作量 {days} 人日，三點估算待確認")
+                }
+                (EstimateState::ExpectedOnly(days), _) => {
+                    format!("Only expected effort confirmed: {days} person-days. Range pending")
+                }
+                (_, "zh-TW") => "工作量待確認，合計未知".to_owned(),
+                _ => "Effort pending. Total unknown".to_owned(),
+            };
+            let comparison_label = if t.language == "zh-TW" {
+                "原表僅供歷史模擬，不可指派"
+            } else {
+                "Historical comparison only, not assignable"
+            };
+            messages.push(format!("{id}: {label}. {comparison_label}."));
+            if comparison {
+                Some(
+                    estimates
+                        .with_context(|| format!("{id}: unavailable historical simulation"))?
+                        .1,
+                )
+            } else {
                 None
             }
+        } else {
+            item.applicability = decisions.get(&d.path).cloned();
+            match estimates {
+                Ok((initial, remaining)) => {
+                    item.original = Some(initial);
+                    item.remaining = Some(sum(remaining.values().copied())?);
+                    Some(remaining)
+                }
+                Err(e) if sprint.is_some() => return Err(e.context(id.clone())),
+                Err(e) => {
+                    let kind = if e.is::<MissingEstimate>() {
+                        "missing"
+                    } else {
+                        "invalid"
+                    };
+                    item.estimate_issue = Some(EstimateIssue {
+                        kind: kind.into(),
+                        message: format!("{id}: {e:#}"),
+                    });
+                    None
+                }
+            }
         };
-        item.assignment_status = match (sprint, &estimate) {
-            (Some(_), _) => "assigned",
-            (None, Some(_)) => "estimated_unassigned",
-            (None, None) => "unestimated",
+        item.assignment_status = if comparison {
+            "historical_simulation"
+        } else if item
+            .applicability
+            .as_ref()
+            .is_some_and(|a| a.state != EstimateState::ThreePoint)
+        {
+            if sprint.is_some() {
+                "assignment_needs_review"
+            } else if item.remaining.is_some() {
+                "expected_only_unassigned"
+            } else {
+                "pending_estimate"
+            }
+        } else {
+            match (sprint, &estimate) {
+                (Some(_), _) => "assigned",
+                (None, Some(_)) => "estimated_unassigned",
+                (None, None) => "unestimated",
+            }
         }
         .into();
         if let Some(sprint) = sprint {
@@ -682,7 +778,7 @@ fn calculate_from(
                 period.end >= as_of,
                 "{id}: unfinished work assigned to a past Sprint; reschedule it"
             );
-            for (role, amount) in estimate.unwrap() {
+            for (role, amount) in estimate.into_iter().flatten() {
                 let cap = caps.get_mut(&(sprint, role.clone())).with_context(|| {
                     format!("{id}: no capacity row for {role}, Sprint {sprint}")
                 })?;
@@ -848,6 +944,16 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
                 .unwrap_or(t.text("unscheduled")?)
         ));
     }
+    for item in &plan.items {
+        if let Some(value) = item.historical_comparison {
+            let label = if t.language == "zh-TW" {
+                "歷史估值，僅供比較"
+            } else {
+                "Historical estimate for comparison only"
+            };
+            body.push_str(&format!("\n> {} · {label}: {value:.2}\n", item.id));
+        }
+    }
     for issue in plan
         .items
         .iter()
@@ -909,8 +1015,57 @@ pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
         json!({"id":"REPORT-PLAN","type":"report","title":title,"language":catalog.language,"workflow_status":status,"generated_at":Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)}),
         &body,
     )?;
+    let totals = forecast.as_ref().map(|f| {
+        let known = f.items.iter().filter_map(|i|i.remaining).fold(0.0, |a,b|a+b);
+        let pending = f.items.iter().filter(|i|i.remaining.is_none()).count();
+        json!({"known_remaining":known,"pending_items":pending,"total_remaining":(pending==0).then_some(known)})
+    });
     atomic_write(&workspace.path(REPORT)?, content.as_bytes())?;
     Ok(
-        json!({"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"engine":"rust"}),
+        json!({"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
     )
+}
+
+/// Used by Chat, structured editing, individual moves and batch review.
+/// Only check the moved item and its unfinished prerequisites. Simulations
+/// deliberately do not call this and cannot themselves authorize a move.
+pub(crate) fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
+    if m["sprint"].is_null() || matches!(m["delivery_status"].as_str(), Some("done" | "cancelled"))
+    {
+        return Ok(());
+    }
+    let mut docs = w.documents()?;
+    if let Some(d) = docs.iter_mut().find(|d| d.path == path) {
+        d.metadata = m.clone();
+        d.body = body.into();
+        d.hash = hash(note(m.clone(), body)?.as_bytes());
+    }
+    let decisions = crate::runtime::applicability(w, &docs)?;
+    if decisions.is_empty() {
+        return Ok(());
+    }
+    docs.retain(|d| managed(d) && d.kind == "pbi" && d.id.is_some());
+    let mut stack = vec![(path, m)];
+    let mut seen = BTreeSet::new();
+    while let Some((p, meta)) = stack.pop() {
+        if !seen.insert(p) || meta["delivery_status"] == "done" {
+            continue;
+        }
+        if let Some(a) = decisions.get(p) {
+            ensure!(
+                a.state == EstimateState::ThreePoint,
+                "ESTIMATE_APPLICABILITY: {p}: confirm current role O/M/P for this scope before assigning; expected-only and historical comparisons cannot allocate capacity ({})",
+                a.question
+            );
+        }
+        for reference in meta["depends_on"].as_array().into_iter().flatten() {
+            let id = dependency(reference.as_str().context("Expected dependency")?, &docs)?;
+            let dep = docs
+                .iter()
+                .find(|d| d.id.as_deref() == Some(id))
+                .context("Missing predecessor")?;
+            stack.push((&dep.path, &dep.metadata));
+        }
+    }
+    Ok(())
 }

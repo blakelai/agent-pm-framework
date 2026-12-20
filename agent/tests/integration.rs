@@ -9415,8 +9415,15 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let save = |p: &str, t: &str| atomic_write(&w.path(p).unwrap(), t.as_bytes()).unwrap();
         let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
         save(src, "Only conditional capacity.");
+        save("07_Decisions/DEC-TEST.md",&note(json!({"id":"DEC-TEST","type":"decision","title":"Test","doc_status":"draft","language":"en"}),"# Test").unwrap());
         for (path, id) in [(dev, "PBI-DEV"), (qa, "PBI-QA")] {
-            save(path,&note(json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null}),"# Work").unwrap());
+            let (role, values, dependencies) = if path == dev {
+                ("Dev", "1 | 2 | 3", json!([]))
+            } else {
+                ("QA", "0.5 | 1 | 1.5", json!(["PBI-DEV"]))
+            };
+            let m = json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null,"contexts":["test"],"work_type":"enabler","origins":["07_Decisions/DEC-TEST.md"],"depends_on":dependencies});
+            save(path,&note(m,&format!("# Work\n\nAC-01: Verify.\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| {role} | {values} |")).unwrap());
         }
         let original=note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"sources":[{"resource":src,"sha256":pin(src)["sha256"]}],"evidence_paths":[src]}),"# Risk").unwrap();
         save(plan, &original);
@@ -9612,6 +9619,182 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         assert_eq!(w.read(&asset).unwrap(), text);
         assert_eq!(load().questions.len(), 1);
         assert!(load().questions[0].is_pending());
+
+        save("02_Domain/test/CONTEXT.md",&note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":"en","version":1,"doc_status":"draft"}),"# Test glossary").unwrap());
+        save("06_Delivery/Planning.md",&note(json!({"type":"planning_config","title":"Planning","language":"en","as_of":"2027-01-03"}),"# Planning").unwrap());
+        save("06_Delivery/Iterations.md",&note(json!({"type":"Reference","title":"Iterations","language":"en"}),"# Iterations\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 2 | 2027-01-11 | 2027-01-15 | Dev |\n| 3 | 2027-01-18 | 2027-01-22 | QA |").unwrap());
+        save("06_Delivery/People.md",&note(json!({"type":"Reference","title":"People","language":"en"}),"# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |").unwrap());
+        let cli = |args: &[&str]| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .arg("--config")
+                .arg(&cfg)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let success = |args: &[&str]| {
+            let o = cli(args);
+            assert!(
+                o.status.success(),
+                "{args:?} {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            serde_json::from_slice::<Value>(&o.stdout).unwrap()
+        };
+        let calculate = || success(&["pm", "plan"]);
+        let f = calculate();
+        assert_eq!(
+            f["totals"],
+            json!({"known_remaining":2.0,"pending_items":1,"total_remaining":null})
+        );
+        assert!(
+            f["reports"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Total unknown")
+        );
+        save(rule, &format!("{prior}\nChanged decision scope."));
+        assert_eq!(calculate()["totals"]["pending_items"], 2);
+        save(rule, &prior);
+        let before = w.read(dev).unwrap();
+        save(dev, &before.replace("1 | 2 | 3", "1 | 2 | 4"));
+        assert_eq!(calculate()["totals"]["pending_items"], 2);
+        save(dev, &before);
+        save(&asset, &format!("{text}\nStale."));
+        assert_eq!(calculate()["totals"]["pending_items"], 2);
+        save(&asset, &text);
+        for path in [dev, qa] {
+            let (mut m, b) = workspace::parse_note(&w.read(path).unwrap()).unwrap();
+            m["owner"] = json!("Synthetic control");
+            save(path, &note(m, &b).unwrap());
+        }
+        assert_eq!(calculate()["totals"], f["totals"]);
+        let spec = _dir.path().join("moves.json");
+        std::fs::write(&spec,json!({"scenarios":[{"id":"Handoff","moves":[{"pbi":"PBI-DEV","sprint":2},{"pbi":"PBI-QA","sprint":3}]},{"id":"QA","moves":[{"pbi":"PBI-QA","sprint":3}]}]}).to_string()).unwrap();
+        let compare =
+            |batch: &str| success(&["scenario", "compare", spec.to_str().unwrap(), "--id", batch]);
+        let simulation = compare("BEFORE");
+        let h = &simulation["scenarios"]["Handoff"]["forecast"];
+        assert!(
+            h["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str().unwrap().contains("Historical comparison"))
+        );
+        assert_eq!(
+            h["caps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["effort"].as_f64().unwrap())
+                .sum::<f64>(),
+            3.
+        );
+        for name in ["QA", "Handoff"] {
+            let o = cli(&["scenario", "review", "BEFORE", name]);
+            assert!(
+                String::from_utf8_lossy(&o.stderr).contains("ESTIMATE_APPLICABILITY"),
+                "{o:?}"
+            );
+        }
+        let direct = |path: &str| {
+            pm_agent::schedule::propose(&w, path, &hash(w.read(path).unwrap().as_bytes()), Some(3))
+        };
+        assert!(direct(qa).is_err());
+        let other = "05_Backlog/PBI-OTHER.md";
+        let independent = w
+            .read(qa)
+            .unwrap()
+            .replace("PBI-QA", "PBI-OTHER")
+            .replace("[\"PBI-DEV\"]", "[]");
+        save(other, &independent);
+        assert!(direct(other).is_ok());
+        save(
+            other,
+            &independent.replace("depends_on: []", "depends_on: [\"PBI-QA\"]"),
+        );
+        assert!(direct(other).is_err());
+        std::fs::remove_file(w.path(other).unwrap()).unwrap();
+        // A separate synthetic control explicitly confirms both whole tables.
+        let both = "The existing Dev 1/2/3 and QA 0.5/1/1.5 apply to the full current scope.";
+        queue.lock().unwrap().extend([
+            chat(
+                "",
+                vec![call(
+                    0,
+                    "ranges",
+                    "resolve_clarification",
+                    json!({"path":rule,"disposition":"confirm_ranges","resolution":both}),
+                )],
+            ),
+            chat("Staged.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--answer", rule, both]).await;
+        let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+        assert!(
+            preview.contains("0.5 | 1 | 1.5") && preview.contains("1 | 2 | 3"),
+            "{preview}"
+        );
+        assert!(direct(qa).is_err());
+        run(vec![
+            "--session",
+            &id,
+            "--finish-grilling",
+            preview.split_whitespace().last().unwrap(),
+        ])
+        .await;
+        assert_eq!(calculate()["totals"]["total_remaining"], 3.0);
+        assert!(
+            !cli(&["scenario", "review", "BEFORE", "Handoff"])
+                .status
+                .success()
+        );
+        compare("AFTER");
+        let reviewed = success(&["scenario", "review", "AFTER", "Handoff"]);
+        let token = reviewed["review_sha256"].as_str().unwrap();
+        let answer = workspace::parse_note(&w.read(rule).unwrap()).unwrap().0["answer_path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let publication = w.read(&answer).unwrap();
+        save(&answer, &format!("{publication}\nChanged."));
+        assert!(
+            !cli(&[
+                "scenario",
+                "apply",
+                "AFTER",
+                "Handoff",
+                "--expect-review",
+                token
+            ])
+            .status
+            .success()
+        );
+        assert!(direct(qa).is_err());
+        for path in [dev, qa] {
+            assert!(workspace::parse_note(&w.read(path).unwrap()).unwrap().0["sprint"].is_null());
+        }
+        save(&answer, &publication);
+        success(&[
+            "scenario",
+            "apply",
+            "AFTER",
+            "Handoff",
+            "--expect-review",
+            token,
+        ]);
+        assert_eq!(
+            calculate()["forecast"]["caps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["effort"].as_f64().unwrap())
+                .sum::<f64>(),
+            3.
+        );
         server.abort();
     }
 }

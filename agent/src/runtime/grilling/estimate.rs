@@ -7,6 +7,8 @@ pub(crate) const UPDATE: &str = "@append-reviewed-estimate-risk";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) struct Estimate {
     plan: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    scope_pins: BTreeMap<String, String>,
     pub(super) item: String,
     days: f64,
     pub(super) pins: BTreeMap<String, String>,
@@ -38,6 +40,7 @@ impl Estimate {
             .as_array()
             .context("Missing affected paths")?;
         let mut pins = BTreeMap::new();
+        let mut scope_pins = BTreeMap::new();
         let mut work = BTreeMap::new();
         let mut plan = None;
         for p in paths {
@@ -57,6 +60,7 @@ impl Estimate {
                 && d.kind == "pbi"
                 && d.metadata["delivery_status"] == "proposed"
             {
+                scope_pins.insert(path.to_string(), semantic_pin(&d)?);
                 ensure!(
                     work.insert(path.to_string(), id.to_string()).is_none(),
                     "Duplicate item"
@@ -100,6 +104,7 @@ impl Estimate {
             )
         };
         Ok(Self {
+            scope_pins,
             plan,
             item: item.into(),
             days,
@@ -109,10 +114,11 @@ impl Estimate {
         })
     }
     pub(super) fn check(&self, w: &Workspace, q: &Document) -> Result<()> {
-        ensure!(
-            *self == Self::capture(w, q, &self.item, self.days)?,
-            "Sizing inputs changed; review again"
-        );
+        let mut active = Self::capture(w, q, &self.item, self.days)?;
+        if self.scope_pins.is_empty() {
+            active.scope_pins.clear();
+        }
+        ensure!(*self == active, "Sizing inputs changed; review again");
         Ok(())
     }
 }
@@ -149,6 +155,7 @@ impl Session {
         );
         let reply = self.phase.replies.get_mut(path).context("Missing reply")?;
         reply.decision = None;
+        reply.ranges = None;
         reply.estimate = Some(estimate);
         reply.hold = Some(Hold::Deferred);
         Ok(
@@ -286,4 +293,269 @@ impl Session {
         packet.partial_line = Some(update.pin);
         Ok(packet)
     }
+}
+
+// Only local, operator-published receipts establish applicability. A plan
+// annotation can require review if the session is unavailable, never grant it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Basis {
+    pub(super) scope: Estimate,
+    pub(super) publication: (String, String),
+    pub(super) question_hash: String,
+    pub(super) full: bool,
+}
+
+fn semantic_pin(d: &Document) -> Result<String> {
+    let mut meta = d.metadata.clone();
+    // Assignment alone does not change the reviewed scope, dependencies or table.
+    let fields = meta.as_object_mut().context("Invalid PBI")?;
+    fields.remove("owner");
+    fields.remove("sprint");
+    Ok(hash(note(meta, &d.body)?.as_bytes()))
+}
+
+impl Estimate {
+    fn packages(&self) -> impl Iterator<Item = &String> {
+        self.pins.keys().filter(|p| p.starts_with("05_Backlog/"))
+    }
+
+    fn current(&self, d: &Document) -> bool {
+        if let Some(pin) = self.scope_pins.get(&d.path) {
+            return semantic_pin(d).is_ok_and(|digest| &digest == pin);
+        }
+        // Earlier partial publications only retained the original file hash.
+        self.pins.get(&d.path) == Some(&d.hash)
+    }
+
+    pub(super) fn ranges(&self, w: &Workspace) -> Result<String> {
+        let mut text=if w.language()?=="zh-TW" {"確認以下工作包的現行範圍適用所列三點估算（人日），不代表指派或承諾。"}else{"The following three-point estimates (person-days) apply to current scope. No assignment or commitment."}.to_owned();
+        for path in self.packages() {
+            let d = records::read(w, path)?;
+            ensure!(
+                d.kind == "pbi"
+                    && d.metadata["delivery_status"] == "proposed"
+                    && d.metadata["baseline_id"].is_null(),
+                "Expected unassigned proposed packages"
+            );
+            let table = crate::planning::estimate_range(&d.body, &["Role", "O", "M", "P"])?
+                .context("Missing estimate")?;
+            crate::planning::effort(&d.body, false)?;
+            text += &format!(
+                "\n\n{} ({})\n\n{}",
+                path,
+                semantic_pin(&d)?,
+                d.body[table].trim()
+            );
+        }
+        Ok(text)
+    }
+}
+
+impl Session {
+    pub(in crate::runtime) fn confirm_ranges(
+        &mut self,
+        w: &Workspace,
+        path: &str,
+    ) -> Result<Value> {
+        let q = records::read(w, path)?;
+        let previous = self
+            .phase
+            .previous_basis(path)
+            .context("No previous partial scope")?;
+        ensure!(
+            !previous.full
+                && previous.question_hash == q.hash
+                && q.metadata["session_id"] == self.id
+                && hash(w.read(&previous.publication.0)?.as_bytes()) == previous.publication.1,
+            "Changed estimate scope"
+        );
+        let mut scope = previous.scope;
+        let paths: Vec<_> = scope.packages().cloned().collect();
+        for p in paths {
+            let d = records::read(w, &p)?;
+            ensure!(
+                d.metadata["sprint"].is_null(),
+                "Review unassigned packages only"
+            );
+            scope.scope_pins.insert(p.clone(), semantic_pin(&d)?);
+            scope.pins.insert(p, d.hash);
+        }
+        let text = scope.ranges(w)?;
+        ensure!(
+            self.stage_decision(w, path, &text)?,
+            "Requires a current operator answer"
+        );
+        self.phase
+            .replies
+            .get_mut(path)
+            .context("Missing reply")?
+            .ranges = Some(scope);
+        Ok(staging_notice(path))
+    }
+}
+
+impl Phase {
+    pub(super) fn previous_basis(&self, path: &str) -> Option<Basis> {
+        self.sizing.get(path).cloned().or_else(|| {
+            let held = self.held.get(path)?;
+            Some(Basis {
+                scope: held.estimate.clone()?,
+                publication: held.receipt.clone()?,
+                question_hash: held.question_hash.clone(),
+                full: false,
+            })
+        })
+    }
+}
+
+use crate::planning::{Applicability, EstimateState};
+
+pub(crate) fn applicability(
+    w: &Workspace,
+    docs: &[Document],
+) -> Result<BTreeMap<String, Applicability>> {
+    let mut output = BTreeMap::new();
+
+    let mut add = |path: &str, value: Applicability| {
+        output
+            .entry(path.to_owned())
+            .and_modify(|existing: &mut Applicability| existing.state = EstimateState::Pending)
+            .or_insert(value);
+    };
+    // A removed/replaced Question cannot silently restore old table values.
+    for (session, phase) in published_phases(w)? {
+        for key in phase
+            .sizing
+            .keys()
+            .chain(phase.held.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let Some(b) = phase.previous_basis(key) else {
+                continue;
+            };
+            let question = docs.iter().find(|d| d.path == *key && d.kind == "question");
+            let (asset, digest) = &b.publication;
+            let source = w.read(asset).ok();
+            let valid = question.is_some_and(|q| {
+                q.metadata["session_id"] == session
+                    && q.hash == b.question_hash
+                    && phase.closed.get(&q.path) == Some(&q.hash)
+                    && source
+                        .as_ref()
+                        .is_some_and(|t| hash(t.as_bytes()) == *digest)
+                    && if b.full {
+                        q.metadata["workflow_status"] == "resolved"
+                            && q.metadata["answer_path"] == *asset
+                            && clarification::answer(w, q)
+                                .is_ok_and(|answer| b.scope.ranges(w).is_ok_and(|t| t == answer))
+                    } else {
+                        q.metadata["workflow_status"] == "open"
+                            && q.id.as_ref().is_some_and(|id| {
+                                source.as_ref().is_some_and(|t| {
+                                    t.contains(&format!(
+                                        "<!-- expected:{id} -->\n{}\n<!-- end-expected:{id} -->",
+                                        b.scope.line
+                                    ))
+                                })
+                            })
+                    }
+            });
+            for path in b.scope.packages() {
+                let current = valid && docs.iter().any(|d| d.path == *path && b.scope.current(d));
+                let state = if current && b.full {
+                    EstimateState::ThreePoint
+                } else if current && *path == b.scope.item {
+                    EstimateState::ExpectedOnly(b.scope.days)
+                } else {
+                    EstimateState::Pending
+                };
+                add(
+                    path,
+                    Applicability {
+                        question: key.clone(),
+                        question_hash: question.map(|q| q.hash.clone()).unwrap_or_default(),
+                        source: asset.clone(),
+                        sha256: source
+                            .as_ref()
+                            .map(|t| hash(t.as_bytes()))
+                            .unwrap_or_default(),
+                        state,
+                    },
+                );
+            }
+        }
+    }
+    // Pre-contract plans already present in portable Vaults keep explicit
+    // pending scope and PBI source pins even if a local session is missing.
+    for plan in docs.iter().filter(|d| d.kind == "delivery_plan") {
+        for row in plan.metadata["pending_decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = row["id"].as_str() else {
+                continue;
+            };
+            if row["affected_path"] != plan.path {
+                continue;
+            }
+            let pins = plan.metadata["sources"].as_array().into_iter().flatten();
+            let question = format!("07_Decisions/{id}.md");
+            if !pins
+                .clone()
+                .any(|p| p["resource"] == question && p["sha256"] == row["question_sha256"])
+            {
+                continue;
+            }
+            let affected = docs
+                .iter()
+                .find(|d| d.path == question)
+                .and_then(|q| q.metadata["affected_paths"].as_array());
+            for pin in pins {
+                let Some(path) = pin["resource"]
+                    .as_str()
+                    .filter(|s| s.starts_with("05_Backlog/"))
+                else {
+                    continue;
+                };
+                if affected.is_some_and(|list| !list.iter().any(|p| p == path)) {
+                    continue;
+                }
+                let entry = output.entry(path.into()).or_insert_with(|| Applicability {
+                    question: question.clone(),
+                    question_hash: String::new(),
+                    source: plan.path.clone(),
+                    sha256: plan.hash.clone(),
+                    state: EstimateState::Pending,
+                });
+                if entry.question != question {
+                    entry.state = EstimateState::Pending;
+                }
+            }
+        }
+    }
+    Ok(output)
+}
+
+// Read only phase metadata for publications, never infer decisions from Chat text.
+fn published_phases(w: &Workspace) -> Result<Vec<(String, Phase)>> {
+    let Some(conn) = crate::storage::read_snapshot(&w.path(".pm-agent/runtime.sqlite3")?)? else {
+        return Ok(vec![]);
+    };
+    let mut stmt = conn.prepare(
+        "SELECT id, json_extract(payload,'$.phase') FROM sessions
+         WHERE json_valid(payload) AND json_extract(payload,'$.id')=id
+         AND (json_type(payload,'$.phase.sizing')='object' OR
+              EXISTS (SELECT 1 FROM json_each(payload,'$.phase.held')
+                      WHERE json_type(value,'$.estimate')='object'))",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    rows.map(|row| {
+        let (id, data) = row?;
+        Ok((
+            id,
+            serde_json::from_str(&data).context("Cannot verify published estimate scope")?,
+        ))
+    })
+    .collect()
 }

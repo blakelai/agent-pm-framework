@@ -435,6 +435,7 @@ impl Workspace {
         );
         if m["type"] == "pbi" && !m["sprint"].is_null() {
             crate::schedule::require_assignment_owner(&m)?;
+            crate::planning::require_applicable(self, relative, &m, &body)?;
             crate::planning::effort(&body, false).with_context(|| {
                 format!("{}: check the original estimate before assignment", m["id"])
             })?;

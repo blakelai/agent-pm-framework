@@ -2,7 +2,7 @@
 use super::*;
 mod estimate;
 use crate::{records, workspace::Document};
-pub(crate) use estimate::UPDATE;
+pub(crate) use estimate::{UPDATE, applicability};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -13,6 +13,8 @@ pub(super) struct Reply {
     decision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     estimate: Option<estimate::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ranges: Option<estimate::Estimate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +133,8 @@ impl Hold {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Phase {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sizing: BTreeMap<String, estimate::Basis>,
     replies: BTreeMap<String, Reply>,
     closed: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -371,6 +375,7 @@ impl Session {
                 text_hash: hash(message.to_string().as_bytes()),
                 decision: None,
                 estimate: None,
+                ranges: None,
                 receipt: None,
                 hold: Hold::from_message(&message),
             },
@@ -404,6 +409,7 @@ impl Session {
         let reply = self.phase.replies.get_mut(path).unwrap();
         reply.decision = None;
         reply.estimate = None;
+        reply.ranges = None;
         reply.hold = Some(kind);
         Ok(())
     }
@@ -430,7 +436,9 @@ impl Session {
             self.held_reply(&d).is_none(),
             "No decision: leave this reply open until the operator supplies a new answer"
         );
-        self.phase.replies.get_mut(path).unwrap().decision = Some(decision.trim().into());
+        let r = self.phase.replies.get_mut(path).unwrap();
+        r.ranges = None;
+        r.decision = Some(decision.trim().into());
         Ok(true)
     }
 
@@ -690,6 +698,19 @@ impl Session {
                     };
                     unresolved += &section;
                 } else if let Some(decision) = &reply.decision {
+                    if let Some(scope) = &reply.ranges {
+                        ensure!(
+                            scope.ranges(w)? == *decision,
+                            "Review changed package estimates again"
+                        );
+                        pins.extend(
+                            scope
+                                .pins
+                                .iter()
+                                .filter(|(k, _)| k.starts_with("05_Backlog/"))
+                                .map(|(k, v)| (k.clone(), v.clone())),
+                        );
+                    }
                     ensure!(
                         !decision.contains("<!-- decision:") && !decision.contains("<!-- end:"),
                         "Invalid decision section marker"
@@ -864,6 +885,19 @@ impl Session {
                 .insert(q.clone(), records::read(w, q)?.hash);
         }
         for (path, mut reply) in std::mem::take(&mut self.phase.replies) {
+            if let Some(scope) = reply.estimate.as_ref().or(reply.ranges.as_ref()) {
+                self.phase.sizing.insert(
+                    path.clone(),
+                    estimate::Basis {
+                        scope: scope.clone(),
+                        publication: (p.path.clone(), hash(p.text.as_bytes())),
+                        question_hash: self.phase.closed[&path].clone(),
+                        full: reply.ranges.is_some(),
+                    },
+                );
+            } else if let Some(old) = self.phase.previous_basis(&path) {
+                self.phase.sizing.insert(path.clone(), old);
+            }
             self.phase.held.remove(&path);
             if !p.notes.iter().any(|(q, _, _)| q == &path) {
                 reply.decision = None;

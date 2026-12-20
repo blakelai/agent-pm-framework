@@ -786,6 +786,8 @@ impl Edit {
                     Some("done" | "cancelled")
                 )
             {
+                crate::schedule::require_assignment_owner(&d.metadata)?;
+                planning::require_applicable(w, &d.path, &d.metadata, &d.body)?;
                 let table = self
                     .tables
                     .iter()

@@ -163,6 +163,9 @@ pub fn propose(
     );
     if let Some(sprint) = sprint {
         require_assignment_owner(&d.metadata)?;
+        let mut proposed = d.metadata.clone();
+        proposed["sprint"] = serde_json::json!(sprint);
+        planning::require_applicable(w, path, &proposed, &d.body)?;
         ensure!(
             periods(w)?.iter().any(|p| p.sprint == sprint),
             "Select a recorded iteration"

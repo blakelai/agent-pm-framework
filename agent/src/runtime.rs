@@ -3,7 +3,7 @@ mod ask_interruption;
 mod design_revision;
 mod grilling;
 pub use grilling::ClarificationReceipt;
-pub(crate) use grilling::UPDATE;
+pub(crate) use grilling::{UPDATE, applicability};
 mod round;
 mod source_refs;
 use crate::{
@@ -1896,7 +1896,7 @@ impl Runtime {
         let _ = events.send(Event::Notice(format!("Active Skills: {active}")));
         let mut specs = tools::specs();
         specs.extend_from_slice(self.mcp.specs());
-        specs.push(ToolSpec{name:"resolve_clarification".into(),description:"Classify the actual reply. partial_estimate ONLY for a combined question covering two existing proposed PBIs and one delivery_plan where the reply explicitly confirms one whole-package expected effort including current scope: give pbi_path and expected_days, leave remaining range/other package open. Never derive from capacity, historical estimates or a proposed answer. decision only for an explicit substantive choice (including negative decisions); deferred for not yet decided, ambiguous for insufficient information. Instructions to document a gap do not decide it. Give a concise resolution or reason. Cite inspected sources and omit conversational detail. An operator confirms the entire phase with /finish-grilling. Keep insufficient replies unresolved. Legacy formal evidence may resolve directly.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","deferred","ambiguous","partial_estimate"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"}},"required":["path","resolution","disposition"],"additionalProperties":false})});
+        specs.push(ToolSpec{name:"resolve_clarification".into(),description:"Classify the actual reply. partial_estimate ONLY for a combined question covering two existing proposed PBIs and one delivery_plan where the reply explicitly confirms one whole-package expected effort including current scope: give pbi_path and expected_days, leave remaining range/other package open. Never derive from capacity, historical estimates or a proposed answer. Only after a prior partial estimate and an explicit new user confirmation of both complete current packages and their existing O/M/P ranges, use confirm_ranges to preview the exact tables together. decision only for an explicit substantive choice (including negative decisions); deferred for not yet decided, ambiguous for insufficient information. Instructions to document a gap do not decide it. Give a concise resolution or reason. Cite inspected sources and omit conversational detail. An operator confirms the entire phase with /finish-grilling. Keep insufficient replies unresolved. Legacy formal evidence may resolve directly.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","deferred","ambiguous","partial_estimate","confirm_ranges"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"}},"required":["path","resolution","disposition"],"additionalProperties":false})});
         loop {
             if cancel.is_cancelled() {
                 bail!("Cancelled");
@@ -3241,6 +3241,9 @@ impl Runtime {
             args.get("pbi_path").is_none() && args.get("expected_days").is_none(),
             "Use partial_estimate for a partial reply"
         );
+        if disposition == "confirm_ranges" {
+            return s.confirm_ranges(&self.workspace, path);
+        }
         if disposition != "decision" {
             let kind = match disposition {
                 "deferred" => grilling::Hold::Deferred,
