@@ -8615,7 +8615,11 @@ async fn author_contract_rejects_malformed_pins_and_cycles_before_review() {
         bad["citations"] =
             json!([{"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())}]);
         let err = Packet::prepare(&w, &bad).err().unwrap();
-        assert!(format!("{err:#}").contains("own source support"), "{err:#}");
+        assert!(
+            format!("{err:#}").contains("own source support")
+                && format!("{err:#}").contains("citations[0]"),
+            "{err:#}"
+        );
         assert_eq!(w.read(path).unwrap(), old);
     }
     Packet::prepare(&w, &args).unwrap();
@@ -8756,7 +8760,7 @@ async fn native_source_ref_reopens_and_rechecks_before_review() {
     assert_eq!(s.draft_reviews.len(), 1);
     let out = run(vec![
         "--session".into(),
-        id,
+        id.clone(),
         "--apply-draft".into(),
         s.draft_preview.unwrap().id,
     ])
@@ -8768,5 +8772,78 @@ async fn native_source_ref_reopens_and_rechecks_before_review() {
     );
     assert_eq!(w.read(target).unwrap(), s.draft_reviews[0].packet.candidate);
     assert!(w.read(target).unwrap().contains(&hash(source.as_bytes())));
+    let saved = w.read(target).unwrap();
+    q.lock().unwrap().extend([
+        chat(
+            "",
+            vec![call(0, "inspect", "read_document", json!({"path":target}))],
+        ),
+        chat("Read.", vec![]),
+    ]);
+    assert!(resume().await.status.success());
+    let result: Value = serde_json::from_str(
+        requests.lock().unwrap().last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "tool")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let advice = &result["if_updating_this_path"];
+    assert_eq!(advice["expected_hash"], hash(saved.as_bytes()));
+    let options = advice["recent_other_reads_not_verified_support"]
+        .as_array()
+        .unwrap();
+    assert!(options.iter().all(|o| o["path"] != target));
+    assert!(options.iter().any(|o| o["source_ref"] == key));
+    q.lock().unwrap().extend([chat("",vec![call(0,"self","write_draft",json!({"path":target,"content":draft,"expected_hash":advice["expected_hash"],"citations":[{"source_ref":key},{"source_ref":result["source_ref"]}]}))]),chat("Stopped.",vec![])]);
+    let _ = resume().await;
+    let feedback = requests.lock().unwrap().last().unwrap().to_string();
+    assert!(feedback.contains("citations[1]") && feedback.contains(target));
+    assert_eq!(saved, w.read(target).unwrap());
     task.abort();
+}
+
+#[test]
+fn prd_first_then_typed_requirement_without_reverse_edge() {
+    let (_dir, w) = fixture();
+    let prd = "04_Requirements/PRD-PRINT.md";
+    let req = "04_Requirements/REQ-PRINT.md";
+    let source = "00_Governance/Project.md";
+    let pin = json!({"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())});
+    let draft = w
+        .read("80_Templates/PRD.md")
+        .unwrap()
+        .replace("PRD-NEW", "PRD-PRINT");
+    assert!(draft.contains("plain scenario labels"));
+    let bad = format!("{draft}\n[Future](REQ-PRINT.md)");
+    assert!(
+        w.save_draft(prd, &bad, None, std::slice::from_ref(&pin))
+            .unwrap_err()
+            .to_string()
+            .contains("LINK")
+    );
+    assert!(!w.path(prd).unwrap().exists());
+    let draft = format!("{draft}\nPrint scenario 1. [Charter](../00_Governance/Project.md)");
+    w.save_draft(prd, &draft, None, std::slice::from_ref(&pin))
+        .unwrap();
+    let saved = w.read(prd).unwrap();
+    let child=note(json!({"type":"requirement","id":"REQ-PRINT","title":"Print","language":"en","doc_status":"draft","version":1,"parents":["PRD-PRINT"],"requirement_kind":"FR"}),"# Print\n\nPrint scenario 1.").unwrap();
+    w.save_draft(
+        req,
+        &child,
+        None,
+        &[pin, json!({"path":prd,"sha256":hash(saved.as_bytes())})],
+    )
+    .unwrap();
+    assert_eq!(w.read(prd).unwrap(), saved);
+    assert!(!saved.contains("REQ-PRINT"));
+    assert_eq!(
+        pm_agent::records::read(&w, req).unwrap().metadata["parents"][0],
+        "PRD-PRINT"
+    );
 }

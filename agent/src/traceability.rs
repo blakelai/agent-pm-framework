@@ -57,6 +57,10 @@ pub(crate) fn case_criteria(
     Ok(links)
 }
 
+pub(crate) fn requires_case(work: &str) -> bool {
+    matches!(work, "feature" | "migration" | "bug")
+}
+
 fn case_criterion(
     records: &Records,
     requirements: &[Document],
@@ -76,7 +80,7 @@ fn case_criterion(
         requirements
             .iter()
             .any(|r| satisfies.iter().any(|s| s.path == r.path)),
-        "Test case and PBI must share a requirement"
+        "Test case and PBI must share a requirement: TC.requirements must overlap {id}.satisfies. origins alone do not qualify. For an origin-only enabler record inspectable acceptance and DoD evidence at completion; do not invent a requirement."
     );
     Ok((id.to_owned(), ac.to_owned()))
 }
@@ -364,8 +368,22 @@ pub fn report(records: &Records) -> Result<Value> {
             diagnostics.push(json!({"path":case.path,"message":e.to_string()}));
         }
     }
+    let mut policy = BTreeMap::new();
     for pbi in records.active.iter().filter(|d| d.kind == "pbi") {
         let Some(id) = &pbi.id else { continue };
+        let work = pbi.metadata["work_type"].as_str().unwrap_or("");
+        let required = requires_case(work);
+        let linked = records.targets(pbi.metadata.get("satisfies"), &["requirement"]);
+        let mode = if required {
+            "required"
+        } else if !matches!(work, "enabler" | "spike") || linked.is_err() {
+            "review_required"
+        } else if linked.as_ref().is_ok_and(|r| r.is_empty()) {
+            "not_applicable"
+        } else {
+            "optional"
+        };
+        policy.insert(id.clone(),json!({"work_type":work,"case_policy":mode,"satisfies":linked.ok().map(|items|items.into_iter().filter_map(|d|d.id).collect::<Vec<_>>()),"done_evidence":["acceptance_evidence","dod_evidence"]}));
         let map = designs.entry(id.clone()).or_default();
         for ac in declared_criteria(&pbi.body) {
             map.entry(ac).or_default();
@@ -449,7 +467,7 @@ pub fn report(records: &Records) -> Result<Value> {
             let id = pbi.id.as_ref().context("Missing PBI ID")?;
             if let Some(map) = designs.get(id) {
                 for (ac, cases) in map {
-                    if cases.is_empty() {
+                    if cases.is_empty() && policy[id]["case_policy"] == "required" {
                         gaps.push(format!("Missing test design for {id}#{ac}"));
                     }
                 }
@@ -479,9 +497,16 @@ pub fn report(records: &Records) -> Result<Value> {
     }
     if designs.values().any(|ac| !ac.is_empty()) || !diagnostics.is_empty() {
         body.push_str("\n## Acceptance criterion design coverage\n");
+        body.push_str("\nProduct cases link TC.requirements to PBI.satisfies. Origins alone do not qualify. All work needs acceptance and DoD evidence at completion.\n");
         for (id, map) in &designs {
+            let mode = policy[id]["case_policy"]
+                .as_str()
+                .unwrap_or("review_required");
+            body.push_str(&format!("\n- {id}: product TC policy = {mode}"));
             for (ac, cases) in map {
-                if cases.is_empty() {
+                if cases.is_empty() && mode != "required" {
+                    body.push_str(&format!("\n- {id}#{ac}: {mode} (no product case)"));
+                } else if cases.is_empty() {
                     body.push_str(&format!("\n- Missing test design for {id}#{ac}"));
                 } else {
                     body.push_str(&format!(
@@ -518,6 +543,12 @@ pub fn report(records: &Records) -> Result<Value> {
             diagnostic["path"], diagnostic["message"]
         ));
     }
+    for (id, map) in &designs {
+        if policy[id]["case_policy"] == "required" && map.values().any(BTreeSet::is_empty) {
+            has_gaps = true;
+        }
+        policy.get_mut(id).unwrap()["acceptance_criteria"] = json!(map);
+    }
     has_gaps |= !diagnostics.is_empty();
     let summary = if rows.is_empty() {
         "No atomic requirements. No traceability to assess."
@@ -530,6 +561,6 @@ pub fn report(records: &Records) -> Result<Value> {
         body.push_str("\nNo atomic requirements.\n");
     }
     Ok(
-        json!({"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"mapping_diagnostics":diagnostics,"summary":summary}),
+        json!({"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"pbi_design":policy,"mapping_diagnostics":diagnostics,"summary":summary}),
     )
 }

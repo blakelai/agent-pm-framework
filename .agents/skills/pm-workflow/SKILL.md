@@ -15,4 +15,4 @@ For other outcomes, select the relevant row in the [Skills index](../../../90_Ag
 
 When evidence leaves a decision open, use the [clarification round procedure](../../../90_Agent/Evidence-and-Clarification-Policy.md#resolve-an-information-gap).
 
-For PRD or Backlog delivery, include test design in the same round. At PRD stage describe grounded scenarios; once in-scope PBIs have numbered AC and a shared REQ, apply the [Backlog test-design procedure](../../../90_Agent/Playbooks/06-Backlog.md#same-round-test-design) before handoff. Report saved case IDs and remaining gaps.
+For PRD or Backlog delivery, include test design in the same round. Save the first PRD with plain scenario labels, no future IDs or links. Then create evidenced REQs with the saved PRD in parents; no backlink required. Only satisfies shares a REQ with a TC, never origins. An origin-only enabler needs inspectable evidence at completion, not a product TC. For grounded scenarios, once in-scope PBIs have numbered AC and a shared REQ, apply the [Backlog test-design procedure](../../../90_Agent/Playbooks/06-Backlog.md#same-round-test-design) before handoff. Report saved case IDs and remaining gaps.

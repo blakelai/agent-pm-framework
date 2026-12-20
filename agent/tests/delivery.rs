@@ -618,3 +618,83 @@ fn native_coverage_distinguishes_design_from_current_pins_and_preserves_history(
     assert_eq!(w.read("08_Verification/TR-1.md").unwrap(), historical);
     assert_eq!(baselines::load(&w, "BASE-1").unwrap().1, baseline);
 }
+
+#[test]
+fn native_coverage_distinguishes_enabler_origins_from_product_cases() {
+    let (_dir, w) = fixture();
+    let cli = |command: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["pm", command])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let path = "05_Backlog/PBI-TECH.md";
+    let before = cli("coverage");
+    let mut item = json!({"type":"pbi","id":"PBI-TECH","language":"en","title":"Inspect the verification log","origins":["REQ-1"],"delivery_status":"proposed","work_type":"enabler"});
+    put(&w, path, item.clone());
+    let r = cli("coverage");
+    assert_eq!(before["coverage"], r["coverage"]);
+    assert_eq!(r["pbi_design"]["PBI-TECH"]["case_policy"], "not_applicable");
+    assert_eq!(r["pbi_design"]["PBI-1"]["case_policy"], "required");
+    let body = r["reports"][0]["content"].as_str().unwrap();
+    assert!(
+        body.contains("PBI-TECH#AC-01: not_applicable")
+            && !body.contains("Missing test design for PBI-TECH")
+    );
+    let codes = || {
+        cli("validate")["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["file"] == path)
+            .map(|f| f["code"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    item["delivery_status"] = json!("done");
+    put(&w, path, item.clone());
+    let missing = codes();
+    assert_eq!(missing.iter().filter(|c| *c == "DONE_EVIDENCE").count(), 2);
+    assert!(!missing.iter().any(|c| c == "AC_COVERAGE"));
+    item["acceptance_evidence"] = json!(["00_Governance/Project.md"]);
+    item["dod_evidence"] = json!(["00_Governance/Project.md"]);
+    put(&w, path, item.clone());
+    assert!(!codes().iter().any(|c| c == "DONE_EVIDENCE"));
+    let mut case = records::read(&w, "08_Verification/TC-1.md")
+        .unwrap()
+        .metadata;
+    case["id"] = json!("TC-TECH");
+    case["covers_ac"] = json!(["PBI-TECH#AC-01"]);
+    put(&w, "08_Verification/TC-TECH.md", case);
+    let invalid = cli("coverage");
+    assert!(
+        invalid["mapping_diagnostics"]
+            .to_string()
+            .contains("origins alone")
+    );
+    assert_eq!(
+        invalid["pbi_design"]["PBI-TECH"]["acceptance_criteria"]["AC-01"],
+        json!([])
+    );
+    item["satisfies"] = json!(["REQ-1"]);
+    put(&w, path, item.clone());
+    let optional = cli("coverage");
+    assert_eq!(
+        optional["pbi_design"]["PBI-TECH"]["case_policy"],
+        "optional"
+    );
+    assert_eq!(
+        optional["pbi_design"]["PBI-TECH"]["acceptance_criteria"]["AC-01"],
+        json!(["TC-TECH"])
+    );
+    for work in ["feature", "migration", "bug"] {
+        item["work_type"] = json!(work);
+        put(&w, path, item.clone());
+        assert_eq!(
+            cli("coverage")["pbi_design"]["PBI-TECH"]["case_policy"],
+            "required"
+        );
+    }
+}

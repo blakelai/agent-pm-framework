@@ -647,12 +647,14 @@ impl Packet {
 
     fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
         let path = tools::string(args, "path")?;
-        let mut pending: VecDeque<(String, String)> = args["citations"]
+        let mut pending: VecDeque<(usize, String, String)> = args["citations"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(index, c)| {
                 Ok((
+                    index,
                     tools::string(c, "path")?.into(),
                     tools::string(c, "sha256")?.into(),
                 ))
@@ -661,10 +663,10 @@ impl Packet {
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
         let mut resolved_answers = BTreeMap::new();
         let mut bytes = candidate.len();
-        while let Some((source_path, expected)) = pending.pop_front() {
+        while let Some((index, source_path, expected)) = pending.pop_front() {
             ensure!(
                 source_path != path,
-                "A draft cannot establish its own source support. Use the target hash only in expected_hash and cite independent evidence, avoiding direct or transitive references back to {path}."
+                "citations[{index}] leads back to the target {path}. A draft cannot establish its own source support. Use the target hash only in expected_hash and cite independent evidence, avoiding direct or transitive references back to {path}."
             );
             if let Some(previous) = sources.get(&source_path) {
                 ensure!(
@@ -714,6 +716,7 @@ impl Packet {
                         );
                     }
                     pending.push_back((
+                        index,
                         tools::string(&meta, "answer_path")?.into(),
                         tools::string(&meta, "answer_sha256")?.into(),
                     ));
@@ -726,7 +729,7 @@ impl Packet {
                 {
                     if let (Some(p), Some(h)) = (link["resource"].as_str(), link["sha256"].as_str())
                     {
-                        pending.push_back((p.into(), h.into()));
+                        pending.push_back((index, p.into(), h.into()));
                     }
                 }
             }

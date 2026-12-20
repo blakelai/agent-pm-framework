@@ -560,7 +560,7 @@ fn pbi(
             require_targets(records, m.get(field), &[], &format!("Missing {field}")),
         );
     }
-    if !["feature", "migration", "bug"].contains(&work) {
+    if !traceability::requires_case(work) {
         return;
     }
     let reverse = findings
