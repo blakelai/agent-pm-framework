@@ -10258,6 +10258,19 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     "",
                     vec![call(0, "check", "submit_grounding_review", v)],
                 ));
+                let other_q = "07_Decisions/QUESTION-OTHER.md";
+                let question = |scope: Value| {
+                    let (mut m, _) = workspace::parse_note(&unchanged).unwrap();
+                    m["id"] = json!("QUESTION-OTHER");
+                    m["affected_ids"] = scope;
+                    m["affected_paths"] = json!([]);
+                    m["session_id"] = json!("other-session");
+                    note(m, "# Other decision").unwrap()
+                };
+                // The other package shares a REQ but is not a prerequisite.
+                if p == dev || p == qa {
+                    save(other_q, &question(json!(["PBI-OTHER"])));
+                }
                 let preview = run(vec!["--session", &id, "--review-source", p]).await;
                 let token = preview
                     .split("--accept-source ")
@@ -10327,10 +10340,46 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                             active.draft_reviews.last().unwrap().packet.candidate
                         );
                     }
+                    // Only a disjoint, well-formed decision may change between
+                    // the durable replacement and the final session commit.
+                    for ids in [
+                        json!(["PBI-DEV"]),
+                        json!(["REQ-CURRENT"]),
+                        json!(["MISSING"]),
+                        json!([]),
+                    ] {
+                        save(other_q, &question(ids));
+                        let e = rt
+                            .review_source(&mut active, p, Some(token))
+                            .await
+                            .unwrap_err();
+                        assert!(
+                            format!("{e:#}").contains("already written")
+                                && !format!("{e:#}").contains("confirmation blocked"),
+                            "{e:#}"
+                        );
+                        same(&active);
+                    }
+                    let other_update =
+                        format!("{}\nNew unrelated detail.", question(json!(["PBI-OTHER"])));
+                    save(other_q, &other_update);
                     db.execute_batch("DROP TRIGGER after_apply").unwrap();
+                    let duplicate = "04_Requirements/REQ-DUP.md";
+                    save(duplicate, current);
+                    rejected(apply.clone()).await;
+                    std::fs::remove_file(w.path(duplicate).unwrap()).unwrap();
                     rejected(vec!["--independent"]).await;
                     rejected(vec!["--review-source", p, "--accept-source", "cancel"]).await;
-                    for target in [input, p, plan, rule, sibling, &asset] {
+                    for target in [
+                        input,
+                        p,
+                        plan,
+                        rule,
+                        sibling,
+                        &asset,
+                        case,
+                        "04_Requirements/BRD-1.md",
+                    ] {
                         let original = w.read(target).unwrap();
                         let altered = format!("{original}\nOther.");
                         save(target, &altered);
@@ -10350,6 +10399,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                             1
                         );
                         rejected(apply).await;
+                        std::fs::remove_file(w.path(other_q).unwrap()).unwrap();
                         continue;
                     }
                 }
@@ -10366,6 +10416,10 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     w.read(p).unwrap(),
                     load().draft_reviews.last().unwrap().packet.candidate
                 );
+                if p == qa {
+                    std::fs::remove_file(w.path("07_Decisions/QUESTION-OTHER.md").unwrap())
+                        .unwrap();
+                }
                 rejected(apply).await;
                 assert_eq!(w.read(plan).unwrap(), original);
                 assert_eq!(w.read(sibling).unwrap(), unchanged);
@@ -10378,6 +10432,16 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             std::fs::remove_file(w.path(unrelated).unwrap()).unwrap();
             let stats = pm_agent::validation::run(&w, false).unwrap();
             assert_eq!(stats["source_review"]["steps"], json!([]));
+            // A separate stale package must remain visible in the Vault report
+            // without redirecting this completed handoff to initial sizing.
+            let other = "04_Requirements/REQ-OTHER.md";
+            save(other, &current.replace("REQ-CURRENT", "REQ-OTHER"));
+            let separate = before
+                .replace("PBI-DEV", "PBI-OTHER")
+                .replace("REQ-CURRENT", "REQ-OTHER");
+            save(unrelated, &separate);
+            let stats = pm_agent::validation::run(&w, false).unwrap();
+            assert_eq!(stats["source_review"]["frontier"], json!([unrelated]));
             review["checked_sources"]
                 .as_array_mut()
                 .unwrap()
@@ -10552,7 +10616,11 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         bogus.calls[0].arguments = unpinned.to_string();
         assert!(pm_agent::grounding::parse(packet, &bogus).is_err());
         assert_eq!(w.read(plan).unwrap(), original);
-        for path in [plan, src, dev, qa, rule, &asset, sibling] {
+        let mut protected = vec![plan, src, dev, qa, rule, &asset, sibling];
+        if handoff {
+            protected.extend([input, case]);
+        }
+        for path in protected {
             let saved = w.read(path).unwrap();
             save(path, &format!("{saved}\nChanged."));
             let o = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
@@ -10570,6 +10638,17 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         }
         run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
         assert_eq!(w.read(plan).unwrap(), packet.candidate);
+        if handoff {
+            let stats = pm_agent::validation::run(&w, false).unwrap();
+            assert_eq!(
+                stats["source_review"]["frontier"],
+                json!(["05_Backlog/PBI-OTHER.md"])
+            );
+            // Restore the original population for the whole-project totals.
+            for path in ["05_Backlog/PBI-OTHER.md", "04_Requirements/REQ-OTHER.md"] {
+                std::fs::remove_file(w.path(path).unwrap()).unwrap();
+            }
+        }
         if replace {
             assert!(
                 preview

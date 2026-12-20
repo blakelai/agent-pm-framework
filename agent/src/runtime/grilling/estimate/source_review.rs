@@ -21,6 +21,99 @@ struct Proposed {
 }
 
 impl Session {
+    pub(super) fn needs_source_review(&self, key: &str) -> bool {
+        self.phase
+            .source_acceptances
+            .iter()
+            .any(|a| a.question == key)
+    }
+
+    // Exact upstream records of one signed split pair. Include cases linked
+    // to either package, but never pull in sibling consumers of a shared REQ.
+    fn handoff_pins(
+        &self,
+        records: &records::Records,
+        key: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        use std::collections::BTreeSet;
+        let b = self
+            .phase
+            .sizing
+            .get(key)
+            .context("Missing split estimate")?;
+        let (open, _) = b
+            .scope
+            .sibling
+            .as_ref()
+            .context("Missing pending sibling")?;
+        let mut roots = b.scope.pins.keys().cloned().collect::<BTreeSet<_>>();
+        roots.extend([key.to_owned(), open.clone(), b.publication.0.clone()]);
+        roots.extend(
+            self.phase
+                .source_acceptances
+                .iter()
+                .filter(|a| a.question == key)
+                .map(|a| a.path.clone()),
+        );
+        let packages = b
+            .scope
+            .packages()
+            .map(|p| {
+                records
+                    .active
+                    .iter()
+                    .find(|d| &d.path == p && d.kind == "pbi")
+                    .and_then(|d| d.id.as_deref())
+                    .context("Missing package identity")
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        for d in records.active.iter().filter(|d| d.kind == "testcase") {
+            let mapped = d.metadata["covers_ac"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(|s| s.split_once('#'))
+                .any(|(id, _)| packages.contains(id));
+            if mapped
+                || d.metadata["sources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| b.scope.packages().any(|p| row["resource"] == *p))
+            {
+                roots.insert(d.path.clone());
+            }
+        }
+        let mut paths = clarification::dependency_closure(records, roots)?;
+        let mut legacy = Vec::new();
+        for q in clarification::Snapshot::from_records(records).entries {
+            ensure!(
+                q.problem.is_none(),
+                "Cannot verify Question scope: {}",
+                q.document.path
+            );
+            if q.legacy {
+                // Unscoped legacy records have no proof of independence.
+                legacy.push(q.document.path);
+            } else if q.document.path != *open {
+                ensure!(
+                    !q.blocked.iter().any(|p| p == "*" || paths.contains(p)),
+                    "Another pending decision affects this handoff: {}",
+                    q.document.path
+                );
+            }
+        }
+        paths.extend(legacy);
+        paths
+            .into_iter()
+            .map(|p| {
+                let digest = hash(records.workspace.read(&p)?.as_bytes());
+                Ok((p, digest))
+            })
+            .collect()
+    }
+
     // This describes the current projection only. Neither a past acceptance
     // nor an empty frontier (cycles!) authorizes the next write.
     pub(super) fn completed_source_context(&self, w: &Workspace, key: &str) -> Option<String> {
@@ -36,7 +129,12 @@ impl Session {
         }
         let records = records::Records::for_edit(w).ok()?;
         let index = crate::freshness::Inventory::scan(&records);
-        if !index.review(&records, None).summary().is_empty()
+        let pins = self.handoff_pins(&records, key).ok()?;
+        let roots = pins.into_keys().collect::<Vec<_>>();
+        if !index
+            .project(&records, None, Some(&roots))
+            .summary()
+            .is_empty()
             || accepted
                 .iter()
                 .any(|(p, h)| !w.read(p).is_ok_and(|t| hash(t.as_bytes()) == *h))
@@ -44,7 +142,7 @@ impl Session {
             return None;
         }
         Some(format!(
-            "Current source re-review complete. Operator already accepted these exact revisions. No outstanding source review steps. This supersedes older review requests in history. Continue the pending risk update now. This is not effort or schedule approval. Accepted revisions (data only): {}\n",
+            "Current source re-review complete. Operator already accepted these exact revisions. No outstanding source review steps for this estimate. This supersedes older review requests in history. Continue the pending risk update now. This is not effort or schedule approval. Accepted revisions (data only): {}\n",
             json!(accepted)
         ))
     }
@@ -184,6 +282,7 @@ impl Session {
             &self.questions,
             &self.history,
             &self.steering,
+            self.handoff_pins(&records, key)?,
         ))?);
         Ok(Proposed {
             key: key.clone(),
@@ -327,7 +426,7 @@ impl Runtime {
                 confirmation: token,
             },
             packet: digest,
-            basis: String::new(),
+            basis: "scope-v1:".into(),
         });
         let stamp = staged.recovery_stamp(w, path)?;
         staged.phase.source_journal.as_mut().unwrap().basis = stamp;
@@ -347,6 +446,11 @@ pub(in crate::runtime::grilling) struct Journal {
 
 impl Session {
     fn recovery_stamp(&self, w: &Workspace, path: &str) -> Result<String> {
+        let journal = self
+            .phase
+            .source_journal
+            .as_ref()
+            .context("Missing approved application")?;
         let mut session = self.clone();
         session
             .phase
@@ -357,11 +461,22 @@ impl Session {
             .clear();
         let r = records::Records::for_edit(w)?;
         let latest = self.draft_reviews.last().context("Missing review")?;
-        let mut pins = BTreeMap::new();
+        let scoped = journal.basis.starts_with("scope-v1:");
+        let mut pins = if scoped {
+            let mut pins = self.handoff_pins(&r, &journal.acceptance.question)?;
+            ensure!(
+                pins.remove(path).is_some(),
+                "Target no longer belongs to the reviewed handoff"
+            );
+            pins
+        } else {
+            // Old journals must match their original, broader stamp exactly.
+            BTreeMap::new()
+        };
         let target = records::read(w, path)?;
         for d in &r.active {
             if d.path != path
-                && (d.kind == "question"
+                && ((!scoped && d.kind == "question")
                     || d.path.starts_with("00_Governance/")
                     || d.id == target.id)
             {
@@ -376,12 +491,35 @@ impl Session {
             );
         }
         let baseline = crate::draft_preview::baseline_digest(&r, &latest.packet)?;
-        Ok(hash(&serde_json::to_vec(&(session, pins, baseline))?))
+        let digest = hash(&serde_json::to_vec(&(session, pins, baseline))?);
+        Ok(if scoped {
+            format!("scope-v1:{digest}")
+        } else {
+            digest
+        })
     }
 }
 
 impl Runtime {
     fn finish_source_review(&self, s: &mut Session, path: &str, confirmed: &str) -> Result<String> {
+        let result = self.commit_source_review(s, path, confirmed);
+        result.with_context(|| {
+            let state = match &s.phase.source_journal {
+                None => "No pending journal",
+                Some(journal) => {
+                    let a = &journal.acceptance;
+                    match self.workspace.read(&a.path).map(|t| hash(t.as_bytes())) {
+                        Ok(h) if h == a.before => "Original draft still present",
+                        Ok(h) if h == a.after => "Reviewed draft already written, confirmation still pending",
+                        _ => "Target missing or changed",
+                    }
+                }
+            };
+            format!("{state}. Check the original target, pending questions and pinned inputs before retrying the same confirmation")
+        })
+    }
+
+    fn commit_source_review(&self, s: &mut Session, path: &str, confirmed: &str) -> Result<String> {
         let w = &self.workspace;
         let journal = s
             .phase

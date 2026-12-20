@@ -744,7 +744,10 @@ pub(crate) fn candidate_scope(
     dependency_closure(records, seeds)
 }
 
-fn dependency_closure(records: &Records, seeds: BTreeSet<String>) -> Result<BTreeSet<String>> {
+pub(crate) fn dependency_closure(
+    records: &Records,
+    seeds: BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
     let mut pending: Vec<_> = seeds.into_iter().collect();
     let mut visited = BTreeSet::new();
     while let Some(path) = pending.pop() {

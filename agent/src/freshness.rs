@@ -289,7 +289,7 @@ impl Inventory {
     pub fn review<'a>(&'a self, r: &'a Records, source: Option<&str>) -> Review<'a> {
         self.project(r, source, None)
     }
-    fn project<'a>(
+    pub(crate) fn project<'a>(
         &'a self,
         r: &'a Records,
         source: Option<&str>,

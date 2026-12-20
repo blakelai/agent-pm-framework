@@ -672,7 +672,11 @@ impl Session {
             match self.estimate_update(w,path,UPDATE){
                 Ok(Update {wire,old_units:prior,..})=>{
                 let old=serde_json::to_string(&prior).unwrap_or_default();
-                let current=self.completed_source_context(w,path).unwrap_or_default();
+                let current=self.completed_source_context(w,path);
+                if current.is_none() && self.needs_source_review(path) {
+                    return "This estimate still requires source review. Check pm validate and the scoped dependencies before requesting another operator review.".to_owned()
+                }
+                let current=current.unwrap_or_default();
                 format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. Review every prior unit for previous estimates, derived capacity fit, timing and staffing assumptions. Mark affected prose with the application comparison prefix, especially when a line includes links, formulas or multiple clauses. Append a newline and a JSON object {{\"comparison_units\":[3,6]}} to the supplied content command (example numbers only, use actual pinned unit IDs once each). The app preserves the whole original line and limits only estimates and derived scheduling assumptions to historical comparison. Never select table rows, headings, markup, unrelated units or other conditions. The risk supplement already limits old table estimates to comparison. Alternatively for a single plain obsolete clause per line use [[unit_number,\"exact old clause\"]]. Never supply replacement prose. Do not rewrite PBIs, re-ask or schedule. Only if current pm validate lists a relevant stale step, tell the operator to inspect source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
                 Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
             }
@@ -704,6 +708,10 @@ impl Session {
                     .is_some_and(|b| !b.full && b.publication.0 == source && b.scope.plan == path)
             })
             .context("No confirmed partial estimate for this plan and source")?;
+        ensure!(
+            !self.needs_source_review(key) || self.completed_source_context(w, key).is_some(),
+            "Recheck this estimate's source review and pending decisions before updating the plan"
+        );
         let update = self.estimate_update(w, key, tools::string(args, "content")?)?;
         ensure!(
             update.wire == *args,
