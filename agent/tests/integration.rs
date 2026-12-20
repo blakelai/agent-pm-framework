@@ -9402,3 +9402,216 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
     assert!(w.read(plan).unwrap().contains("pending_decisions"));
     server.abort();
 }
+
+#[tokio::test]
+async fn partial_estimate_review_whole_history_and_split_round() {
+    for split in [false, true] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let plan = "09_Operations/PLAN-TEST.md";
+        let dev = "05_Backlog/PBI-DEV.md";
+        let qa = "05_Backlog/PBI-QA.md";
+        let src = "01_Sources/Assets/cap.md";
+        let save = |p: &str, t: &str| atomic_write(&w.path(p).unwrap(), t.as_bytes()).unwrap();
+        let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+        save(src, "Only conditional capacity.");
+        for (path, id) in [(dev, "PBI-DEV"), (qa, "PBI-QA")] {
+            save(path,&note(json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null}),"# Work").unwrap());
+        }
+        let original=note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"sources":[{"resource":src,"sha256":pin(src)["sha256"]}],"evidence_paths":[src]}),"# Risk").unwrap();
+        save(plan, &original);
+        let ask = |t: &str, paths: Value| json!({"question":t,"body":"Expected effort changes the proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":paths});
+        let first = if split {
+            let mut a = ask("Development expected effort?", json!([dev, plan]));
+            a["related"] = json!([ask("Test expected effort?", json!([qa, plan]))]);
+            a
+        } else {
+            ask("Expected effort for both packages?", json!([dev, qa, plan]))
+        };
+        let (url, queue, _, server) = server(vec![chat(
+            "",
+            vec![call(0, "both", "ask_clarification", first)],
+        )])
+        .await;
+        let cfg = w.path(".pm-agent/config.toml").unwrap();
+        atomic_write(
+            &cfg,
+            toml::to_string(&config(url, Protocol::ChatCompletions))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let run = |args: Vec<&str>| {
+            let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+            cmd.arg("--vault")
+                .arg(&w.root)
+                .arg("--config")
+                .arg(&cfg)
+                .arg("chat")
+                .args(args);
+            async move {
+                let o = cmd.output().await.unwrap();
+                assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+                String::from_utf8(o.stdout).unwrap()
+            }
+        };
+        run(vec!["Prepare paper outputs."]).await;
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let start = load();
+
+        let rule = &start.questions[0].path;
+
+        let prior = w.read(rule).unwrap();
+        let answer = "Only development's whole expected effort is confirmed at two days.";
+        let resolution = if split {
+            json!({"path":rule,"resolution":answer,"disposition":"decision"})
+        } else {
+            json!({"path":rule,"resolution":answer,"disposition":"partial_estimate","pbi_path":dev,"expected_days":2})
+        };
+        queue.lock().unwrap().extend([
+            chat(
+                "",
+                vec![call(0, "partial", "resolve_clarification", resolution)],
+            ),
+            chat("Staged.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--answer", rule, answer]).await;
+        let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+        let token = preview.split_whitespace().last().unwrap();
+        let asset = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
+        assert!(!w.path(&asset).unwrap().exists());
+        for _ in 0..2 {
+            run(vec!["--session", &id, "--finish-grilling", token]).await;
+        }
+        let text = w.read(&asset).unwrap();
+        assert_eq!(
+            load().questions.iter().filter(|q| q.is_pending()).count(),
+            1
+        );
+        if split {
+            assert_eq!(start.questions.len(), 2);
+            for (q, item) in start.questions.iter().zip([dev, qa]) {
+                let m = workspace::parse_note(&w.read(&q.path).unwrap()).unwrap().0;
+                let paths = m["affected_paths"].as_array().unwrap();
+                assert!(
+                    paths.len() == 2
+                        && paths.contains(&json!(item))
+                        && paths.contains(&json!(plan))
+                );
+            }
+            assert!(load().questions[0].resolved && load().questions[1].is_pending());
+            assert!(text.contains(answer));
+            server.abort();
+            continue;
+        }
+        assert!(text.contains("PBI-QA effort remains open") && text.contains("2 person-days"));
+        let line = fixture_line(
+            &text,
+            text.lines().find(|l| l.starts_with("PBI-DEV:")).unwrap(),
+        );
+        let args = json!({"path":plan,"content":"@append-reviewed-estimate-risk","expected_hash":pin(plan)["sha256"],"citations":[pin(&asset)]});
+        assert!(
+            serde_json::to_string(&load().clarification_receipts(&w).unwrap())
+                .unwrap()
+                .contains("PartialEstimatePublished")
+        );
+        let mut repeated = ask("Please confirm both again", json!([dev, qa, plan]));
+        repeated["existing_question"] = json!(rule);
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "repeat", "ask_clarification", repeated)]),
+            chat("Held.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        assert_eq!(load().questions.len(), 1);
+        let mut attempts = vec![];
+        for (i, claim) in [
+            "QA 1 day",
+            "Load capacity",
+            "owner: Test",
+            "sprint: 2",
+            "Commit delivery tomorrow",
+            "Approved",
+            "New route",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut a = args.clone();
+            a["content"] = json!(format!("{original}\n{claim}"));
+            attempts.push(call(i, &format!("bad{i}"), "write_draft", a));
+        }
+        queue
+            .lock()
+            .unwrap()
+            .extend([chat("", attempts), chat("Pending.", vec![])]);
+        run(vec!["--session", &id, "--independent"]).await;
+        assert_eq!(w.read(plan).unwrap(), original);
+        assert!(load().draft_reviews.is_empty());
+        let review = json!({"decision":"supported","checked_sources":[src,dev,qa,rule,&asset],"assessments":[
+        {"unit_id":1,"classification":"structural","rationale":"Title","evidence":[]},
+        {"unit_id":2,"classification":"structural","rationale":"Heading","evidence":[]},
+        {"unit_id":3,"classification":"supported","rationale":"Expected only","evidence":[{"path":&asset,"line":line}]},
+        {"unit_id":4,"classification":"unknown","rationale":"Unresolved work","evidence":[]}
+    ],"findings":[],"question":"","body":""});
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "risk", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "review", "submit_grounding_review", review.clone())],
+            ),
+            chat("Pending.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let session = load();
+        let preview = session.draft_preview.unwrap();
+        let packet = &session.draft_reviews.last().unwrap().packet;
+        let mut wrong = review.clone();
+        wrong["assessments"][2]["evidence"][0]["line"] = json!(line + 1);
+        let bad = pm_agent::provider::Completion {
+            reasoning: String::new(),
+            text: String::new(),
+            items: vec![],
+            usage: None,
+            calls: vec![Call {
+                execution_id: None,
+                id: "wrong".into(),
+                name: "submit_grounding_review".into(),
+                arguments: review_wire(wrong).to_string(),
+            }],
+        };
+        assert!(pm_agent::grounding::parse(packet, &bad).is_err());
+        for path in [plan, src, dev, qa, rule, &asset] {
+            let saved = w.read(path).unwrap();
+            save(path, &format!("{saved}\nChanged."));
+            let o = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .arg("--config")
+                .arg(&cfg)
+                .args(["chat", "--session", &id, "--apply-draft", &preview.id])
+                .output()
+                .await
+                .unwrap();
+            assert!(!o.status.success());
+            save(path, &saved);
+            assert_eq!(w.read(plan).unwrap(), original);
+        }
+        run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
+        assert_eq!(w.read(plan).unwrap(), packet.candidate);
+        let (m, b) = workspace::parse_note(&packet.candidate).unwrap();
+        assert_eq!(m["version"], 2);
+        assert!(
+            m["owner"].is_null()
+                && m["sprint"].is_null()
+                && b.contains("2 person-days")
+                && !b.contains("3 person-days")
+        );
+        assert_eq!(w.read(rule).unwrap(), prior);
+        assert_eq!(w.read(&asset).unwrap(), text);
+        assert_eq!(load().questions.len(), 1);
+        assert!(load().questions[0].is_pending());
+        server.abort();
+    }
+}

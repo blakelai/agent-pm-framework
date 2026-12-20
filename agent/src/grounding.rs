@@ -71,6 +71,8 @@ pub struct Packet {
     /// Missing only in historical audit records; new reviews require the complete inventory.
     #[serde(default)]
     pub units: Vec<Unit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial_line: Option<(String, usize, String)>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ResolvedAnswer {
@@ -756,7 +758,7 @@ impl Packet {
         Ok(packet)
     }
 
-    fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
+    pub(crate) fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
         let path = tools::string(args, "path")?;
         let mut pending: VecDeque<(usize, String, String)> = args["citations"]
             .as_array()
@@ -865,11 +867,19 @@ impl Packet {
             path: path.into(),
             candidate_sha256: hash(candidate.as_bytes()),
             units: review_units(&candidate)?,
+            partial_line: None,
             candidate,
             sources: sources.into_values().collect(),
         })
     }
     fn independent_quote(&self, e: &Support, require_advisory_basis: bool) -> bool {
+        if !require_advisory_basis
+            && self.partial_line.as_ref().is_some_and(|(p, n, t)| {
+                e.path == *p && e.start_line == Some(*n) && e.end_line == Some(*n) && e.quote == *t
+            })
+        {
+            return true;
+        }
         let path = e.path.as_str();
         let quote = e.quote.as_str();
         let question = path.starts_with("07_Decisions/QUESTION-");
@@ -934,6 +944,13 @@ impl Packet {
             )
         } else {
             POLICY.to_owned()
+        };
+        let policy = if let Some((p, n, t)) = &self.partial_line {
+            format!(
+                "{policy} This is an append-only risk revision. Review all units. Prior ranges are historical comparisons, not confirmations. Only this operator-reviewed statement in {p} line {n} is confirmed for the open question: {t} Mark that unit supported citing that exact single line. Remaining effort, commitments and assignment stay unknown."
+            )
+        } else {
+            policy
         };
         let policy = if parse_note(&self.candidate)
             .is_ok_and(|(m, _)| m["type"] == "plan" && m["advisory_only"] == true)
@@ -1319,6 +1336,25 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         && metadata["type"] == "plan"
         && metadata["advisory_only"] == true
         && matches!(review.decision, Decision::Supported);
+    if let Some((path, line, text)) = &packet.partial_line
+        && matches!(review.decision, Decision::Supported)
+    {
+        let unit = packet
+            .units
+            .iter()
+            .rev()
+            .find(|u| u.text == *text)
+            .context("Missing reviewed expected effort")?;
+        ensure!(
+            review.assessments.iter().any(|a| a.unit_id == unit.id
+                && matches!(a.classification, Classification::Supported)
+                && a.evidence.iter().any(|e| e.path == *path
+                    && e.start_line == Some(*line)
+                    && e.end_line == Some(*line)
+                    && e.quote == *text)),
+            "Cite only the exact confirmed expected effort line for this update"
+        );
+    }
     let mut cites_decision = false;
     let mut unresolved = false;
     for assessment in &mut review.assessments {

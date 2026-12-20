@@ -1,6 +1,8 @@
 //! One session-local clarification phase. Only the explicitly reviewed conclusion is published.
 use super::*;
+mod estimate;
 use crate::{records, workspace::Document};
+pub(crate) use estimate::UPDATE;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -9,6 +11,10 @@ pub(super) struct Reply {
     turn: usize,
     text_hash: String,
     decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate: Option<estimate::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<Hold>,
 }
@@ -197,6 +203,30 @@ impl ClarificationReceipt {
                 },
                 resolution,
             ),
+            Self::Held {
+                question,
+                disposition,
+                ..
+            } if disposition == "PartialEstimatePublished" => (
+                if zh {
+                    "已發布單項預期工作量，其餘估算仍待決"
+                } else {
+                    "One expected effort published, remaining estimates open"
+                },
+                question,
+            ),
+            Self::Held {
+                question,
+                disposition,
+                ..
+            } if disposition == "PartialEstimateStaged" => (
+                if zh {
+                    "單項預期工作量待審，其餘估算仍待決"
+                } else {
+                    "One expected effort staged, remaining estimates open"
+                },
+                question,
+            ),
             Self::Held { question, .. } => (
                 if zh {
                     "未定案，保留原題"
@@ -340,6 +370,8 @@ impl Session {
                 turn,
                 text_hash: hash(message.to_string().as_bytes()),
                 decision: None,
+                estimate: None,
+                receipt: None,
                 hold: Hold::from_message(&message),
             },
         );
@@ -371,6 +403,7 @@ impl Session {
         );
         let reply = self.phase.replies.get_mut(path).unwrap();
         reply.decision = None;
+        reply.estimate = None;
         reply.hold = Some(kind);
         Ok(())
     }
@@ -492,7 +525,28 @@ impl Session {
                     return Ok(ClarificationReceipt::Held {
                         question: path.clone(),
                         title: d.title,
-                        disposition: format!("{hold:?}"),
+                        disposition: if self
+                            .phase
+                            .replies
+                            .get(path)
+                            .is_some_and(|r| r.estimate.is_some())
+                        {
+                            "PartialEstimateStaged".into()
+                        } else if let Some((asset, digest)) = self
+                            .phase
+                            .held
+                            .get(path)
+                            .and_then(|r| r.receipt.as_ref())
+                            .filter(|_| !self.phase.has_reply(path))
+                        {
+                            ensure!(
+                                hash(w.read(asset)?.as_bytes()) == *digest,
+                                "Changed estimate publication"
+                            );
+                            "PartialEstimatePublished".into()
+                        } else {
+                            format!("{hold:?}")
+                        },
                         question_sha256: d.hash,
                     });
                 }
@@ -621,7 +675,15 @@ impl Session {
                     "Question or transcript changed: {}",
                     q.path
                 );
-                if let Some(hold) = self.held_reply(&d) {
+                if let Some(e) = &reply.estimate {
+                    e.check(w, &d)?;
+                    pins.extend(e.pins.clone());
+                    decisions += &format!(
+                        "{} · {}\n\n<!-- expected:{id} -->\n{}\n<!-- end-expected:{id} -->\n\n",
+                        id, e.item, e.line
+                    );
+                    unresolved += &format!("{}\n\n{section}", e.risk);
+                } else if let Some(hold) = self.held_reply(&d) {
                     unresolved += match hold {
                         Hold::Deferred => "**Deferred / 尚未決定**\n\n",
                         Hold::Ambiguous => "**Ambiguous / 答覆不明**\n\n",
@@ -805,6 +867,9 @@ impl Session {
             self.phase.held.remove(&path);
             if !p.notes.iter().any(|(q, _, _)| q == &path) {
                 reply.decision = None;
+                if reply.estimate.is_some() {
+                    reply.receipt = Some((p.path.clone(), hash(p.text.as_bytes())));
+                }
                 self.phase.held.insert(path, reply);
             }
         }

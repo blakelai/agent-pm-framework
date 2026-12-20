@@ -1,0 +1,289 @@
+//! An operator-confirmed projection of one expected effort, never a resolution
+//! of a combined sizing question. The application owns the entire plan delta.
+use super::*;
+
+pub(crate) const UPDATE: &str = "@append-reviewed-estimate-risk";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub(super) struct Estimate {
+    plan: String,
+    pub(super) item: String,
+    days: f64,
+    pub(super) pins: BTreeMap<String, String>,
+    pub(super) line: String,
+    pub(super) risk: String,
+}
+
+struct Update {
+    wire: Value,
+    candidate: String,
+    citations: Vec<Value>,
+    pin: (String, usize, String),
+}
+
+impl Estimate {
+    fn capture(w: &Workspace, q: &Document, item: &str, days: f64) -> Result<Self> {
+        let m = &q.metadata;
+        ensure!(
+            m["workflow_status"] == "open"
+                && m["blocking_scope"] == "records"
+                && m["decision_impact"] == "decision"
+                && m["affected_ids"] == json!([])
+                && m["clarification_schema"] == clarification::PROFILE
+                && days.is_finite()
+                && days > 0.,
+            "Expected an open scoped question and positive expected effort"
+        );
+        let paths = m["affected_paths"]
+            .as_array()
+            .context("Missing affected paths")?;
+        let mut pins = BTreeMap::new();
+        let mut work = BTreeMap::new();
+        let mut plan = None;
+        for p in paths {
+            let path = p.as_str().context("Expected path")?;
+            let d = records::read(w, path)?;
+            ensure!(
+                d.metadata["doc_status"] == "draft"
+                    && ["owner", "sprint", "baseline_id"]
+                        .iter()
+                        .all(|k| d.metadata[*k].is_null())
+                    && pins.insert(path.to_string(), d.hash.clone()).is_none(),
+                "Require distinct unassigned draft inputs"
+            );
+            let id = d.id.as_deref().context("Missing ID")?;
+            records::identifier(id)?;
+            if path.starts_with("05_Backlog/")
+                && d.kind == "pbi"
+                && d.metadata["delivery_status"] == "proposed"
+            {
+                ensure!(
+                    work.insert(path.to_string(), id.to_string()).is_none(),
+                    "Duplicate item"
+                );
+            } else {
+                ensure!(
+                    path.starts_with("09_Operations/")
+                        && d.kind == "delivery_plan"
+                        && plan.is_none()
+                        && d.metadata["workflow_status"].is_null()
+                        && d.metadata["delivery_status"].is_null()
+                        && d.metadata.get("forecast_version").is_none()
+                        && d.metadata.get("pending_decisions").is_none()
+                        && d.metadata["work_packages"].is_null(),
+                    "Expected a single unassigned delivery draft"
+                );
+                records::positive_version(&d.metadata)?;
+                plan = Some(path.to_string());
+            }
+        }
+        let plan = plan.context("Missing draft plan")?;
+        ensure!(work.len() == 2, "Expected two scoped work packages");
+        let id = work.remove(item).context("Choose one affected PBI path")?;
+        let other = work.into_values().next().unwrap();
+        ensure!(id != other, "Ambiguous PBI IDs");
+        let (line, risk) = if w.language()? == "zh-TW" {
+            (
+                format!("{id}：本次範圍的整包預期工作量為 {days} 人日，僅確認預期值。"),
+                format!(
+                    "{other} 的工作量仍待確認。原三點估算與容量僅供情境比較，容量不等於工作量。合計、交接與交付時間未定，未指派人員或迭代。"
+                ),
+            )
+        } else {
+            (
+                format!(
+                    "{id}: only the expected effort for the whole current package is confirmed at {days} person-days."
+                ),
+                format!(
+                    "{other} effort remains open. Earlier ranges and capacity are comparisons only. Capacity is not effort. Total, handoff and dates remain open. No owner or iteration assigned."
+                ),
+            )
+        };
+        Ok(Self {
+            plan,
+            item: item.into(),
+            days,
+            pins,
+            line,
+            risk,
+        })
+    }
+    pub(super) fn check(&self, w: &Workspace, q: &Document) -> Result<()> {
+        ensure!(
+            *self == Self::capture(w, q, &self.item, self.days)?,
+            "Sizing inputs changed; review again"
+        );
+        Ok(())
+    }
+}
+
+impl Session {
+    pub(in crate::runtime) fn stage_estimate(
+        &mut self,
+        w: &Workspace,
+        path: &str,
+        args: &Value,
+    ) -> Result<Value> {
+        let q = records::read(w, path)?;
+        ensure!(
+            self.current_reply(&q)
+                && self.held_reply(&q).is_none()
+                && q.metadata["session_id"] == self.id,
+            "Expected a current substantive operator reply"
+        );
+        let estimate = Estimate::capture(
+            w,
+            &q,
+            tools::string(args, "pbi_path")?,
+            args["expected_days"]
+                .as_f64()
+                .context("Missing expected days")?,
+        )?;
+        ensure!(
+            !self
+                .phase
+                .replies
+                .values()
+                .any(|r| r.estimate.as_ref().is_some_and(|a| a.plan == estimate.plan)),
+            "Only one partial update per plan"
+        );
+        let reply = self.phase.replies.get_mut(path).context("Missing reply")?;
+        reply.decision = None;
+        reply.estimate = Some(estimate);
+        reply.hold = Some(Hold::Deferred);
+        Ok(
+            json!({"status":"partial_estimate_staged","instruction":"Keep the original question open. Stop for /finish-grilling review. Do not ask again or write yet."}),
+        )
+    }
+
+    fn estimate_update(&self, w: &Workspace, path: &str) -> Result<Update> {
+        let reply = self.phase.held.get(path).context("No held estimate")?;
+        let e = reply.estimate.as_ref().context("Missing estimate")?;
+        let q = records::read(w, path)?;
+        ensure!(
+            self.held_reply(&q) == Some(Hold::Deferred)
+                && q.metadata["session_id"] == self.id
+                && self.phase.closed.get(path) == Some(&q.hash)
+                && !self.phase.has_reply(path)
+                && self
+                    .questions
+                    .iter()
+                    .any(|x| x.is_pending() && x.path == path),
+            "Estimate scope changed"
+        );
+        e.check(w, &q)?;
+        let (asset, digest) = reply.receipt.as_ref().context("Finish grilling first")?;
+        let text = w.read(asset)?;
+        let id = q.id.as_deref().context("Missing question ID")?;
+        let marker = format!("<!-- expected:{id} -->");
+        ensure!(
+            hash(text.as_bytes()) == *digest
+                && text.matches(&marker).count() == 1
+                && text.contains(&format!("{marker}\n{}\n<!-- end-expected:{id} -->", e.line)),
+            "Changed partial conclusion"
+        );
+        let line = text
+            .lines()
+            .position(|l| l == marker)
+            .context("Missing marker")?
+            + 2;
+        let wire = json!({"path":e.plan,"expected_hash":e.pins[&e.plan],"content":UPDATE,"citations":[{"path":asset,"sha256":digest}]});
+        let (mut meta, body) = parse_note(&w.read(&e.plan)?)?;
+        let mut citations = meta["sources"]
+            .as_array()
+            .context("Missing plan provenance")?
+            .iter()
+            .map(|p| json!({"path":p["resource"],"sha256":p["sha256"]}))
+            .collect::<Vec<_>>();
+        ensure!(
+            !citations.is_empty()
+                && meta["evidence_paths"]
+                    == json!(citations.iter().map(|p| &p["path"]).collect::<Vec<_>>()),
+            "Preserve original source pins"
+        );
+        citations.extend(
+            e.pins
+                .iter()
+                .filter(|(p, _)| *p != &e.plan)
+                .map(|(p, h)| json!({"path":p,"sha256":h})),
+        );
+        citations.push(json!({"path":path,"sha256":q.hash}));
+        citations.push(wire["citations"][0].clone());
+        meta["version"] = json!(
+            records::positive_version(&meta)?
+                .checked_add(1)
+                .context("Version overflow")?
+        );
+        meta["pending_decisions"] =
+            json!([{"id":id,"question":e.risk,"question_sha256":q.hash,"affected_path":e.plan}]);
+        let heading = if w.language()? == "zh-TW" {
+            "估算風險更新（取代上文對估算適用性的待辦，非指派）"
+        } else {
+            "Estimate risk update (supersedes earlier sizing questions only)"
+        };
+        let content = note(
+            meta,
+            &format!("{body}\n\n## {heading}\n\n{}\n\n{}", e.line, e.risk),
+        )?;
+        let candidate =
+            w.prepare_review_candidate(&e.plan, &content, Some(&e.pins[&e.plan]), &citations)?;
+        let blockers = clarification::blockers(w, &e.plan, Some(&candidate), &citations)?;
+        ensure!(
+            blockers.len() == 1 && blockers[0].path == path,
+            "Pending scope changed"
+        );
+        Ok(Update {
+            wire,
+            candidate,
+            citations,
+            pin: (asset.clone(), line, e.line.clone()),
+        })
+    }
+
+    pub(in crate::runtime) fn estimate_context(&self, w: &Workspace) -> String {
+        self.phase.held.iter().filter(|(_,r)|r.estimate.is_some()).map(|(path,_)|{
+            match self.estimate_update(w,path){
+                Ok(Update {wire,..})=>format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. The original question stays open. For the independent risk update use write_draft with exactly these arguments. The application preserves prior pins and renders only the reviewed addendum. Do not rewrite PBIs, re-ask or schedule. {wire}\n"),
+                Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Keep residual estimates open.\n".into()
+            }
+        }).collect()
+    }
+
+    pub(crate) fn estimate_packet(&self, w: &Workspace, args: &Value) -> Result<grounding::Packet> {
+        let path = tools::string(args, "path")?;
+        ensure!(
+            self.goal.as_ref().is_none_or(|g| g.allows_draft(path)),
+            "Outside goal scope"
+        );
+        for q in self.questions.iter().filter(|q| q.is_pending()) {
+            ensure!(
+                records::read(w, &q.path)?
+                    .metadata
+                    .get("clarification_schema")
+                    .is_some(),
+                "Resolve legacy question first"
+            );
+        }
+        let source = tools::string(&args["citations"][0], "path")?;
+        let key = self
+            .phase
+            .held
+            .iter()
+            .find(|(_, r)| {
+                r.receipt.as_ref().is_some_and(|(asset, _)| asset == source)
+                    && r.estimate.as_ref().is_some_and(|e| e.plan == path)
+            })
+            .context("No confirmed partial estimate for this plan and source")?
+            .0;
+        let update = self.estimate_update(w, key)?;
+        ensure!(
+            update.wire == *args,
+            "Use the exact pinned update without other instructions or changes"
+        );
+        let mut expanded = update.wire;
+        expanded["citations"] = Value::Array(update.citations);
+        let mut packet = grounding::Packet::from_candidate(w, &expanded, update.candidate)?;
+        packet.partial_line = Some(update.pin);
+        Ok(packet)
+    }
+}

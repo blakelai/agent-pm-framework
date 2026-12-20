@@ -108,12 +108,15 @@ impl Preview {
         w: &Workspace,
         call: &Call,
         args: &Value,
+        session: &crate::runtime::Session,
     ) -> Result<Packet> {
         ensure!(
             self.call_sha256 == hash(&serde_json::to_vec(call)?),
             "Draft call changed"
         );
-        let packet = if self.scoped_prd {
+        let packet = if self.scoped_prd && args["content"] == crate::runtime::UPDATE {
+            session.estimate_packet(w, args)?
+        } else if self.scoped_prd {
             let (meta, _) = parse_note(crate::tools::string(args, "content")?)?;
             Packet::provisional(
                 w,

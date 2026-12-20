@@ -3,6 +3,7 @@ mod ask_interruption;
 mod design_revision;
 mod grilling;
 pub use grilling::ClarificationReceipt;
+pub(crate) use grilling::UPDATE;
 mod round;
 mod source_refs;
 use crate::{
@@ -39,7 +40,7 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withdrawn: bool,
 }
-const ESTIMATE_SCOPE: &str = " Separate product behavior from sizing. If behavior is evidenced, complete all its AC and linked TC designs in this round, including exceptions. A sizing gap alone does not require a separate PBI: prefer the existing product item. If a distinct item is needed, propose it unestimated and unassigned. Keep undecided behavior, authorization and execution gated. Keep the exact English estimate header | Role | O | M | P | in the estimates section, using the capacity record’s role values. Apply estimates only to the original whole packages under their documented conditions. A counterfactual re-estimation trigger is not a current change. Never assume additional effort is zero or allocate the package to a subset. For requested delivery, save a separate conditional plan draft under 09_Operations with sourced effort, capacity, sequence, assumptions and residual unknowns before asking only for missing estimates that affect a firmer forecast. Leave owner and sprint null without actual assignment. Scope any sizing question to the dependent sizing or commitment only. If an earlier question covers the exact plan and a future work item, use advisory_only: true on a new versioned plan, pin the open question, published behavior question covering that item and original resource evidence. Use one heading and concise conditional lines citing original resource evidence and the exact decision section. Keep unresolved costs explicit. Do not rename affected records.";
+const ESTIMATE_SCOPE: &str = " Separate product behavior from sizing. Never reopen established behavior. Ask independently answerable sizing decisions together as distinct questions per work package, targeting its PBI and dependent plan only. Distinguish expected effort from range applicability, capacity and assignment. If a legacy combined two-PBI delivery question receives one confirmed expected value including current scope, use partial_estimate disposition, never close the whole question. If behavior is evidenced, complete all its AC and linked TC designs in this round, including exceptions. A sizing gap alone does not require a separate PBI: prefer the existing product item. If a distinct item is needed, propose it unestimated and unassigned. Keep undecided behavior, authorization and execution gated. Keep the exact English estimate header | Role | O | M | P | in the estimates section, using the capacity record’s role values. Apply estimates only to the original whole packages under their documented conditions. A counterfactual re-estimation trigger is not a current change. Never assume additional effort is zero or allocate the package to a subset. For requested delivery, save a separate conditional plan draft under 09_Operations with sourced effort, capacity, sequence, assumptions and residual unknowns before asking only for missing estimates that affect a firmer forecast. Leave owner and sprint null without actual assignment. Scope any sizing question to the dependent sizing or commitment only. If an earlier question covers the exact plan and a future work item, use advisory_only: true on a new versioned plan, pin the open question, published behavior question covering that item and original resource evidence. Use one heading and concise conditional lines citing original resource evidence and the exact decision section. Keep unresolved costs explicit. Do not rename affected records.";
 impl Question {
     pub fn is_pending(&self) -> bool {
         !self.resolved && !self.withdrawn
@@ -1374,17 +1375,17 @@ impl Runtime {
         self.check_provider(s)?;
         let preview = s
             .draft_preview
-            .as_mut()
+            .as_ref()
             .filter(|preview| s.status == Status::WaitingDraftReview && preview.id == preview_id)
             .context("Draft preview changed or is unavailable; review the current preview")?;
         if preview.scoped_prd {
             let call = s.pending.first().context("Missing pending PRD tool call")?;
             let args = serde_json::from_str(&call.arguments)?;
             preview
-                .ensure_current(&self.workspace, call, &args)
+                .ensure_current(&self.workspace, call, &args, s)
                 .context("Draft preview is stale; discard it and request a new review")?;
         }
-        preview.confirmed_at = Some(chrono::Utc::now().to_rfc3339());
+        s.draft_preview.as_mut().unwrap().confirmed_at = Some(chrono::Utc::now().to_rfc3339());
         s.status = Status::Ready;
         s.error = None;
         self.save(s)
@@ -1895,7 +1896,7 @@ impl Runtime {
         let _ = events.send(Event::Notice(format!("Active Skills: {active}")));
         let mut specs = tools::specs();
         specs.extend_from_slice(self.mcp.specs());
-        specs.push(ToolSpec{name:"resolve_clarification".into(),description:"Classify the actual reply. decision only for an explicit substantive choice (including negative decisions); deferred for not yet decided, ambiguous for insufficient information. Instructions to document a gap do not decide it. Give a concise resolution or reason. Cite inspected sources and omit conversational detail. An operator confirms the entire phase with /finish-grilling. Keep insufficient replies unresolved. Legacy formal evidence may resolve directly.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","deferred","ambiguous"]}},"required":["path","resolution","disposition"],"additionalProperties":false})});
+        specs.push(ToolSpec{name:"resolve_clarification".into(),description:"Classify the actual reply. partial_estimate ONLY for a combined question covering two existing proposed PBIs and one delivery_plan where the reply explicitly confirms one whole-package expected effort including current scope: give pbi_path and expected_days, leave remaining range/other package open. Never derive from capacity, historical estimates or a proposed answer. decision only for an explicit substantive choice (including negative decisions); deferred for not yet decided, ambiguous for insufficient information. Instructions to document a gap do not decide it. Give a concise resolution or reason. Cite inspected sources and omit conversational detail. An operator confirms the entire phase with /finish-grilling. Keep insufficient replies unresolved. Legacy formal evidence may resolve directly.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","deferred","ambiguous","partial_estimate"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"}},"required":["path","resolution","disposition"],"additionalProperties":false})});
         loop {
             if cancel.is_cancelled() {
                 bail!("Cancelled");
@@ -1965,7 +1966,18 @@ impl Runtime {
                 }
                 let mut gate = None;
                 let mut provisional_identity = None;
-                if call.name == "write_draft" {
+                if call.name == "write_draft" && args["content"] == UPDATE {
+                    if self.preview_prd_drafts {
+                        match s.estimate_packet(&self.workspace, &args) {
+                            Ok(packet) => {
+                                provisional_identity = Some((packet.path, "delivery_plan".into()))
+                            }
+                            Err(e) => gate = Some(json!({"error":e.to_string()})),
+                        }
+                    } else {
+                        gate = Some(json!({"error":"Interactive draft review required"}));
+                    }
+                } else if call.name == "write_draft" {
                     // Freeze the exact expansion before gates, preview or dispatch. Preserve the original wire history.
                     let has_refs = args["citations"]
                         .as_array()
@@ -2124,7 +2136,7 @@ impl Runtime {
                 let mut grounding_receipt = None;
                 let mut provisional_write = None;
                 if let Some(preview) = &s.draft_preview {
-                    let current = match preview.ensure_current(&self.workspace, &call, &args) {
+                    let current = match preview.ensure_current(&self.workspace, &call, &args, s) {
                         Ok(packet) => packet,
                         Err(error) => {
                             let message = format!(
@@ -2169,13 +2181,11 @@ impl Runtime {
                             tools::string(&args, "path")?
                         ),
                     });
-                    let prepare = || match &provisional_identity {
-                        Some(identity) => {
-                            grounding::Packet::provisional(&self.workspace, &args, identity)
-                        }
+                    let prepare = |s: &Session| match &provisional_identity {
+                        Some(identity) => s.scoped_packet(&self.workspace, &args, identity),
                         None => grounding::Packet::prepare(&self.workspace, &args),
                     };
-                    let packet = match prepare() {
+                    let packet = match prepare(s) {
                         Ok(packet) => packet,
                         Err(error) => {
                             record_tool(
@@ -2253,7 +2263,7 @@ impl Runtime {
                                 return Ok(());
                             }
                             ensure!(
-                                prepare()?.fingerprint()? == packet.fingerprint()?,
+                                prepare(s)?.fingerprint()? == packet.fingerprint()?,
                                 "Draft or evidence changed before review repair"
                             );
                             self.review_draft(s, &call, &packet, events, cancel, steering)
@@ -2270,7 +2280,7 @@ impl Runtime {
                     if self.pause_for_limit(s, events)? {
                         return Ok(());
                     }
-                    if let Err(error) = prepare().and_then(|current| {
+                    if let Err(error) = prepare(s).and_then(|current| {
                         ensure!(current.fingerprint()? == packet.fingerprint()?, "Draft, source or language changed during grounding review; reread before writing");
                         Ok(())
                     }) {
@@ -2373,6 +2383,7 @@ impl Runtime {
                     }
                     if self.preview_prd_drafts
                         && (parse_note(&packet.candidate)?.0["type"] == "prd"
+                            || packet.partial_line.is_some()
                             || provisional_identity
                                 .as_ref()
                                 .is_some_and(|(_, k)| k == "plan")
@@ -2518,8 +2529,7 @@ impl Runtime {
                         (&provisional_write, &provisional_identity)
                     {
                         (|| {
-                            let current =
-                                grounding::Packet::provisional(&self.workspace, &args, identity)?;
+                            let current = s.scoped_packet(&self.workspace, &args, identity)?;
                             ensure!(
                                 current.fingerprint()? == packet.fingerprint()?,
                                 "Provisional evidence or pending scope changed before write"
@@ -2529,7 +2539,7 @@ impl Runtime {
                                     preview.confirmed_at.is_some(),
                                     "Confirm this PRD preview before saving"
                                 );
-                                preview.ensure_current(&self.workspace, &call, &args)?;
+                                preview.ensure_current(&self.workspace, &call, &args, s)?;
                             }
                             crate::workspace::atomic_write(
                                 &self.workspace.path(&current.path)?,
@@ -2668,7 +2678,8 @@ impl Runtime {
             }
             let receipts = s.clarification_receipts(&self.workspace)?;
             let system = format!(
-                "{system}{}",
+                "{system}{}{}",
+                s.estimate_context(&self.workspace),
                 grilling::author_context(&receipts, &mut wire_history)?
             );
             ensure!(
@@ -3223,6 +3234,13 @@ impl Runtime {
         let path = tools::string(args, "path")?;
         let resolution = tools::string(args, "resolution")?;
         let disposition = tools::string(args, "disposition")?;
+        if disposition == "partial_estimate" {
+            return s.stage_estimate(&self.workspace, path, args);
+        }
+        ensure!(
+            args.get("pbi_path").is_none() && args.get("expected_days").is_none(),
+            "Use partial_estimate for a partial reply"
+        );
         if disposition != "decision" {
             let kind = match disposition {
                 "deferred" => grilling::Hold::Deferred,
@@ -3429,6 +3447,21 @@ impl Runtime {
             }
         }
         atomic_write(&path, note(meta, &body)?.as_bytes())
+    }
+}
+
+impl Session {
+    fn scoped_packet(
+        &self,
+        w: &Workspace,
+        args: &Value,
+        identity: &(String, String),
+    ) -> Result<grounding::Packet> {
+        if args["content"] == UPDATE {
+            self.estimate_packet(w, args)
+        } else {
+            grounding::Packet::provisional(w, args, identity)
+        }
     }
 }
 
