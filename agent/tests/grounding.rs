@@ -31,8 +31,8 @@ fn fixture() -> (Packet, Value) {
         "decision":"needs_clarification","checked_sources":[1],
         "assessments":[
             {"unit_id":1,"classification":"structural","rationale":"Title.","evidence":[]},
-            {"unit_id":2,"classification":"supported","rationale":"Explicit current workflow.","evidence":[{"source_id":1,"quote":"The process uses email."}]},
-            {"unit_id":3,"classification":"needs_clarification","rationale":"Email does not prove absence of validation.","evidence":[{"source_id":1,"quote":"No evidence about automated validation is supplied."}]}
+            {"unit_id":2,"classification":"supported","rationale":"Explicit current workflow.","evidence":[{"source_id":1,"start_line":1,"end_line":1}]},
+            {"unit_id":3,"classification":"needs_clarification","rationale":"Email does not prove absence of validation.","evidence":[{"source_id":1,"start_line":1,"end_line":1}]}
         ],
         "findings":[{"unit_id":3,"reason":"The source leaves that fact unknown."}],
         "question":"What evidence establishes whether validation exists?",
@@ -80,39 +80,42 @@ fn review_requires_all_candidate_units_and_real_source_quotations() {
 }
 
 #[test]
-fn evidence_delimiters_only_wrap_verbatim_text_from_the_named_source() {
+fn pinned_ranges_preserve_original_bytes_and_legacy_readability() {
     let (mut packet, mut review) = fixture();
-    let other = "Only the second source has this sentence.";
-    packet.sources.push(Source {
-        path: "other.txt".into(),
-        content: other.into(),
-        sha256: hash(other.as_bytes()),
-    });
-    review["checked_sources"] = json!([1, 2]);
-    let literal = "“already quoted”";
-    packet.sources[0].content.push_str(literal);
-    for (input, expected) in [
-        ("「The process uses email.」", "The process uses email."),
-        ("“The process uses email.”", "The process uses email."),
-        (r#""The process uses email.""#, "The process uses email."),
-        (literal, literal),
+    let source = "首行\r\n\r\n“中文”\n尾行\n";
+    packet.sources[0].content = source.into();
+    packet.sources[0].sha256 = hash(source.as_bytes());
+    let span = |a, b| json!({"source_id":1,"start_line":a,"end_line":b});
+    let mut run = |e: Value| {
+        review["assessments"][1]["evidence"] = e;
+        parse(&packet, review.clone())
+    };
+    let v = run(json!([span(4, 4), span(1, 3)])).unwrap();
+    let ev = &v.assessments[1].evidence;
+    assert_eq!(ev[0].quote, "尾行");
+    assert_eq!(ev[1].quote, "首行\r\n\r\n“中文”");
+    assert_eq!(ev[1].start_line, Some(1));
+    assert_eq!(ev[1].end_line, Some(3));
+    assert_eq!(ev[1].sha256.as_ref(), Some(&packet.sources[0].sha256));
+    for bad in [
+        json!([span(1, 1), span(1, 1)]),
+        json!([span(1, 3), span(3, 4)]),
+        json!([span(2, 2)]),
+        json!([span(4, 5)]),
+        json!([span(0, 1)]),
+        json!([span(4, 3)]),
+        json!([{"source_id":1,"quote":"首行"}]),
     ] {
-        review["assessments"][1]["evidence"][0]["quote"] = json!(input);
-        assert_eq!(
-            parse(&packet, review.clone()).unwrap().assessments[1].evidence[0].quote,
-            expected
-        );
+        assert!(run(bad).is_err());
     }
-    for invalid in [
-        "「Only the second source has this sentence.」",
-        "「The process uses Email.」",
-        "“The process uses email.」",
-        "「「The process uses email.」」",
-        "「 」",
-    ] {
-        review["assessments"][1]["evidence"][0]["quote"] = json!(invalid);
-        assert!(parse(&packet, review.clone()).is_err(), "{invalid}");
-    }
+    let old = json!({"path":"old.md","quote":"old text"});
+    let support: grounding::Support = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(support).unwrap(), old);
+    packet.sources[0].content = "甲".repeat(16001);
+    review["assessments"][1]["evidence"] = json!([span(1, 1)]);
+    assert!(parse(&packet, review.clone()).is_err());
+    packet.sources[0].sha256 = hash(packet.sources[0].content.as_bytes());
+    assert!(parse(&packet, review).is_err());
 }
 
 #[test]
@@ -326,13 +329,13 @@ fn source_ids_are_packet_local_and_never_replace_quote_validation() {
         bad["checked_sources"] = ids;
         assert!(parse(&packet, bad).is_err());
     }
-    packet.sources[1].content = "A different observation.".into();
+    packet.sources[1].content = String::new();
     packet.sources[1].sha256 = hash(packet.sources[1].content.as_bytes());
     assert!(
         parse(&packet, review.clone())
             .unwrap_err()
             .to_string()
-            .contains("actual supplied source")
+            .contains("Invalid source")
     );
     review["assessments"][1]["evidence"][0] =
         json!({"path":"interview.txt","quote":"The process uses email."});

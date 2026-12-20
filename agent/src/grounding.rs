@@ -31,17 +31,19 @@ Do not answer the questions or invent owners/dates. If all assertions are suppor
 return supported with no findings and empty question/body. Report exactly once with submit_grounding_review.
 Assess EVERY packet.units entry exactly once. Each entry is one nonempty body line, not necessarily
 one claim: check every assertion in that line, including qualifications, conjunctions and absence claims.
-For supported entries, quote exact original source text and explain how it supports ALL claims in the
-entry; a related passage is not sufficient. Prefer short, single-line verbatim excerpts. Preserve the
-source characters exactly; do not reconstruct Markdown, join separated lines, paraphrase or copy JSON-escaped
-representations as quotations. Do not use a generated draft as sole evidence for an inherited
+For supported entries explain how the cited source lines support ALL claims in the entry.
+Each source's numbered_lines presents one-based physical lines as N: text, including blanks.
+Cite inclusive start_line and end_line (equal for one line). Use one minimal contiguous span for
+adjacent table rows or related lines, separate spans for gaps or different sources. Never overlap.
+At most 16 spans per assessment, each nonblank and at most 16000 characters. Do not cite unrelated
+context to fill gaps. Do not use a generated draft as sole evidence for an inherited
 business assertion. A request to create a document is not evidence for facts invented within it.
 Use unknown only when the candidate explicitly leaves the fact unknown. Use structural only for labels,
 headings, markup or navigation without a factual/normative assertion. If any part lacks support, classify
 the entry needs_clarification and include a finding with that unit_id. Each finding identifies exactly one unresolved unit. Several findings may address different issues on the same unit. The application attaches the exact candidate text; do not send a claim or candidate quotation field. Do not hide an unsupported assertion by
 calling it structural or unknown. In particular, an email process does not imply no automated validation;
 a helper function does not prove an end-to-end deployment, or the absence of capabilities elsewhere.
-Use packet.sources[].source_id (integer) in checked_sources exactly once per source, including identical content at different paths. For each evidence item return {source_id, quote}, never a path or hash.
+Use packet.sources[].source_id (integer) in checked_sources exactly once per source, including identical content at different paths. For each evidence item return {source_id, start_line, end_line}, never text, path or hash.
 Route each unresolved finding by its effect on this packet.path and unit_id:
 - wording: unsupported wording removable without changing the deliverable (e.g. no dependency listed does not mean none exists). Qualify missing evidence and leave later-only choices pending. No question or deferred_until. If only wording needs correction, return revise_draft with empty question/body and omit top-level decision_impact.
 - decision: explain in reason exactly which current behavior, scope, acceptance or arrangement changes. Return needs_clarification with a concrete question for each ready decision or deferred_until for a dependent decision. In a mixed review keep wording findings separate and ask only the real decisions. Never use revision to waive a business premise.
@@ -248,6 +250,8 @@ fn package_quote(packet: &Packet, package: &Value, field: &str, e: &Support) -> 
         return false;
     };
     package["source"] == e.path
+        && e.start_line == Some(line as usize + 1)
+        && e.end_line == e.start_line
         && !e.quote.trim().is_empty()
         && packet
             .sources
@@ -849,7 +853,9 @@ impl Packet {
             sources: sources.into_values().collect(),
         })
     }
-    fn independent_quote(&self, path: &str, quote: &str) -> bool {
+    fn independent_quote(&self, e: &Support) -> bool {
+        let path = e.path.as_str();
+        let quote = e.quote.as_str();
         let question = path.starts_with("07_Decisions/QUESTION-");
         if !question && !path.starts_with("01_Sources/Assets/CLARIFICATION-") {
             return true;
@@ -869,8 +875,33 @@ impl Packet {
                         &asset.content,
                         &answer.question_id,
                     )
-                    .is_ok_and(|decision| decision.contains(quote)))
+                    .is_ok_and(|decision| {
+                        let marker = format!("<!-- decision:{} -->", answer.question_id);
+                        let first = asset
+                            .content
+                            .lines()
+                            .position(|l| l == marker)
+                            .map(|i| i + 2);
+                        first.is_some_and(|n| {
+                            e.start_line.is_some_and(|lo| lo >= n)
+                                && e.end_line
+                                    .is_some_and(|hi| hi < n + decision.lines().count())
+                        }) && decision.contains(quote)
+                    }))
                     || (path == question_path
+                        && self
+                            .sources
+                            .iter()
+                            .find(|s| s.path == path)
+                            .is_some_and(|s| {
+                                s.content
+                                    .lines()
+                                    .skip(1)
+                                    .take_while(|l| *l != "---")
+                                    .position(|l| l == quote)
+                                    .map(|i| i + 2)
+                                    == e.start_line
+                            })
                         && quote == format!("resolution: \"{}\"", answer.locator)))
         })
     }
@@ -880,7 +911,7 @@ impl Packet {
             parse_note(&self.candidate).is_ok_and(|(m, _)| m.get("pending_decisions").is_some());
         let policy = if provisional {
             format!(
-                "{POLICY}\nThe application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. A verified resolved Question resolution locator establishes only that its answer was recorded. For its substance quote the corresponding verified decision section in the clarification conclusion, with the resolved Question pinned alongside it. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work."
+                "{POLICY}\nThe application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. A verified resolved Question resolution locator establishes only that its answer was recorded. For its substance cite the corresponding verified decision section in the clarification conclusion, with the resolved Question pinned alongside it. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work."
             )
         } else {
             POLICY.to_owned()
@@ -889,7 +920,7 @@ impl Packet {
             .is_ok_and(|(m, _)| m["type"] == "plan" && m["advisory_only"] == true)
         {
             format!(
-                "{policy} Verify the original whole package assumptions, scope, conditional arithmetic, capacity and handoff. Require revision for invented zero, inclusion, ownership, assignments, commitment, treating a re-estimation trigger as met without evidence, or relying on any pending behavior. Require explicit residual uncertainty. For a scoped advisory use supported for every line except the first heading, quote the original resource evidence for each, and also quote the published decision section establishing the relevant behavior in a supported line. Reject substantive claims hidden in headings. Open questions establish no facts."
+                "{policy} Verify the original whole package assumptions, scope, conditional arithmetic, capacity and handoff. Require revision for invented zero, inclusion, ownership, assignments, commitment, treating a re-estimation trigger as met without evidence, or relying on any pending behavior. Require explicit residual uncertainty. For a scoped advisory use supported for every line except the first heading, cite the original resource evidence for each, and also cite the published decision section establishing the relevant behavior in a supported line. Reject substantive claims hidden in headings. Open questions establish no facts."
             )
         } else {
             policy
@@ -908,7 +939,7 @@ impl Packet {
             .is_ok_and(|(m, _)| m["type"] == "plan" && m["forecast_version"] == 1)
         {
             format!(
-                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. The fixed preview includes an operator-confirmed interpretation, not a source declaration or decision approval. Preserve all original restrictions. Rows explicitly pending with no period report an unresolved prerequisite or unavailable capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. For each numbered package input quote its complete original line. For each rendered numeric row include the complete estimate line of its own package."
+                "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. The fixed preview includes an operator-confirmed interpretation, not a source declaration or decision approval. Preserve all original restrictions. Rows explicitly pending with no period report an unresolved prerequisite or unavailable capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. For each numbered package input cite its exact single line. For each rendered numeric row include the complete estimate line of its own package."
             )
         } else {
             policy
@@ -948,6 +979,16 @@ impl Packet {
             .enumerate()
         {
             source["source_id"] = json!(i + 1);
+            source.as_object_mut().unwrap().remove("content");
+            source["numbered_lines"] = json!(
+                self.sources[i]
+                    .content
+                    .lines()
+                    .enumerate()
+                    .map(|(n, line)| format!("{}: {line}", n + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
         }
         Ok(packet)
     }
@@ -996,6 +1037,13 @@ pub struct Finding {
 pub struct Support {
     pub path: String,
     pub quote: String,
+    // Historical reviews stored only path and quote. Never infer their positions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<usize>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -1083,7 +1131,7 @@ pub fn spec() -> ToolSpec {
                     "unit_id":{"type":"integer","minimum":1,"maximum":256},
                     "classification":{"type":"string","enum":["supported","unknown","structural","needs_clarification"]},
                     "rationale":{"type":"string","minLength":1,"maxLength":3000},
-                    "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["source_id","quote"],"properties":{"source_id":{"type":"integer","minimum":1,"maximum":64},"quote":{"type":"string","minLength":1,"maxLength":16000}}}}
+                    "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["source_id","start_line","end_line"],"properties":{"source_id":{"type":"integer","minimum":1,"maximum":64},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}}}}
                 }
             }},
             "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["unit_id","reason"],"properties":{"decision_impact":{"type":"string","enum":["wording","decision"],"description":"wording = qualify unsupported prose. decision = identify current affected behavior in reason and supply question or prerequisite."},"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"unit_id":{"type":"integer","minimum":1,"maximum":256},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
@@ -1092,23 +1140,21 @@ pub fn spec() -> ToolSpec {
         }}),
     }
 }
-fn normalize_verbatim(text: &mut String, contains: impl Fn(&str) -> bool) -> bool {
-    if text.trim().is_empty() {
-        return false;
-    }
-    if contains(text) {
-        return true;
-    }
-    for (left, right) in [('「', '」'), ('“', '”'), ('"', '"')] {
-        if let Some(inner) = text.strip_prefix(left).and_then(|s| s.strip_suffix(right))
-            && !inner.trim().is_empty()
-            && contains(inner)
-        {
-            *text = inner.to_owned();
-            return true;
-        }
-    }
-    false
+/// Byte positions in the original source, excluding only the final line terminator.
+/// Keep interior CRLF and blank lines unchanged. Like str::lines, no phantom final row.
+fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
+    let mut offset = 0;
+    content
+        .split_inclusive('\n')
+        .map(|raw| {
+            let start = offset;
+            offset += raw.len();
+            let text = raw
+                .strip_suffix('\n')
+                .map_or(raw, |l| l.strip_suffix('\r').unwrap_or(l));
+            start..start + text.len()
+        })
+        .collect()
 }
 
 #[derive(Debug)]
@@ -1158,17 +1204,51 @@ fn decode_sources(packet: &Packet, value: &mut Value) -> Result<Vec<usize>> {
     if !bad.is_empty() {
         value["checked_sources"] = json!([]);
     }
+    let offsets = packet
+        .sources
+        .iter()
+        .map(|src| {
+            ensure!(
+                hash(src.content.as_bytes()) == src.sha256,
+                "Review source digest mismatch"
+            );
+            Ok(line_offsets(&src.content))
+        })
+        .collect::<Result<Vec<_>>>()?;
     for a in value["assessments"]
         .as_array_mut()
         .context("Expected assessments")?
     {
+        let mut spans = Vec::new();
         for q in a["evidence"].as_array_mut().context("Expected evidence")? {
             let n = q["source_id"].as_u64().context("Invalid quote source")? as usize;
             let source = packet
                 .sources
                 .get(n - 1)
                 .context("Unknown evidence source_id")?;
+            let start = q["start_line"].as_u64().context("Invalid start_line")? as usize;
+            let end = q["end_line"].as_u64().context("Invalid end_line")? as usize;
+            let rows = &offsets[n - 1];
+            ensure!(
+                start > 0 && start <= end && end <= rows.len(),
+                "Invalid source {n} lines {start}..{end} ({} lines)",
+                rows.len()
+            );
+            ensure!(
+                !spans
+                    .iter()
+                    .any(|&(id, lo, hi)| id == n && start <= hi && lo <= end),
+                "Duplicate or overlapping evidence in source {n}"
+            );
+            spans.push((n, start, end));
+            let quote = &source.content[rows[start - 1].start..rows[end - 1].end];
+            ensure!(
+                !quote.trim().is_empty() && quote.chars().count() <= 16000,
+                "Empty or oversized evidence in source {n} lines {start}..{end}"
+            );
             q.as_object_mut().unwrap().remove("source_id");
+            q["quote"] = json!(quote);
+            q["sha256"] = json!(source.sha256);
             q["path"] = json!(source.path);
         }
     }
@@ -1230,9 +1310,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         for evidence in &mut assessment.evidence {
             let source = packet.sources.iter().find(|s| s.path == evidence.path);
             ensure!(
-                source.is_some_and(|s| normalize_verbatim(&mut evidence.quote, |text| s
-                    .content
-                    .contains(text))),
+                source.is_some_and(|s| s.content.contains(&evidence.quote)),
                 "Grounding evidence must quote the actual supplied source"
             );
         }
@@ -1240,7 +1318,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
             cites_decision |= matches!(assessment.classification, Classification::Supported)
                 && assessment.evidence.iter().any(|e| {
                     e.path.starts_with("01_Sources/Assets/CLARIFICATION-")
-                        && packet.independent_quote(&e.path, &e.quote)
+                        && packet.independent_quote(e)
                 });
             let heading = assessment.unit_id == 1
                 && packet
@@ -1317,7 +1395,7 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                                 ]
                                 .iter()
                                 .any(|prefix| e.path.starts_with(prefix)))
-                                && packet.independent_quote(&e.path, &e.quote))),
+                                && packet.independent_quote(e))),
                     "Supported candidate unit requires source quotations independent of any pending question"
                 )
             }

@@ -1471,6 +1471,9 @@ fn chat(text: &str, calls: Vec<Value>) -> String {
 }
 // Test scripts describe citations by path; encode the sorted fixture roster
 // exactly as an independent provider would see it in a prepared packet.
+fn fixture_line(content: &str, text: &str) -> usize {
+    content.lines().position(|l| l.contains(text)).unwrap() + 1
+}
 fn review_wire(mut args: Value) -> Value {
     let Some(paths) = args["checked_sources"].as_array() else {
         return args;
@@ -1483,6 +1486,10 @@ fn review_wire(mut args: Value) -> Value {
     for a in args["assessments"].as_array_mut().into_iter().flatten() {
         for e in a["evidence"].as_array_mut().into_iter().flatten() {
             let path = e.as_object_mut().unwrap().remove("path").unwrap();
+            if let Some(line) = e.as_object_mut().unwrap().remove("line") {
+                e["start_line"] = line.clone();
+                e["end_line"] = line;
+            }
             e["source_id"] = json!(paths.iter().position(|p| *p == path).map_or(0, |i| i + 1));
         }
     }
@@ -4985,7 +4992,7 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     brd["content"]=json!(note(json!({"id":"BRD-BASELINE","title":"Measurement","type":"brd","language":w.language().unwrap(),"doc_status":"draft"}),&format!("# Measurement\n\n{decision}")).unwrap());
     let expected = Packet::prepare(&w, &brd).unwrap();
     let review = json!({"decision":"supported","checked_sources":expected.sources.iter().map(|s|&s.path).collect::<Vec<_>>(),
-        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"supported","rationale":"Confirmed decision section.","evidence":[{"path":answer.path,"quote":decision}]}],
+        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"supported","rationale":"Confirmed decision section.","evidence":[{"path":answer.path,"line":fixture_line(&answer.content,decision)}]}],
         "findings":[],"question":"","body":""});
     let start = requests.lock().unwrap().len();
     queue.lock().unwrap().extend([
@@ -5088,7 +5095,7 @@ fn assessment_values(content: &str, path: &str, source: &str) -> Value {
         if unit.text.starts_with('#') {
             json!({"unit_id":unit.id,"classification":"structural","rationale":"Document heading.","evidence":[]})
         } else {
-            json!({"unit_id":unit.id,"classification":"supported","rationale":"Synthetic protocol judgment.","evidence":[{"path":path,"quote":source}]})
+            json!({"unit_id":unit.id,"classification":"supported","rationale":"Synthetic protocol judgment.","evidence":[{"path":path,"start_line":1,"end_line":source.lines().count()}]})
         }
     }).collect::<Vec<_>>())
 }
@@ -6621,7 +6628,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         let mut result = json!({"decision":"needs_clarification","checked_sources":[source],"assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"The named approver and rollout lack evidence.","evidence":[]}],"findings":[{"unit_id":2,"reason":"The approval rule does not name a department or authorize rollout."}],"question":"Who can provide the second approval?","body":"Only the threshold is established. Routing remains pending."});
         if valid {
             result["decision"] = json!("supported");
-            result["assessments"][1] = json!({"unit_id":2,"classification":"supported","rationale":"The source lists the fields and threshold.","evidence":[{"path":source,"quote":facts}]});
+            result["assessments"][1] = json!({"unit_id":2,"classification":"supported","rationale":"The source lists the fields and threshold.","evidence":[{"path":source,"line":1}]});
             result["findings"] = json!([]);
             result["question"] = json!("");
             result["body"] = json!("");
@@ -6908,7 +6915,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     let plan_args = json!({"path":plan_path,"content":plan_content,"expected_hash":null,"citations":[{"path":path,"sha256":hash(estimate_parent.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())},{"path":asset,"sha256":digest}]});
     let mut lines = vec![1; body_units - 2];
     lines.extend([2, 3, 1, 2, 4, 5, 6, 1, 3, 4, 5, 6]);
-    let assessments: Vec<_> = lines.iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Operator-confirmed synthetic forecast","evidence":[{"path":asset,"quote":estimate.lines().nth(n-1).unwrap()}]})).collect();
+    let assessments: Vec<_> = lines.iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Operator-confirmed synthetic forecast","evidence":[{"path":asset,"line":n}]})).collect();
     let accepted = json!({"decision":"supported","checked_sources":[path,q,asset,source],"assessments":assessments,"findings":[],"question":"","body":""});
     let mut dependent_plan = plan_args.clone();
     dependent_plan["content"] = json!(format!("{plan_content}\nFinance signs off in period C."));
@@ -6965,8 +6972,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         );
     }
     let mut wrong_line = accepted;
-    wrong_line["assessments"][body_units + 1]["evidence"][0]["quote"] =
-        json!(estimate.lines().nth(5).unwrap());
+    wrong_line["assessments"][body_units + 1]["evidence"][0]["line"] = json!(6);
     let wire = pm_agent::provider::Completion {
         reasoning: String::new(),
         text: String::new(),
@@ -7204,7 +7210,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     pm_agent::clarification::record_answer(&w, &resolved_path, &id, capture).unwrap();
     // Construct the persisted consolidated conclusion fixture using the actual question basis.
     let summary = format!(
-        "<!-- decision:{resolved_id} -->\n{fact}\n<!-- end:{resolved_id} -->\n\nStill pending: approval routing."
+        "<!-- decision:{resolved_id} -->\n{fact}\n<!-- end:{resolved_id} -->\n\nStill pending: approval routing.\n{fact}"
     );
     let digest = hash(summary.as_bytes());
     let asset = format!("01_Sources/Assets/CLARIFICATION-{digest}.md");
@@ -7228,8 +7234,8 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     update["content"] = json!(content);
     let checked = json!({"decision":"supported","checked_sources":[source,asset,resolved_path],"assessments":[
         {"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},
-        {"unit_id":2,"classification":"supported","rationale":"Explicit confirmed decision.","evidence":[{"path":asset,"quote":fact}]},
-        {"unit_id":3,"classification":"supported","rationale":"Exact resolution locator.","evidence":[{"path":resolved_path,"quote":marker}]}
+        {"unit_id":2,"classification":"supported","rationale":"Explicit confirmed decision.","evidence":[{"path":asset,"line":2}]},
+        {"unit_id":3,"classification":"supported","rationale":"Exact resolution locator.","evidence":[{"path":resolved_path,"line":fixture_line(&resolved,&marker)}]}
     ],"findings":[],"question":"","body":""});
     queue.lock().unwrap().extend([
         chat("", vec![call(0, "reference", "write_draft", update)]),
@@ -7245,12 +7251,13 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     assert_eq!(w.read(&resolved_path).unwrap(), resolved);
     let final_session: Session = reopened.load(&id).unwrap();
     let packet = &final_session.draft_reviews.last().unwrap().packet;
-    for (quoted_path, unrelated) in [
-        (&asset, "Still pending: approval routing."),
-        (&resolved_path, "# Reference field"),
+    for (quoted_path, line) in [
+        (&asset, 5),
+        (&asset, 6), // Identical text outside the verified decision.
+        (&resolved_path, fixture_line(&resolved, "# Reference field")),
     ] {
         let mut wire = checked.clone();
-        wire["assessments"][1]["evidence"] = json!([{"path":quoted_path,"quote":unrelated}]);
+        wire["assessments"][1]["evidence"] = json!([{"path":quoted_path,"line":line}]);
         let review = pm_agent::provider::Completion {
             reasoning: String::new(),
             text: String::new(),
@@ -7367,6 +7374,7 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
         "invalid_prerequisite",
         "double_role",
         "invalid_quote",
+        "invalid_range",
         "unexpected_field",
         "missing_impact",
         "operator_scope",
@@ -7397,6 +7405,10 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
             "findings":[{"unit_id":2,"reason":"Timeout pending.","question":"Which measurements apply?","decision_impact":"decision"},{"unit_id":3,"reason":"Baseline pending.","question":"Which measurements apply?","decision_impact":"decision"}],
             "question":"Which measurements apply?","body":"Missing figures."
         });
+        if variant == "invalid_range" {
+            conflict["assessments"][1]["evidence"] =
+                json!([{"path":"01_Sources/Assets/grounding.txt","start_line":1,"end_line":99999}]);
+        }
         if variant == "invalid_quote" {
             conflict["assessments"][1]["evidence"] = json!([{"path":"01_Sources/Assets/grounding.txt","quote":"Nonexistent source statement."}]);
         }
@@ -7444,7 +7456,7 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
             conflict["checked_sources"] = json!([2]);
             if variant == "bad_quote_roster" {
                 conflict["assessments"][1]["evidence"] =
-                    json!([{"source_id":1,"quote":"Not present."}]);
+                    json!([{"source_id":1,"start_line":2,"end_line":1}]);
             }
             second = conflict.clone();
             if variant == "roster" {
@@ -7524,6 +7536,13 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
         let packet_json: Value =
             serde_json::from_str(req[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(packet_json["sources"][0]["source_id"], 1);
+        assert!(packet_json["sources"][0].get("content").is_none());
+        assert!(
+            packet_json["sources"][0]["numbered_lines"]
+                .as_str()
+                .unwrap()
+                .starts_with("1: ")
+        );
         assert_eq!(
             s.draft_reviews.len(),
             if repaired { 2 } else { 1 },
@@ -8956,6 +8975,8 @@ async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work
     .unwrap();
     let args = json!({"path":plan,"content":candidate,"expected_hash":hash(old.as_bytes()),"citations":[pin(brd),pin(held),pin(decided)]});
     let mut review = json!({"decision":"supported","checked_sources":[brd,held,decided,asset],"assessments":assessment_values(&candidate,&asset,decision),"findings":[],"question":"","body":""});
+    review["assessments"][1]["evidence"] =
+        json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]);
     review["assessments"][2] =
         json!({"unit_id":3,"classification":"unknown","rationale":"Explicit gate.","evidence":[]});
     let mut bad = args.clone();
@@ -9012,6 +9033,8 @@ async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work
     .unwrap();
     let args = json!({"path":brd,"content":revised,"expected_hash":hash(old_brd.as_bytes()),"citations":[pin(held),pin(decided)]});
     let mut approval = json!({"decision":"supported","checked_sources":[held,decided,asset],"assessments":assessment_values(&revised,&asset,decision),"findings":[],"question":"","body":""});
+    approval["assessments"][1]["evidence"] =
+        json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]);
     approval["assessments"][2] =
         json!({"unit_id":3,"classification":"unknown","rationale":"Still a gate.","evidence":[]});
     queue.lock().unwrap().extend([
@@ -9209,8 +9232,7 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         }
         let args = json!({"path":path,"content":text,"expected_hash":expected,"citations":pins});
         let mut checks = assessment_values(&text, source, basis);
-        checks[2]["evidence"] =
-            json!([{"path":asset,"quote":answer},{"path":source,"quote":basis}]);
+        checks[2]["evidence"] = json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),answer)},{"path":source,"line":1}]);
         let review = json!({"decision":"supported","checked_sources":paths,"assessments":checks,"findings":[],"question":"","body":""});
         queue.lock().unwrap().extend([
             chat("", vec![call(0, "design", "write_draft", args)]),
@@ -9244,7 +9266,7 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
     review["assessments"][1]["evidence"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"path":asset,"quote":answer}));
+        .push(json!({"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),answer)}));
     queue.lock().unwrap().extend([
         chat("", vec![call(0, "unpinned", "write_draft", args.clone())]),
         chat("No write.", vec![]),

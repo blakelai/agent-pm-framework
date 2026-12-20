@@ -890,7 +890,7 @@ fn supported_review(content: &str, source: &str, checked: &[String]) -> String {
         if unit.text.starts_with('#') || unit.text.starts_with('|') {
             json!({"unit_id":unit.id,"classification":"structural","rationale":"Synthetic fixture markup.","evidence":[]})
         } else {
-            json!({"unit_id":unit.id,"classification":"supported","rationale":"Scripted judgment for protocol testing only.","evidence":[{"source_id":1,"quote":source}]})
+            json!({"unit_id":unit.id,"classification":"supported","rationale":"Scripted judgment for protocol testing only.","evidence":[{"source_id":1,"start_line":1,"end_line":source.lines().count()}]})
         }
     }).collect();
     message(vec![call(
