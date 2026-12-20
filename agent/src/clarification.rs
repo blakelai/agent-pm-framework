@@ -591,7 +591,10 @@ fn work_impact(
     records: &Records,
     d: &Document,
 ) -> Result<(BTreeMap<String, String>, Option<String>)> {
-    if d.metadata.get("answer_path").is_some() && answer(&records.workspace, d).is_err() {
+    if !withdrawn(d)
+        && d.metadata.get("answer_path").is_some()
+        && answer(&records.workspace, d).is_err()
+    {
         ensure!(
             matches!(
                 d.metadata["workflow_status"].as_str(),
@@ -599,6 +602,14 @@ fn work_impact(
             ),
             "Unexpected response on inactive question"
         );
+        if d.metadata["workflow_status"] == "resolved" {
+            ensure!(
+                d.metadata["answer_for_sha256"] == basis(d)?,
+                "Resolved question or scope changed"
+            );
+            records::string(&d.metadata, "resolution")?;
+            chrono::DateTime::parse_from_rfc3339(&records::string(&d.metadata, "resolution_at")?)?;
+        }
         scope(records, &d.metadata)?;
         let path = records.scope_path(&records::string(&d.metadata, "answer_path")?)?;
         return Ok((declared_impact(records, d)?, Some(path)));
@@ -839,9 +850,11 @@ fn blockers_in(
     let targets = candidate_scope(records, path, content, citations);
     let mut found = vec![];
     for q in questions {
-        let result = match &targets {
-            Ok(paths) => affected_for_work(records, q, paths),
-            Err(_) => effective_affected(records, q),
+        // A path-only preflight has no proposed dependency graph. Preserve
+        // its conservative diagnostic on broken resolutions.
+        let result = match (&targets, content) {
+            (Ok(paths), Some(_)) => affected_for_work(records, q, paths),
+            _ => effective_affected(records, q),
         };
         let reason = match result {
             Err(e) => Some(format!("Question contract unavailable: {e:#}")),
