@@ -87,20 +87,19 @@ impl Session {
         }
         let mut paths = clarification::dependency_closure(records, roots)?;
         let mut legacy = Vec::new();
-        for q in clarification::Snapshot::from_records(records).entries {
-            ensure!(
-                q.problem.is_none(),
-                "Cannot verify Question scope: {}",
-                q.document.path
-            );
-            if q.legacy {
+        for q in records.active.iter().filter(|d| d.kind == "question") {
+            if q.metadata.get("clarification_schema").is_none() {
                 // Unscoped legacy records have no proof of independence.
-                legacy.push(q.document.path);
-            } else if q.document.path != *open {
+                legacy.push(q.path.clone());
+                continue;
+            }
+            let affected = clarification::affected_for_work(records, q, &paths)
+                .with_context(|| format!("Cannot verify Question scope: {}", q.path))?;
+            if q.path != *open {
                 ensure!(
-                    !q.blocked.iter().any(|p| p == "*" || paths.contains(p)),
+                    !affected.keys().any(|p| p == "*" || paths.contains(p)),
                     "Another pending decision affects this handoff: {}",
-                    q.document.path
+                    q.path
                 );
             }
         }

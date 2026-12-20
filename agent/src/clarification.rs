@@ -563,6 +563,49 @@ fn effective_affected(records: &Records, d: &Document) -> Result<BTreeMap<String
     }
 }
 
+// Keep the full diagnostic on the Question. Only a concrete target set can
+// prove an answer failure irrelevant, never a missing or malformed scope.
+pub(crate) fn affected_for_work(
+    records: &Records,
+    d: &Document,
+    targets: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let (impact, unavailable) = work_impact(records, d)?;
+    if let Some(path) = unavailable {
+        ensure!(
+            !targets.is_empty()
+                && !targets.contains(&d.path)
+                && !targets.contains(&path)
+                && !impact.contains_key("*")
+                && !impact.keys().any(|p| targets.contains(p)),
+            "Answer unavailable for a relevant question: {}",
+            d.path
+        );
+    }
+    Ok(impact)
+}
+
+// The declared impact survives an invalid response, even on a previously
+// resolved record. It is never eligible for provisional or execution waivers.
+fn work_impact(
+    records: &Records,
+    d: &Document,
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    if d.metadata.get("answer_path").is_some() && answer(&records.workspace, d).is_err() {
+        ensure!(
+            matches!(
+                d.metadata["workflow_status"].as_str(),
+                Some("open" | "resolved")
+            ),
+            "Unexpected response on inactive question"
+        );
+        scope(records, &d.metadata)?;
+        let path = records.scope_path(&records::string(&d.metadata, "answer_path")?)?;
+        return Ok((declared_impact(records, d)?, Some(path)));
+    }
+    Ok((effective_affected(records, d)?, None))
+}
+
 fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     if d.metadata["workflow_status"] == "withdrawn" {
         ensure!(
@@ -585,6 +628,12 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
             "Scoped questions must be open, resolved with an actual response, or withdrawn by the user"
         ),
     }
+    declared_impact(records, d)
+}
+
+// Caller has validated the explicit scope. Include descendants even for an
+// invalidated resolution. A stale answer can never establish independence.
+fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     let mut paths = BTreeMap::new();
     if d.metadata["blocking_scope"] == "project" {
         paths.insert("*".into(), "Project-wide information gap".into());
@@ -646,7 +695,14 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
             q.id.as_deref().unwrap_or(&q.path),
             q.title
         ));
-        match effective_affected(&records, q) {
+        match work_impact(&records, q).map(|(impact, unavailable)| {
+            if unavailable.is_some() {
+                lines.push(
+                    "  Answer unavailable. Recheck this question before relying on it.".into(),
+                );
+            }
+            impact
+        }) {
             Ok(paths) if !paths.is_empty() && !paths.contains_key("*") => {
                 lines.extend(
                     paths
@@ -783,7 +839,11 @@ fn blockers_in(
     let targets = candidate_scope(records, path, content, citations);
     let mut found = vec![];
     for q in questions {
-        let reason = match effective_affected(records, q) {
+        let result = match &targets {
+            Ok(paths) => affected_for_work(records, q, paths),
+            Err(_) => effective_affected(records, q),
+        };
+        let reason = match result {
             Err(e) => Some(format!("Question contract unavailable: {e:#}")),
             Ok(paths) if paths.is_empty() => None,
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),
@@ -856,7 +916,7 @@ pub(crate) fn provisional_questions(
         .iter()
         .filter(|q| q.kind == "question" && q.metadata.get("clarification_schema").is_some())
     {
-        let affected = effective_affected(&records, q)?;
+        let affected = affected_for_work(&records, q, &targets)?;
         ensure!(
             !affected.contains_key("*"),
             "Project clarification still blocks this draft"

@@ -10381,9 +10381,52 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                         );
                         same(&active);
                     }
-                    let other_update =
-                        format!("{}\nNew unrelated detail.", question(json!(["PBI-OTHER"])));
-                    save(other_q, &other_update);
+                    let capture = "01_Sources/Assets/USER-other.txt";
+                    save(capture, "Only for the separate package.");
+                    save(other_q, &question(json!(["PBI-OTHER"])));
+                    pm_agent::clarification::record_answer(&w, other_q, "other-session", capture)
+                        .unwrap();
+                    let other_update = w.read(other_q).unwrap();
+                    if p == dev {
+                        save(other_q, &format!("{other_update}\nNew unrelated detail."));
+                    } else {
+                        pm_agent::clarification::resolve(
+                            &w,
+                            other_q,
+                            "other-session",
+                            "Separate scope only.",
+                        )
+                        .unwrap();
+                        std::fs::remove_file(w.path(capture).unwrap()).unwrap();
+                        let stats = pm_agent::validation::run(&w, false).unwrap();
+                        assert!(stats["findings"].as_array().unwrap().iter().any(|f| f["file"] == other_q && f["code"] == "CLARIFICATION_SCOPE"));
+                    }
+                    let entry = pm_agent::clarification::Snapshot::load(&w)
+                        .entries
+                        .into_iter()
+                        .find(|q| q.document.path == other_q)
+                        .unwrap();
+                    assert!(entry.problem.is_some() && entry.answer.is_none());
+                    assert!(
+                        pm_agent::clarification::blockers(&w, unrelated, None, &[])
+                            .unwrap()
+                            .iter()
+                            .any(|b| b.path == other_q)
+                    );
+                    let stale = w.read(other_q).unwrap();
+                    for changed in ["PBI-DEV", "MISSING"] {
+                        save(other_q, &stale.replace("PBI-OTHER", changed));
+                        let e = rt
+                            .review_source(&mut active, p, Some(token))
+                            .await
+                            .unwrap_err();
+                        assert!(
+                            format!("{e:#}").contains("Cannot verify Question scope"),
+                            "{e:#}"
+                        );
+                        same(&active);
+                    }
+                    save(other_q, &stale);
                     db.execute_batch("DROP TRIGGER after_apply").unwrap();
                     let duplicate = "04_Requirements/REQ-DUP.md";
                     save(duplicate, current);
@@ -10437,10 +10480,6 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     w.read(p).unwrap(),
                     load().draft_reviews.last().unwrap().packet.candidate
                 );
-                if p == qa {
-                    std::fs::remove_file(w.path("07_Decisions/QUESTION-OTHER.md").unwrap())
-                        .unwrap();
-                }
                 rejected(apply).await;
                 assert_eq!(w.read(plan).unwrap(), original);
                 assert_eq!(w.read(sibling).unwrap(), unchanged);
