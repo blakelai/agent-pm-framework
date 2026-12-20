@@ -1033,6 +1033,31 @@ impl Packet {
 
     // Only the application-owned revision sets partial_line.
     // Locate its suffix by position, even when earlier units repeat the text.
+    pub(crate) fn bind_risk_basis(&mut self, key: &str, question_hash: &str) -> Result<()> {
+        let (meta, _) = parse_note(&self.candidate)?;
+        if !standalone_discussion(&meta, &self.path) {
+            return Ok(());
+        }
+        // Renew the conditional premise only for the split publication
+        // verified by estimate_update for this exact existing plan.
+        let (_, _, _, source, line) = self.risk_suffix()?;
+        let bodies = self.decision_bodies();
+        let answer = self
+            .resolved_answers
+            .get_mut(key)
+            .context("Require the published split estimate on this plan")?;
+        ensure!(
+            answer.question_sha256 == question_hash
+                && bodies.iter().any(|b| b.question_id == answer.question_id
+                    && b.source_id == source
+                    && b.start_line == line
+                    && b.end_line == line),
+            "Require the exact expected-effort section for this plan"
+        );
+        answer.advisory_basis = true;
+        Ok(())
+    }
+
     fn risk_suffix(&self) -> Result<(&Unit, &Unit, &Unit, usize, usize)> {
         let (path, line, text) = self
             .partial_line
@@ -1083,6 +1108,7 @@ impl Packet {
             POLICY.to_owned()
         };
         let policy = if provisional
+            && self.partial_line.is_none()
             && parse_note(&self.candidate).is_ok_and(|(m, _)| standalone_discussion(&m, &self.path))
         {
             format!(

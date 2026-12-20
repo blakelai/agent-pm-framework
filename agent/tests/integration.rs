@@ -9765,6 +9765,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         save("06_Delivery/People.md",&note(json!({"type":"Reference","title":"People","language":"en"}),"# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |").unwrap());
         let replace = split && days == 2.;
         let original=note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"sources":[{"resource":src,"sha256":pin(src)["sha256"]}],"evidence_paths":[src]}),if replace {"# Risk\n\nEstimate applicability unconfirmed. No assignment."} else {"# Risk"}).unwrap();
+        let original = if handoff {
+            let brd = "04_Requirements/BRD-1.md";
+            save(brd,&note(json!({"id":"BRD-1","type":"brd","title":"Fixture BRD","doc_status":"draft","language":"en"}),"# BRD").unwrap());
+            note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"advisory_only":true,"parents":[brd],"sources":[{"resource":src,"sha256":pin(src)["sha256"]},{"resource":brd,"sha256":pin(brd)["sha256"]}],"evidence_paths":[src,brd]}),"# Risk\n\nEstimate applicability unconfirmed. No assignment.").unwrap()
+        } else {
+            original
+        };
         save(plan, &original);
         let reverse = days == 1.75;
         let (dev, qa) = if reverse { (qa, dev) } else { (dev, qa) };
@@ -10063,6 +10070,10 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .push(json!(sibling));
         }
         if handoff {
+            review["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("04_Requirements/BRD-1.md"));
             let before = w.read(dev).unwrap();
             let current = &requirement(
                 "# Paper\n\nAC-01: Verify. Dev 1 / 2 / 3, QA 0.5 / 1 / 1.5 historical comparison.",

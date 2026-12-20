@@ -641,6 +641,14 @@ impl Session {
         expanded["citations"] = Value::Array(update.citations);
         let mut packet = grounding::Packet::from_candidate(w, &expanded, update.candidate)?;
         packet.partial_line = Some(update.pin);
+        packet.bind_risk_basis(
+            key,
+            &self
+                .phase
+                .previous_basis(key)
+                .context("Missing estimate")?
+                .question_hash,
+        )?;
         Ok(packet)
     }
 }
