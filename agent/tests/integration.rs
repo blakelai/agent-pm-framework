@@ -9584,7 +9584,8 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         save("06_Delivery/Planning.md",&note(json!({"type":"planning_config","title":"Planning","language":"en","as_of":"2027-01-03"}),"# Planning").unwrap());
         save("06_Delivery/Iterations.md",&note(json!({"type":"Reference","title":"Iterations","language":"en"}),"# Iterations\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 2 | 2027-01-11 | 2027-01-15 | Dev |\n| 3 | 2027-01-18 | 2027-01-22 | QA |").unwrap());
         save("06_Delivery/People.md",&note(json!({"type":"Reference","title":"People","language":"en"}),"# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |").unwrap());
-        let original=note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"sources":[{"resource":src,"sha256":pin(src)["sha256"]}],"evidence_paths":[src]}),"# Risk").unwrap();
+        let replace = split && days == 2.;
+        let original=note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"sources":[{"resource":src,"sha256":pin(src)["sha256"]}],"evidence_paths":[src]}),if replace {"# Risk\n\nEstimate applicability unconfirmed. No assignment."} else {"# Risk"}).unwrap();
         save(plan, &original);
         let reverse = days == 1.75;
         let (dev, qa) = if reverse { (qa, dev) } else { (dev, qa) };
@@ -9802,7 +9803,12 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .find(|l| l.starts_with(if reverse { "PBI-QA:" } else { "PBI-DEV:" }))
                 .unwrap(),
         );
-        let args = json!({"path":plan,"content":"@append-reviewed-estimate-risk","expected_hash":pin(plan)["sha256"],"citations":[pin(&asset)]});
+        let command = if replace {
+            "@append-reviewed-estimate-risk\n[[2,\"Estimate applicability unconfirmed\"]]"
+        } else {
+            "@append-reviewed-estimate-risk"
+        };
+        let args = json!({"path":plan,"content":command,"expected_hash":pin(plan)["sha256"],"citations":[pin(&asset)]});
         if !split {
             assert!(
                 serde_json::to_string(&load().clarification_receipts(&w).unwrap())
@@ -9835,6 +9841,21 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             a["content"] = json!(format!("{original}\n{claim}"));
             attempts.push(call(i, &format!("bad{i}"), "write_draft", a));
         }
+        if replace {
+            for selector in [
+                json!([[2, "Missing text"]]),
+                json!([[2, "Estimate applicability unconfirmed", "QA approved"]]),
+                json!([
+                    [2, "Estimate applicability unconfirmed"],
+                    [2, "No assignment"]
+                ]),
+            ] {
+                let mut invalid = args.clone();
+                invalid["content"] = json!(format!("@append-reviewed-estimate-risk\n{selector}"));
+                let idx = attempts.len();
+                attempts.push(call(idx, &format!("invalid{idx}"), "write_draft", invalid));
+            }
+        }
         queue
             .lock()
             .unwrap()
@@ -9848,6 +9869,14 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         {"unit_id":3,"classification":"supported","rationale":"Expected only","evidence":[{"path":&asset,"line":line}]},
         {"unit_id":4,"classification":"unknown","rationale":"Unresolved work","evidence":[]}
     ],"findings":[],"question":"","body":""});
+        let offset = usize::from(replace);
+        if replace {
+            let rows = review["assessments"].as_array_mut().unwrap();
+            for row in &mut rows[1..] {
+                row["unit_id"] = json!(row["unit_id"].as_u64().unwrap() + 1);
+            }
+            rows.insert(1,json!({"unit_id":2,"classification":"unknown","rationale":"Original unresolved assumption, no assignment","evidence":[]}));
+        }
         if split {
             review["checked_sources"]
                 .as_array_mut()
@@ -9867,7 +9896,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let preview = session.draft_preview.unwrap();
         let packet = &session.draft_reviews.last().unwrap().packet;
         let mut wrong = review.clone();
-        wrong["assessments"][2]["evidence"][0]["line"] = json!(line + 1);
+        wrong["assessments"][2 + offset]["evidence"][0]["line"] = json!(line + 1);
         let mut bad = pm_agent::provider::Completion {
             reasoning: String::new(),
             text: String::new(),
@@ -9882,12 +9911,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         };
         assert!(pm_agent::grounding::parse(packet, &bad).is_err());
         // A literal restatement of pending scope does not make it evidence.
-        let pending_line = fixture_line(&text, &packet.units[3].text);
+        let pending_line = fixture_line(&text, &packet.units[3 + offset].text);
         for (i, lo, hi) in [
             (1, line, pending_line),
             (3, pending_line, pending_line),
             (2, line, pending_line),
         ] {
+            let i = i + offset;
             let mut response = review.clone();
             response["assessments"][i]["classification"] = json!("supported");
             response["assessments"][i]["evidence"] =
@@ -9902,7 +9932,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         }
         let mut substituted = packet.clone();
         substituted.candidate = substituted.candidate.replace(
-            &packet.units[3].text,
+            &packet.units[3 + offset].text,
             "QA confirmed at 1 day, delivery Friday.",
         );
         substituted.candidate_sha256 = hash(substituted.candidate.as_bytes());
@@ -9917,7 +9947,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         );
         let mut bogus = bad;
         let mut unpinned = review_wire(review.clone());
-        unpinned["assessments"][2]["evidence"][0]["source_id"] = json!(999);
+        unpinned["assessments"][2 + offset]["evidence"][0]["source_id"] = json!(999);
         bogus.calls[0].arguments = unpinned.to_string();
         assert!(pm_agent::grounding::parse(packet, &bogus).is_err());
         assert_eq!(w.read(plan).unwrap(), original);
@@ -9939,8 +9969,25 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         }
         run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
         assert_eq!(w.read(plan).unwrap(), packet.candidate);
+        if replace {
+            assert!(preview.text.contains("superseded by the risk update below"));
+            let repeated = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .arg("--config")
+                .arg(&cfg)
+                .args(["chat", "--session", &id, "--apply-draft", &preview.id])
+                .output()
+                .await
+                .unwrap();
+            assert!(!repeated.status.success());
+            assert_eq!(w.read(plan).unwrap(), packet.candidate);
+        }
         let (m, b) = workspace::parse_note(&packet.candidate).unwrap();
         assert_eq!(m["version"], 2);
+        if replace {
+            assert!(b.contains("superseded by the risk update below: “Estimate applicability unconfirmed”]. No assignment."));
+        }
         assert!(
             m["owner"].is_null()
                 && m["sprint"].is_null()

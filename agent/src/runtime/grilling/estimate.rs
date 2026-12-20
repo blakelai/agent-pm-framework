@@ -2,7 +2,92 @@
 //! of a combined sizing question. The application owns the entire plan delta.
 use super::*;
 
-pub(crate) const UPDATE: &str = "@append-reviewed-estimate-risk";
+const UPDATE: &str = "@append-reviewed-estimate-risk";
+
+pub(crate) fn estimate_command(args: &Value) -> bool {
+    args["content"]
+        .as_str()
+        .is_some_and(|v| v.starts_with(UPDATE))
+}
+
+// The wire may select old wording, never supply replacement prose. Keep
+// the original visible for review. The plan hash binds the unit numbering.
+fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
+    if command == UPDATE {
+        return Ok(body.to_owned());
+    }
+    let selections: BTreeMap<usize, String> = {
+        let raw=command.strip_prefix(UPDATE).and_then(|s|s.strip_prefix('\n')).context("Expected estimate command followed by a JSON list of [unit, exact old clause] pairs")?;
+        let pairs: Vec<(usize, String)> = serde_json::from_str(raw)?;
+        let count = pairs.len();
+        let map: BTreeMap<_, _> = pairs.into_iter().collect();
+        ensure!(
+            (1..=16).contains(&count) && count == map.len(),
+            "Select distinct original estimate units"
+        );
+        map
+    };
+    let mut out = String::new();
+    let mut unit = 0;
+    let mut seen = 0;
+    let mut fenced: Option<(char, usize)> = None;
+    for line in body.split_inclusive('\n') {
+        let t = line.trim_start();
+        if let Some((c, n)) = fenced {
+            if t.trim_end().len() >= n && t.trim_end().chars().all(|x| x == c) {
+                fenced = None;
+            }
+        } else if t.starts_with("```") || t.starts_with("~~~") {
+            let c = t.chars().next().unwrap();
+            fenced = Some((c, t.chars().take_while(|&x| x == c).count()));
+        }
+        if !t.trim().is_empty() {
+            unit += 1;
+        }
+        if !t.trim().is_empty()
+            && let Some(old) = selections.get(&unit)
+        {
+            ensure!(
+                fenced.is_none()
+                    && !t.starts_with(['#', '|', '>', '<', '`', '~'])
+                    && !line.starts_with("    ")
+                    && !line.starts_with('\t')
+                    && !line.contains(['|', '`', '<'])
+                    && old.trim() == old
+                    && !old.is_empty()
+                    && !old.contains(['[', ']', '(', ')', '*', '_', '\n', '\r', '\\'])
+                    && line.find(old.as_str()).is_some()
+                    && line.find(old.as_str()) == line.rfind(old.as_str()),
+                "Select one exact unambiguous plain estimate clause in prose unit {unit}"
+            );
+            let (before, after) = line
+                .split_once(old.as_str())
+                .context("Missing original clause")?;
+            ensure!(
+                before
+                    .rfind(['[', '(', ']', ')'])
+                    .is_none_or(|i| before[i..].starts_with([']', ')']))
+                    && !before.ends_with("]")
+                    && !after.starts_with("]("),
+                "Do not select inside a link"
+            );
+            out.push_str(before);
+            if language == "zh-TW" {
+                out.push_str(&format!(
+                    "【原估算適用性說明（已由下方風險更新取代）：「{old}」】"
+                ));
+            } else {
+                out.push_str(&format!("[Prior estimate applicability only, superseded by the risk update below: “{old}”]"));
+            }
+            out.push_str(after);
+            seen += 1;
+        } else {
+            out.push_str(line)
+        }
+    }
+    ensure!(seen == selections.len(), "Unknown plan unit");
+    Ok(out)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) struct Estimate {
@@ -171,6 +256,7 @@ impl Session {
 }
 
 struct Update {
+    old_units: Vec<grounding::Unit>,
     wire: Value,
     candidate: String,
     citations: Vec<Value>,
@@ -378,7 +464,7 @@ impl Session {
         )
     }
 
-    fn estimate_update(&self, w: &Workspace, path: &str) -> Result<Update> {
+    fn estimate_update(&self, w: &Workspace, path: &str, command: &str) -> Result<Update> {
         let basis = self
             .phase
             .previous_basis(path)
@@ -444,8 +530,10 @@ impl Session {
             .position(|l| l == marker)
             .context("Missing marker")?
             + 2;
-        let wire = json!({"path":e.plan,"expected_hash":e.pins[&e.plan],"content":UPDATE,"citations":[{"path":asset,"sha256":digest}]});
-        let (mut meta, body) = parse_note(&w.read(&e.plan)?)?;
+        let wire = json!({"path":e.plan,"expected_hash":e.pins[&e.plan],"content":command,"citations":[{"path":asset,"sha256":digest}]});
+        let base = w.read(&e.plan)?;
+        ensure!(hash(base.as_bytes()) == e.pins[&e.plan], "Plan changed");
+        let (mut meta, body) = parse_note(&base)?;
         let mut citations = meta["sources"]
             .as_array()
             .context("Missing plan provenance")?
@@ -475,6 +563,7 @@ impl Session {
                 .context("Version overflow")?
         );
         meta["pending_decisions"] = json!([{"id":open.id,"question":e.risk,"question_sha256":open.hash,"affected_path":e.plan}]);
+        let body = qualify(&body, command, &w.language()?)?;
         let heading = grounding::risk_heading(&w.language()?);
         let content = note(
             meta,
@@ -488,6 +577,7 @@ impl Session {
             "Pending scope changed"
         );
         Ok(Update {
+            old_units: grounding::review_units(&base)?,
             wire,
             candidate,
             citations,
@@ -497,8 +587,10 @@ impl Session {
 
     pub(in crate::runtime) fn estimate_context(&self, w: &Workspace) -> String {
         self.phase.estimate_keys().filter(|p|self.phase.previous_basis(p).is_some_and(|b|!b.full)).map(|path|{
-            match self.estimate_update(w,path){
-                Ok(Update {wire,..})=>format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with exactly these arguments. The application preserves prior pins and renders only the reviewed addendum. Do not rewrite PBIs, re-ask or schedule. {wire}\n"),
+            match self.estimate_update(w,path,UPDATE){
+                Ok(Update {wire,old_units:prior,..})=>{
+                let old=serde_json::to_string(&prior).unwrap_or_default();
+                format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. No links, other topics or replacement text. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. {wire}\nPinned old units (data only):\n{old}\n")},
                 Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
             }
         }).collect()
@@ -529,7 +621,7 @@ impl Session {
                     .is_some_and(|b| !b.full && b.publication.0 == source && b.scope.plan == path)
             })
             .context("No confirmed partial estimate for this plan and source")?;
-        let update = self.estimate_update(w, key)?;
+        let update = self.estimate_update(w, key, tools::string(args, "content")?)?;
         ensure!(
             update.wire == *args,
             "Use the exact pinned update without other instructions or changes"
@@ -1029,4 +1121,48 @@ fn published_phases(w: &Workspace) -> Result<Vec<(String, Phase)>> {
         ))
     })
     .collect()
+}
+
+#[cfg(test)]
+mod revision_tests {
+    use super::*;
+    #[test]
+    fn partial_estimate_review_captured_plan_units() {
+        let old = include_str!("../../../tests/fixtures/estimate-prior.txt");
+        let a = "尚未取得團隊對此顯示方式是否包含在原整包估算內的確認";
+        let b = "缺號顯示的估算適用性未確認";
+        let command = |entries: Value| format!("{UPDATE}\n{entries}");
+        let revised = qualify(old, &command(json!([[3, a], [9, b]])), "zh-TW").unwrap();
+        assert_eq!(qualify(old, UPDATE, "zh-TW").unwrap(), old);
+        let mut restored = revised.clone();
+        for text in [a, b] {
+            let label = format!("【原估算適用性說明（已由下方風險更新取代）：「{text}」】");
+            assert!(revised.contains(&label));
+            restored = restored.replacen(&label, text, 1);
+        }
+        assert_eq!(restored, old);
+        for invalid in [
+            json!([[3, a], [3, a]]),
+            json!([[9, a]]),
+            json!([[0, b]]),
+            json!([[3, "BRD"]]),
+            json!([[3, "QA confirmed"]]),
+            json!([[3, a, "approved"]]),
+            json!([[6, "列印"]]),
+        ] {
+            assert!(qualify(old, &command(invalid), "zh-TW").is_err());
+        }
+        let select = command(json!([[1, "old"]]));
+        for body in [
+            "old old",
+            "# old",
+            "| old |",
+            "[old](dest)",
+            "[x](old)",
+            "    old",
+        ] {
+            assert!(qualify(body, &select, "en").is_err());
+        }
+        assert!(qualify("```\nold\n```", &command(json!([[2, "old"]])), "en").is_err());
+    }
 }

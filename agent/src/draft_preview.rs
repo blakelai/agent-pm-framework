@@ -114,7 +114,7 @@ impl Preview {
             self.call_sha256 == hash(&serde_json::to_vec(call)?),
             "Draft call changed"
         );
-        let packet = if self.scoped_prd && args["content"] == crate::runtime::UPDATE {
+        let packet = if self.scoped_prd && crate::runtime::estimate_command(args) {
             session.estimate_packet(w, args)?
         } else if self.scoped_prd {
             let (meta, _) = parse_note(crate::tools::string(args, "content")?)?;

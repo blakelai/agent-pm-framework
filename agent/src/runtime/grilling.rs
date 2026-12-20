@@ -2,7 +2,7 @@
 use super::*;
 mod estimate;
 use crate::{records, workspace::Document};
-pub(crate) use estimate::{UPDATE, applicability};
+pub(crate) use estimate::{applicability, estimate_command};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

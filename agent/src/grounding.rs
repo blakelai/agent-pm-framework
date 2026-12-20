@@ -967,7 +967,7 @@ impl Packet {
         })
     }
 
-    // Only the application-owned, append-only projection sets partial_line.
+    // Only the application-owned revision sets partial_line.
     // Locate its suffix by position, even when earlier units repeat the text.
     fn risk_suffix(&self) -> Result<(&Unit, &Unit, &Unit, usize, usize)> {
         let (path, line, text) = self
@@ -1026,7 +1026,7 @@ impl Packet {
             )
         } else if self.partial_line.is_some() {
             format!(
-                "{policy} Review every unit, including the application-generated risk_supplement. Its required classifications and evidence apply only to acceptance. Check the text and source independently; report a disagreement through normal findings. The heading is structural. Only the exact single expected-effort line is confirmed. The pending notice is unknown, even when repeated verbatim in the conclusion. Use empty evidence for the heading and pending notice. Never cite the pending section as a decision. Earlier ranges remain historical comparisons, not commitments."
+                "{policy} Review every unit, including the application-generated risk_supplement. Its required classifications and evidence apply only to acceptance. Check the text and source independently; report a disagreement through normal findings. The heading is structural. Only the exact single expected-effort line is confirmed. The pending notice is unknown, even when repeated verbatim in the conclusion. Use empty evidence for the heading and pending notice. Never cite the pending section as a decision. Earlier ranges remain historical comparisons, not commitments. Verify each superseded excerpt concerns only old estimate applicability. Reject relabeling unrelated conditions, commitments or exclusions. Review all surrounding claims normally."
             )
         } else {
             policy

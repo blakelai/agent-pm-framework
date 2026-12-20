@@ -3,7 +3,7 @@ mod ask_interruption;
 mod design_revision;
 mod grilling;
 pub use grilling::ClarificationReceipt;
-pub(crate) use grilling::{UPDATE, applicability};
+pub(crate) use grilling::{applicability, estimate_command};
 mod round;
 mod source_refs;
 use crate::{
@@ -1528,7 +1528,7 @@ impl Runtime {
         }
         if self.preview_prd_drafts {
             if s.questions.iter().any(|q| q.is_pending()) {
-                prompt.push_str("For a standalone discussion under an explicitly deferred BRD decision, after a sibling decision was published, propose a new 09_Operations/ delivery_plan with advisory_only: true, version: 1, doc_status: draft, sole BRD parent. Pin BRD, open and resolved Questions, published decision and original sources. Include an explicit separate unknown line for pending order. Only conditional windows, no assignments, forecast or commitments. Preview requires confirmation.\n");
+                prompt.push_str("For a standalone discussion under an explicitly deferred BRD decision, after a sibling decision was published, propose a new 09_Operations/ delivery_plan with advisory_only: true, version: 1, doc_status: draft, sole BRD parent. Pin BRD, open and resolved Questions, published decision and original sources. Include an explicit separate unknown line for pending order. Only conditional windows, no assignments, forecast or commitments. Where original inputs support it, compare low/high demand with available person-days for the same role, scope and period. Cite the assumptions, calculation and high-case gap. Capacity alone establishes neither sequence nor fit by a date. Preview requires confirmation.\n");
             }
             prompt.push_str("Chat pauses a supported PRD write_draft call for user review. Use one PRD candidate per call. Only the application records confirmation after showing the exact proposal. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
         }
@@ -1969,7 +1969,7 @@ impl Runtime {
                 }
                 let mut gate = None;
                 let mut provisional_identity = None;
-                if call.name == "write_draft" && args["content"] == UPDATE {
+                if call.name == "write_draft" && estimate_command(&args) {
                     if self.preview_prd_drafts {
                         match s.estimate_packet(&self.workspace, &args) {
                             Ok(packet) => {
@@ -3474,7 +3474,7 @@ impl Session {
         args: &Value,
         identity: &(String, String),
     ) -> Result<grounding::Packet> {
-        if args["content"] == UPDATE {
+        if estimate_command(args) {
             self.estimate_packet(w, args)
         } else {
             grounding::Packet::provisional(w, args, identity)

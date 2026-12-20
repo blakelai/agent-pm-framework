@@ -155,6 +155,24 @@ fn finite(value: f64) -> Result<f64> {
     );
     Ok(value)
 }
+fn available_days(fte: f64, days: f64, absence: f64, focus: f64, reserve: f64) -> Result<f64> {
+    ensure!(
+        (0. ..=1.).contains(&fte)
+            && days >= 0.
+            && absence >= 0.
+            && absence <= fte * days
+            && focus > 0.
+            && focus <= 1.
+            && (0. ..1.).contains(&reserve),
+        "Capacity inputs outside allowed range"
+    );
+
+    finite((fte * days - absence) * focus * (1. - reserve))
+}
+fn capacity_balance(capacity: f64, demand: f64) -> Result<f64> {
+    finite(capacity - demand)
+}
+
 fn number(s: &str) -> Result<f64> {
     finite(s.parse().context("Expected a numeric planning input")?)
 }
@@ -572,16 +590,7 @@ fn calculate_from(
             number(&row[7])?,
             number(&row[8])?,
         );
-        ensure!(
-            (0. ..=1.).contains(&fte)
-                && days >= 0.
-                && absence >= 0.
-                && absence <= fte * days
-                && focus > 0.
-                && focus <= 1.
-                && (0. ..1.).contains(&reserve),
-            "Capacity inputs outside allowed range"
-        );
+        let available = available_days(fte, days, absence, focus, reserve)?;
         let period = &periods[&sprint];
         let window = ((period.end - period.start.max(as_of)).num_days() + 1).max(0);
         ensure!(
@@ -612,7 +621,7 @@ fn calculate_from(
                 ..Default::default()
             });
         if period.end >= as_of {
-            cap.capacity = finite(cap.capacity + (fte * days - absence) * focus * (1. - reserve))?;
+            cap.capacity = finite(cap.capacity + available)?;
         }
     }
     if caps.is_empty() {
@@ -944,7 +953,7 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
             ));
             continue;
         }
-        let gap = c.capacity - c.effort;
+        let gap = capacity_balance(c.capacity, c.effort)?;
         body.push_str(&format!(
             "| {} | {} | {:.2} | {:.2} | {:.2} | {} |\n",
             c.sprint,
@@ -1100,5 +1109,24 @@ pub(crate) fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &st
             stack.push((&dep.path, &dep.metadata));
         }
     }
+    Ok(())
+}
+
+// Structured transcription of participant G3 lines 3 and 5, SHA-256
+// 184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.
+// The planning engine does not infer inputs from free text.
+#[test]
+fn conditional_manual_fill_capacity() -> Result<()> {
+    let development = [(12., 18.), (18., 26.), (10., 16.), (8., 14.), (8., 15.)];
+    let low = sum(development.iter().map(|p| p.0))?;
+    let high = sum(development.iter().map(|p| p.1))?;
+    let months =
+        [20., 19., 21., 19.].map(|days| available_days(0.75, days, 0., 0.8, 0.15).map(|v| v * 2.));
+    let capacity = sum(months.into_iter().collect::<Result<Vec<_>>>()?.into_iter())?;
+    assert_eq!((low, high), (56., 89.));
+    assert!((capacity - 80.58).abs() < 1e-9);
+    assert!((capacity_balance(capacity, high)? + 8.42).abs() < 1e-9);
+    assert!(capacity_balance(capacity, low)? > 0.);
+    assert!(available_days(1.5, 20., 0., 0.8, 0.15).is_err());
     Ok(())
 }
