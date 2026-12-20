@@ -8969,7 +8969,7 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
         .unwrap();
         first["related"][0]["affected_paths"] = json!([other]);
     }
-    let (url, queue, _, server) = server(vec![chat(
+    let (url, queue, observed, server) = server(vec![chat(
         "",
         vec![call(0, "both", "ask_clarification", first)],
     )])
@@ -9082,8 +9082,8 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
     let structured = include_str!("fixtures/development-window.txt");
     let raw = if narrative {
         let scenario: Value = serde_json::from_str(structured).unwrap();
-        m["capacity_observation"] = json!({"start_line":2,"end_line":3,"scenario":scenario});
-        "# Capacity\n2027-03 to June, 20/19/21/19 days. Two developers at 0.75, focus 0.8, reserve 0.15, no absence.\n首波人工補位。課程目錄及管理 12～18、報名及狀態 18～26、名額及名單 10～16、初期候補流程 8～14、串接與試辦修正 8～15"
+        m["capacity_observation"] = json!({"start_line":2,"end_line":4,"scenario":scenario});
+        "# Capacity\n2027-03 to June, 20/19/21/19 days. Two developers at 0.75, focus 0.8, reserve 0.15, no absence.\n\n首波人工補位。課程目錄及管理 12～18、報名及狀態 18～26、名額及名單 10～16、初期候補流程 8～14、串接與試辦修正 8～15"
     } else {
         structured
     };
@@ -9153,7 +9153,7 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
             .as_array_mut()
             .unwrap()
             .push(json!(&scenario));
-        review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":4,"classification":"supported","rationale":"Conditional developer range and capacity only","evidence":[{"path":&scenario,"start_line":if narrative {2}else{1},"end_line":if narrative {3}else{1}},{"path":&asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]}));
+        review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":4,"classification":"supported","rationale":"Conditional developer range and capacity only","evidence":[{"path":&scenario,"start_line":if narrative {2}else{1},"end_line":if narrative {4}else{1}},{"path":&asset,"line":fixture_line(&w.read(&asset).unwrap(), decision)}]}));
     }
     if ordinary {
         args["citations"] = json!([pin(brd), pin(decided), pin(&scenario)]);
@@ -9206,7 +9206,7 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
         let repair = narrative && tag == "conditional";
         if repair {
             let mut subset = r.clone();
-            subset["assessments"][3]["evidence"][0]["start_line"] = json!(3);
+            subset["assessments"][3]["evidence"][0]["start_line"] = json!(4);
             queue.lock().unwrap().extend([
                 chat("", vec![call(0, tag, "write_draft", a)]),
                 chat(
@@ -9249,6 +9249,22 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
             continue;
         }
         if repair {
+            let packets = observed.lock().unwrap().clone();
+            let wire = packets
+                .iter()
+                .flat_map(|r| r["messages"].as_array().unwrap())
+                .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
+                .find(|v| v["capacity_review"].is_object())
+                .unwrap();
+            let source = wire["capacity_review"]["source_id"].as_u64().unwrap() as usize;
+            let display = wire["sources"][source - 1]["numbered_lines"]
+                .as_str()
+                .unwrap();
+            assert!(display.contains("3: [blank row; not evidence]\n4: 首波"));
+            assert_eq!(
+                wire["capacity_review"]["required_range"],
+                json!({"source_id":source,"start_line":2,"end_line":4})
+            );
             assert_eq!(
                 s.draft_reviews[1].packet_sha256,
                 s.draft_reviews[2].packet_sha256
@@ -9258,7 +9274,7 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
                     .error
                     .as_deref()
                     .unwrap()
-                    .contains("exact scenario lines 2-3")
+                    .contains("exact scenario lines 2-4")
             );
         }
         let p = s.draft_preview.as_ref().unwrap();
@@ -9281,6 +9297,19 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
                     usage: None,
                 };
                 let mut body: Value = serde_json::from_str(&wrong.calls[0].arguments).unwrap();
+                if narrative {
+                    let mut empty = body.clone();
+                    let span = &mut empty["assessments"][3]["evidence"][0];
+                    span["start_line"] = json!(3);
+                    span["end_line"] = json!(3);
+                    wrong.calls[0].arguments = empty.to_string();
+                    assert!(
+                        pm_agent::grounding::parse(&r.packet, &wrong)
+                            .unwrap_err()
+                            .to_string()
+                            .contains("Empty or oversized")
+                    );
+                }
                 body["assessments"][3]["evidence"]
                     .as_array_mut()
                     .unwrap()

@@ -1195,6 +1195,8 @@ impl Packet {
                 "For verified decisions quote only inside the matching decision_bodies interval (inclusive). Exclude both HTML marker lines, neighboring decisions and pending text. A locator records publication only. Do not infer additional scope or approval."
             );
         }
+        let meta = parse_note(&self.candidate)?.0;
+        let capacity_source = meta["capacity_source"].as_str();
         for (i, source) in packet["sources"]
             .as_array_mut()
             .context("Missing source inventory")?
@@ -1208,13 +1210,22 @@ impl Packet {
                     .content
                     .lines()
                     .enumerate()
-                    .map(|(n, line)| format!("{}: {line}", n + 1))
+                    .map(|(n, line)| {
+                        // This label is display metadata only. Evidence decoding uses
+                        // the original pinned bytes, including interior blank rows.
+                        if capacity_source == Some(self.sources[i].path.as_str())
+                            && line.trim().is_empty()
+                        {
+                            format!("{}: [blank row; not evidence]", n + 1)
+                        } else {
+                            format!("{}: {line}", n + 1)
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join("\n")
             );
         }
-        if let Some(path) = parse_note(&self.candidate)?.0["capacity_source"].as_str() {
-            let meta = parse_note(&self.candidate)?.0;
+        if let Some(path) = capacity_source {
             let (i, src) = self
                 .sources
                 .iter()
@@ -1223,7 +1234,7 @@ impl Packet {
                 .context("Missing capacity scenario")?;
             let (_, _, lo, hi) =
                 crate::planning::discussion_input(&meta, &src.content, &self.document_language)?;
-            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"instruction":"Verify every proposed capacity_observation field including month, people, absence, workday and effort ranges against the original. Reject unsupported mappings or omissions. To support the final computed comparison cite this exact source interval AND the matching published decision body, excluding markers. Never infer formal scheduling or approval."});
+            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"required_range":{"source_id":i+1,"start_line":lo,"end_line":hi},"instruction":"Blank row labels are display metadata, never evidence. Keep the original physical numbering for every unit. For a supported final comparison use required_range verbatim plus the matching decision. Verify every proposed capacity_observation field including month, people, absence, workday and effort ranges against the original. Reject unsupported mappings or omissions. To support the final computed comparison cite this exact source interval AND the matching published decision body, excluding markers. Never infer formal scheduling or approval."});
         }
         if self.partial_line.is_some() {
             let (heading, expected, pending, source, line) = self.risk_suffix()?;
