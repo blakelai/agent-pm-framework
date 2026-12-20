@@ -273,3 +273,53 @@ fn failed_batch_audit_rolls_back_all_assignments_and_missing_destinations_are_re
         "missing field",
     );
 }
+
+#[test]
+fn advisory_simulation_does_not_schedule_an_unassigned_estimate() {
+    let (_dir, w) = fixture();
+    let (mut m, b) = workspace::parse_note(&w.read(A).unwrap()).unwrap();
+    m["owner"] = Value::Null;
+    m["sprint"] = Value::Null;
+    put(&w, A, m.clone(), &b);
+    let original = w.read(A).unwrap();
+    let report = pm_agent::planning::run(&w, &[]).unwrap();
+    let items = &report["forecast"]["items"];
+    for (id, state) in [
+        ("PBI-A", "estimated_unassigned"),
+        ("PBI-B", "assigned"),
+        ("PBI-C", "unestimated"),
+    ] {
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == id && i["assignment_status"] == state),
+            "{items}"
+        );
+    }
+    let markdown = w.read(REPORT).unwrap();
+    assert!(
+        markdown
+            .lines()
+            .any(|l| l.contains("PBI-A") && l.contains("3.00") && l.contains("Unscheduled"))
+    );
+    assert!(
+        markdown
+            .lines()
+            .any(|l| l.contains("PBI-C") && l.contains("Unestimated") && l.contains("Unscheduled"))
+    );
+    let model = save_comparison(&w, specification().path());
+    assert_eq!(
+        model["scenarios"]["Together"]["forecast"]["caps"][1]["effort"],
+        5.
+    );
+    rejected(cli(&w, &["review", "MODEL-1", "Together"]), "OWNERSHIP");
+    assert_eq!(w.read(A).unwrap(), original);
+    m["owner"] = json!("Synthetic developer");
+    put(&w, A, m, &b);
+    rejected(
+        cli(&w, &["review", "MODEL-1", "Together"]),
+        "Planning inputs changed",
+    );
+}

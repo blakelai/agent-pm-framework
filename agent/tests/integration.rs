@@ -2295,7 +2295,7 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
     assert!(!w.path(&target).unwrap().exists());
 
     queue.lock().unwrap().extend([
-        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The user's answer confirms the integer range from 1 through 7."}))]),
+        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"disposition":"decision","resolution":"The user's answer confirms the integer range from 1 through 7."}))]),
         chat("Review the clarification conclusion.",vec![]),
     ]);
     let answered = json_chat(&w)
@@ -2882,7 +2882,7 @@ async fn clarification_prevents_parallel_write_and_resumes_after_actual_answer()
             "The approval owner is the designated service manager; no individual has been named.",
         )
         .unwrap();
-    q.lock().unwrap().push_back(chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The user identified the responsible role; the individual's name remains unspecified."}))]));
+    q.lock().unwrap().push_back(chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"disposition":"decision","resolution":"The user identified the responsible role; the individual's name remains unspecified."}))]));
     q.lock().unwrap().push_back(chat(
         "The responsible role was recorded; no individual was invented.",
         vec![],
@@ -3521,7 +3521,7 @@ async fn classroom_booking(focused: bool) {
             0,
             "weekend-decision",
             "resolve_clarification",
-            json!({"path":parent.path,"resolution":"Weekend bookings cover the small classroom."}),
+            json!({"path":parent.path,"disposition":"decision","resolution":"Weekend bookings cover the small classroom."}),
         )],
     ));
     queue.lock().unwrap().push_back(chat(
@@ -3884,7 +3884,7 @@ async fn multiple_questions_require_explicit_answers_and_stale_answers_cannot_re
                 0,
                 "stale-resolve",
                 "resolve_clarification",
-                json!({"path":first,"resolution":"The old answer is enough."}),
+                json!({"path":first,"disposition":"decision","resolution":"The old answer is enough."}),
             )],
         ),
         chat("A fresh answer is required.", vec![]),
@@ -4523,7 +4523,7 @@ async fn explicit_answer_adopts_manual_question_and_unresolved_questions_gate_mc
                 0,
                 "manual-resolve",
                 "resolve_clarification",
-                json!({"path":path,"resolution":"The user supplied the requested fixture source."}),
+                json!({"path":path,"disposition":"decision","resolution":"The user supplied the requested fixture source."}),
             )],
         ),
         chat("Recorded response resolves this question.", vec![]),
@@ -4882,7 +4882,7 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     )
     .unwrap();
     queue.lock().unwrap().extend([
-        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"resolution":"The supplied measurement establishes a 25% baseline."}))]),
+        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"disposition":"decision","resolution":"The supplied measurement establishes a 25% baseline."}))]),
         chat("The answer was recorded.",vec![]),
     ]);
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
@@ -8846,4 +8846,225 @@ fn prd_first_then_typed_requirement_without_reverse_edge() {
         pm_agent::records::read(&w, req).unwrap().metadata["parents"][0],
         "PRD-PRINT"
     );
+}
+
+#[tokio::test]
+async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work() {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let brd = "04_Requirements/BRD-CLASS.md";
+    let plan = "04_Requirements/PLAN-CLASS.md";
+    let original = |kind: &str, id: &str| {
+        note(json!({"id":id,"type":kind,"doc_status":"draft","language":w.language().unwrap(),"title":"Discussion","version":1}),"# Discussion\n\nEligibility pending.").unwrap()
+    };
+    for (p, k, i) in [(brd, "brd", "BRD-CLASS"), (plan, "plan", "PLAN-CLASS")] {
+        atomic_write(&w.path(p).unwrap(), original(k, i).as_bytes()).unwrap();
+    }
+    let ask = |title: &str| json!({"question":title,"body":"Affects enrollment.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-CLASS","PLAN-CLASS"]});
+    let mut first = ask("Automatic waitlist?");
+    first["related"] = json!([ask("Eligibility?")]);
+    let (url, queue, _, server) = server(vec![chat(
+        "",
+        vec![call(0, "both", "ask_clarification", first)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        }
+    };
+    run(vec!["Review enrollment."]).await;
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let load = || store.load::<Session>(&id).unwrap();
+    let start = load();
+    let decided = &start.questions[0].path;
+    let held = &start.questions[1].path;
+    let before = w.read(held).unwrap();
+    let decision = "首波人工補位";
+    for (q, reply, category, summary) in [
+        (decided, "不，首波人工補位", "decision", decision),
+        (held, "錄取資格尚未定案", "deferred", "未決"),
+    ] {
+        queue.lock().unwrap().extend([
+            chat(
+                "",
+                vec![call(
+                    0,
+                    category,
+                    "resolve_clarification",
+                    json!({"path":q,"disposition":category,"resolution":summary}),
+                )],
+            ),
+            chat("Recorded.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--answer", q, reply]).await;
+    }
+    let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+    assert!(
+        preview.contains(decision)
+            && preview.contains("Deferred")
+            && !preview.contains("錄取資格尚未定案"),
+        "{preview}"
+    );
+    run(vec![
+        "--session",
+        &id,
+        "--finish-grilling",
+        preview.split_whitespace().last().unwrap(),
+    ])
+    .await;
+    let asset = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["answer_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
+    assert_eq!(w.read(held).unwrap(), before);
+    let mut again = ask("Who can enroll?");
+    again["existing_question"] = json!(held);
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "repeat", "ask_clarification", again)]),
+        chat("Pending.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--independent"]).await;
+    assert_eq!(load().questions.len(), 2);
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    let old = w.read(plan).unwrap();
+    let mut m = workspace::parse_note(&old).unwrap().0;
+    m["parents"] = json!(["BRD-CLASS"]);
+    let candidate = note(
+        m,
+        "# Discussion\n\n首波人工補位\n\nEligibility and live data authorization pending.",
+    )
+    .unwrap();
+    let args = json!({"path":plan,"content":candidate,"expected_hash":hash(old.as_bytes()),"citations":[pin(brd),pin(held),pin(decided)]});
+    let mut review = json!({"decision":"supported","checked_sources":[brd,held,decided,asset],"assessments":assessment_values(&candidate,&asset,decision),"findings":[],"question":"","body":""});
+    review["assessments"][2] =
+        json!({"unit_id":3,"classification":"unknown","rationale":"Explicit gate.","evidence":[]});
+    let mut bad = args.clone();
+    bad["content"] =
+        json!(candidate.replace("首波人工補位", "Everyone eligible for live rollout."));
+    let mut rejected = review.clone();
+    rejected["decision"] = json!("revise_draft");
+    rejected["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Unconfirmed eligibility.","evidence":[]});
+    rejected["findings"] =
+        json!([{"unit_id":2,"reason":"Unconfirmed.","decision_impact":"wording"}]);
+    for (a, r, tag) in [
+        (bad, rejected, "unsupported"),
+        (args, review, "conditional"),
+    ] {
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, tag, "write_draft", a)]),
+            chat("", vec![call(0, "review", "submit_grounding_review", r)]),
+            chat("Still pending.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let s = load();
+        assert_eq!(w.read(plan).unwrap(), old);
+        assert_eq!(s.questions.len(), 2);
+        assert_eq!(w.read(held).unwrap(), before);
+        assert_eq!(
+            s.draft_reviews.len(),
+            if tag == "unsupported" { 1 } else { 2 },
+            "{:?}",
+            s.history.last_chunk::<3>()
+        );
+        if tag == "unsupported" {
+            assert!(s.draft_preview.is_none());
+            continue;
+        }
+        let p = s.draft_preview.as_ref().unwrap();
+        run(vec!["--session", &id, "--apply-draft", &p.id]).await;
+        assert_eq!(
+            w.read(plan).unwrap(),
+            s.draft_reviews.last().unwrap().packet.candidate
+        );
+        assert!(w.read(plan).unwrap().contains(decision));
+        assert_eq!(w.read(held).unwrap(), before);
+        assert_eq!(
+            load().questions.iter().filter(|q| q.is_pending()).count(),
+            1
+        );
+    }
+
+    let old_brd = w.read(brd).unwrap();
+    let revised = note(
+        workspace::parse_note(&old_brd).unwrap().0,
+        "# Discussion\n\n首波人工補位\n\nEligibility and live data authorization pending.",
+    )
+    .unwrap();
+    let args = json!({"path":brd,"content":revised,"expected_hash":hash(old_brd.as_bytes()),"citations":[pin(held),pin(decided)]});
+    let mut approval = json!({"decision":"supported","checked_sources":[held,decided,asset],"assessments":assessment_values(&revised,&asset,decision),"findings":[],"question":"","body":""});
+    approval["assessments"][2] =
+        json!({"unit_id":3,"classification":"unknown","rationale":"Still a gate.","evidence":[]});
+    queue.lock().unwrap().extend([
+        chat("", vec![call(0, "update-brd", "write_draft", args)]),
+        chat(
+            "",
+            vec![call(0, "check-brd", "submit_grounding_review", approval)],
+        ),
+        chat("Held.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--independent"]).await;
+    let final_session = load();
+    assert_eq!(
+        final_session.draft_reviews.len(),
+        3,
+        "{:?}",
+        final_session.history.last_chunk::<3>()
+    );
+    assert_eq!(
+        w.read(brd).unwrap(),
+        final_session.draft_reviews.last().unwrap().packet.candidate
+    );
+    assert_eq!(w.read(held).unwrap(), before);
+    assert!(w.read(brd).unwrap().contains("pending_decisions"));
+    assert_eq!(final_session.questions.len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn chat_rejects_ownerless_assignment_before_review_without_stripping_sprint() {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let path = "05_Backlog/PBI-WORK.md";
+    let source = "00_Governance/Project.md";
+    let draft=note(json!({"type":"pbi","id":"PBI-WORK","doc_status":"draft","title":"Work","language":w.language().unwrap(),"delivery_status":"proposed","owner":null,"sprint":2}),"# Work").unwrap();
+    let args = json!({"content":draft,"path":path,"expected_hash":null,"citations":[{"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())}]});
+    let (url, _, requests, task) = server(vec![
+        chat("", vec![call(0, "schedule", "write_draft", args)]),
+        chat("Unassigned.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "prd").unwrap();
+    rt.input(&mut s, "Review an estimate.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        requests.lock().unwrap().last().unwrap()["messages"]
+            .to_string()
+            .contains("OWNERSHIP")
+    );
+    assert!(!w.path(path).unwrap().exists() && s.draft_reviews.is_empty());
+    task.abort();
 }

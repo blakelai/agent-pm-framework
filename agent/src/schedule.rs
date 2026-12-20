@@ -133,6 +133,14 @@ impl Snapshot {
 
 /// The user's selected target is applied only in memory. Existing editor checks
 /// govern the later review/save; neither forecasts nor records are written here.
+pub(crate) fn require_assignment_owner(m: &serde_json::Value) -> Result<()> {
+    ensure!(
+        m["owner"].as_str().is_some_and(|s| !s.trim().is_empty()),
+        "OWNERSHIP: record the actual owner before assigning a Sprint. Keep sprint null and put tentative periods in an advisory plan or scenario."
+    );
+    Ok(())
+}
+
 pub fn propose(
     w: &Workspace,
     path: &str,
@@ -154,6 +162,7 @@ pub fn propose(
         "Completed or cancelled work is historical; create or refine active work instead"
     );
     if let Some(sprint) = sprint {
+        require_assignment_owner(&d.metadata)?;
         ensure!(
             periods(w)?.iter().any(|p| p.sprint == sprint),
             "Select a recorded iteration"

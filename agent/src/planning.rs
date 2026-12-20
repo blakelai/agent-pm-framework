@@ -56,6 +56,8 @@ pub struct Item {
     pub sprint: Option<i64>,
     pub original: Option<f64>,
     pub remaining: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assignment_status: String,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Forecast {
@@ -497,6 +499,7 @@ fn calculate_from(
             sprint,
             original: None,
             remaining: None,
+            assignment_status: "inactive".into(),
         };
         if matches!(state, "done" | "cancelled") {
             item.remaining = Some(0.);
@@ -524,6 +527,12 @@ fn calculate_from(
             Err(e) if sprint.is_some() => return Err(e.context(id.clone())),
             Err(_) => None,
         };
+        item.assignment_status = match (sprint, &estimate) {
+            (Some(_), _) => "assigned",
+            (None, Some(_)) => "estimated_unassigned",
+            (None, None) => "unestimated",
+        }
+        .into();
         if let Some(sprint) = sprint {
             let period = &periods[&sprint];
             ensure!(

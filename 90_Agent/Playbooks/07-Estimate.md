@@ -7,6 +7,8 @@ generated: {"by": "agent:codex", "at": "2026-12-09T20:32:32+08:00"}
 
 # Effort and delivery forecasting
 
+Record supported role O/M/P estimates and dependencies even when owner is unknown. Keep owner and sprint null until actual assignment. A role is not an owner. Put suggested iterations, dependency order, capacity checks and unresolved prerequisites in a separate advisory plan. Scenario comparison is simulation only.
+
 Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the resulting records.
 
 1. Use the [forecast rules](../../06_Delivery/Planning.md) to check estimate basis, capacity and the common `as_of` date. Ask for missing inputs or external commitments and keep the affected forecast pending.

@@ -778,11 +778,27 @@ fn blockers_in(
 }
 /// Determine whether the only intersections are explicit open questions on this
 /// exact draft. Project, inherited, invalid and ambiguous scopes stay blocked.
+// A joint decision round can cover the existing BRD and its discussion plan.
+// Only explicit record IDs count here, never a transitive hit or a title.
+fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result<bool> {
+    if q.metadata["blocking_scope"] != "records" || !list(&q.metadata, "affected_paths")?.is_empty()
+    {
+        return Ok(false);
+    }
+    let ids = list(&q.metadata, "affected_ids")?;
+    let paths = ids
+        .iter()
+        .map(|id| Ok(records.by_id(id)?.path.clone()))
+        .collect::<Result<BTreeSet<_>>>()?;
+    Ok(paths == BTreeSet::from([brd.to_owned(), plan.to_owned()]))
+}
+
 pub(crate) fn provisional_questions(
     w: &Workspace,
     path: &str,
     affected_path: &str,
     lineage: &BTreeSet<&str>,
+    discussion: Option<(&str, &str)>,
     content: &str,
     citations: &[Value],
 ) -> Result<Vec<(String, String, String)>> {
@@ -806,18 +822,45 @@ pub(crate) fn provisional_questions(
         if intersections.is_empty() || execution::permits(w, q, path, content, citations)? {
             continue;
         }
-        ensure!(
-            intersections.iter().any(|p| p.as_str() == affected_path)
-                && intersections
-                    .iter()
-                    .all(|p| p.as_str() == affected_path || lineage.contains(p.as_str()))
-                && q.metadata["workflow_status"] == "open"
-                && q.metadata["blocking_scope"] == "records"
-                && list(&q.metadata, "affected_paths")? == [affected_path]
-                && list(&q.metadata, "affected_ids")?.is_empty(),
-            "Unresolved dependency blocks this draft: {}",
-            q.path
-        );
+        if let Some((brd, plan)) = discussion {
+            ensure!(
+                q.metadata["workflow_status"] == "open"
+                    && joint_scope(&records, q, brd, plan)?
+                    && intersections
+                        .iter()
+                        .all(|p| p.as_str() == brd || p.as_str() == plan)
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == q.path && c["sha256"] == q.hash),
+                "Pin each open decision on exactly this BRD and plan. Other dependencies remain blocked."
+            );
+            let session = records::string(&q.metadata, "session_id")?;
+            ensure!(
+                records.active.iter().any(|r| r.kind == "question"
+                    && r.metadata["session_id"] == session
+                    && r.metadata["workflow_status"] == "resolved"
+                    && joint_scope(&records, r, brd, plan).unwrap_or(false)
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == r.path && c["sha256"] == r.hash)
+                    && cleared(&records, r)
+                    && crate::runtime::Session::verify_published_source(w, &records, r).is_ok()),
+                "Pin the verified published sibling decision for this exact pair"
+            );
+        } else {
+            ensure!(
+                intersections.iter().any(|p| p.as_str() == affected_path)
+                    && intersections
+                        .iter()
+                        .all(|p| p.as_str() == affected_path || lineage.contains(p.as_str()))
+                    && q.metadata["workflow_status"] == "open"
+                    && q.metadata["blocking_scope"] == "records"
+                    && list(&q.metadata, "affected_paths")? == [affected_path]
+                    && list(&q.metadata, "affected_ids")?.is_empty(),
+                "Unresolved dependency blocks this draft: {}",
+                q.path
+            );
+        }
         let id = q.id.as_deref().context("Question has no ID")?;
         ensure!(
             q.path == format!("07_Decisions/{id}.md") && records.by_id(id)?.path == q.path,

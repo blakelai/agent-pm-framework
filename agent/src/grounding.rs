@@ -437,6 +437,13 @@ fn testcase_acceptance_parent(
     Ok(Some(pbi.clone()))
 }
 
+pub(crate) fn discussion_pair(meta: &Value, path: &str) -> bool {
+    meta["type"] == "plan"
+        && meta.get("forecast_version").is_none()
+        && meta["parents"].as_array().is_some_and(|a| a.len() == 1)
+        && (path.starts_with("04_Requirements/") || path.starts_with("09_Operations/"))
+}
+
 impl Packet {
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let (meta, _) = parse_note(tools::string(args, "content")?)?;
@@ -469,6 +476,19 @@ impl Packet {
             citations,
         )?;
         let (mut meta, mut body) = parse_note(&candidate)?;
+        let discussion = (discussion_pair(&meta, path) && w.path(path)?.exists())
+            || (identity.1 == "brd"
+                && citations.iter().any(|c| {
+                    c["path"].as_str().is_some_and(|p| {
+                        p.starts_with("07_Decisions/QUESTION-")
+                            && crate::records::read(w, p).is_ok_and(|q| {
+                                q.metadata["workflow_status"] == "open"
+                                    && q.metadata["affected_ids"].as_array().is_some_and(|ids| {
+                                        ids.len() == 2 && ids.contains(&meta["id"])
+                                    })
+                            })
+                    })
+                }));
         ensure!(
             meta["id"] == identity.0
                 && meta["type"] == identity.1
@@ -480,7 +500,9 @@ impl Packet {
                             _ => "04_Requirements/",
                         })
                         && !w.path(path)?.exists())
-                    || (identity.1 == "plan" && path.starts_with("09_Operations/"))),
+                    || (identity.1 == "plan"
+                        && (path.starts_with("09_Operations/")
+                            || discussion && path.starts_with("04_Requirements/")))),
             "Provisional review requires the same BRD or planning draft identity"
         );
         if w.path(path)?.exists() {
@@ -503,7 +525,53 @@ impl Packet {
         }
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
         let package_plan = identity.1 == "plan" && meta.get("forecast_version").is_some();
-        let lineage = if package_plan {
+        let mut pair = None;
+        let lineage = if discussion {
+            let prior = crate::records::read(w, path)?;
+            ensure!(
+                prior.kind == identity.1
+                    && prior.metadata["version"] == meta["version"]
+                    && meta["doc_status"] == "draft"
+                    && meta["workflow_status"].is_null(),
+                "Preserve existing versioned discussion draft"
+            );
+            crate::records::positive_version(&meta)?;
+            let (brd, plan) = if identity.1 == "plan" {
+                let parents = records.targets(meta.get("parents"), &["brd"])?;
+                ensure!(
+                    parents.len() == 1
+                        && pinned(&parents[0].path)
+                        && (prior.metadata["parents"].is_null()
+                            || prior.metadata["parents"] == meta["parents"]),
+                    "Pin exactly one original BRD parent"
+                );
+                (parents[0].path.clone(), path.to_owned())
+            } else {
+                let linked = records
+                    .active
+                    .iter()
+                    .filter(|r| {
+                        r.kind == "plan"
+                            && r.metadata["doc_status"] == "draft"
+                            && records
+                                .targets(r.metadata.get("parents"), &["brd"])
+                                .is_ok_and(|ps| ps.len() == 1 && ps[0].path == path)
+                    })
+                    .collect::<Vec<_>>();
+                ensure!(linked.len() == 1, "Expected one linked discussion plan");
+                (path.to_owned(), linked[0].path.clone())
+            };
+            for p in [&brd, &plan] {
+                let d = crate::records::read(w, p)?;
+                ensure!(
+                    d.metadata["doc_status"] == "draft" && d.metadata["baseline_id"].is_null(),
+                    "Expected unbaselined drafts"
+                );
+                crate::records::positive_version(&d.metadata)?;
+            }
+            pair = Some((brd, plan));
+            vec![]
+        } else if package_plan {
             ensure!(
                 !w.path(path)?.exists(),
                 "Scoped package plan must be a new draft"
@@ -553,6 +621,7 @@ impl Packet {
             path,
             affected_path,
             &lineage_paths,
+            pair.as_ref().map(|(b, p)| (b.as_str(), p.as_str())),
             &candidate,
             citations,
         )?;
@@ -602,11 +671,12 @@ impl Packet {
             );
         }
         for (key, value) in meta.as_object().context("Invalid metadata")? {
-            if (package_plan
-                && matches!(
-                    key.as_str(),
-                    "parents" | "work_packages" | "forecast_version" | "forecast_input"
-                ))
+            if (discussion && identity.1 == "plan" && key == "parents")
+                || (package_plan
+                    && matches!(
+                        key.as_str(),
+                        "parents" | "work_packages" | "forecast_version" | "forecast_input"
+                    ))
                 || (identity.1 == "testcase" && key == "covers_ac")
             {
                 continue;
@@ -642,7 +712,14 @@ impl Packet {
         }
         let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
-        Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)
+        let packet = Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)?;
+        if discussion {
+            ensure!(
+                !packet.resolved_answers.is_empty(),
+                "A verified conclusion section is required"
+            );
+        }
+        Ok(packet)
     }
 
     fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
@@ -1174,7 +1251,10 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                                 .any(|e| package_quote(packet, p, k, e)))
                         ))
                         && (!provisional
-                            || assessment.evidence.iter().any(|e| (metadata["type"]
+                            || assessment.evidence.iter().any(|e| (!discussion_pair(
+                                &metadata,
+                                &packet.path
+                            ) && metadata["type"]
                                 .as_str()
                                 .and_then(design_parent)
                                 .is_none()

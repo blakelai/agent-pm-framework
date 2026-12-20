@@ -428,6 +428,12 @@ impl Planner {
             amount(item.and_then(|i| i.original)),
             amount(item.and_then(|i| i.remaining))
         );
+        if let Some(i) = item {
+            body.push_str(&format!(
+                "- Assignment: {}\n",
+                i.assignment_status.replace('_', " ")
+            ));
+        }
         for key in [
             "sprint",
             "owner",
@@ -763,6 +769,7 @@ mod tests {
                     sprint: None,
                     original: None,
                     remaining: None,
+                    assignment_status: "unestimated".into(),
                 }],
                 messages: vec![],
             }),

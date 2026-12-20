@@ -9,12 +9,72 @@ pub(super) struct Reply {
     turn: usize,
     text_hash: String,
     decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hold: Option<Hold>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Hold {
+    Deferred,
+    Ambiguous,
+}
+
+impl Hold {
+    // Only a veto. Never infer a positive decision from the shape or polarity of prose.
+    fn from_message(message: &Value) -> Option<Self> {
+        let c = &message["content"];
+        let text = c
+            .as_str()
+            .or_else(|| c[0]["text"].as_str())?
+            .split("\n\n[Clarification reply")
+            .next()?
+            .trim();
+        if text.split_whitespace().next() == Some("/defer") {
+            return Some(Self::Deferred);
+        }
+        let clause = text
+            .split(['；', ';', '。', '!', '！', '.', ',', '，'])
+            .next()?
+            .trim()
+            .to_lowercase();
+        if [
+            "尚未定案",
+            "未決定",
+            "未定案",
+            "尚未決定",
+            "not decided",
+            "undecided",
+            "to be decided",
+        ]
+        .iter()
+        .any(|s| clause.ends_with(s))
+        {
+            return Some(Self::Deferred);
+        }
+        if matches!(
+            clause.as_str(),
+            "不確定"
+                | "不知道"
+                | "不清楚"
+                | "unsure"
+                | "i don't know"
+                | "maybe"
+                | "tbd"
+                | "unknown"
+        ) {
+            return Some(Self::Ambiguous);
+        }
+        None
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Phase {
     replies: BTreeMap<String, Reply>,
     closed: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    held: BTreeMap<String, Reply>,
     last: Option<(String, String, String)>,
     #[serde(default)]
     publishing: Option<Publication>,
@@ -42,6 +102,12 @@ impl Phase {
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ClarificationReceipt {
+    Held {
+        question: String,
+        title: String,
+        disposition: String,
+        question_sha256: String,
+    },
     Unpublished {
         question: String,
     },
@@ -76,6 +142,14 @@ impl ClarificationReceipt {
                     "Published, no further confirmation needed"
                 },
                 resolution,
+            ),
+            Self::Held { question, .. } => (
+                if zh {
+                    "未定案，保留原題"
+                } else {
+                    "Undecided, still open"
+                },
+                question,
             ),
             Self::Unpublished { question } => {
                 (if zh { "尚未發布" } else { "Unpublished" }, question)
@@ -149,7 +223,7 @@ pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) 
         }
     }
     Ok(format!(
-        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. No approval is implied. Other states are not evidence of an answer. {}\n",
+        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
         serde_json::to_string(rows)?
     ))
 }
@@ -212,9 +286,38 @@ impl Session {
                 turn,
                 text_hash: hash(message.to_string().as_bytes()),
                 decision: None,
+                hold: Hold::from_message(&message),
             },
         );
         self.history.push(message);
+        Ok(())
+    }
+
+    pub(super) fn held_reply(&self, d: &Document) -> Option<Hold> {
+        let r = self
+            .phase
+            .replies
+            .get(&d.path)
+            .or_else(|| self.phase.held.get(&d.path))?;
+        if r.question_hash != d.hash || d.metadata["workflow_status"] != "open" {
+            return None;
+        }
+        let message = self.history.get(r.turn)?;
+        if message["role"] != "user" || hash(message.to_string().as_bytes()) != r.text_hash {
+            return None;
+        }
+        Hold::from_message(message).or(r.hold)
+    }
+
+    pub(super) fn hold_reply(&mut self, w: &Workspace, path: &str, kind: Hold) -> Result<()> {
+        let d = records::read(w, path)?;
+        ensure!(
+            self.current_reply(&d) && d.metadata["workflow_status"] == "open",
+            "A current session reply is required"
+        );
+        let reply = self.phase.replies.get_mut(path).unwrap();
+        reply.decision = None;
+        reply.hold = Some(kind);
         Ok(())
     }
 
@@ -235,6 +338,10 @@ impl Session {
         ensure!(
             !decision.trim().is_empty(),
             "Explain the supported conclusion"
+        );
+        ensure!(
+            self.held_reply(&d).is_none(),
+            "No decision: leave this reply open until the operator supplies a new answer"
         );
         self.phase.replies.get_mut(path).unwrap().decision = Some(decision.trim().into());
         Ok(true)
@@ -327,6 +434,14 @@ impl Session {
             let current = || -> Result<ClarificationReceipt> {
                 let d = records::read(w, path)?;
                 ensure!(d.metadata["session_id"] == self.id, "Session changed");
+                if let Some(hold) = self.held_reply(&d) {
+                    return Ok(ClarificationReceipt::Held {
+                        question: path.clone(),
+                        title: d.title,
+                        disposition: format!("{hold:?}"),
+                        question_sha256: d.hash,
+                    });
+                }
                 if self.current_reply(&d) && d.metadata["workflow_status"] == "open" {
                     return Ok(ClarificationReceipt::Unpublished {
                         question: path.clone(),
@@ -452,7 +567,13 @@ impl Session {
                     "Question or transcript changed: {}",
                     q.path
                 );
-                if let Some(decision) = &reply.decision {
+                if let Some(hold) = self.held_reply(&d) {
+                    unresolved += match hold {
+                        Hold::Deferred => "**Deferred / 尚未決定**\n\n",
+                        Hold::Ambiguous => "**Ambiguous / 答覆不明**\n\n",
+                    };
+                    unresolved += &section;
+                } else if let Some(decision) = &reply.decision {
                     ensure!(
                         !decision.contains("<!-- decision:") && !decision.contains("<!-- end:"),
                         "Invalid decision section marker"
@@ -462,6 +583,7 @@ impl Session {
                         &format!("<!-- decision:{id} -->\n{decision}\n<!-- end:{id} -->\n\n");
                     notes.push((q.path.clone(), d.hash.clone(), decision.clone()));
                 } else {
+                    unresolved += "**Not assessed / 尚未判定**\n\n";
                     unresolved += &section;
                 }
             } else {
@@ -625,7 +747,13 @@ impl Session {
                 .closed
                 .insert(q.clone(), records::read(w, q)?.hash);
         }
-        self.phase.replies.clear();
+        for (path, mut reply) in std::mem::take(&mut self.phase.replies) {
+            self.phase.held.remove(&path);
+            if !p.notes.iter().any(|(q, _, _)| q == &path) {
+                reply.decision = None;
+                self.phase.held.insert(path, reply);
+            }
+        }
         self.phase.publishing = None;
         self.phase.last = Some((digest.into(), p.path.clone(), hash(p.text.as_bytes())));
         self.refresh_questions(w)?;

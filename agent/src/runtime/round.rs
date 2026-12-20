@@ -631,6 +631,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn held_replies_cannot_be_promoted_by_rephrasing() {
+        for text in [
+            "尚未定案；請標明影響",
+            "不知道",
+            "/defer revisit after discovery",
+        ] {
+            let (_dir, rt, mut s, mut replies) = round_fixture().await;
+            replies[1].answer = Some(text.into());
+            let w = &rt.workspace;
+            s.submit_round(w, &rt.store, &replies).unwrap();
+            let p = &replies[1].path;
+            let before = w.read(p).unwrap();
+            assert!(s.stage_decision(w, p, "Confirmed as decided.").is_err());
+            s.stage_decision(w, &replies[0].path, "Design lead.")
+                .unwrap();
+            let preview = s.finish_grilling(w, &rt.store, None).unwrap();
+            assert!(
+                preview.contains("Design lead.")
+                    && (preview.contains("**Deferred") || preview.contains("**Ambiguous"))
+            );
+            let token = preview.split_whitespace().last().unwrap();
+            s.finish_grilling(w, &rt.store, Some(token)).unwrap();
+            let restored: Session = rt.store.load(&s.id).unwrap();
+            assert_eq!(before, w.read(p).unwrap());
+            let mut ask = json!({"question":"What deadline applies?","existing_question":p,"body":"Still missing","blocking_scope":"records","affected_ids":["REQ-SCOPE"]});
+            let same = rt.plan_questions(&restored, &ask).unwrap();
+            assert!(same.questions.is_empty() && same.already_open.is_empty());
+            ask.as_object_mut().unwrap().remove("existing_question");
+            ask["question"] = json!("Which separate limit applies?");
+            assert_eq!(
+                rt.plan_questions(&restored, &ask).unwrap().questions.len(),
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn phase_preview_binds_citations_and_deferral_is_not_assent() {
         let (_dir, rt, mut s, mut replies) = round_fixture().await;
         let w = &rt.workspace;

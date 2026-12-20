@@ -433,6 +433,9 @@ impl Workspace {
             m["language"] == self.language()?,
             "Draft language must match project Settings"
         );
+        if m["type"] == "pbi" && !m["sprint"].is_null() {
+            crate::schedule::require_assignment_owner(&m)?;
+        }
         ensure!(body.starts_with("# "), "Draft needs a readable heading");
         ensure!(
             m["doc_status"] == "draft",
