@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(crate) fn risk_heading(language: &str) -> &'static str {
     if language == "zh-TW" {
-        "估算風險更新（取代上文對估算適用性的待辦，非指派）"
+        "估算風險更新（僅確認預期值，未確認三點估算或指派）"
     } else {
-        "Estimate risk update (supersedes earlier sizing questions only)"
+        "Estimate risk update (expected value only, no three-point confirmation or assignment)"
     }
 }
 

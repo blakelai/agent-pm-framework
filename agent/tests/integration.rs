@@ -10361,7 +10361,11 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
         assert_eq!(w.read(plan).unwrap(), packet.candidate);
         if replace {
-            assert!(preview.text.contains("superseded by the risk update below"));
+            assert!(
+                preview
+                    .text
+                    .contains("historical comparison only, see the confirmed expected value below")
+            );
             let repeated = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
                 .arg("--vault")
                 .arg(&w.root)
@@ -10377,7 +10381,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let (m, b) = workspace::parse_note(&packet.candidate).unwrap();
         assert_eq!(m["version"], 2);
         if replace {
-            assert!(b.contains("superseded by the risk update below: “Estimate applicability unconfirmed”]. No assignment."));
+            assert!(b.contains("historical comparison only, see the confirmed expected value below: “Estimate applicability unconfirmed”]. No assignment."));
         }
         assert!(
             m["owner"].is_null()

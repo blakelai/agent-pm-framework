@@ -54,7 +54,8 @@ fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
                     && !t.starts_with(['#', '|', '>', '<', '`', '~'])
                     && !line.starts_with("    ")
                     && !line.starts_with('\t')
-                    && !line.contains(['|', '`', '<'])
+                    && !line.contains(['|', '<'])
+                    && !old.contains('`')
                     && old.trim() == old
                     && !old.is_empty()
                     && !old.contains(['[', ']', '(', ')', '*', '_', '\n', '\r', '\\'])
@@ -66,9 +67,16 @@ fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
                 .split_once(old.as_str())
                 .context("Missing original clause")?;
             ensure!(
-                before
-                    .rfind(['[', '(', ']', ')'])
-                    .is_none_or(|i| before[i..].starts_with([']', ')']))
+                // Only tolerate a complete, simple inline formula before the
+                // selected prose. Never allow selection in code or a fence.
+                (!line.contains('`')
+                    || (!line.contains(['\\', '[', ']'])
+                        && !line.contains("``")
+                        && before.matches('`').count() == 2
+                        && !after.contains('`')))
+                    && before
+                        .rfind(['[', '(', ']', ')'])
+                        .is_none_or(|i| before[i..].starts_with([']', ')']))
                     && !before.ends_with("]")
                     && !after.starts_with("]("),
                 "Do not select inside a link"
@@ -76,10 +84,10 @@ fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
             out.push_str(before);
             if language == "zh-TW" {
                 out.push_str(&format!(
-                    "【原估算適用性說明（已由下方風險更新取代）：「{old}」】"
+                    "【原估算適用性說明（僅作歷史對照，確認範圍見下方預期值）：「{old}」】"
                 ));
             } else {
-                out.push_str(&format!("[Prior estimate applicability only, superseded by the risk update below: “{old}”]"));
+                out.push_str(&format!("[Prior estimate applicability only, historical comparison only, see the confirmed expected value below: “{old}”]"));
             }
             out.push_str(after);
             seen += 1;
@@ -593,7 +601,7 @@ impl Session {
                 Ok(Update {wire,old_units:prior,..})=>{
                 let old=serde_json::to_string(&prior).unwrap_or_default();
                 let current=self.completed_source_context(w,path).unwrap_or_default();
-                format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. No links, other topics or replacement text. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. If a split estimate has stale inputs, tell the operator to inspect pm validate source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
+                format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. Check each unit. Select only plain clauses, never links, formulas, other topics or replacement text. Plain prose after a single inline formula is eligible. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. If a split estimate has stale inputs, tell the operator to inspect pm validate source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
                 Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
             }
         }).collect()
@@ -1131,6 +1139,19 @@ mod revision_tests {
     use super::*;
     #[test]
     fn partial_estimate_review_captured_plan_units() {
+        assert!(grounding::risk_heading("zh-TW").contains("僅確認預期值"));
+        let standalone = format!("{UPDATE}\n{}", json!([[1, "尚未確認"]]));
+        let original = "依 `(FTE × 5 − 0) × 0.8`，估算尚未確認。";
+        let marked = qualify(original, &standalone, "zh-TW").unwrap();
+        assert!(marked.starts_with("依 `(FTE × 5 − 0) × 0.8`，估算【原"));
+        for bad in [
+            "依 `尚未確認`。",
+            "依 `FTE 尚未確認",
+            "依 ``FTE`` 尚未確認",
+            "依 \\`FTE` 尚未確認",
+        ] {
+            assert!(qualify(bad, &standalone, "zh-TW").is_err());
+        }
         let old = include_str!("../../../tests/fixtures/estimate-prior.txt");
         let a = "尚未取得團隊對此顯示方式是否包含在原整包估算內的確認";
         let b = "缺號顯示的估算適用性未確認";
@@ -1139,7 +1160,8 @@ mod revision_tests {
         assert_eq!(qualify(old, UPDATE, "zh-TW").unwrap(), old);
         let mut restored = revised.clone();
         for text in [a, b] {
-            let label = format!("【原估算適用性說明（已由下方風險更新取代）：「{text}」】");
+            let label =
+                format!("【原估算適用性說明（僅作歷史對照，確認範圍見下方預期值）：「{text}」】");
             assert!(revised.contains(&label));
             restored = restored.replacen(&label, text, 1);
         }
