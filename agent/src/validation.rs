@@ -431,6 +431,14 @@ fn require_targets(
     ensure!(!targets.is_empty(), "{missing}");
     Ok(targets)
 }
+pub(crate) const ENABLER_ORIGINS: &[&str] = &[
+    "system_analysis",
+    "design",
+    "decision",
+    "requirement",
+    "question",
+];
+
 fn pbi(
     records: &Records,
     d: &Document,
@@ -457,13 +465,7 @@ fn pbi(
     }
     let allowed: &[&str] = match work {
         "bug" => &["issue", "requirement"],
-        "enabler" => &[
-            "system_analysis",
-            "design",
-            "decision",
-            "requirement",
-            "question",
-        ],
+        "enabler" => ENABLER_ORIGINS,
         "spike" => &["question"],
         _ => &[],
     };

@@ -9859,7 +9859,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     })
                     .collect::<Vec<_>>();
                 a["affected_ids"] = json!(ids);
-                a["affected_paths"] = json!(targets);
+                if !handoff {
+                    a["affected_paths"] = json!(targets);
+                }
             }
             a
         };
@@ -11432,5 +11434,29 @@ fn source_review_manual_questions_are_not_positive_evidence() {
         );
         assert_eq!(w.read(path).unwrap(), text);
         std::fs::remove_file(w.path(path).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn enabler_origin_type_is_checked_before_review_or_waiting_on_estimates() {
+    let (_dir, w) = fixture();
+    let target = "05_Backlog/PBI-TEST-ORIGIN.md";
+    for (kind, id) in [("prd", "PRD-ORIGIN"), ("requirement", "REQ-ORIGIN")] {
+        let path = format!("04_Requirements/{id}.md");
+        let content = note(
+            json!({"type":kind,"id":id,"title":"Print","language":"en","doc_status":"draft"}),
+            "# Print",
+        )
+        .unwrap();
+        atomic_write(&w.path(&path).unwrap(), content.as_bytes()).unwrap();
+        let candidate = note(json!({"type":"pbi","work_type":"enabler","delivery_status":"proposed","id":"PBI-TEST-ORIGIN","title":"Check","language":"en","doc_status":"draft","origins":[path]}),"# Check").unwrap();
+        let args = json!({"path":target,"content":candidate,"expected_hash":null,"citations":[{"path":path,"sha256":hash(content.as_bytes())}]});
+        let result = pm_agent::grounding::Packet::prepare(&w, &args);
+        if kind == "prd" {
+            assert!(format!("{:#}", result.unwrap_err()).contains("WORK_ORIGIN"));
+        } else {
+            result.unwrap();
+        }
+        assert!(!w.path(target).unwrap().exists());
     }
 }

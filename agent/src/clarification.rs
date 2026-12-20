@@ -186,6 +186,9 @@ pub(crate) fn active_roots(records: &Records, meta: &Value) -> Result<BTreeSet<S
     for id in list(meta, "affected_ids")? {
         paths.insert(records.by_id(&id)?.path.clone());
     }
+    // The same record may be identified by both its ID and exact path.
+    // Preserve uniqueness checks within each representation before union.
+    let mut explicit = BTreeSet::new();
     for path in list(meta, "affected_paths")? {
         let path = records.scope_path(&path)?;
         let doc = records
@@ -198,10 +201,11 @@ pub(crate) fn active_roots(records: &Records, meta: &Value) -> Result<BTreeSet<S
                 .by_id(doc.id.as_deref().context("Missing affected record ID")?)?
                 .path
                 == path
-                && paths.insert(path),
+                && explicit.insert(path),
             "Ambiguous or repeated affected record"
         );
     }
+    paths.extend(explicit);
     Ok(paths)
 }
 #[derive(Debug)]
