@@ -546,13 +546,13 @@ async fn manual_cancellation_stops_long_running_chat_and_preserves_completed_too
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_dir, w) = fixture();
     let count = Arc::new(AtomicUsize::new(0));
-    let reached = Arc::new(tokio::sync::Notify::new());
+    let (progress, mut requests) = tokio::sync::watch::channel(0usize);
     async fn handler(
-        State((count, reached)): State<(Arc<AtomicUsize>, Arc<tokio::sync::Notify>)>,
+        State((count, progress)): State<(Arc<AtomicUsize>, tokio::sync::watch::Sender<usize>)>,
     ) -> impl IntoResponse {
         let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+        progress.send_replace(n);
         if n == 41 {
-            reached.notify_one();
             std::future::pending::<()>().await;
         }
         (
@@ -573,7 +573,7 @@ async fn manual_cancellation_stops_long_running_chat_and_preserves_completed_too
         format!("http://{}/v1", listener.local_addr().unwrap()),
         Protocol::ChatCompletions,
     );
-    let state = (count.clone(), reached.clone());
+    let state = (count.clone(), progress);
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -590,9 +590,19 @@ async fn manual_cancellation_stops_long_running_chat_and_preserves_completed_too
     let cancel = CancellationToken::new();
     let (tx, _) = events();
     let (result, ()) = tokio::join!(rt.run(&mut s, None, &tx, &cancel), async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), reached.notified())
-            .await
-            .unwrap();
+        // Bound inactivity, not the cumulative duration of 40 persisted
+        // tool turns on a shared runner. Only request 41 hangs on purpose.
+        loop {
+            let seen = *requests.borrow_and_update();
+            if seen == 41 {
+                break;
+            }
+            assert!(seen < 41);
+            tokio::time::timeout(std::time::Duration::from_secs(10), requests.changed())
+                .await
+                .unwrap_or_else(|_| panic!("No fixture progress after request {seen}"))
+                .expect("Fixture stopped before the cancellation point");
+        }
         cancel.cancel();
     });
     result.unwrap();
