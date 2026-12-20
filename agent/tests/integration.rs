@@ -10753,3 +10753,281 @@ fn overflow_across_groups() {
     assert_eq!(out.status.code(), Some(2));
     assert!(f["totals"].is_null() && f["stderr"].as_str().unwrap().contains("overflow"));
 }
+
+#[test]
+fn native_source_review_orders_evidence_before_consumers() {
+    let (_dir, w) = fixture();
+    let req = "04_Requirements/REQ-PAPER.md";
+    let dev = "05_Backlog/PBI-DEV.md";
+    let qa = "05_Backlog/PBI-QA.md";
+    let tc = "08_Verification/Cases/TC-PAPER.md";
+    let plan = "09_Operations/PLAN-PAPER.md";
+    let put = |path: &str, kind: &str, parents: &[&str], body: &str| {
+        let id = Path::new(path).file_stem().unwrap().to_str().unwrap();
+        let mut m = json!({"id":id,"type":kind,"language":"en","doc_status":"draft","title":id,"version":1});
+        if !parents.is_empty() {
+            m["sources"] = json!(
+                parents
+                    .iter()
+                    .map(|p| json!({"resource":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        atomic_write(&w.path(path).unwrap(), note(m, body).unwrap().as_bytes()).unwrap();
+    };
+    let cli = |args: &[&str]| -> Value {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("pm")
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["source_review"].clone()
+    };
+    put(req, "requirement", &[], "# Paper");
+    put(dev, "pbi", &[req], "# Development");
+    put(qa, "pbi", &[req, dev], "# Verification");
+    put(tc, "testcase", &[req, dev, qa], "# Paper design");
+    put(plan, "delivery_plan", &[dev, qa], "# Discussion");
+    let old = hash(w.read(req).unwrap().as_bytes());
+    put(req, "requirement", &[], "# Paper\n\nEvidence corrected.");
+    let v = cli(&["validate"]);
+    assert_eq!(v["frontier"], json!([dev]));
+    assert_eq!(v["steps"][0]["issues"][0]["recorded"], old);
+    assert_eq!(
+        v["steps"][0]["issues"][0]["current"],
+        hash(w.read(req).unwrap().as_bytes())
+    );
+    assert_eq!(v["steps"][1]["path"], qa);
+    assert_eq!(v["steps"].as_array().unwrap().len(), 4);
+    assert_eq!(v, cli(&["validate"]));
+    assert_eq!(v, cli(&["impact", "REQ-PAPER"]));
+    assert_eq!(v, cli(&["coverage"]));
+    let mut args = grounding_args(&w, "Paper design.");
+    args["citations"] = json!([{"path":plan,"sha256":hash(w.read(plan).unwrap().as_bytes())}]);
+    let err = pm_agent::grounding::Packet::prepare(&w, &args)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(err.contains(dev) && err.contains("pm validate"), "{err}");
+    put(dev, "pbi", &[req], "# Development");
+    assert_eq!(cli(&["validate"])["frontier"], json!([qa]));
+    put(qa, "pbi", &[req, dev], "# Verification");
+    assert_eq!(cli(&["validate"])["frontier"], json!([tc, plan]));
+    put(tc, "testcase", &[req, dev, qa], "# Paper design");
+    put(plan, "delivery_plan", &[dev, qa], "# Discussion");
+    assert_eq!(cli(&["validate"])["steps"], json!([]));
+    std::fs::rename(
+        w.path(req).unwrap(),
+        w.path("04_Requirements/Renamed.md").unwrap(),
+    )
+    .unwrap();
+    let missing = cli(&["validate"]);
+    assert_eq!(missing["frontier"], json!([]));
+    assert_eq!(missing["steps"][0]["issues"][0]["status"], "missing");
+}
+
+#[test]
+fn source_review_quarantines_cycles_and_ambiguous_ids_without_polluting_other_branches() {
+    let (_dir, w) = fixture();
+    let a = "04_Requirements/REQ-A.md";
+    let b = "04_Requirements/REQ-B.md";
+    let c = "04_Requirements/REQ-C.md";
+    let input = "01_Sources/Assets/changed.txt";
+    atomic_write(&w.path(input).unwrap(), b"new").unwrap();
+    let put = |p: &str, id: &str, src: &str| {
+        let m = json!({"id":id,"type":"requirement","doc_status":"draft","title":id,"language":"en","sources":[{"resource":src,"sha256":hash(b"old")}]});
+        atomic_write(&w.path(p).unwrap(), note(m, "# Test").unwrap().as_bytes()).unwrap();
+    };
+    put(a, "REQ-A", b);
+    put(b, "REQ-B", a);
+    put(c, "REQ-C", input);
+    let run = || pm_agent::validation::run(&w, false).unwrap()["source_review"].clone();
+    let result = run();
+    assert_eq!(result["frontier"], json!([c]));
+    assert_eq!(
+        result["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["state"] == "cycle_or_downstream")
+            .count(),
+        2
+    );
+    let records = pm_agent::records::Records::load(&w).unwrap();
+    let scoped = pm_agent::baselines::impact(&records, "REQ-C").unwrap();
+    assert_eq!(
+        scoped["source_review"]["steps"].as_array().unwrap().len(),
+        1
+    );
+    let locked = "04_Requirements/REQ-LOCKED.md";
+    let approved = note(json!({"id":"REQ-LOCKED","type":"requirement","doc_status":"approved","title":"Locked","language":"en","sources":[{"resource":input,"sha256":hash(b"old")}]}),"# Locked").unwrap();
+    atomic_write(&w.path(locked).unwrap(), approved.as_bytes()).unwrap();
+    let view = run();
+    assert_eq!(view["frontier"], json!([c]));
+    assert!(
+        view["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["path"] == locked && s["state"] == "controlled_review")
+    );
+    assert_eq!(w.read(locked).unwrap(), approved);
+    put("04_Requirements/other.md", "REQ-C", input);
+    let result = run();
+    assert_eq!(result["frontier"], json!([]));
+    assert_eq!(
+        result["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["state"] == "ambiguous_id")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn source_review_resubmits_exact_candidates_through_native_chat() {
+    let (_dir, w) = fixture();
+    let source = "01_Sources/Assets/rule.txt";
+    let req = "04_Requirements/REQ-PAPER.md";
+    let dev = "05_Backlog/PBI-PAPER.md";
+    let tc = "08_Verification/Cases/TC-PAPER.md";
+    let plan = "09_Operations/PLAN-PAPER.md";
+    let prd = "04_Requirements/PRD-PAPER.md";
+    let save = |p: &str, s: &str| atomic_write(&w.path(p).unwrap(), s.as_bytes()).unwrap();
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    let rule = "Keep the original identifier.";
+    save(source, rule);
+    let rows = [
+        (req, "requirement", source),
+        (dev, "pbi", req),
+        (tc, "testcase", dev),
+        (plan, "delivery_plan", tc),
+        (prd, "prd", plan),
+    ];
+    let text = |p: &str, k: &str, parent: &str| {
+        let id = Path::new(p).file_stem().unwrap().to_str().unwrap();
+        let mut m = json!({"id":id,"type":k,"version":1,"title":id,"doc_status":"draft","language":w.language().unwrap(),"sources":[{"resource":parent,"sha256":pin(parent)["sha256"]}],"evidence_paths":[parent]});
+        if p == dev {
+            m["delivery_status"] = json!("proposed");
+            m["satisfies"] = json!(["REQ-PAPER"]);
+        }
+        if p == tc {
+            m["requirements"] = json!(["REQ-PAPER"]);
+            m["covers_ac"] = json!(["PBI-PAPER#AC-01"]);
+        }
+        let prefix = if p == dev { "AC-01: " } else { "" };
+        note(m, &format!("# Paper\n\n{prefix}{rule}")).unwrap()
+    };
+    for (p, k, parent) in rows {
+        save(p, &text(p, k, parent));
+    }
+    let unrelated = "09_Operations/UNRELATED.md";
+    let missing = note(json!({"id":"UNRELATED","type":"delivery_plan","title":"Other","doc_status":"draft","language":"en","sources":[{"resource":"01_Sources/Assets/gone.txt","sha256":hash(b"old")}]}),"# Unrelated").unwrap();
+    save(unrelated, &missing);
+    let old = w.read(req).unwrap();
+    save(req, &old.replace("# Paper", "# Corrected evidence"));
+    let corrected = w.read(req).unwrap();
+    let previous = w.read(prd).unwrap();
+    let (url, queue, _, task) = server(vec![]).await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    save(".pm-agent/config.toml", &toml::to_string(&cfg).unwrap());
+    let mut paths = vec![source, req];
+    for (p, k, parent) in rows.into_iter().skip(1) {
+        let review = pm_agent::validation::run(&w, false).unwrap();
+        assert_eq!(review["source_review"]["frontier"], json!([p]));
+        let content = text(p, k, parent);
+        let args = json!({"path":p,"expected_hash":pin(p)["sha256"],"citations":[pin(parent)],"content":content});
+        let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+        let verdict = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,rule),"findings":[],"question":"","body":""});
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "submit", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "review", "submit_grounding_review", verdict)],
+            ),
+            chat("Reviewed.", vec![]),
+        ]);
+        let out = json_chat(&w)
+            .arg("Check the current evidence and revise the affected paper draft.")
+            .output()
+            .await
+            .unwrap();
+        if p == prd {
+            let stream = chat_json_output(out, 0, "waiting_draft_review");
+            let last = stream.last().unwrap();
+            assert_eq!(previous, w.read(prd).unwrap());
+            let apply = [
+                "--session",
+                last["session_id"].as_str().unwrap(),
+                "--apply-draft",
+                last["pending"]["preview_id"].as_str().unwrap(),
+            ];
+            chat_json_output(
+                json_chat(&w).args(apply).output().await.unwrap(),
+                0,
+                "completed",
+            );
+            assert!(
+                !json_chat(&w)
+                    .args(apply)
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        } else {
+            chat_json_output(out, 0, "completed");
+        }
+        assert_eq!(w.read(p).unwrap(), packet.candidate, "{p}");
+        paths.push(p);
+    }
+    assert_eq!(w.read(req).unwrap(), corrected);
+    assert_eq!(w.read(source).unwrap(), rule);
+    let result = tools::run_pm(&w, "coverage", &[]).await.unwrap();
+    assert_eq!(
+        result["source_review"]["steps"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(result["source_review"]["steps"][0]["path"], unrelated);
+    assert_eq!(w.read(unrelated).unwrap(), missing);
+    assert_eq!(
+        result["coverage"][0]["design_freshness"]["TC-PAPER"]["status"],
+        "current"
+    );
+    assert_eq!(result["coverage"][0]["passed_runs"], json!([]));
+    task.abort();
+}
+
+#[test]
+fn source_review_manual_questions_are_not_positive_evidence() {
+    use pm_agent::{grounding, provider::Completion};
+    let (_dir, w) = fixture();
+    for path in [
+        "07_Decisions/QUESTION-local.md",
+        "07_Decisions/Manual/Choice.md",
+    ] {
+        let text = note(
+            json!({"id":"QUESTION-local","type":"question","workflow_status":"open"}),
+            "# Which rule?\n\nProposed only.",
+        )
+        .unwrap();
+        atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+        let mut args = grounding_args(&w, "The proposed rule is approved.");
+        args["citations"] = json!([{"path":path,"sha256":hash(text.as_bytes())}]);
+        let packet = grounding::Packet::prepare(&w, &args).unwrap();
+        let completion=Completion{reasoning:String::new(),text:String::new(),calls:vec![Call{execution_id:None,id:"review".into(),name:"submit_grounding_review".into(),arguments:review_wire(json!({"decision":"supported","checked_sources":[path],"assessments":assessment_values(&packet.candidate,path,&text),"findings":[],"question":"","body":""})).to_string()}],items:vec![],usage:None};
+        assert!(
+            grounding::parse(&packet, &completion)
+                .unwrap_err()
+                .to_string()
+                .contains("independent")
+        );
+        assert_eq!(w.read(path).unwrap(), text);
+        std::fs::remove_file(w.path(path).unwrap()).unwrap();
+    }
+}

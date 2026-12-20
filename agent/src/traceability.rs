@@ -560,7 +560,9 @@ pub fn report(records: &Records) -> Result<Value> {
     if rows.is_empty() {
         body.push_str("\nNo atomic requirements.\n");
     }
+    let review = index.review(records, None);
+    body.push_str(&review.summary());
     Ok(
-        json!({"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"pbi_design":policy,"mapping_diagnostics":diagnostics,"summary":summary}),
+        json!({"source_review":review,"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"pbi_design":policy,"mapping_diagnostics":diagnostics,"summary":summary}),
     )
 }

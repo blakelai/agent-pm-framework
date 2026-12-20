@@ -1104,6 +1104,12 @@ fn baseline_checks(records: &Records, paths: &[String], findings: &mut Findings)
     }
 }
 pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
+    Ok(inspect_inventory(workspace)?.0)
+}
+
+fn inspect_inventory(
+    workspace: &Workspace,
+) -> Result<(Vec<Finding>, Records, crate::freshness::Inventory)> {
     let mut findings = Findings::default();
     let language = findings.check(
         "LANGUAGE_SETTINGS",
@@ -1134,11 +1140,8 @@ pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
     for d in &records.active {
         inspect_record(&records, focused, d, language, &contexts, &mut findings);
     }
-    for issue in crate::freshness::Inventory::scan(&records)
-        .issues
-        .values()
-        .flatten()
-    {
+    let inventory = crate::freshness::Inventory::scan(&records);
+    for issue in inventory.issues.values().flatten() {
         findings.warn(issue.code(), &issue.downstream, issue.message());
     }
     let profile = profile::inspect_paths(workspace, &paths)?;
@@ -1149,7 +1152,7 @@ pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
         findings.warn("OKF_GUIDANCE", "90_Agent/OKF-Profile.md", message);
     }
     baseline_checks(&records, &paths, &mut findings);
-    Ok(findings.0)
+    Ok((findings.0, records, inventory))
 }
 /// Reuse PBI completion checks for delivery gates without recursively checking releases.
 pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
@@ -1553,6 +1556,15 @@ pub fn human_report(result: &Value, workspace: Option<&Workspace>) -> Option<Str
         drafts.len(),
         followups
     );
+    if let Some(steps) = result["source_review"]["steps"].as_array() {
+        for step in steps {
+            text.push_str(&format!(
+                "{} {}\n",
+                step["state"].as_str()?,
+                step["path"].as_str()?
+            ));
+        }
+    }
     for row in rows {
         let path = row["file"].as_str()?;
         let code = row["code"].as_str()?;
@@ -1598,7 +1610,8 @@ pub fn human_report(result: &Value, workspace: Option<&Workspace>) -> Option<Str
 }
 
 pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
-    let findings = inspect(workspace)?;
+    let (findings, records, inventory) = inspect_inventory(workspace)?;
+    let review = inventory.review(&records, None);
     let errors = findings.iter().filter(|f| f.level == "ERROR").count();
     let warnings = findings.iter().filter(|f| f.level == "WARN").count();
     let mut body = format!(
@@ -1614,6 +1627,7 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
     if pending > 0 {
         body.push_str(&format!("{next_step}\n\n"));
     }
+    body.push_str(&review.summary());
     body.push_str(&human_findings(&findings));
     if findings.is_empty() {
         body.push_str("No detectable issues.\n");
@@ -1625,7 +1639,7 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
         &body,
     )?;
     Ok(
-        json!({"report":report,"findings":findings,"source_reviews":{"pending":pending,"next_step":(pending > 0).then_some(next_step)},"errors":errors,"warnings":warnings,"strict":strict,"exit_code":if errors > 0 || strict && warnings > 0 {1} else {0}}),
+        json!({"report":report,"findings":findings,"source_review":review,"source_reviews":{"pending":pending,"next_step":(pending > 0).then_some(next_step)},"errors":errors,"warnings":warnings,"strict":strict,"exit_code":if errors > 0 || strict && warnings > 0 {1} else {0}}),
     )
 }
 

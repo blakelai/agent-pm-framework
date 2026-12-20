@@ -64,6 +64,18 @@ pub struct Source {
     pub sha256: String,
     pub content: String,
 }
+impl Source {
+    // Classify the pinned document, not just the filename used by Chat.
+    // A manual Question may be nested and has no publication authority.
+    fn question_context(&self) -> bool {
+        self.path.starts_with("07_Decisions/QUESTION-")
+            || (self.path.starts_with("07_Decisions/")
+                && parse_note(&self.content).is_ok_and(|(m, _)| {
+                    m["type"] == "question" || m.get("clarification_schema").is_some()
+                }))
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Packet {
     /// Populated only after checking the answer against the live Question and session.
@@ -821,7 +833,8 @@ impl Packet {
             if let Some(previous) = sources.get(&source_path) {
                 ensure!(
                     previous.sha256 == expected,
-                    "Conflicting source versions: {source_path}"
+                    "Conflicting source versions: {source_path}.{}",
+                    crate::freshness::hint(w, args)
                 );
                 continue;
             }
@@ -830,7 +843,8 @@ impl Packet {
             let digest = hash(text.as_bytes());
             ensure!(
                 digest == expected,
-                "Source changed: {source_path}; review current evidence"
+                "Source changed: {source_path}; review current evidence.{}",
+                crate::freshness::hint(w, args)
             );
             bytes += text.len();
             ensure!(
@@ -919,7 +933,10 @@ impl Packet {
         }
         let path = e.path.as_str();
         let quote = e.quote.as_str();
-        let question = path.starts_with("07_Decisions/QUESTION-");
+        let question = self
+            .sources
+            .iter()
+            .any(|s| s.path == path && s.question_context());
         if !question && !path.starts_with("01_Sources/Assets/CLARIFICATION-") {
             return true;
         }
@@ -1060,6 +1077,17 @@ impl Packet {
         {
             format!(
                 "{policy} Check EVERY work_packages entry against its numbered original source lines for scope, estimate, dependency, periods and capacity. The fixed preview includes an operator-confirmed interpretation, not a source declaration or decision approval. Preserve all original restrictions. Rows explicitly pending with no period report an unresolved prerequisite or unavailable capacity. A line locator proves only that text exists. Reject mismatched fields, omitted qualifications, direct or ambiguous reliance on a pending decision, unsupported acceptance, and applying a whole-package estimate to a narrower PBI. Check calculations, sequencing and conditional wording. Never infer commitment. For each numbered package input cite its exact single line. For each rendered numeric row include the complete estimate line of its own package."
+            )
+        } else {
+            policy
+        };
+        let policy = if self
+            .sources
+            .iter()
+            .any(|s| s.question_context() || s.path.starts_with("01_Sources/Assets/CLARIFICATION-"))
+        {
+            format!(
+                "{policy} A Question (including a nested manual note) is context only. Never use a proposal or pending section as positive evidence. For a decision cite its verified publication section with the current Question pinned."
             )
         } else {
             policy
@@ -1585,19 +1613,19 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
                                 .iter()
                                 .any(|e| package_quote(packet, p, k, e)))
                         ))
-                        && (!provisional
-                            || assessment.evidence.iter().any(|e| (!standalone
+                        && assessment.evidence.iter().any(|e| (!provisional
+                            || !standalone
                                 && !discussion_pair(&metadata, &packet.path)
                                 && metadata["type"].as_str().and_then(design_parent).is_none()
-                                || [
-                                    "01_Sources/Assets/",
-                                    "03_Systems/Snapshots/",
-                                    "00_Governance/",
-                                    "07_Decisions/QUESTION-"
-                                ]
-                                .iter()
-                                .any(|prefix| e.path.starts_with(prefix)))
-                                && packet.independent_quote(e, false))),
+                            || [
+                                "01_Sources/Assets/",
+                                "03_Systems/Snapshots/",
+                                "00_Governance/",
+                                "07_Decisions/QUESTION-"
+                            ]
+                            .iter()
+                            .any(|prefix| e.path.starts_with(prefix)))
+                            && packet.independent_quote(e, false)),
                     "Supported candidate unit requires source quotations independent of any pending question"
                 )
             }

@@ -245,3 +245,192 @@ pub(crate) fn check_transition(r: &Records, item: &Document) -> Result<()> {
     }
     Ok(())
 }
+
+// This projection describes work to inspect, never authority to write. A
+// relationship (e.g. satisfies) is not a recorded version of a source.
+#[derive(Default, Serialize)]
+pub(crate) struct Review<'a> {
+    frontier: Vec<&'a str>,
+    steps: Vec<Step<'a>>,
+}
+#[derive(Serialize)]
+struct Step<'a> {
+    path: &'a str,
+    target_sha256: &'a str,
+    state: &'static str,
+    upstream: Vec<&'a str>,
+    issues: &'a [Issue],
+}
+
+impl Review<'_> {
+    pub fn summary(&self) -> String {
+        if self.steps.is_empty() {
+            return String::new();
+        }
+        let mut text = String::from(
+            "Source re-review (recorded versions only). Inspect current evidence and resubmit supported drafts upstream first. Recompute after each save.\n",
+        );
+        for step in &self.steps {
+            text.push_str(&format!("- {} {}\n", step.state, step.path));
+            for issue in step.issues {
+                text.push_str(&format!("  - {} {}\n", issue.status, issue.source));
+            }
+            if !step.upstream.is_empty() {
+                text.push_str(&format!("  - upstream: {}\n", step.upstream.join(", ")));
+            }
+        }
+        text
+    }
+}
+
+impl Inventory {
+    // impact includes descendants of the requested source and their prerequisites.
+    // A failed draft instead needs only the evidence feeding its own citations.
+    pub fn review<'a>(&'a self, r: &'a Records, source: Option<&str>) -> Review<'a> {
+        self.project(r, source, None)
+    }
+    fn project<'a>(
+        &'a self,
+        r: &'a Records,
+        source: Option<&str>,
+        roots: Option<&[String]>,
+    ) -> Review<'a> {
+        let docs = r
+            .active
+            .iter()
+            .map(|d| (d.path.as_str(), d))
+            .collect::<BTreeMap<_, _>>();
+        let mut ids = BTreeMap::new();
+        let mut children: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut parents: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (&path, d) in &docs {
+            if let Some(id) = &d.id {
+                *ids.entry(id).or_insert(0usize) += 1;
+            }
+            for input in self.edges.get(path).into_iter().flatten() {
+                children.entry(input).or_default().insert(path);
+                if docs.contains_key(input.as_str()) {
+                    parents.entry(path).or_default().insert(input);
+                }
+            }
+        }
+        let mut scope = BTreeSet::new();
+        if let Some(source) = source {
+            let mut todo = vec![source];
+            while let Some(p) = todo.pop() {
+                if scope.insert(p) {
+                    todo.extend(children.get(p).into_iter().flatten().copied());
+                }
+            }
+        }
+        if let Some(roots) = roots {
+            scope.extend(roots.iter().map(String::as_str));
+        }
+        let mut todo: Vec<_> = scope.iter().copied().collect();
+        while let Some(p) = todo.pop() {
+            for &input in parents.get(p).into_iter().flatten() {
+                if scope.insert(input) {
+                    todo.push(input);
+                }
+            }
+        }
+        let mut remaining = docs
+            .keys()
+            .copied()
+            .filter(|p| source.is_none() && roots.is_none() || scope.contains(p))
+            .map(|p| (p, parents.get(p).map_or(0, BTreeSet::len)))
+            .collect::<BTreeMap<_, _>>();
+        let mut ready = remaining
+            .iter()
+            .filter_map(|(&p, &n)| (n == 0).then_some(p))
+            .collect::<BTreeSet<_>>();
+        let mut result = Review::default();
+        let mut affected = BTreeSet::new();
+        while let Some(p) = ready.pop_first() {
+            remaining.remove(p);
+            let d = docs[p];
+            let upstream = parents
+                .get(p)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|s| affected.contains(s))
+                .collect::<Vec<_>>();
+            let issues = self.issues.get(p).map(Vec::as_slice).unwrap_or_default();
+            let state = if d.id.as_ref().is_some_and(|id| ids[id] > 1) {
+                "ambiguous_id"
+            } else if issues.iter().any(|x| x.status != "stale") {
+                "resolve_source"
+            } else if !upstream.is_empty() {
+                "wait_for_upstream"
+            } else if !issues.is_empty()
+                && (d.metadata["doc_status"] != "draft"
+                    || !d.metadata["baseline_id"].is_null()
+                    || d.kind == "question")
+            {
+                "controlled_review"
+            } else if !issues.is_empty() {
+                result.frontier.push(p);
+                "review_now"
+            } else {
+                "current"
+            };
+            if state != "current" {
+                affected.insert(p);
+                result.steps.push(Step {
+                    path: p,
+                    target_sha256: &d.hash,
+                    state,
+                    upstream,
+                    issues,
+                });
+            }
+            for &next in children.get(p).into_iter().flatten() {
+                if let Some(count) = remaining.get_mut(next) {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.insert(next);
+                    }
+                }
+            }
+        }
+        // Kahn residual includes consumers depending on a cycle. Do not
+        // misidentify all residual vertices as cycle members.
+        for &p in remaining.keys() {
+            result.steps.push(Step {
+                path: p,
+                target_sha256: &docs[p].hash,
+                state: "cycle_or_downstream",
+                upstream: parents[p]
+                    .iter()
+                    .copied()
+                    .filter(|s| remaining.contains_key(s) || affected.contains(s))
+                    .collect(),
+                issues: self.issues.get(p).map(Vec::as_slice).unwrap_or_default(),
+            });
+        }
+        result
+    }
+}
+
+pub(crate) fn hint(w: &crate::workspace::Workspace, args: &Value) -> String {
+    let roots = args["citations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["path"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let mut message = String::from(
+        " Run pm validate and inspect source_review. Re-read changed evidence before resubmitting.",
+    );
+    if let Ok(r) = Records::for_edit(w) {
+        let inventory = Inventory::scan(&r);
+        let view = inventory.project(&r, None, Some(&roots));
+        if !view.frontier.is_empty() {
+            message.push_str(&format!(" Review first: {}.", view.frontier.join(", ")));
+        } else if let Some(step) = view.steps.first() {
+            message.push_str(&format!(" {}: {}.", step.state, step.path));
+        }
+    }
+    message
+}
