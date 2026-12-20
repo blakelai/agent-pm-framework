@@ -10099,7 +10099,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .find(|l| l.starts_with(if reverse { "PBI-QA:" } else { "PBI-DEV:" }))
                 .unwrap(),
         );
-        let command = if replace {
+        let command = if handoff {
+            "@append-reviewed-estimate-risk\n{\"comparison_units\":[2]}"
+        } else if replace {
             "@append-reviewed-estimate-risk\n[[2,\"Estimate applicability unconfirmed\"]]"
         } else {
             "@append-reviewed-estimate-risk"
@@ -10554,7 +10556,11 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         }
         let (m, b) = workspace::parse_note(&packet.candidate).unwrap();
         assert_eq!(m["version"], 2);
-        if replace {
+        if handoff {
+            assert!(
+                b.contains("Original wording: Estimate applicability unconfirmed. No assignment.")
+            );
+        } else if replace {
             assert!(b.contains("historical comparison only, see the confirmed expected value below: “Estimate applicability unconfirmed”]. No assignment."));
         }
         assert!(

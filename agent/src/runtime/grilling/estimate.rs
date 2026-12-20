@@ -18,14 +18,29 @@ fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
     if command == UPDATE {
         return Ok(body.to_owned());
     }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Comparison {
+        comparison_units: Vec<usize>,
+    }
+    let mut comparison = false;
     let selections: BTreeMap<usize, String> = {
         let raw=command.strip_prefix(UPDATE).and_then(|s|s.strip_prefix('\n')).context("Expected estimate command followed by a JSON list of [unit, exact old clause] pairs")?;
-        let pairs: Vec<(usize, String)> = serde_json::from_str(raw)?;
+        let pairs: Vec<(usize, String)> = if raw.trim_start().starts_with('{') {
+            comparison = true;
+            serde_json::from_str::<Comparison>(raw)?
+                .comparison_units
+                .into_iter()
+                .map(|id| (id, String::new()))
+                .collect()
+        } else {
+            serde_json::from_str(raw)?
+        };
         let count = pairs.len();
         let map: BTreeMap<_, _> = pairs.into_iter().collect();
         ensure!(
             (1..=16).contains(&count) && count == map.len(),
-            "Select distinct original estimate units"
+            "Select distinct original estimate units. For multiple clauses on one line use a single comparison_units entry for that unit."
         );
         map
     };
@@ -49,6 +64,33 @@ fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
         if !t.trim().is_empty()
             && let Some(old) = selections.get(&unit)
         {
+            // Prefix only. Never splice a link, code span, or user-supplied
+            // replacement into the pinned prose. Retain the original unit count.
+            if comparison {
+                let text = t
+                    .strip_prefix("- ")
+                    .or_else(|| t.strip_prefix("* "))
+                    .or_else(|| t.strip_prefix("+ "))
+                    .unwrap_or(t);
+                ensure!(
+                    fenced.is_none()
+                        && !line.starts_with("    ")
+                        && !line.starts_with('\t')
+                        && text.starts_with(char::is_alphanumeric)
+                        && !line.contains(['|', '<'])
+                        && !text.starts_with("    "),
+                    "Select a prose line in comparison_units, not markup or headings (unit {unit})"
+                );
+                out.push_str(&line[..line.len() - text.len()]);
+                out.push_str(if language=="zh-TW"{
+                    "【歷史情境對照：本段估值與衍生安排僅供比較，不能據此認定實際指派或驗收日。現行工作量見下方更新，其他限制仍有效。】"
+                }else{
+                    "Prior estimates and resulting schedule assumptions are historical comparison only, see the confirmed expected value below. They establish no actual staffing or acceptance date. Other constraints still apply. Original wording: "
+                });
+                out.push_str(text);
+                seen += 1;
+                continue;
+            }
             ensure!(
                 fenced.is_none()
                     && !t.starts_with(['#', '|', '>', '<', '`', '~'])
@@ -79,7 +121,7 @@ fn qualify(body: &str, command: &str, language: &str) -> Result<String> {
                         .is_none_or(|i| before[i..].starts_with([']', ')']))
                     && !before.ends_with("]")
                     && !after.starts_with("]("),
-                "Do not select inside a link"
+                "Do not select inside a link or combine inline code with link edits. For an estimate line with links or formulas use comparison_units with its pinned unit number instead."
             );
             out.push_str(before);
             if language == "zh-TW" {
@@ -609,7 +651,7 @@ impl Session {
                 Ok(Update {wire,old_units:prior,..})=>{
                 let old=serde_json::to_string(&prior).unwrap_or_default();
                 let current=self.completed_source_context(w,path).unwrap_or_default();
-                format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. If old prose still says applicability is wholly unconfirmed, mark those exact outdated estimate clauses historical in this same update. Append a newline and JSON list [[unit_number,\"exact old clause\"]] to the content command only, one pair per affected nonempty body line. Check each unit. Select only plain clauses, never links, formulas, other topics or replacement text. Plain prose after a single inline formula is eligible. The app keeps all original wording visible and renders current status. Do not rewrite PBIs, re-ask or schedule. Only if current pm validate lists a relevant stale step, tell the operator to inspect source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
+                format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. Review every prior unit for previous estimates, derived capacity fit, timing and staffing assumptions. Mark affected prose with the application comparison prefix, especially when a line includes links, formulas or multiple clauses. Append a newline and a JSON object {{\"comparison_units\":[3,6]}} to the supplied content command (example numbers only, use actual pinned unit IDs once each). The app preserves the whole original line and limits only estimates and derived scheduling assumptions to historical comparison. Do not select headings, unrelated units or other conditions. Alternatively for a single plain obsolete clause per line use [[unit_number,\"exact old clause\"]]. Never supply replacement prose. Do not rewrite PBIs, re-ask or schedule. Only if current pm validate lists a relevant stale step, tell the operator to inspect source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
                 Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
             }
         }).collect()
@@ -1209,6 +1251,46 @@ impl Session {
 #[cfg(test)]
 mod revision_tests {
     use super::*;
+    #[test]
+    fn plan_comparison_lines_keep_links_and_formulas() {
+        let raw = "# 原計畫\n\n依[原決定](../07_Decisions/QUESTION-A.md)，以 `(O+4M+P)/6` 計，兩包期望分別 2 與 1 人日。\n\n- B 開發、C 測試僅為可討論的順序。\n\n排除電子郵件。";
+        let cmd = |ids: Value| format!("{UPDATE}\n{}", json!({"comparison_units":ids}));
+        let candidate = qualify(raw, &cmd(json!([2, 3])), "zh-TW").unwrap();
+        assert_eq!(candidate.matches("歷史情境").count(), 2);
+        assert!(candidate.contains("依[原決定](../07_Decisions/QUESTION-A.md)，以 `(O+4M+P)/6` 計，兩包期望分別 2 與 1 人日。"));
+        assert!(candidate.contains("- 【") && candidate.ends_with("排除電子郵件。"));
+        for ids in [
+            json!([]),
+            json!([1]),
+            json!([2, 2]),
+            json!([0]),
+            json!([9]),
+            json!(["2"]),
+        ] {
+            assert!(qualify(raw, &cmd(ids), "zh-TW").is_err());
+        }
+        for v in [
+            "# Heading",
+            "    code",
+            "| column |",
+            "~~~\nline\n~~~",
+            "> quote",
+            "<a>",
+        ] {
+            assert!(qualify(v, &cmd(json!([1])), "en").is_err());
+        }
+        assert!(
+            qualify(
+                raw,
+                &format!(
+                    "{UPDATE}\n{}",
+                    json!({"comparison_units":[2],"replace":"Approved"})
+                ),
+                "en"
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn partial_estimate_review_captured_plan_units() {
         assert_eq!(grounding::risk_heading("zh-TW"), "估算風險更新");
