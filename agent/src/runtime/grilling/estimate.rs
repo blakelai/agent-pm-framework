@@ -7,6 +7,10 @@ pub(crate) const UPDATE: &str = "@append-reviewed-estimate-risk";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub(super) struct Estimate {
     plan: String,
+    // Absent on legacy combined questions. A separate pending question
+    // never supplies a decision and is pinned independently of the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sibling: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     scope_pins: BTreeMap<String, String>,
     pub(super) item: String,
@@ -24,7 +28,13 @@ struct Update {
 }
 
 impl Estimate {
-    fn capture(w: &Workspace, q: &Document, item: &str, days: f64) -> Result<Self> {
+    fn capture(
+        w: &Workspace,
+        q: &Document,
+        item: &str,
+        days: f64,
+        pending: Option<&str>,
+    ) -> Result<Self> {
         let m = &q.metadata;
         ensure!(
             m["workflow_status"] == "open"
@@ -39,6 +49,53 @@ impl Estimate {
         let paths = m["affected_paths"]
             .as_array()
             .context("Missing affected paths")?;
+        let mut paths = paths.clone();
+        let sibling = if let Some(path) = pending {
+            let other = records::read(w, path)?;
+            clarification::validate_recipient(
+                &records::Records::load(w)?,
+                &other,
+                &records::string(m, "session_id")?,
+            )?;
+            let meta = &other.metadata;
+            ensure!(
+                other.path != q.path
+                    && other.kind == "question"
+                    && meta["session_id"] == m["session_id"]
+                    && meta["workflow_status"] == "open"
+                    && !clarification::withdrawn(&other)
+                    && meta["answer_path"].is_null()
+                    && meta["clarification_schema"] == clarification::PROFILE
+                    && meta["decision_impact"] == "decision"
+                    && meta["blocking_scope"] == "records"
+                    && meta["affected_ids"] == json!([]),
+                "Expected a separate unanswered sizing question in this session"
+            );
+            let affected = meta["affected_paths"]
+                .as_array()
+                .context("Missing pending scope")?;
+            let shared = paths
+                .iter()
+                .find(|v| v.as_str().is_some_and(|s| s.starts_with("09_Operations/")))
+                .context("Missing shared plan")?;
+            ensure!(
+                paths.len() == 2
+                    && paths.contains(&json!(item))
+                    && affected.len() == 2
+                    && affected.contains(shared)
+                    && !affected.contains(&json!(item)),
+                "Require distinct package questions with the same plan"
+            );
+            let additional = affected
+                .iter()
+                .find(|v| *v != shared)
+                .context("Missing other package")?
+                .clone();
+            paths.push(additional);
+            Some((other.path, other.hash))
+        } else {
+            None
+        };
         let mut pins = BTreeMap::new();
         let mut scope_pins = BTreeMap::new();
         let mut work = BTreeMap::new();
@@ -104,6 +161,7 @@ impl Estimate {
             )
         };
         Ok(Self {
+            sibling,
             scope_pins,
             plan,
             item: item.into(),
@@ -114,7 +172,13 @@ impl Estimate {
         })
     }
     pub(super) fn check(&self, w: &Workspace, q: &Document) -> Result<()> {
-        let mut active = Self::capture(w, q, &self.item, self.days)?;
+        let mut active = Self::capture(
+            w,
+            q,
+            &self.item,
+            self.days,
+            self.sibling.as_ref().map(|s| s.0.as_str()),
+        )?;
         if self.scope_pins.is_empty() {
             active.scope_pins.clear();
         }
@@ -137,6 +201,18 @@ impl Session {
                 && q.metadata["session_id"] == self.id,
             "Expected a current substantive operator reply"
         );
+        let pending = args
+            .get("pending_question")
+            .map(|_| tools::string(args, "pending_question"))
+            .transpose()?;
+        if let Some(other) = pending {
+            ensure!(
+                self.clarification_round.iter().any(|p| p == path)
+                    && self.round_questions().any(|q| q.path == other)
+                    && !self.phase.closed.contains_key(other),
+                "Expected unanswered sibling in the active round"
+            );
+        }
         let estimate = Estimate::capture(
             w,
             &q,
@@ -144,6 +220,7 @@ impl Session {
             args["expected_days"]
                 .as_f64()
                 .context("Missing expected days")?,
+            pending,
         )?;
         ensure!(
             !self
@@ -157,6 +234,10 @@ impl Session {
         reply.decision = None;
         reply.ranges = None;
         reply.estimate = Some(estimate);
+        if pending.is_some() {
+            reply.hold = None;
+            return Ok(staging_notice(path));
+        }
         reply.hold = Some(Hold::Deferred);
         Ok(
             json!({"status":"partial_estimate_staged","instruction":"Keep the original question open. Stop for /finish-grilling review. Do not ask again or write yet."}),
@@ -164,29 +245,64 @@ impl Session {
     }
 
     fn estimate_update(&self, w: &Workspace, path: &str) -> Result<Update> {
-        let reply = self.phase.held.get(path).context("No held estimate")?;
-        let e = reply.estimate.as_ref().context("Missing estimate")?;
+        let basis = self
+            .phase
+            .previous_basis(path)
+            .context("Missing estimate")?;
+        let e = &basis.scope;
         let q = records::read(w, path)?;
+        let (asset, digest) = &basis.publication;
+        let text = w.read(asset)?;
+        let id = q.id.as_deref().context("Missing question ID")?;
         ensure!(
-            self.held_reply(&q) == Some(Hold::Deferred)
+            !basis.full
+                && basis.question_hash == q.hash
                 && q.metadata["session_id"] == self.id
                 && self.phase.closed.get(path) == Some(&q.hash)
                 && !self.phase.has_reply(path)
-                && self
-                    .questions
-                    .iter()
-                    .any(|x| x.is_pending() && x.path == path),
+                && hash(text.as_bytes()) == *digest,
             "Estimate scope changed"
         );
-        e.check(w, &q)?;
-        let (asset, digest) = reply.receipt.as_ref().context("Finish grilling first")?;
-        let text = w.read(asset)?;
-        let id = q.id.as_deref().context("Missing question ID")?;
-        let marker = format!("<!-- expected:{id} -->");
+        let (open, marker) = if let Some((other, pin)) = &e.sibling {
+            let open = records::read(w, other)?;
+            ensure!(
+                open.hash == *pin
+                    && self.phase.closed.get(other) == Some(pin)
+                    && !self.phase.has_reply(other)
+                    && q.metadata["answer_path"] == *asset
+                    && q.metadata["workflow_status"] == "resolved"
+                    && clarification::answer(w, &q)? == e.line,
+                "Split estimate question or answer changed"
+            );
+            for (p, h) in &e.pins {
+                ensure!(
+                    records::read(w, p)?.hash == *h,
+                    "Sizing inputs changed; review again"
+                );
+            }
+            (open, format!("<!-- decision:{id} -->"))
+        } else {
+            ensure!(
+                self.held_reply(&q) == Some(Hold::Deferred),
+                "Estimate scope changed"
+            );
+            e.check(w, &q)?;
+            (q.clone(), format!("<!-- expected:{id} -->"))
+        };
         ensure!(
-            hash(text.as_bytes()) == *digest
+            self.questions
+                .iter()
+                .any(|x| x.is_pending() && x.path == open.path)
                 && text.matches(&marker).count() == 1
-                && text.contains(&format!("{marker}\n{}\n<!-- end-expected:{id} -->", e.line)),
+                && text.contains(&format!(
+                    "{marker}\n{}\n<!-- {}:{id} -->",
+                    e.line,
+                    if e.sibling.is_some() {
+                        "end"
+                    } else {
+                        "end-expected"
+                    }
+                )),
             "Changed partial conclusion"
         );
         let line = text
@@ -215,14 +331,16 @@ impl Session {
                 .map(|(p, h)| json!({"path":p,"sha256":h})),
         );
         citations.push(json!({"path":path,"sha256":q.hash}));
+        if open.path != path {
+            citations.push(json!({"path":open.path,"sha256":open.hash}));
+        }
         citations.push(wire["citations"][0].clone());
         meta["version"] = json!(
             records::positive_version(&meta)?
                 .checked_add(1)
                 .context("Version overflow")?
         );
-        meta["pending_decisions"] =
-            json!([{"id":id,"question":e.risk,"question_sha256":q.hash,"affected_path":e.plan}]);
+        meta["pending_decisions"] = json!([{"id":open.id,"question":e.risk,"question_sha256":open.hash,"affected_path":e.plan}]);
         let heading = grounding::risk_heading(&w.language()?);
         let content = note(
             meta,
@@ -232,7 +350,7 @@ impl Session {
             w.prepare_review_candidate(&e.plan, &content, Some(&e.pins[&e.plan]), &citations)?;
         let blockers = clarification::blockers(w, &e.plan, Some(&candidate), &citations)?;
         ensure!(
-            blockers.len() == 1 && blockers[0].path == path,
+            blockers.len() == 1 && blockers[0].path == open.path,
             "Pending scope changed"
         );
         Ok(Update {
@@ -244,9 +362,9 @@ impl Session {
     }
 
     pub(in crate::runtime) fn estimate_context(&self, w: &Workspace) -> String {
-        self.phase.held.iter().filter(|(_,r)|r.estimate.is_some()).map(|(path,_)|{
+        self.phase.estimate_keys().filter(|p|self.phase.previous_basis(p).is_some_and(|b|!b.full)).map(|path|{
             match self.estimate_update(w,path){
-                Ok(Update {wire,..})=>format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. The original question stays open. For the independent risk update use write_draft with exactly these arguments. The application preserves prior pins and renders only the reviewed addendum. Do not rewrite PBIs, re-ask or schedule. {wire}\n"),
+                Ok(Update {wire,..})=>format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with exactly these arguments. The application preserves prior pins and renders only the reviewed addendum. Do not rewrite PBIs, re-ask or schedule. {wire}\n"),
                 Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Keep residual estimates open.\n".into()
             }
         }).collect()
@@ -270,14 +388,13 @@ impl Session {
         let source = tools::string(&args["citations"][0], "path")?;
         let key = self
             .phase
-            .held
-            .iter()
-            .find(|(_, r)| {
-                r.receipt.as_ref().is_some_and(|(asset, _)| asset == source)
-                    && r.estimate.as_ref().is_some_and(|e| e.plan == path)
+            .estimate_keys()
+            .find(|p| {
+                self.phase
+                    .previous_basis(p)
+                    .is_some_and(|b| !b.full && b.publication.0 == source && b.scope.plan == path)
             })
-            .context("No confirmed partial estimate for this plan and source")?
-            .0;
+            .context("No confirmed partial estimate for this plan and source")?;
         let update = self.estimate_update(w, key)?;
         ensure!(
             update.wire == *args,
@@ -360,6 +477,7 @@ impl Session {
             .context("No previous partial scope")?;
         ensure!(
             !previous.full
+                && previous.scope.sibling.is_none()
                 && previous.question_hash == q.hash
                 && q.metadata["session_id"] == self.id
                 && hash(w.read(&previous.publication.0)?.as_bytes()) == previous.publication.1,
@@ -391,6 +509,11 @@ impl Session {
 }
 
 impl Phase {
+    fn estimate_keys(&self) -> impl Iterator<Item = &String> {
+        self.sizing
+            .keys()
+            .chain(self.held.keys().filter(|p| !self.sizing.contains_key(*p)))
+    }
     pub(super) fn previous_basis(&self, path: &str) -> Option<Basis> {
         self.sizing.get(path).cloned().or_else(|| {
             let held = self.held.get(path)?;
@@ -420,12 +543,7 @@ pub(crate) fn applicability(
     };
     // A removed/replaced Question cannot silently restore old table values.
     for (session, phase) in published_phases(w)? {
-        for key in phase
-            .sizing
-            .keys()
-            .chain(phase.held.keys())
-            .collect::<std::collections::BTreeSet<_>>()
-        {
+        for key in phase.estimate_keys() {
             let Some(b) = phase.previous_basis(key) else {
                 continue;
             };
@@ -444,6 +562,12 @@ pub(crate) fn applicability(
                             && q.metadata["answer_path"] == *asset
                             && clarification::answer(w, q)
                                 .is_ok_and(|answer| b.scope.ranges(w).is_ok_and(|t| t == answer))
+                    } else if let Some((other, h)) = &b.scope.sibling {
+                        q.metadata["workflow_status"] == "resolved"
+                            && q.metadata["answer_path"] == *asset
+                            && clarification::answer(w, q).is_ok_and(|v| v == b.scope.line)
+                            && phase.closed.get(other) == Some(h)
+                            && docs.iter().any(|d| d.path == *other && d.hash == *h)
                     } else {
                         q.metadata["workflow_status"] == "open"
                             && q.id.as_ref().is_some_and(|id| {
@@ -465,11 +589,21 @@ pub(crate) fn applicability(
                 } else {
                     EstimateState::Pending
                 };
+                let origin = b
+                    .scope
+                    .sibling
+                    .as_ref()
+                    .filter(|_| *path != b.scope.item)
+                    .map_or(key, |(other, _)| other);
                 add(
                     path,
                     Applicability {
-                        question: key.clone(),
-                        question_hash: question.map(|q| q.hash.clone()).unwrap_or_default(),
+                        question: origin.clone(),
+                        question_hash: docs
+                            .iter()
+                            .find(|d| d.path == *origin)
+                            .map(|q| q.hash.clone())
+                            .unwrap_or_default(),
                         source: asset.clone(),
                         sha256: source
                             .as_ref()

@@ -686,11 +686,25 @@ impl Session {
                 if let Some(e) = &reply.estimate {
                     e.check(w, &d)?;
                     pins.extend(e.pins.clone());
-                    decisions += &format!(
-                        "{} · {}\n\n<!-- expected:{id} -->\n{}\n<!-- end-expected:{id} -->\n\n",
-                        id, e.item, e.line
-                    );
-                    unresolved += &format!("{}\n\n{section}", e.risk);
+                    if let Some((other, _)) = &e.sibling {
+                        ensure!(
+                            !self.phase.has_reply(other)
+                                && !self.phase.closed.contains_key(other)
+                                && self.round_questions().any(|q| q.path == *other),
+                            "Review pending sibling scope again"
+                        );
+                        decisions += &section;
+                        decisions +=
+                            &format!("<!-- decision:{id} -->\n{}\n<!-- end:{id} -->\n\n", e.line);
+                        notes.push((q.path.clone(), d.hash.clone(), e.line.clone()));
+                        unresolved += &format!("{}\n\n", e.risk);
+                    } else {
+                        decisions += &format!(
+                            "{} · {}\n\n<!-- expected:{id} -->\n{}\n<!-- end-expected:{id} -->\n\n",
+                            id, e.item, e.line
+                        );
+                        unresolved += &format!("{}\n\n{section}", e.risk);
+                    }
                 } else if let Some(hold) = self.held_reply(&d) {
                     unresolved += match hold {
                         Hold::Deferred => "**Deferred / 尚未決定**\n\n",

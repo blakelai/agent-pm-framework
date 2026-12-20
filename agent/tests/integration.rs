@@ -9405,7 +9405,7 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
-    for split in [false, true] {
+    for (split, days) in [(false, 2.), (true, 2.), (true, 2.25), (true, 2.5)] {
         let (_dir, w) = fixture();
         delivery_focus(&w);
         let plan = "09_Operations/PLAN-TEST.md";
@@ -9425,12 +9425,23 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             let m = json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null,"contexts":["test"],"work_type":"enabler","origins":["07_Decisions/DEC-TEST.md"],"depends_on":dependencies});
             save(path,&note(m,&format!("# Work\n\nAC-01: Verify.\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| {role} | {values} |")).unwrap());
         }
+        save("02_Domain/test/CONTEXT.md",&note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":"en","version":1,"doc_status":"draft"}),"# Test glossary").unwrap());
+        save("06_Delivery/Planning.md",&note(json!({"type":"planning_config","title":"Planning","language":"en","as_of":"2027-01-03"}),"# Planning").unwrap());
+        save("06_Delivery/Iterations.md",&note(json!({"type":"Reference","title":"Iterations","language":"en"}),"# Iterations\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 2 | 2027-01-11 | 2027-01-15 | Dev |\n| 3 | 2027-01-18 | 2027-01-22 | QA |").unwrap());
+        save("06_Delivery/People.md",&note(json!({"type":"Reference","title":"People","language":"en"}),"# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |").unwrap());
         let original=note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"sources":[{"resource":src,"sha256":pin(src)["sha256"]}],"evidence_paths":[src]}),"# Risk").unwrap();
         save(plan, &original);
         let ask = |t: &str, paths: Value| json!({"question":t,"body":"Expected effort changes the proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":paths});
         let first = if split {
             let mut a = ask("Development expected effort?", json!([dev, plan]));
-            a["related"] = json!([ask("Test expected effort?", json!([qa, plan]))]);
+            let qa_plan = if days == 2.5 {
+                let other = "09_Operations/PLAN-OTHER.md";
+                save(other, &original.replace("PLAN-TEST", "PLAN-OTHER"));
+                other
+            } else {
+                plan
+            };
+            a["related"] = json!([ask("Test expected effort?", json!([qa, qa_plan]))]);
             a
         } else {
             ask("Expected effort for both packages?", json!([dev, qa, plan]))
@@ -9471,12 +9482,35 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let rule = &start.questions[0].path;
 
         let prior = w.read(rule).unwrap();
-        let answer = "Only development's whole expected effort is confirmed at two days.";
+        let sibling = &start.questions.last().unwrap().path;
+        let unchanged = w.read(sibling).unwrap();
+        let answer = if days == 2.5 {
+            "Development expected effort is 2.5 days."
+        } else if days == 2.25 {
+            "Only development expected effort 2.25 person-days for the whole package including legacy blanks."
+        } else {
+            "Only development's whole expected effort is confirmed at two days."
+        };
         let resolution = if split {
-            json!({"path":rule,"resolution":answer,"disposition":"decision"})
+            json!({"path":rule,"resolution":answer,"disposition":"partial_estimate","pbi_path":dev,"expected_days":days,"pending_question":sibling})
         } else {
             json!({"path":rule,"resolution":answer,"disposition":"partial_estimate","pbi_path":dev,"expected_days":2})
         };
+        if split {
+            for path in [rule, qa] {
+                let mut invalid = resolution.clone();
+                invalid["pending_question"] = json!(path);
+                queue.lock().unwrap().push_back(chat(
+                    "",
+                    vec![call(
+                        0,
+                        &format!("wrong{}", path.len()),
+                        "resolve_clarification",
+                        invalid,
+                    )],
+                ));
+            }
+        }
         queue.lock().unwrap().extend([
             chat(
                 "",
@@ -9485,10 +9519,50 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             chat("Staged.", vec![]),
         ]);
         run(vec!["--session", &id, "--answer", rule, answer]).await;
+        if days == 2.5 {
+            assert!(load().history.iter().any(|e| {
+                e["role"] == "tool"
+                    && e["content"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("same plan"))
+            }));
+            assert!(load().questions.iter().all(|q| q.is_pending()));
+            assert_eq!(w.read(plan).unwrap(), original);
+            server.abort();
+            continue;
+        }
         let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
         let token = preview.split_whitespace().last().unwrap();
         let asset = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
         assert!(!w.path(&asset).unwrap().exists());
+        if split {
+            let replies = load();
+            assert_eq!(
+                replies
+                    .history
+                    .iter()
+                    .filter(|e| e["role"] == "tool"
+                        && e["content"]
+                            .as_str()
+                            .is_some_and(|t| t.contains("Expected unanswered sibling")))
+                    .count(),
+                2
+            );
+            assert!(!replies.questions[0].resolved && replies.questions[1].is_pending());
+            assert_eq!(w.read(plan).unwrap(), original);
+            save(sibling, &format!("{unchanged}\nChanged."));
+            let failed = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .arg("--config")
+                .arg(&cfg)
+                .args(["chat", "--session", &id, "--finish-grilling", token])
+                .output()
+                .await
+                .unwrap();
+            assert!(!failed.status.success() && !w.path(&asset).unwrap().exists());
+            save(sibling, &unchanged);
+        }
         for _ in 0..2 {
             run(vec!["--session", &id, "--finish-grilling", token]).await;
         }
@@ -9509,29 +9583,37 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 );
             }
             assert!(load().questions[0].resolved && load().questions[1].is_pending());
-            assert!(text.contains(answer));
-            server.abort();
-            continue;
+            assert!(text.contains(&format!("{days} person-days")));
+            assert_eq!(w.read(sibling).unwrap(), unchanged);
         }
-        assert!(text.contains("PBI-QA effort remains open") && text.contains("2 person-days"));
+        assert!(
+            text.contains("PBI-QA effort remains open")
+                && text.contains(if days == 2.25 {
+                    "2.25 person-days"
+                } else {
+                    "2 person-days"
+                })
+        );
         let line = fixture_line(
             &text,
             text.lines().find(|l| l.starts_with("PBI-DEV:")).unwrap(),
         );
         let args = json!({"path":plan,"content":"@append-reviewed-estimate-risk","expected_hash":pin(plan)["sha256"],"citations":[pin(&asset)]});
-        assert!(
-            serde_json::to_string(&load().clarification_receipts(&w).unwrap())
-                .unwrap()
-                .contains("PartialEstimatePublished")
-        );
-        let mut repeated = ask("Please confirm both again", json!([dev, qa, plan]));
-        repeated["existing_question"] = json!(rule);
-        queue.lock().unwrap().extend([
-            chat("", vec![call(0, "repeat", "ask_clarification", repeated)]),
-            chat("Held.", vec![]),
-        ]);
-        run(vec!["--session", &id, "--independent"]).await;
-        assert_eq!(load().questions.len(), 1);
+        if !split {
+            assert!(
+                serde_json::to_string(&load().clarification_receipts(&w).unwrap())
+                    .unwrap()
+                    .contains("PartialEstimatePublished")
+            );
+            let mut repeated = ask("Please confirm both again", json!([dev, qa, plan]));
+            repeated["existing_question"] = json!(rule);
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, "repeat", "ask_clarification", repeated)]),
+                chat("Held.", vec![]),
+            ]);
+            run(vec!["--session", &id, "--independent"]).await;
+            assert_eq!(load().questions.len(), 1);
+        }
         let mut attempts = vec![];
         for (i, claim) in [
             "QA 1 day",
@@ -9556,12 +9638,18 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         run(vec!["--session", &id, "--independent"]).await;
         assert_eq!(w.read(plan).unwrap(), original);
         assert!(load().draft_reviews.is_empty());
-        let review = json!({"decision":"supported","checked_sources":[src,dev,qa,rule,&asset],"assessments":[
+        let mut review = json!({"decision":"supported","checked_sources":[src,dev,qa,rule,&asset],"assessments":[
         {"unit_id":1,"classification":"structural","rationale":"Title","evidence":[]},
         {"unit_id":2,"classification":"structural","rationale":"Heading","evidence":[]},
         {"unit_id":3,"classification":"supported","rationale":"Expected only","evidence":[{"path":&asset,"line":line}]},
         {"unit_id":4,"classification":"unknown","rationale":"Unresolved work","evidence":[]}
     ],"findings":[],"question":"","body":""});
+        if split {
+            review["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(sibling));
+        }
         queue.lock().unwrap().extend([
             chat("", vec![call(0, "risk", "write_draft", args)]),
             chat(
@@ -9629,7 +9717,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         bogus.calls[0].arguments = unpinned.to_string();
         assert!(pm_agent::grounding::parse(packet, &bogus).is_err());
         assert_eq!(w.read(plan).unwrap(), original);
-        for path in [plan, src, dev, qa, rule, &asset] {
+        for path in [plan, src, dev, qa, rule, &asset, sibling] {
             let saved = w.read(path).unwrap();
             save(path, &format!("{saved}\nChanged."));
             let o = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
@@ -9652,18 +9740,26 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         assert!(
             m["owner"].is_null()
                 && m["sprint"].is_null()
-                && b.contains("2 person-days")
+                && b.contains(if days == 2.25 {
+                    "2.25 person-days"
+                } else {
+                    "2 person-days"
+                })
                 && !b.contains("3 person-days")
         );
-        assert_eq!(w.read(rule).unwrap(), prior);
+        if split {
+            assert_eq!(w.read(sibling).unwrap(), unchanged);
+            assert_eq!(
+                m["pending_decisions"][0]["id"],
+                workspace::parse_note(&unchanged).unwrap().0["id"]
+            );
+        } else {
+            assert_eq!(w.read(rule).unwrap(), prior);
+        }
         assert_eq!(w.read(&asset).unwrap(), text);
-        assert_eq!(load().questions.len(), 1);
-        assert!(load().questions[0].is_pending());
+        assert_eq!(load().questions.len(), start.questions.len());
+        assert!(load().questions.last().unwrap().is_pending());
 
-        save("02_Domain/test/CONTEXT.md",&note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":"en","version":1,"doc_status":"draft"}),"# Test glossary").unwrap());
-        save("06_Delivery/Planning.md",&note(json!({"type":"planning_config","title":"Planning","language":"en","as_of":"2027-01-03"}),"# Planning").unwrap());
-        save("06_Delivery/Iterations.md",&note(json!({"type":"Reference","title":"Iterations","language":"en"}),"# Iterations\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 2 | 2027-01-11 | 2027-01-15 | Dev |\n| 3 | 2027-01-18 | 2027-01-22 | QA |").unwrap());
-        save("06_Delivery/People.md",&note(json!({"type":"Reference","title":"People","language":"en"}),"# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |").unwrap());
         let cli = |args: &[&str]| {
             std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
                 .arg("--vault")
@@ -9685,6 +9781,35 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         };
         let calculate = || success(&["pm", "plan"]);
         let f = calculate();
+        if split {
+            assert_eq!(
+                f["totals"],
+                json!({"known_remaining":days,"pending_items":1,"total_remaining":null})
+            );
+            assert_eq!(
+                f["forecast"]["items"][0]["assignment_status"],
+                "expected_only_unassigned"
+            );
+            assert_eq!(
+                f["forecast"]["items"][1]["assignment_status"],
+                "pending_estimate"
+            );
+            assert_eq!(
+                f["forecast"]["items"][1]["applicability"]["question"],
+                *sibling
+            );
+            assert!(
+                f["forecast"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|i| i["sprint"].is_null())
+            );
+            save(sibling, &format!("{unchanged}\nChanged."));
+            assert_eq!(calculate()["totals"]["pending_items"], 2);
+            server.abort();
+            continue;
+        }
         assert_eq!(
             f["totals"],
             json!({"known_remaining":2.0,"pending_items":1,"total_remaining":null})
@@ -9835,6 +9960,87 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .sum::<f64>(),
             3.
         );
+        save(
+            &answer,
+            &format!("{publication}\nChanged after assignment."),
+        );
+        let stale = calculate();
+        assert!(
+            stale["forecast"]["caps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["incomplete_items"].as_array().unwrap().len() == 1)
+        );
+        assert!(
+            !stale["reports"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Within capacity")
+        );
+        // The joint range confirmation is stale for both items. Other
+        // demand still counts, and another Sprint retains a usable balance.
+        let iterations = "06_Delivery/Iterations.md";
+        save(
+            iterations,
+            &format!(
+                "{}\n| 4 | 2027-01-25 | 2027-01-29 | Other |",
+                w.read(iterations).unwrap().trim_end()
+            ),
+        );
+        let people = "06_Delivery/People.md";
+        save(
+            people,
+            &format!(
+                "{}\n| Test C | QA | 4 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |",
+                w.read(people).unwrap().trim_end()
+            ),
+        );
+        let (mut extra, body) = workspace::parse_note(&independent).unwrap();
+        extra["sprint"] = json!(3);
+        save(other, &note(extra, &body).unwrap());
+        let mixed = calculate();
+        let rows = &mixed["forecast"]["caps"];
+        assert_eq!(rows[1]["effort"], 1.0);
+        assert_eq!(rows[1]["incomplete_items"], json!(["PBI-QA"]));
+        assert!(rows[2].get("incomplete_items").is_none());
+        assert!(
+            mixed["reports"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("| 4 | QA | 0.00 | 1.60 | 1.60 | Within capacity |")
+        );
         server.abort();
     }
+}
+
+#[test]
+fn overflow_across_groups() {
+    let (_dir, w) = fixture();
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    let save = |p: &str, t: &str| atomic_write(&w.path(p).unwrap(), t.as_bytes()).unwrap();
+    save("02_Domain/test/CONTEXT.md",&note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":"en","version":1,"doc_status":"draft"}),"# Test glossary").unwrap());
+    save("06_Delivery/Planning.md",&note(json!({"type":"planning_config","title":"Planning","language":"en","as_of":"2027-01-03"}),"# Planning").unwrap());
+    save("06_Delivery/Iterations.md",&note(json!({"type":"Reference","title":"Iterations","language":"en"}),"# Iterations\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 2 | 2027-01-11 | 2027-01-15 | Dev |\n| 3 | 2027-01-18 | 2027-01-22 | QA |").unwrap());
+    save("06_Delivery/People.md",&note(json!({"type":"Reference","title":"People","language":"en"}),"# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |").unwrap());
+    let cli = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for i in 0..8 {
+        let id = format!("PBI-LARGE-{i}");
+        let sprint = if i < 4 { Some(2) } else { None };
+        let m = json!({"id":id,"type":"pbi","language":"en","title":id,"delivery_status":"proposed","doc_status":"draft","sprint":sprint,"owner":"Control"});
+        save(&format!("05_Backlog/{id}.md"),&note(m,"# Large\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| Dev | 2.5e307 | 2.5e307 | 2.5e307 |").unwrap());
+    }
+    let out = cli(&["pm", "plan"]);
+    let f: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(f["totals"].is_null() && f["stderr"].as_str().unwrap().contains("overflow"));
 }

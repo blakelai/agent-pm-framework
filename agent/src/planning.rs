@@ -47,6 +47,9 @@ pub struct Capacity {
     pub capacity: f64,
     pub effort: f64,
     pub items: Vec<String>,
+    /// Known effort is only a subtotal if any assigned demand lacks a role split.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_items: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -778,6 +781,11 @@ fn calculate_from(
                 period.end >= as_of,
                 "{id}: unfinished work assigned to a past Sprint; reschedule it"
             );
+            if estimate.is_none() {
+                for c in caps.values_mut().filter(|c| c.sprint == sprint) {
+                    c.incomplete_items.push(id.clone());
+                }
+            }
             for (role, amount) in estimate.into_iter().flatten() {
                 let cap = caps.get_mut(&(sprint, role.clone())).with_context(|| {
                     format!("{id}: no capacity row for {role}, Sprint {sprint}")
@@ -890,6 +898,13 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
             ]
         )?
     );
+    if plan
+        .items
+        .iter()
+        .any(|i| i.assignment_status == "assignment_needs_review")
+    {
+        body.push_str(if t.language=="zh-TW" {"> 已排程工作僅列已知小計。部分角色需求待確認，受影響迭代的餘裕未知。\n\n"} else {"> Scheduled effort is a known subtotal. Role demand is incomplete and affected Sprint balances are unknown.\n\n"});
+    }
     if !plan
         .items
         .iter()
@@ -912,6 +927,23 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
         t.text("capacity_header")?
     ));
     for c in &plan.caps {
+        if !c.incomplete_items.is_empty() {
+            let label = if t.language == "zh-TW" {
+                "需求不完整，僅列已知小計"
+            } else {
+                "Incomplete demand, known subtotal only"
+            };
+            body.push_str(&format!(
+                "| {} | {} | {:.2} | {:.2} | ? | {} ({}) |\n",
+                c.sprint,
+                c.role,
+                c.effort,
+                c.capacity,
+                label,
+                c.incomplete_items.join(", ")
+            ));
+            continue;
+        }
         let gap = c.capacity - c.effort;
         body.push_str(&format!(
             "| {} | {} | {:.2} | {:.2} | {:.2} | {} |\n",
@@ -995,9 +1027,14 @@ pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
     let catalog = Catalog::load(workspace)?;
     let title = catalog.text("plan_title")?;
     let result = calculate_with(workspace, &catalog, None)
-        .and_then(|plan| Ok((render(&plan, &catalog)?, plan)));
-    let (body, status, error, forecast) = match result {
-        Ok((body, plan)) => (body, "forecast", String::new(), Some(plan)),
+        .and_then(|plan| {
+            let known=sum(plan.items.iter().filter_map(|i|i.remaining)).context("Total remaining effort overflow")?;
+            let pending=plan.items.iter().filter(|i|i.remaining.is_none()).count();
+            let totals=json!({"known_remaining":known,"pending_items":pending,"total_remaining":(pending==0).then_some(known)});
+            Ok((render(&plan,&catalog)?,plan,totals))
+        });
+    let (body, status, error, forecast, totals) = match result {
+        Ok((body, plan, totals)) => (body, "forecast", String::new(), Some(plan), totals),
         Err(e) => {
             let error = format!("{e:#}");
             (
@@ -1008,6 +1045,7 @@ pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
                 "blocked",
                 error,
                 None,
+                Value::Null,
             )
         }
     };
@@ -1015,11 +1053,6 @@ pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
         json!({"id":"REPORT-PLAN","type":"report","title":title,"language":catalog.language,"workflow_status":status,"generated_at":Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)}),
         &body,
     )?;
-    let totals = forecast.as_ref().map(|f| {
-        let known = f.items.iter().filter_map(|i|i.remaining).fold(0.0, |a,b|a+b);
-        let pending = f.items.iter().filter(|i|i.remaining.is_none()).count();
-        json!({"known_remaining":known,"pending_items":pending,"total_remaining":(pending==0).then_some(known)})
-    });
     atomic_write(&workspace.path(REPORT)?, content.as_bytes())?;
     Ok(
         json!({"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),

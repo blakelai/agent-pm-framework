@@ -215,12 +215,21 @@ pub(crate) fn impact(before: Result<impl Borrow<Forecast>>, after: &Forecast) ->
             .as_ref()
             .and_then(|b| b.caps.iter().find(|c| c.sprint == sprint && c.role == role));
         if before.is_some()
-            && a.map(|c| (c.capacity, c.effort)) == b.map(|c| (c.capacity, c.effort))
+            && a.map(|c| (c.capacity, c.effort, &c.incomplete_items))
+                == b.map(|c| (c.capacity, c.effort, &c.incomplete_items))
         {
             continue;
         }
         let show = |c: Option<&planning::Capacity>| {
             c.map(|c| {
+                if !c.incomplete_items.is_empty() {
+                    return format!(
+                        "capacity {:.2}, known demand {:.2}, balance unknown ({})",
+                        c.capacity,
+                        c.effort,
+                        c.incomplete_items.join(", ")
+                    );
+                }
                 format!(
                     "capacity {:.2}, demand {:.2}, balance {:.2}",
                     c.capacity,
