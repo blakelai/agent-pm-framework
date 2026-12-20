@@ -16,6 +16,8 @@ pub(super) struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ranges: Option<estimate::Estimate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    remaining: Option<estimate::Remaining>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<Hold>,
@@ -135,6 +137,8 @@ impl Hold {
 pub(super) struct Phase {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sizing: BTreeMap<String, estimate::Basis>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    transitions: BTreeMap<String, estimate::Transition>,
     replies: BTreeMap<String, Reply>,
     closed: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -376,6 +380,7 @@ impl Session {
                 decision: None,
                 estimate: None,
                 ranges: None,
+                remaining: None,
                 receipt: None,
                 hold: Hold::from_message(&message),
             },
@@ -410,6 +415,7 @@ impl Session {
         reply.decision = None;
         reply.estimate = None;
         reply.ranges = None;
+        reply.remaining = None;
         reply.hold = Some(kind);
         Ok(())
     }
@@ -438,6 +444,8 @@ impl Session {
         );
         let r = self.phase.replies.get_mut(path).unwrap();
         r.ranges = None;
+        r.remaining = None;
+        r.estimate = None;
         r.decision = Some(decision.trim().into());
         Ok(true)
     }
@@ -712,6 +720,15 @@ impl Session {
                     };
                     unresolved += &section;
                 } else if let Some(decision) = &reply.decision {
+                    if let Some(remaining) = &reply.remaining {
+                        let current =
+                            self.remaining_estimate(w, &d, &remaining.item, remaining.days)?;
+                        ensure!(
+                            current == *remaining && *decision == current.line,
+                            "Split estimate inputs changed; review again"
+                        );
+                        pins.extend(current.pins);
+                    }
                     if let Some(scope) = &reply.ranges {
                         ensure!(
                             scope.ranges(w)? == *decision,
@@ -911,6 +928,26 @@ impl Session {
                 );
             } else if let Some(old) = self.phase.previous_basis(&path) {
                 self.phase.sizing.insert(path.clone(), old);
+            }
+            if p.notes
+                .iter()
+                .any(|(q, h, _)| q == &path && *h == reply.question_hash)
+                && self.phase.sizing.values().any(|b| {
+                    b.scope
+                        .sibling
+                        .as_ref()
+                        .is_some_and(|(q, h)| *q == path && *h == reply.question_hash)
+                })
+            {
+                self.phase
+                    .transitions
+                    .entry(path.clone())
+                    .or_insert_with(|| estimate::Transition {
+                        before: reply.question_hash.clone(),
+                        after: self.phase.closed[&path].clone(),
+                        publication: (p.path.clone(), hash(p.text.as_bytes())),
+                        expected: reply.remaining.take(),
+                    });
             }
             self.phase.held.remove(&path);
             if !p.notes.iter().any(|(q, _, _)| q == &path) {

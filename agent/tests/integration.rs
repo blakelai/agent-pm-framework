@@ -9405,7 +9405,13 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
-    for (split, days) in [(false, 2.), (true, 2.), (true, 2.25), (true, 2.5)] {
+    for (split, days) in [
+        (false, 2.),
+        (true, 2.),
+        (true, 2.25),
+        (true, 2.5),
+        (true, 1.75),
+    ] {
         let (_dir, w) = fixture();
         delivery_focus(&w);
         let plan = "09_Operations/PLAN-TEST.md";
@@ -9431,9 +9437,19 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         save("06_Delivery/People.md",&note(json!({"type":"Reference","title":"People","language":"en"}),"# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |").unwrap());
         let original=note(json!({"type":"delivery_plan","id":"PLAN-TEST","doc_status":"draft","language":"en","title":"Risk","version":1,"owner":null,"sources":[{"resource":src,"sha256":pin(src)["sha256"]}],"evidence_paths":[src]}),"# Risk").unwrap();
         save(plan, &original);
+        let reverse = days == 1.75;
+        let (dev, qa) = if reverse { (qa, dev) } else { (dev, qa) };
+        let (first_index, second_index) = if reverse { (1, 0) } else { (0, 1) };
         let ask = |t: &str, paths: Value| json!({"question":t,"body":"Expected effort changes the proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":paths});
         let first = if split {
-            let mut a = ask("Development expected effort?", json!([dev, plan]));
+            let mut a = ask(
+                if reverse {
+                    "Test expected effort?"
+                } else {
+                    "Development expected effort?"
+                },
+                json!([dev, plan]),
+            );
             let qa_plan = if days == 2.5 {
                 let other = "09_Operations/PLAN-OTHER.md";
                 save(other, &original.replace("PLAN-TEST", "PLAN-OTHER"));
@@ -9441,7 +9457,14 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             } else {
                 plan
             };
-            a["related"] = json!([ask("Test expected effort?", json!([qa, qa_plan]))]);
+            a["related"] = json!([ask(
+                if reverse {
+                    "Development expected effort?"
+                } else {
+                    "Test expected effort?"
+                },
+                json!([qa, qa_plan])
+            )]);
             a
         } else {
             ask("Expected effort for both packages?", json!([dev, qa, plan]))
@@ -9484,7 +9507,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let prior = w.read(rule).unwrap();
         let sibling = &start.questions.last().unwrap().path;
         let unchanged = w.read(sibling).unwrap();
-        let answer = if days == 2.5 {
+        let answer = if reverse {
+            "QA whole package expected effort 1.75 days."
+        } else if days == 2.5 {
             "Development expected effort is 2.5 days."
         } else if days == 2.25 {
             "Only development expected effort 2.25 person-days for the whole package including legacy blanks."
@@ -9587,16 +9612,23 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             assert_eq!(w.read(sibling).unwrap(), unchanged);
         }
         assert!(
-            text.contains("PBI-QA effort remains open")
-                && text.contains(if days == 2.25 {
-                    "2.25 person-days"
-                } else {
-                    "2 person-days"
-                })
+            text.contains(if reverse {
+                "PBI-DEV effort remains open"
+            } else {
+                "PBI-QA effort remains open"
+            }) && text.contains(if reverse {
+                "1.75 person-days"
+            } else if days == 2.25 {
+                "2.25 person-days"
+            } else {
+                "2 person-days"
+            })
         );
         let line = fixture_line(
             &text,
-            text.lines().find(|l| l.starts_with("PBI-DEV:")).unwrap(),
+            text.lines()
+                .find(|l| l.starts_with(if reverse { "PBI-QA:" } else { "PBI-DEV:" }))
+                .unwrap(),
         );
         let args = json!({"path":plan,"content":"@append-reviewed-estimate-risk","expected_hash":pin(plan)["sha256"],"citations":[pin(&asset)]});
         if !split {
@@ -9740,7 +9772,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         assert!(
             m["owner"].is_null()
                 && m["sprint"].is_null()
-                && b.contains(if days == 2.25 {
+                && b.contains(if reverse {
+                    "1.75 person-days"
+                } else if days == 2.25 {
                     "2.25 person-days"
                 } else {
                     "2 person-days"
@@ -9787,15 +9821,15 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 json!({"known_remaining":days,"pending_items":1,"total_remaining":null})
             );
             assert_eq!(
-                f["forecast"]["items"][0]["assignment_status"],
+                f["forecast"]["items"][first_index]["assignment_status"],
                 "expected_only_unassigned"
             );
             assert_eq!(
-                f["forecast"]["items"][1]["assignment_status"],
+                f["forecast"]["items"][second_index]["assignment_status"],
                 "pending_estimate"
             );
             assert_eq!(
-                f["forecast"]["items"][1]["applicability"]["question"],
+                f["forecast"]["items"][second_index]["applicability"]["question"],
                 *sibling
             );
             assert!(
@@ -9807,6 +9841,114 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             );
             save(sibling, &format!("{unchanged}\nChanged."));
             assert_eq!(calculate()["totals"]["pending_items"], 2);
+            save(sibling, &unchanged);
+            let second = if reverse {
+                "Development expected effort is 1.25 person-days."
+            } else {
+                "QA expected effort is 1.25 person-days."
+            };
+            let typed = days != 2.;
+            let args = if typed {
+                json!({"path":sibling,"resolution":second,"disposition":"expected_only","pbi_path":qa,"expected_days":1.25})
+            } else {
+                json!({"path":sibling,"resolution":second,"disposition":"decision"})
+            };
+            if typed {
+                let mut wrong = args.clone();
+                wrong["pbi_path"] = json!(dev);
+                queue.lock().unwrap().push_back(chat(
+                    "",
+                    vec![call(0, "wrong-scope", "resolve_clarification", wrong)],
+                ));
+            }
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, "second", "resolve_clarification", args)]),
+                chat("Staged.", vec![]),
+            ]);
+            run(vec!["--session", &id, "--answer", sibling, second]).await;
+            let next = run(vec!["--session", &id, "--finish-grilling"]).await;
+            assert_eq!(calculate()["totals"], f["totals"]);
+            assert!(load().questions[1].is_pending());
+            if typed {
+                assert!(next.contains("1.25 person-days"));
+                assert!(load().history.iter().any(|e| {
+                    e["role"] == "tool"
+                        && e["content"]
+                            .as_str()
+                            .is_some_and(|v| v.contains("outstanding split package"))
+                }));
+            }
+            let token2 = next.split_whitespace().last().unwrap();
+            if typed {
+                for path in [plan, qa, rule, &asset, sibling] {
+                    let old = w.read(path).unwrap();
+                    save(path, &format!("{old}\nChanged."));
+                    assert!(
+                        !cli(&["chat", "--session", &id, "--finish-grilling", token2])
+                            .status
+                            .success()
+                    );
+                    save(path, &old);
+                }
+            }
+            run(vec!["--session", &id, "--finish-grilling", token2]).await;
+            assert!(load().questions[1].resolved, "{next}");
+            let after = calculate();
+            assert_eq!(
+                after["totals"],
+                if typed {
+                    json!({"known_remaining":days+1.25,"pending_items":0,"total_remaining":days+1.25})
+                } else {
+                    f["totals"].clone()
+                }
+            );
+            let asset2 = format!("01_Sources/Assets/CLARIFICATION-{token2}.md");
+            assert_ne!(asset, asset2);
+            let items = &after["forecast"]["items"];
+            assert_eq!(items[first_index]["applicability"]["source"], asset);
+            assert_eq!(items[second_index]["applicability"]["source"], asset2);
+            assert_eq!(w.read(plan).unwrap(), packet.candidate);
+            assert_eq!(w.read(&asset).unwrap(), text);
+            for path in [sibling, rule, &asset, &asset2] {
+                let old = w.read(path).unwrap();
+                save(path, &format!("{old}\nChanged."));
+                assert_eq!(calculate()["totals"]["pending_items"], 2);
+                save(path, &old);
+            }
+            // Neither the original open pin nor a modified publication
+            // can replace the committed forward transition.
+            let resolved = w.read(sibling).unwrap();
+            save(sibling, &unchanged);
+            assert_eq!(calculate()["totals"]["pending_items"], 2);
+            let (meta, body) = workspace::parse_note(&resolved).unwrap();
+            for (key, value) in [
+                ("session_id", json!("other-session")),
+                ("answer_path", json!(&asset)),
+                ("workflow_status", json!("withdrawn")),
+                ("affected_paths", json!([dev, plan])),
+            ] {
+                let mut changed = meta.clone();
+                changed[key] = value;
+                save(sibling, &note(changed, &body).unwrap());
+                assert_eq!(calculate()["totals"]["pending_items"], 2);
+            }
+            save(sibling, &resolved);
+            for path in [dev, qa] {
+                let (mut m, b) = workspace::parse_note(&w.read(path).unwrap()).unwrap();
+                m["owner"] = json!("Synthetic owner");
+                save(path, &note(m, &b).unwrap());
+                assert!(
+                    pm_agent::schedule::propose(
+                        &w,
+                        path,
+                        &hash(w.read(path).unwrap().as_bytes()),
+                        Some(3)
+                    )
+                    .err()
+                    .is_some_and(|e| e.to_string().contains("ESTIMATE_APPLICABILITY"))
+                );
+            }
+            assert_eq!(after["totals"], calculate()["totals"]);
             server.abort();
             continue;
         }

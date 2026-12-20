@@ -12,6 +12,15 @@ pub const PEOPLE: &str = "06_Delivery/People.md";
 pub const ITERATIONS: &str = "06_Delivery/Iterations.md";
 pub const PLANNING: &str = "06_Delivery/Planning.md";
 
+fn excess(c: &planning::Capacity) -> String {
+    let qualifier = if c.incomplete_items.is_empty() {
+        ""
+    } else {
+        "at least "
+    };
+    format!("{qualifier}{:.2}", c.effort - c.capacity)
+}
+
 pub struct Snapshot {
     pub loaded_at: String,
     pub periods: Vec<Period>,
@@ -104,12 +113,17 @@ impl Snapshot {
             for c in &f.caps {
                 if c.effort > c.capacity {
                     result.push(format!(
-                        "Sprint {} / {}: demand {:.2} exceeds capacity {:.2} by {:.2} person-days",
+                        "Sprint {} / {}: {}demand {:.2} exceeds capacity {:.2} by {} person-days",
                         c.sprint,
                         c.role,
+                        if c.incomplete_items.is_empty() {
+                            ""
+                        } else {
+                            "known "
+                        },
                         c.effort,
                         c.capacity,
-                        c.effort - c.capacity
+                        excess(c)
                     ));
                 }
             }
@@ -248,10 +262,10 @@ pub(crate) fn impact(before: Result<impl Borrow<Forecast>>, after: &Forecast) ->
     for c in &after.caps {
         if c.effort > c.capacity {
             lines.push(format!(
-                "Over capacity: Sprint {} / {} by {:.2} person-days",
+                "Over capacity: Sprint {} / {} by {} person-days",
                 c.sprint,
                 c.role,
-                c.effort - c.capacity
+                excess(c)
             ));
         }
     }
@@ -260,4 +274,47 @@ pub(crate) fn impact(before: Result<impl Borrow<Forecast>>, after: &Forecast) ->
             .into(),
     );
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn excess_is_only_a_lower_bound_with_unpriced_work() {
+        for incomplete in [true, false] {
+            let snapshot = Snapshot {
+                loaded_at: String::new(),
+                periods: vec![],
+                items: vec![],
+                people: vec![],
+                problems: vec![],
+                forecast: Some(Forecast {
+                    as_of: chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                    periods: vec![],
+                    items: vec![],
+                    messages: vec![],
+                    caps: vec![planning::Capacity {
+                        sprint: 3,
+                        role: "QA".into(),
+                        capacity: 1.6,
+                        effort: 3.,
+                        incomplete_items: if incomplete {
+                            vec!["PBI-QA".into()]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    }],
+                }),
+            };
+            let f = snapshot.forecast.as_ref().unwrap();
+            let notice = if incomplete {
+                "by at least 1.40 person-days"
+            } else {
+                "by 1.40 person-days"
+            };
+            assert!(snapshot.signals().iter().any(|line| line.ends_with(notice)));
+            assert!(impact(Ok(f), f).iter().any(|line| line.ends_with(notice)));
+        }
+    }
 }

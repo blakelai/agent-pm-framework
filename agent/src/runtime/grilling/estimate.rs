@@ -20,6 +20,152 @@ pub(super) struct Estimate {
     pub(super) risk: String,
 }
 
+fn expected_line(w: &Workspace, id: &str, days: f64) -> Result<String> {
+    ensure!(days.is_finite() && days > 0., "Expected positive effort");
+    Ok(if w.language()? == "zh-TW" {
+        format!("{id}：本次範圍的整包預期工作量為 {days} 人日，僅確認預期值。")
+    } else {
+        format!(
+            "{id}: only the expected effort for the whole current package is confirmed at {days} person-days."
+        )
+    })
+}
+
+// This is a second operator publication, not a rewrite of the first decision.
+// A prose-only resolution advances the question but contributes no effort.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Transition {
+    pub(super) before: String,
+    pub(super) after: String,
+    pub(super) publication: (String, String),
+    pub(super) expected: Option<Remaining>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Remaining {
+    pub(super) item: String,
+    pub(super) days: f64,
+    pub(super) line: String,
+    pub(super) pins: BTreeMap<String, String>,
+}
+
+impl Session {
+    pub(in crate::runtime) fn stage_remaining(
+        &mut self,
+        w: &Workspace,
+        path: &str,
+        args: &Value,
+    ) -> Result<Value> {
+        ensure!(
+            args.get("pending_question").is_none(),
+            "Expected only the remaining package"
+        );
+        let q = records::read(w, path)?;
+        let next = self.remaining_estimate(
+            w,
+            &q,
+            tools::string(args, "pbi_path")?,
+            args["expected_days"]
+                .as_f64()
+                .context("Missing expected days")?,
+        )?;
+        ensure!(
+            self.stage_decision(w, path, &next.line)?,
+            "Requires a current operator reply"
+        );
+        self.phase.replies.get_mut(path).unwrap().remaining = Some(next);
+        Ok(staging_notice(path))
+    }
+
+    pub(super) fn remaining_estimate(
+        &self,
+        w: &Workspace,
+        q: &Document,
+        item: &str,
+        days: f64,
+    ) -> Result<Remaining> {
+        let mut matches = self.phase.sizing.iter().filter(|(_, b)| {
+            b.scope
+                .sibling
+                .as_ref()
+                .is_some_and(|(p, h)| p == &q.path && h == &q.hash)
+        });
+        let (key, b) = matches
+            .next()
+            .context("No matching published split estimate")?;
+        let e = &b.scope;
+        ensure!(
+            matches.next().is_none()
+                && !b.full
+                && !self.phase.transitions.contains_key(&q.path)
+                && self.phase.closed.get(&q.path) == Some(&q.hash)
+                && q.metadata["session_id"] == self.id
+                && q.metadata["workflow_status"] == "open"
+                && !clarification::withdrawn(q)
+                && item != e.item
+                && e.packages().any(|p| p == item),
+            "Expected the outstanding split package in this session"
+        );
+        let first = records::read(w, key)?;
+        let (asset, digest) = &b.publication;
+        ensure!(
+            first.hash == b.question_hash
+                && self.phase.closed.get(key) == Some(&first.hash)
+                && first.metadata["session_id"] == self.id
+                && first.metadata["workflow_status"] == "resolved"
+                && first.metadata["answer_path"] == *asset
+                && first.metadata["answer_sha256"] == *digest
+                && clarification::answer(w, &first)? == e.line,
+            "First split decision changed"
+        );
+        let mut pins = e.pins.clone();
+        for p in e.packages() {
+            ensure!(
+                records::read(w, p)?.hash == e.pins[p],
+                "Split package changed"
+            );
+        }
+        let plan = records::read(w, &e.plan)?;
+        // Only the exact original or the reviewed app-rendered risk addendum
+        // belongs to this staged pair. A copied pending_decisions row isn't enough.
+        if plan.hash != e.pins[&e.plan] {
+            let reviewed = self
+                .draft_reviews
+                .iter()
+                .find(|r| {
+                    let packet = &r.packet;
+                    packet.path == plan.path
+                        && packet.candidate_sha256 == plan.hash
+                        && packet
+                            .partial_line
+                            .as_ref()
+                            .is_some_and(|(p, _, line)| p == asset && *line == e.line)
+                        && r.review
+                            .as_ref()
+                            .is_some_and(|v| matches!(v.decision, grounding::Decision::Supported))
+                })
+                .context("Changed split estimate plan")?;
+            for source in &reviewed.packet.sources {
+                ensure!(
+                    hash(w.read(&source.path)?.as_bytes()) == source.sha256,
+                    "Changed split estimate source"
+                );
+                pins.insert(source.path.clone(), source.sha256.clone());
+            }
+        }
+        pins.insert(plan.path, plan.hash);
+        pins.insert(key.clone(), first.hash);
+        pins.insert(asset.clone(), digest.clone());
+        let id = records::read(w, item)?.id.context("Missing package ID")?;
+        Ok(Remaining {
+            item: item.into(),
+            days,
+            line: expected_line(w, &id, days)?,
+            pins,
+        })
+    }
+}
+
 struct Update {
     wire: Value,
     candidate: String,
@@ -143,21 +289,14 @@ impl Estimate {
         let id = work.remove(item).context("Choose one affected PBI path")?;
         let other = work.into_values().next().unwrap();
         ensure!(id != other, "Ambiguous PBI IDs");
-        let (line, risk) = if w.language()? == "zh-TW" {
-            (
-                format!("{id}：本次範圍的整包預期工作量為 {days} 人日，僅確認預期值。"),
-                format!(
-                    "{other} 的工作量仍待確認。原三點估算與容量僅供情境比較，容量不等於工作量。合計、交接與交付時間未定，未指派人員或迭代。"
-                ),
+        let line = expected_line(w, &id, days)?;
+        let risk = if w.language()? == "zh-TW" {
+            format!(
+                "{other} 的工作量仍待確認。原三點估算與容量僅供情境比較，容量不等於工作量。合計、交接與交付時間未定，未指派人員或迭代。"
             )
         } else {
-            (
-                format!(
-                    "{id}: only the expected effort for the whole current package is confirmed at {days} person-days."
-                ),
-                format!(
-                    "{other} effort remains open. Earlier ranges and capacity are comparisons only. Capacity is not effort. Total, handoff and dates remain open. No owner or iteration assigned."
-                ),
+            format!(
+                "{other} effort remains open. Earlier ranges and capacity are comparisons only. Capacity is not effort. Total, handoff and dates remain open. No owner or iteration assigned."
             )
         };
         Ok(Self {
@@ -233,6 +372,7 @@ impl Session {
         let reply = self.phase.replies.get_mut(path).context("Missing reply")?;
         reply.decision = None;
         reply.ranges = None;
+        reply.remaining = None;
         reply.estimate = Some(estimate);
         if pending.is_some() {
             reply.hold = None;
@@ -365,7 +505,7 @@ impl Session {
         self.phase.estimate_keys().filter(|p|self.phase.previous_basis(p).is_some_and(|b|!b.full)).map(|path|{
             match self.estimate_update(w,path){
                 Ok(Update {wire,..})=>format!("\nThe partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with exactly these arguments. The application preserves prior pins and renders only the reviewed addendum. Do not rewrite PBIs, re-ask or schedule. {wire}\n"),
-                Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Keep residual estimates open.\n".into()
+                Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
             }
         }).collect()
     }
@@ -550,6 +690,11 @@ pub(crate) fn applicability(
             let question = docs.iter().find(|d| d.path == *key && d.kind == "question");
             let (asset, digest) = &b.publication;
             let source = w.read(asset).ok();
+            let transition = b
+                .scope
+                .sibling
+                .as_ref()
+                .and_then(|(other, _)| phase.transitions.get(other));
             let valid = question.is_some_and(|q| {
                 q.metadata["session_id"] == session
                     && q.hash == b.question_hash
@@ -566,8 +711,25 @@ pub(crate) fn applicability(
                         q.metadata["workflow_status"] == "resolved"
                             && q.metadata["answer_path"] == *asset
                             && clarification::answer(w, q).is_ok_and(|v| v == b.scope.line)
-                            && phase.closed.get(other) == Some(h)
-                            && docs.iter().any(|d| d.path == *other && d.hash == *h)
+                            && docs.iter().any(|d| {
+                                if d.path != *other || phase.closed.get(other) != Some(&d.hash) {
+                                    return false;
+                                }
+                                let Some(t) = transition else {
+                                    return d.hash == *h;
+                                };
+                                t.before == *h
+                                    && t.after == d.hash
+                                    && d.kind == "question"
+                                    && d.metadata["session_id"] == session
+                                    && !clarification::withdrawn(d)
+                                    && d.metadata["workflow_status"] == "resolved"
+                                    && d.metadata["answer_path"] == t.publication.0
+                                    && d.metadata["answer_sha256"] == t.publication.1
+                                    && clarification::answer(w, d).is_ok_and(|text| {
+                                        t.expected.as_ref().is_none_or(|v| v.line == text)
+                                    })
+                            })
                     } else {
                         q.metadata["workflow_status"] == "open"
                             && q.id.as_ref().is_some_and(|id| {
@@ -582,10 +744,16 @@ pub(crate) fn applicability(
             });
             for path in b.scope.packages() {
                 let current = valid && docs.iter().any(|d| d.path == *path && b.scope.current(d));
+                let second = transition.filter(|_| *path != b.scope.item);
                 let state = if current && b.full {
                     EstimateState::ThreePoint
                 } else if current && *path == b.scope.item {
                     EstimateState::ExpectedOnly(b.scope.days)
+                } else if current
+                    && let Some(v) = second.and_then(|t| t.expected.as_ref())
+                    && v.item == *path
+                {
+                    EstimateState::ExpectedOnly(v.days)
                 } else {
                     EstimateState::Pending
                 };
@@ -604,11 +772,16 @@ pub(crate) fn applicability(
                             .find(|d| d.path == *origin)
                             .map(|q| q.hash.clone())
                             .unwrap_or_default(),
-                        source: asset.clone(),
-                        sha256: source
-                            .as_ref()
-                            .map(|t| hash(t.as_bytes()))
-                            .unwrap_or_default(),
+                        source: second.map_or(asset, |t| &t.publication.0).clone(),
+                        sha256: second.map_or_else(
+                            || {
+                                source
+                                    .as_ref()
+                                    .map(|t| hash(t.as_bytes()))
+                                    .unwrap_or_default()
+                            },
+                            |t| t.publication.1.clone(),
+                        ),
                         state,
                     },
                 );
