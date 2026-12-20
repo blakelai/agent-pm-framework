@@ -40,7 +40,62 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withdrawn: bool,
 }
-const ESTIMATE_SCOPE: &str = " Separate product behavior from sizing. Never reopen established behavior. Ask independently answerable sizing decisions together as distinct questions per work package, targeting its PBI and dependent plan only. Distinguish expected effort from range applicability, capacity and assignment. When answering only one package expected effort in a split pair use partial_estimate with the exact pending_question path of the other sizing question sharing the plan. If a legacy combined two-PBI delivery question receives one confirmed expected value including current scope, use partial_estimate disposition, never close the whole question. If behavior is evidenced, complete all its AC and linked TC designs in this round, including exceptions. A sizing gap alone does not require a separate PBI: prefer the existing product item. If a distinct item is needed, propose it unestimated and unassigned. Keep undecided behavior, authorization and execution gated. Keep the exact English estimate header | Role | O | M | P | in the estimates section, using the capacity record’s role values. Apply estimates only to the original whole packages under their documented conditions. A counterfactual re-estimation trigger is not a current change. Never assume additional effort is zero or allocate the package to a subset. For requested delivery, save a separate conditional plan draft under 09_Operations with sourced effort, capacity, sequence, assumptions and residual unknowns before asking only for missing estimates that affect a firmer forecast. Leave owner and sprint null without actual assignment. Scope any sizing question to the dependent sizing or commitment only. If an earlier question covers the exact plan and a future work item, use advisory_only: true on a new versioned plan, pin the open question, published behavior question covering that item and original resource evidence. Use one heading and concise conditional lines citing original resource evidence and the exact decision section. Keep unresolved costs explicit. Do not rename affected records.";
+// Describe the just-saved review, never authorize a forecast or create
+// questions from a table, a role name, or words in a user's reply.
+fn sizing_check(packet: &grounding::Packet) -> Option<Value> {
+    let (meta, body) = parse_note(&packet.candidate).ok()?;
+    if meta["type"] == "pbi" && meta["delivery_status"] == "proposed" {
+        let table = match crate::planning::effort(&body, false) {
+            Ok(_) => "readable",
+            Err(e) if e.is::<crate::planning::MissingEstimate>() => "not_detected",
+            Err(_) => "invalid",
+        };
+        return Some(
+            json!({"table":table,"guidance":"Table readability is not scope confirmation. If a sourced estimate is intended but not readable, use a standalone ## 估算 or ## Estimates and assumptions with | Role | O | M | P |. Correct before downstream citation. Do not invent missing values."}),
+        );
+    }
+    if meta["type"] != "delivery_plan"
+        || packet.resolved_answers.is_empty()
+        || packet.partial_line.is_some()
+        || meta.get("pending_decisions").is_some()
+        || meta.get("forecast_version").is_some()
+        || !meta["baseline_id"].is_null()
+        || !meta["sprint"].is_null()
+        || !meta["owner"].is_null()
+    {
+        return None;
+    }
+    let mut packages = Vec::new();
+    for pin in meta["sources"].as_array()? {
+        let path = pin["resource"].as_str()?;
+        if !path.starts_with("05_Backlog/") {
+            continue;
+        }
+        let src = packet
+            .sources
+            .iter()
+            .find(|s| s.path == path && pin["sha256"] == s.sha256)?;
+        let (m, b) = parse_note(&src.content).ok()?;
+        if m["type"] != "pbi"
+            || m["doc_status"] != "draft"
+            || m["delivery_status"] != "proposed"
+            || !m["sprint"].is_null()
+            || !m["owner"].is_null()
+            || !m["baseline_id"].is_null()
+        {
+            return None;
+        }
+        packages.push(json!({"affected_paths":[path,packet.path],"table_readable":crate::planning::effort(&b,false).is_ok()}));
+    }
+    if packages.len() != 2 || packages[0] == packages[1] {
+        return None;
+    }
+    Some(
+        json!({"packages":packages,"guidance":"Before finishing, compare each package’s original sizing scope against the published behavior and actual AC. Check whether the original estimate explicitly covers each newly settled exception. An unmet re-estimation trigger alone does not establish inclusion. If this materially affects feasibility and sources leave inclusion unclear, use ask_clarification now: one decision per affected package in the same round (related), each with its own affected_paths shown here. Do not repeat an existing question or reopen behavior. Do not ask if covered. No assignment."}),
+    )
+}
+
+const ESTIMATE_SCOPE: &str = " Separate product behavior from sizing. Never reopen established behavior. Ask independently answerable sizing decisions together as distinct questions per work package, targeting its PBI and dependent plan only. Distinguish expected effort from range applicability, capacity and assignment. When answering only one package expected effort in a split pair use partial_estimate with the exact pending_question path of the other sizing question sharing the plan. If a legacy combined two-PBI delivery question receives one confirmed expected value including current scope, use partial_estimate disposition, never close the whole question. If behavior is evidenced, complete all its AC and linked TC designs in this round, including exceptions. A sizing gap alone does not require a separate PBI: prefer the existing product item. If a distinct item is needed, propose it unestimated and unassigned. Keep undecided behavior, authorization and execution gated. Use exactly ## 估算 or ## Estimates and assumptions as a standalone heading, never bilingual or extended. Use | Role | O | M | P | with the capacity record’s role values. Check each saved sizing_check before creating downstream records. A reviewed change in behavior does not by itself confirm effort for its acceptance or implementation. Apply estimates only to the original whole packages under their documented conditions. A counterfactual re-estimation trigger is not a current change. Never assume additional effort is zero or allocate the package to a subset. For requested delivery, save a separate conditional plan draft under 09_Operations with sourced effort, capacity, sequence, assumptions and residual unknowns before asking only for missing estimates that affect a firmer forecast. Leave owner and sprint null without actual assignment. Scope any sizing question to the dependent sizing or commitment only. If an earlier question covers the exact plan and a future work item, use advisory_only: true on a new versioned plan, pin the open question, published behavior question covering that item and original resource evidence. Use one heading and concise conditional lines citing original resource evidence and the exact decision section. Keep unresolved costs explicit. Do not rename affected records.";
 impl Question {
     pub fn is_pending(&self) -> bool {
         !self.resolved && !self.withdrawn
@@ -2653,6 +2708,18 @@ impl Runtime {
                     s.offer_pin(&self.workspace, &mut value);
                 }
                 if value["status"] == "draft_saved" {
+                    if let Some(check) = s
+                        .draft_reviews
+                        .iter()
+                        .rev()
+                        .find(|r| {
+                            Some(&r.packet_sha256) == grounding_receipt.as_ref()
+                                && value["sha256"] == r.candidate_sha256
+                        })
+                        .and_then(|r| sizing_check(&r.packet))
+                    {
+                        value["sizing_check"] = check;
+                    }
                     value["grounding_review"] = json!({"decision":"supported","packet_sha256":grounding_receipt,"kind":"automated_model_review","human_semantic_review":"not_run"});
                     if let Some(preview) = &s.draft_preview {
                         value["applied_preview"] = json!({"id":preview.id,"path":preview.path,"confirmed_at":preview.confirmed_at});
@@ -3533,6 +3600,39 @@ impl Session {
 mod tests {
     use super::*;
     use crate::session_contract::{config, fixture};
+
+    #[test]
+    fn sizing_check_is_pinned_per_package_not_an_effort_decision() {
+        let plan = "09_Operations/P.md";
+        let mut sources = vec![];
+        let mut pins = vec![];
+        for (id, title) in [
+            ("A", "估算"),
+            ("B", "Estimates and assumptions｜估算及條件"),
+        ] {
+            let path = format!("05_Backlog/{id}.md");
+            let content=note(json!({"type":"pbi","id":id,"doc_status":"draft","delivery_status":"proposed"}),&format!("# Work\n\n## {title}\n\n| Role | O | M | P |\n|---|---|---|---|\n| Dev | 1 | 2 | 3 |")).unwrap();
+            let sha256 = hash(content.as_bytes());
+            pins.push(json!({"resource":path,"sha256":sha256}));
+            sources.push(grounding::Source {
+                path,
+                sha256,
+                content,
+            });
+        }
+        let candidate = note(json!({"type":"delivery_plan","sources":pins}), "# Plan").unwrap();
+        let mut packet:grounding::Packet=serde_json::from_value(json!({"document_language":"zh-TW","path":plan,"candidate":candidate,"candidate_sha256":hash(candidate.as_bytes()),"sources":sources,"resolved_answers":{"q":{"question_sha256":"hash","answer_path":"asset","answer_sha256":"digest","question_id":"q","locator":"asset#q"}}})).unwrap();
+        let check = sizing_check(&packet).unwrap();
+        assert_eq!(
+            check["packages"],
+            json!([{"affected_paths":["05_Backlog/A.md",plan],"table_readable":true},{"affected_paths":["05_Backlog/B.md",plan],"table_readable":false}])
+        );
+        let mut stale = packet.clone();
+        stale.sources[0].sha256.clear();
+        assert!(sizing_check(&stale).is_none());
+        packet.resolved_answers.clear();
+        assert!(sizing_check(&packet).is_none());
+    }
 
     #[tokio::test]
     async fn clarification_round_pins_each_question_and_only_captures_explicit_answers() {

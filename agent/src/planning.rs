@@ -285,7 +285,7 @@ pub(crate) fn estimate_rows(block: &str, columns: &[&str]) -> Result<Vec<Vec<Str
 }
 
 #[derive(Debug)]
-struct MissingEstimate;
+pub(crate) struct MissingEstimate;
 impl std::fmt::Display for MissingEstimate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Missing estimate")

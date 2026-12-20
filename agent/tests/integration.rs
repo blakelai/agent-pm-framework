@@ -9551,6 +9551,22 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
             "{:?}",
             s.history.last_chunk::<3>()
         );
+        if path == pbi {
+            let receipt = s
+                .history
+                .iter()
+                .filter_map(|v| v["output"].as_str().or_else(|| v["content"].as_str()))
+                .filter_map(|v| serde_json::from_str::<Value>(v).ok())
+                .find(|r| r["sha256"] == pin(path)["sha256"])
+                .unwrap();
+            assert_eq!(receipt["sizing_check"]["table"], "not_detected");
+            assert!(
+                receipt["sizing_check"]["guidance"]
+                    .as_str()
+                    .unwrap()
+                    .contains("## Estimates and assumptions")
+            );
+        }
         assert!(w.read(path).unwrap().contains(answer));
     }
     let coverage = tools::run_pm(&w, "coverage", &[]).await.unwrap();
