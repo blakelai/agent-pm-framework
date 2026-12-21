@@ -1,5 +1,6 @@
 //! One session-local clarification phase. Only the explicitly reviewed conclusion is published.
 use super::*;
+mod adoption;
 mod estimate;
 use crate::{records, workspace::Document};
 pub(crate) use estimate::{applicability, estimate_command};
@@ -213,6 +214,7 @@ pub enum ClarificationReceipt {
         answer_sha256: String,
         resolution: String,
         section: String,
+        adoption: Vec<Value>,
     },
 }
 
@@ -281,7 +283,24 @@ impl ClarificationReceipt {
         } else {
             "Application clarification status"
         };
-        format!("{title} · {label} · {path}")
+        let mut notice = format!("{title} · {label} · {path}");
+        if let Self::Published { adoption, .. } = self {
+            for row in adoption {
+                let label = match (row["state"] == "reflected", row["cited"] == true, zh) {
+                    (true, _, true) => "自動審查判定草稿已採用",
+                    (true, _, false) => "Reflected in draft (automated review)",
+                    (_, true, true) => "已引用，草稿是否採用待確認",
+                    (_, true, false) => "Cited, draft adoption pending",
+                    (_, _, true) => "草稿是否採用待確認",
+                    (_, _, false) => "Draft adoption pending",
+                };
+                notice.push_str(&format!(
+                    "\n{label} · {}",
+                    row["path"].as_str().unwrap_or_default()
+                ));
+            }
+        }
+        notice
     }
 }
 
@@ -335,7 +354,7 @@ pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) 
         }
     }
     Ok(format!(
-        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
+        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. Publication does not establish adoption. A pending target may still need revision or review, even when cited. Reflected means an automated reviewer judged the current draft to apply the decision. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
         serde_json::to_string(rows)?
     ))
 }
@@ -548,6 +567,7 @@ impl Session {
             return Ok(Vec::new());
         }
         let records = records::Records::load(w)?;
+        let saves = std::cell::LazyCell::new(|| adoption::saves(w, self).unwrap_or_default());
         let mut rows = Vec::new();
         for q in &self.questions {
             let path = &q.path;
@@ -622,11 +642,12 @@ impl Session {
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
-                    question_sha256: d.hash,
+                    question_sha256: d.hash.clone(),
                     resolution: format!("{file}#{id}"),
                     answer_path: file,
                     answer_sha256: hash(text.as_bytes()),
                     section: id.clone(),
+                    adoption: adoption::targets(&records, &d, &saves),
                 })
             };
             rows.push(
@@ -1065,6 +1086,7 @@ mod tests {
             answer_sha256: "b".repeat(64),
             resolution: "answer.md#QUESTION-a".into(),
             section: "QUESTION-a".into(),
+            adoption: vec![],
         }];
         let call = |id: &str, tool: &str| json!({"type":"function_call","name":tool,"call_id":id,"arguments":json!({"path":q}).to_string()});
         let result = |id: &str| json!({"type":"function_call_output","call_id":id,"output":staging_notice(q).to_string()});

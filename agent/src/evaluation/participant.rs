@@ -6,6 +6,7 @@ const MANIFEST: &str = "3d6bb445aa0a040ff605f56716c1ce06adff41d9d8b828e9970d9222
 const REVISION: &str = "5bad6f8dcfdc582e51c8859dfbe43cb7f0352ae6";
 
 struct Evidence {
+    questions: Vec<Value>,
     session: Option<Value>,
     saved: BTreeMap<String, String>,
     revisions: BTreeMap<String, String>,
@@ -159,8 +160,15 @@ fn receipts(
             *current = after.to_owned();
         }
     }
+    // Published decisions clear the pending answer. Read the same durable
+    // receipt as Chat without exporting its resolution or question text.
+    let questions:Vec<_>=s.clarification_receipts(w)?.into_iter().map(|receipt| {
+        let row=serde_json::to_value(receipt)?;
+        Ok(json!({"path":row["question"],"state":row["state"],"answer_sha256":row["answer_sha256"],"adoption":row["adoption"]}))
+    }).collect::<Result<_>>()?;
     let Some(start_hash) = start_hash else {
         return Ok(Evidence {
+            questions,
             session: None,
             saved,
             revisions,
@@ -172,18 +180,13 @@ fn receipts(
             "outcome":r.outcome,"contract_repair":r.contract_repair.is_some(),"error":r.error.is_some()
         })
     }).collect();
-    // Published decisions clear the pending answer. Read the same durable
-    // receipt as Chat without exporting its resolution or question text.
-    let questions:Vec<_>=s.clarification_receipts(w)?.into_iter().map(|receipt| {
-        let row=serde_json::to_value(receipt)?;
-        Ok(json!({"path":row["question"],"state":row["state"],"answer_sha256":row["answer_sha256"]}))
-    }).collect::<Result<_>>()?;
     let session = json!({
         "revision":REVISION,"manifest_sha256":MANIFEST,"start_sha256":start_hash,
         "session_id":id,"status":s.status,"provider_fingerprint":s.provider_fingerprint,
         "actions":actions,"questions":questions,"reviews":reviews
     });
     Ok(Evidence {
+        questions,
         session: Some(session),
         saved,
         revisions,
@@ -521,7 +524,7 @@ pub async fn observe(
     }
     Ok(json!({
         "format":"pm-agent-observation-v1","kind":if participant.is_some(){"participant"}else{"fixed"},
-        "case":case,"session":session,"observer_version":env!("CARGO_PKG_VERSION"),
+        "case":case,"session":session,"questions":evidence.as_ref().map(|e| &e.questions),"observer_version":env!("CARGO_PKG_VERSION"),
         "observer_sha256":runner_hash()?,"artifacts":artifacts,"checks":checks,
         "native":native,"semantic_review":Outcome::NotRun
     }))

@@ -13149,3 +13149,195 @@ async fn responses_reconcile_commentary_is_not_an_answer() {
     let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Checking."});
     check_response_text(delta, json!([intro, response_message("")]), "Checking.", "").await;
 }
+
+#[tokio::test]
+async fn brownfield_b_q1_tracks_reviewed_adoption() {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let brd = "04_Requirements/BRD-PRINT.md";
+    let draft = |body: &str| {
+        note(json!({"id":"BRD-PRINT","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Receipt printing"}), &format!("# Receipt printing\n\n{body}")).unwrap()
+    };
+    let original = draft("Legacy receipt policy undecided.");
+    atomic_write(&w.path(brd).unwrap(), original.as_bytes()).unwrap();
+    let ask = |title: &str, path: &str| json!({"question":title,"body":"Affects receipt delivery.","blocking_scope":"records","decision_impact":"decision","affected_paths":[path]});
+    let mut first = ask("B-Q1: How should legacy receipts print?", brd);
+    first["related"] = json!([
+        ask("Which QA environment?", "09_Operations/PLAN-QA.md"),
+        ask("Which release window?", "09_Operations/PLAN-RELEASE.md")
+    ]);
+    let (url, queue, _observed, server) = server(vec![chat(
+        "",
+        vec![call(0, "both", "ask_clarification", first)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        }
+    };
+    run(vec!["Review receipt printing."]).await;
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let start = store.load::<Session>(&id).unwrap();
+    let decided = &start.questions[0].path;
+    let held = &start.questions[1].path;
+    let before = w.read(held).unwrap();
+    let release = &start.questions[2].path;
+    let release_before = w.read(release).unwrap();
+
+    let decision =
+        "Print 未編號 for missing numbers without backfill. Leave numbered receipts unchanged.";
+    for (q, reply, category, summary) in [
+        (decided, decision, "decision", decision),
+        (held, "QA pending", "deferred", "Pending"),
+        (release, "Release pending", "deferred", "Pending"),
+    ] {
+        queue.lock().unwrap().extend([
+            chat(
+                "",
+                vec![call(
+                    0,
+                    category,
+                    "resolve_clarification",
+                    json!({"path":q,"disposition":category,"resolution":summary}),
+                )],
+            ),
+            chat("Recorded.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--answer", q, reply]).await;
+    }
+    let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+    assert!(
+        preview.contains(decision) && preview.contains("Deferred"),
+        "{preview}"
+    );
+    run(vec![
+        "--session",
+        &id,
+        "--finish-grilling",
+        preview.split_whitespace().last().unwrap(),
+    ])
+    .await;
+    let asset = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["answer_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
+    assert_eq!(w.read(held).unwrap(), before);
+
+    let observe = || async {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["eval", "observe", "--case", "brownfield", "--fixed"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["semantic_review"], "not_run");
+        report["questions"].clone()
+    };
+    let initial = observe().await;
+    assert_eq!(initial[0]["state"], "published", "{initial}");
+    assert_eq!(initial[0]["adoption"][0]["path"], brd);
+    assert_eq!(initial[0]["adoption"][0]["state"], "pending");
+    assert_eq!(w.read(brd).unwrap(), original);
+    assert_eq!(initial[0]["adoption"][0]["cited"], false);
+    let src = "01_Sources/Assets/receipt-brief.md";
+    let fact = "Print booking receipts.";
+    atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+    let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
+    let question_id = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["id"].clone();
+    // A grounded quotation without a whole-decision judgment also stays pending.
+    for (quotes, applied) in [(false, false), (true, false), (true, true)] {
+        let body = if applied {
+            decision
+        } else if quotes {
+            "For missing numbers print 未編號."
+        } else {
+            "Print booking receipts.\n\nPolicy for old receipts remains undecided."
+        };
+        let candidate = draft(body);
+        let args = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":candidate,"citations":[pin(src),pin(decided)]});
+        let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
+        if quotes {
+            review["assessments"][1]["evidence"] =
+                json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}]);
+            if applied {
+                review["assessments"][1]["applies_decisions"] = json!([question_id]);
+            }
+        } else {
+            review["assessments"][2] = json!({"unit_id":3,"classification":"unknown","rationale":"Legacy policy is still open in this draft.","evidence":[]});
+        }
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "edit", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ),
+            chat("Draft saved.", vec![]),
+        ]);
+        let output = run(vec!["--session", &id, "--independent", "--json"]).await;
+        let last: Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+        let rows = observe().await;
+        eprintln!("B-Q1 {}", last["clarification_receipts"][0]["adoption"][0]);
+        let row = &rows[0]["adoption"][0];
+        assert_eq!(last["clarification_receipts"][0]["adoption"][0], *row);
+        assert_eq!(row["sha256"], pin(brd)["sha256"]);
+        assert_eq!(row["cited"], true);
+        assert_eq!(row["state"], if applied { "reflected" } else { "pending" });
+        assert_eq!(row["review"].is_object(), applied);
+        if applied {
+            assert_eq!(row["review"]["kind"], "automated_model_review");
+            assert_eq!(row["review"]["unit_id"], 2);
+        }
+        assert_eq!(rows[1]["state"], "held");
+        assert_eq!(rows[2]["state"], "held");
+        assert_eq!(w.read(release).unwrap(), release_before);
+        assert_eq!(w.read(held).unwrap(), before);
+        assert!(w.read(brd).unwrap().contains(body));
+    }
+    let saved = w.read(brd).unwrap();
+    assert_eq!(
+        workspace::parse_note(&saved).unwrap().0["doc_status"],
+        "draft"
+    );
+    atomic_write(
+        &w.path(brd).unwrap(),
+        format!("{saved}\nChanged.").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(observe().await[0]["adoption"][0]["state"], "pending");
+    atomic_write(&w.path(brd).unwrap(), saved.as_bytes()).unwrap();
+    atomic_write(&w.path(src).unwrap(), b"Changed source.").unwrap();
+    let stale = observe().await;
+    assert_eq!(stale[0]["state"], "published");
+    assert_eq!(stale[0]["adoption"][0]["state"], "pending");
+    atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+    atomic_write(&w.path(&asset).unwrap(), b"Changed decision.").unwrap();
+    assert_eq!(observe().await[0]["state"], "stale_or_changed");
+    server.abort();
+}

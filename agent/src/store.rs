@@ -39,6 +39,12 @@ fn ordered_calls(db: &Connection, session: &str, limit: Option<u32>) -> Result<V
 }
 
 impl Store {
+    pub(crate) fn read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self {
+            conn: std::sync::Mutex::new(conn),
+        })
+    }
     pub fn open(path: &Path) -> Result<Self> {
         let conn = crate::storage::open(path)?.0;
         Ok(Self {

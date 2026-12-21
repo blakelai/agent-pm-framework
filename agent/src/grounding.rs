@@ -998,6 +998,39 @@ impl Packet {
             .collect()
     }
 
+    // The reviewer judges meaning. We verify that the named unit actually
+    // has support inside this Question's decision, even on shared assets.
+    pub(crate) fn applied_unit(
+        &self,
+        review: &Review,
+        question: &crate::workspace::Document,
+    ) -> Option<usize> {
+        let answer = self.resolved_answers.get(&question.path)?;
+        if answer.question_sha256 != question.hash
+            || !matches!(review.decision, Decision::Supported)
+        {
+            return None;
+        }
+        let body = self
+            .decision_bodies()
+            .into_iter()
+            .find(|b| b.question_id == answer.question_id)?;
+        review
+            .assessments
+            .iter()
+            .find(|a| {
+                a.classification == Classification::Supported
+                    && a.applies_decisions.contains(&answer.question_id)
+                    && a.evidence.iter().any(|e| {
+                        e.path == answer.answer_path
+                            && e.sha256.as_ref() == Some(&answer.answer_sha256)
+                            && e.start_line.is_some_and(|n| n >= body.start_line)
+                            && e.end_line.is_some_and(|n| n <= body.end_line)
+                    })
+            })
+            .map(|a| a.unit_id)
+    }
+
     fn independent_quote(&self, e: &Support, require_advisory_basis: bool) -> bool {
         if !require_advisory_basis
             && self.partial_line.as_ref().is_some_and(|(p, n, t)| {
@@ -1227,6 +1260,17 @@ impl Packet {
     }
     pub fn spec(&self) -> ToolSpec {
         let mut schema = spec();
+        let decisions: Vec<_> = self
+            .decision_bodies()
+            .into_iter()
+            .map(|b| b.question_id)
+            .collect();
+        if !decisions.is_empty() {
+            schema.parameters["properties"]["assessments"]["items"]["properties"]["applies_decisions"] = json!({
+                "description":"Optional reviewer judgment. Only for a supported unit citing the matching decision body, list question IDs whose entire applicable behavior the draft implements here. Check the whole draft for contradictions. Omit for citations alone, historical mentions, partial application, uncertainty or decisions still described as pending.",
+                "type":"array","uniqueItems":true,"maxItems":64,"items":{"type":"string","enum":decisions}
+            });
+        }
         if self.delivery_focused {
             schema.parameters["properties"]["decision_impact"] =
                 crate::clarification::impact_schema();
@@ -1364,6 +1408,8 @@ pub enum Classification {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assessment {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applies_decisions: Vec<String>,
     pub unit_id: usize,
     pub classification: Classification,
     pub rationale: String,
