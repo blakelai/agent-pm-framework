@@ -2530,7 +2530,53 @@ async fn chat_json_surfaces_clarification_approval_and_offline_denial() {
     let question_path = end["pending"]["questions"][0].as_str().unwrap();
     assert_eq!(end["artifacts"][0]["kind"], "question");
     assert_eq!(end["artifacts"][0]["path"], question_path);
-    assert!(w.read(question_path).unwrap().contains("Who owns review?"));
+    let original = w.read(question_path).unwrap();
+    assert!(original.contains("Who owns review?"));
+    let (meta, body) = workspace::parse_note(&original).unwrap();
+    let id = end["session_id"].as_str().unwrap();
+    for (field, value) in [
+        ("session_id", "someone-else"),
+        ("type", "Reference"),
+        ("workflow_status", "withdrawn"),
+        ("workflow_status", "resolved"),
+        ("blocking_scope", "invalid"),
+    ] {
+        let mut changed = meta.clone();
+        changed[field] = json!(value);
+        atomic_write(
+            &w.path(question_path).unwrap(),
+            note(changed, &body).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let inspected = chat_json_output(
+            json_chat(&w)
+                .args(["--session", id])
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "waiting_clarification",
+        );
+        assert_eq!(
+            inspected.last().unwrap()["continuation"]["outcome"],
+            "clarification_pending",
+            "{field}={value}"
+        );
+    }
+    atomic_write(&w.path(question_path).unwrap(), original.as_bytes()).unwrap();
+    let inspected = chat_json_output(
+        json_chat(&w)
+            .args(["--session", id])
+            .output()
+            .await
+            .unwrap(),
+        0,
+        "waiting_clarification",
+    );
+    assert_eq!(
+        inspected.last().unwrap()["continuation"]["outcome"],
+        "waiting_for_user"
+    );
 
     let approval = chat_json_output(
         json_chat(&w)
@@ -15464,5 +15510,108 @@ async fn chat_continuation_distinguishes_a_reply_from_a_saved_plan() {
     );
     assert_eq!(second.last().unwrap()["continuation"], end["continuation"]);
     assert!(!w.path("09_Operations/PLAN-TEST.md").unwrap().exists());
+    task.abort();
+}
+
+#[tokio::test]
+async fn legacy_preview_apply_reports_only_the_confirmed_execution() {
+    let (_dir, w) = fixture();
+    let claim = "Integer durations from 1 through 7 are valid.";
+    let args = grounding_args(&w, claim);
+    let target = args["path"].as_str().unwrap();
+    let source = args["citations"][0]["path"].as_str().unwrap();
+    let facts = w.read(source).unwrap();
+    let old_path = "04_Requirements/EARLIER.md";
+    let old = note(json!({"type":"Reference","id":"EARLIER","title":"Earlier","language":"en","doc_status":"draft"}), &format!("# Earlier\n\n{claim}")).unwrap();
+    let prior =
+        json!({"path":old_path,"content":old,"expected_hash":null,"citations":args["citations"]});
+    let (url, _, requests, task) = server(vec![
+        chat("", vec![call(0, "edit", "write_draft", prior)]),
+        supported_review(source, &old, &facts),
+        chat("Earlier reference saved.", vec![]),
+        chat("", vec![call(0, "edit", "write_draft", args.clone())]),
+        supported_review(source, args["content"].as_str().unwrap(), &facts),
+        chat("Applied.", vec![]),
+        chat("Recovered.", vec![]),
+        chat("Nothing more.", vec![]),
+    ])
+    .await;
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let first = chat_json_output(
+        json_chat(&w)
+            .arg("Record the reference.")
+            .output()
+            .await
+            .unwrap(),
+        0,
+        "completed",
+    );
+    let end = first.last().unwrap();
+    assert_eq!(end["continuation"]["saved_drafts"][0]["path"], old_path);
+    let id = end["session_id"].as_str().unwrap();
+    let resume = || {
+        let mut cmd = json_chat(&w);
+        cmd.args(["--session", id]);
+        cmd
+    };
+    let preview = chat_json_output(
+        resume().arg("Draft the PRD.").output().await.unwrap(),
+        0,
+        "waiting_draft_review",
+    );
+    let token = preview.last().unwrap()["pending"]["preview_id"]
+        .as_str()
+        .unwrap();
+    let exec = &preview.iter().find(|e| e["call_id"] == "edit").unwrap()["execution_id"];
+    assert!(exec.is_string());
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let mut legacy: Value = store.load(id).unwrap();
+    legacy.as_object_mut().unwrap().remove("operation");
+    store.save(id, &legacy).unwrap();
+    let inspected = chat_json_output(resume().output().await.unwrap(), 0, "waiting_draft_review");
+    assert!(inspected.last().unwrap().get("continuation").is_none());
+    let apply = || {
+        let mut cmd = resume();
+        cmd.args(["--apply-draft", token]);
+        cmd
+    };
+    let applied = chat_json_output(apply().output().await.unwrap(), 0, "completed");
+    let bytes = w.read(target).unwrap();
+    assert_eq!(
+        applied.last().unwrap()["continuation"]["saved_drafts"],
+        json!([{"path":target,"kind":"prd","execution_id":exec,"sha256":hash(bytes.as_bytes())}])
+    );
+    assert!(!apply().output().await.unwrap().status.success());
+    // Model an interruption after the receipt committed but before the legacy
+    // session removed the pending call. Recovery consumes the existing receipt.
+    legacy["status"] = json!("running");
+    store.save(id, &legacy).unwrap();
+    let recovered = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+    assert_eq!(
+        recovered.last().unwrap()["continuation"],
+        applied.last().unwrap()["continuation"]
+    );
+    let next = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+    assert_eq!(
+        next.last().unwrap()["continuation"]["saved_drafts"],
+        json!([])
+    );
+    assert_eq!(
+        store
+            .calls(id)
+            .unwrap()
+            .iter()
+            .filter(|c| c.name == "write_draft")
+            .count(),
+        2
+    );
+    assert_eq!(w.read(target).unwrap(), bytes);
+    assert_eq!(requests.lock().unwrap().len(), 8);
     task.abort();
 }

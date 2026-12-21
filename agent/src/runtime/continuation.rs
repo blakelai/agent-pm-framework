@@ -8,6 +8,9 @@ use super::*;
 pub(super) struct Operation {
     start: usize,
     stop: Option<Stop>,
+    // A legacy pause can resume calls issued before the first known boundary.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resumed_drafts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,12 +35,32 @@ struct SavedDraft {
 
 impl Session {
     pub(super) fn begin_operation(&mut self) {
-        if self.operation.is_none() || (self.pending.is_empty() && self.status != Status::Running) {
-            self.operation = Some(Operation {
-                start: self.history.len(),
-                stop: None,
-            });
+        let resuming = !self.pending.is_empty() || self.status == Status::Running;
+        if resuming && self.operation.is_some() {
+            return;
         }
+        // Never widen the boundary to an entire historical response. A sibling
+        // call may already have completed. Wire IDs alone can also be reused.
+        let mut resumed_drafts = Vec::new();
+        for call in self
+            .pending
+            .iter()
+            .filter(|call| call.name == "write_draft")
+        {
+            let Some(id) = &call.execution_id else { return };
+            if self.tool_execution_at(self.history.len(), &call.id) != Some(id.as_str()) {
+                return;
+            }
+            resumed_drafts.push(id.clone());
+        }
+        if resuming && resumed_drafts.is_empty() {
+            return;
+        }
+        self.operation = Some(Operation {
+            start: self.history.len(),
+            stop: None,
+            resumed_drafts,
+        });
     }
 
     pub(super) fn provider_stop(&mut self, stop: Stop) {
@@ -62,7 +85,7 @@ impl Session {
             Status::Completed => Outcome::Reply,
             _ => Outcome::Paused,
         };
-        let saved_drafts = self.current_saves(w, op.start)?;
+        let saved_drafts = self.current_saves(w, op)?;
         Ok(Some(Continuation {
             outcome,
             saved_drafts,
@@ -70,20 +93,28 @@ impl Session {
     }
 
     fn awaiting_answer(&self, w: &Workspace) -> bool {
+        let Ok(records) = crate::records::Records::load(w) else {
+            return false;
+        };
         self.round_questions().any(|q| {
-            crate::records::read(w, &q.path).is_ok_and(|d| {
-                self.held_reply(&d).is_none()
-                    && self.later_gate_questions.get(&q.path) != Some(&d.hash)
-                    && d.metadata["workflow_status"] != "resolved"
-            })
+            records
+                .active
+                .iter()
+                .find(|d| d.path == q.path)
+                .is_some_and(|d| {
+                    self.answer_option(&records, d).is_some()
+                        && self.held_reply(d).is_none()
+                        && self.later_gate_questions.get(&q.path) != Some(&d.hash)
+                })
         })
     }
 
-    fn current_saves(&self, w: &Workspace, start: usize) -> Result<Vec<SavedDraft>> {
+    fn current_saves(&self, w: &Workspace, op: &Operation) -> Result<Vec<SavedDraft>> {
         let ids = self
             .tool_executions
-            .range(start..)
+            .range(op.start..)
             .flat_map(|(_, calls)| calls.values())
+            .chain(&op.resumed_drafts)
             .map(String::as_str)
             .collect::<Vec<_>>();
         if ids.is_empty() {
