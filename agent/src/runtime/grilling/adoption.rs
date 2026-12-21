@@ -66,7 +66,7 @@ fn project(
 // Only a completed local execution can connect the isolated review to disk.
 // Missing audit data must never affect publication or promote a preview.
 pub(super) fn saves<'a>(
-    w: &Workspace,
+    w: &'a Workspace,
     s: &'a Session,
 ) -> Result<BTreeMap<String, &'a grounding::Observation>> {
     let mut saved = BTreeMap::new();
@@ -98,6 +98,16 @@ pub(super) fn saves<'a>(
             && r.packet.fingerprint()? == r.packet_sha256
         {
             saved.insert(path.to_owned(), r);
+        }
+    }
+    // Source renewal commits in the session, without another write_draft call.
+    // Both routes share the same ordered review log. A later ordinary save wins.
+    for (path, _, review) in s.committed_source_changes(w) {
+        if saved
+            .get(path)
+            .is_none_or(|prior| prior.request_number < review.request_number)
+        {
+            saved.insert(path.to_owned(), review);
         }
     }
     Ok(saved)

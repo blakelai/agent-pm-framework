@@ -153,11 +153,11 @@ fn receipts(
         }
         actions.push(action);
     }
-    for (path, before, after) in s.committed_source_changes(w) {
+    for (path, before, review) in s.committed_source_changes(w) {
         if let Some(current) = saved.get_mut(path)
             && current == before
         {
-            *current = after.to_owned();
+            *current = review.candidate_sha256.clone();
         }
     }
     // Published decisions clear the pending answer. Read the same durable

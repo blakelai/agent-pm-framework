@@ -10359,6 +10359,34 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
+    estimate_rounds(false).await;
+}
+
+#[tokio::test]
+async fn source_review_recovers_published_decision_and_tracks_adoption() {
+    estimate_rounds(true).await;
+}
+
+// Reconstruct the 0.1.10 wire contract independently of Packet::fingerprint.
+fn legacy_source_digest(request: &Value, packet: &pm_agent::grounding::Packet) -> String {
+    let wire: Value =
+        serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert!(
+        wire["decision_bodies"]
+            .as_array()
+            .is_some_and(|b| !b.is_empty())
+    );
+    let mut schema = request["tools"][0]["function"]["parameters"].clone();
+    schema["properties"]["assessments"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("applies_decisions")
+        .unwrap();
+    let contract = json!({"packet":wire,"schema":schema,"policy":packet.policy()});
+    hash(&serde_json::to_vec(&contract).unwrap())
+}
+
+async fn estimate_rounds(decision_case: bool) {
     let invalid = [
         ("workflow_status", json!("open")),
         ("workflow_status", json!("approved")),
@@ -10380,6 +10408,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             .into_iter()
             .map(|field| (true, 2., false, Some(field))),
     ) {
+        if decision_case && !handoff {
+            continue;
+        }
         let input = "04_Requirements/REQ-CURRENT.md";
         let case = "08_Verification/Cases/TC-CURRENT.md";
         let requirement = |body: &str| {
@@ -10559,6 +10590,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 },
                 json!([qa, qa_plan])
             )]);
+            if decision_case {
+                a["related"].as_array_mut().unwrap().push(json!({
+                    "question":"Which identifier should the receipt retain?",
+                    "body":"Affects the test's expected result.",
+                    "decision_impact":"decision","blocking_scope":"records","affected_paths":[case]
+                }));
+            }
             a
         } else {
             ask("Expected effort for both packages?", json!([dev, qa, plan]))
@@ -10641,7 +10679,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let rule = &start.questions[0].path;
 
         let prior = w.read(rule).unwrap();
-        let sibling = &start.questions.last().unwrap().path;
+        let sibling = &start.questions[usize::from(split)].path;
         let unchanged = w.read(sibling).unwrap();
         let answer = if reverse {
             "QA whole package expected effort 1.75 days."
@@ -10708,6 +10746,23 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             server.abort();
             continue;
         }
+        let decision = "Keep the original receipt identifier.";
+        if decision_case {
+            let q = &start.questions[2].path;
+            queue.lock().unwrap().extend([
+                chat(
+                    "",
+                    vec![call(
+                        0,
+                        "decision",
+                        "resolve_clarification",
+                        json!({"path":q,"resolution":decision,"disposition":"decision"}),
+                    )],
+                ),
+                chat("Staged.", vec![]),
+            ]);
+            run(vec!["--session", &id, "--answer", q, decision]).await;
+        }
         let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
         let token = preview.split_whitespace().last().unwrap();
         let asset = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
@@ -10749,7 +10804,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             1
         );
         if split {
-            assert_eq!(start.questions.len(), 2);
+            assert_eq!(start.questions.len(), 2 + usize::from(decision_case));
             for (q, item) in start.questions.iter().zip([dev, qa]) {
                 let m = workspace::parse_note(&w.read(&q.path).unwrap()).unwrap().0;
                 let expected = ask("scope", json!([item, plan]));
@@ -10875,8 +10930,16 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             let current = &requirement(
                 "# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
             );
-            let ps = [input, dev, qa];
-            let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),"# Test\n\nVerify.").unwrap();
+            let mut ps = vec![input, dev, qa];
+            if decision_case {
+                ps.push(&start.questions[2].path);
+            }
+            let body = if decision_case {
+                "# Test\n\nKeep the original receipt identifier."
+            } else {
+                "# Test\n\nVerify."
+            };
+            let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),body).unwrap();
             save(case, &case_doc);
             for target in [dev, qa, case] {
                 seed_save(target);
@@ -10921,6 +10984,170 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     if p == case {
                         checked.push(qa);
                     }
+                }
+                if p == case && decision_case {
+                    let q = &start.questions[2].path;
+                    let meta = workspace::parse_note(&w.read(q).unwrap()).unwrap().0;
+                    checked.extend([q.as_str(), asset.as_str()]);
+                    let mut review = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&old,input,current),"findings":[],"question":"","body":""});
+                    review["assessments"][1]["evidence"] =
+                        json!([{"path":asset,"line":fixture_line(&text,decision)}]);
+                    let status = || {
+                        let rows = serde_json::to_value(load().clarification_receipts(&w).unwrap())
+                            .unwrap();
+                        let row = rows
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|r| r["question"] == *q)
+                            .unwrap();
+                        assert_eq!(row["state"], "published");
+                        let target = &row["adoption"][0];
+                        assert_eq!(target["path"], case);
+                        assert_eq!(target["sha256"], pin(case)["sha256"]);
+                        target["state"].clone()
+                    };
+                    // Fork the same synthetic handoff with and without explicit adoption.
+                    let checkpoint = load();
+                    for annotated in [false, true] {
+                        if annotated {
+                            store.save(&id, &checkpoint).unwrap();
+                            save(case, &old);
+                            review["assessments"][1]["applies_decisions"] = json!([meta["id"]]);
+                            queue.lock().unwrap().push_back(chat(
+                                "",
+                                vec![call(
+                                    0,
+                                    "cancelled",
+                                    "submit_grounding_review",
+                                    review.clone(),
+                                )],
+                            ));
+                            run(vec!["--session", &id, "--review-source", case]).await;
+                            run(vec![
+                                "--session",
+                                &id,
+                                "--review-source",
+                                case,
+                                "--accept-source",
+                                "cancel",
+                            ])
+                            .await;
+                            assert_eq!(w.read(case).unwrap(), old);
+                            // Even manually copying the cancelled preview cannot commit it.
+                            save(case, &load().draft_reviews.last().unwrap().packet.candidate);
+                            assert_eq!(status(), "pending");
+                            save(case, &old);
+                        }
+                        queue.lock().unwrap().push_back(chat(
+                            "",
+                            vec![call(
+                                0,
+                                "support",
+                                "submit_grounding_review",
+                                review.clone(),
+                            )],
+                        ));
+                        let preview = run(vec!["--session", &id, "--review-source", case]).await;
+                        let token = preview.split("--accept-source ").last().unwrap().trim();
+                        let saved = load();
+                        let last = saved.draft_reviews.last().unwrap();
+                        let old_digest = legacy_source_digest(
+                            requests.lock().unwrap().last().unwrap(),
+                            &last.packet,
+                        );
+                        assert_eq!(last.packet_sha256, old_digest);
+                        assert_eq!(status(), "pending");
+                        let db = rusqlite::Connection::open(
+                            w.path(".pm-agent/runtime.sqlite3").unwrap(),
+                        )
+                        .unwrap();
+                        let rt = Runtime::open_chat(w.clone(), Config::load(&cfg).unwrap())
+                            .await
+                            .unwrap();
+                        let mut active = load();
+                        db.execute_batch(r#"CREATE TRIGGER fail_commit BEFORE UPDATE ON sessions
+                    WHEN instr(OLD.payload,'"source_journal":{')>0 AND instr(NEW.payload,'"source_journal":{')=0
+                    BEGIN SELECT RAISE(ABORT,'commit interrupted'); END;"#).unwrap();
+                        let err = rt
+                            .review_source(&mut active, case, Some(token))
+                            .await
+                            .unwrap_err();
+                        assert!(format!("{err:#}").contains("commit interrupted"), "{err:#}");
+                        db.execute_batch("DROP TRIGGER fail_commit").unwrap();
+                        let pending = serde_json::to_value(load()).unwrap();
+                        assert_eq!(pending["phase"]["source_journal"]["packet"], old_digest);
+                        assert_eq!(w.read(case).unwrap(), last.packet.candidate);
+                        assert_eq!(status(), "pending");
+                        let apply = vec!["--review-source", case, "--accept-source", token];
+                        let count = requests.lock().unwrap().len();
+                        save(input, &format!("{current}\nChanged."));
+                        rejected(apply.clone()).await;
+                        assert_eq!(serde_json::to_value(load()).unwrap(), pending);
+                        save(input, current);
+                        let modified = || {
+                            w.path(case)
+                                .unwrap()
+                                .metadata()
+                                .unwrap()
+                                .modified()
+                                .unwrap()
+                        };
+                        let written = modified();
+                        run(vec![
+                            "--session",
+                            &id,
+                            "--review-source",
+                            case,
+                            "--accept-source",
+                            token,
+                        ])
+                        .await;
+                        rejected(apply).await;
+                        assert_eq!(requests.lock().unwrap().len(), count);
+                        assert_eq!(modified(), written);
+                        let done = serde_json::to_value(load()).unwrap();
+                        assert!(done["phase"]["source_journal"].is_null());
+                        assert_eq!(
+                            done["phase"]["source_acceptances"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|a| a["path"] == case)
+                                .count(),
+                            1
+                        );
+                        if !annotated {
+                            assert_eq!(status(), "pending");
+                            continue;
+                        }
+                        assert_eq!(status(), "reflected");
+                        let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            observed["questions"][2]["adoption"][0]["state"],
+                            "reflected"
+                        );
+                        for changed in [input, dev, case] {
+                            let bytes = w.read(changed).unwrap();
+                            save(changed, &format!("{bytes}\nChanged."));
+                            assert_eq!(status(), "pending");
+                            save(changed, &bytes);
+                        }
+                        for changed in [q.as_str(), asset.as_str()] {
+                            let bytes = w.read(changed).unwrap();
+                            save(changed, &format!("{bytes}\nChanged."));
+                            let rows =
+                                serde_json::to_value(load().clarification_receipts(&w).unwrap())
+                                    .unwrap();
+                            assert_eq!(rows[2]["state"], "stale_or_changed");
+                            assert!(rows[2].get("adoption").is_none());
+                            save(changed, &bytes);
+                        }
+                        assert_eq!(status(), "reflected");
+                    }
+                    continue;
                 }
                 let v = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&old,input,current),"findings":[],"question":"","body":""});
                 if p == dev {
@@ -11385,6 +11612,10 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 }
                 assert_eq!(w.read(plan).unwrap(), original);
                 assert_eq!(w.read(sibling).unwrap(), unchanged);
+            }
+            if decision_case {
+                server.abort();
+                return;
             }
             assert_ne!(before, w.read(dev).unwrap());
             assert_eq!(

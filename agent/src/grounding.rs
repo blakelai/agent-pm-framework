@@ -1259,7 +1259,7 @@ impl Packet {
         }
     }
     pub fn spec(&self) -> ToolSpec {
-        let mut schema = spec();
+        let mut schema = self.authorization_spec();
         let decisions: Vec<_> = self
             .decision_bodies()
             .into_iter()
@@ -1271,6 +1271,14 @@ impl Packet {
                 "type":"array","uniqueItems":true,"maxItems":64,"items":{"type":"string","enum":decisions}
             });
         }
+        schema
+    }
+
+    // The optional adoption annotation reports a judgment after a save. It
+    // cannot authorize one. Preserve the 0.1.10 evidence contract for all
+    // persisted packet identities, including interrupted confirmations.
+    fn authorization_spec(&self) -> ToolSpec {
+        let mut schema = spec();
         if self.delivery_focused {
             schema.parameters["properties"]["decision_impact"] =
                 crate::clarification::impact_schema();
@@ -1347,7 +1355,7 @@ impl Packet {
     pub fn fingerprint(&self) -> Result<String> {
         Ok(hash(
             serde_json::to_vec(
-                &json!({"policy":self.policy(),"packet":self.wire()?,"schema":self.spec().parameters}),
+                &json!({"policy":self.policy(),"packet":self.wire()?,"schema":self.authorization_spec().parameters}),
             )?
             .as_slice(),
         ))
