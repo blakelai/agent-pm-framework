@@ -628,7 +628,7 @@ impl AnswerForm {
                 "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Confirm current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat"
             }
             (None, false) => {
-                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nCtrl+S  Submit round   Esc  Return to Chat"
+                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nEsc → /exclude-question QUESTION-ID: outside current scope\nCtrl+S  Submit round   Esc  Return to Chat"
             }
         };
         let (mut review_count, mut staged, mut blank) = (0, 0, 0);
@@ -649,7 +649,9 @@ impl AnswerForm {
                     "Ctrl+Y 採用匯入回答 · Ctrl+K 保留目前選擇 · Ctrl+D 暫緩"
                 }
                 (Some(_), _) | (_, true) => "Ctrl+K 確認目前選擇 · Ctrl+D 暫緩",
-                _ => "Ctrl+D 暫緩 · Ctrl+U 撤回 · Ctrl+R 採用建議",
+                _ => {
+                    "Ctrl+D 暫緩 · Esc → /exclude-question 題目ID 不在本次範圍 · Ctrl+U 撤回 · Ctrl+R 採用建議"
+                }
             };
             format!(
                 "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF7 檢視可繼續的工作 · F5 匯出問卷 · F6 匯入問卷 · 待核對 {review_count} · 暫存回答 {staged} · 留白／暫緩 {blank}"

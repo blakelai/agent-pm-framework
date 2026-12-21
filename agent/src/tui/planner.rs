@@ -428,6 +428,15 @@ impl Planner {
             amount(item.and_then(|i| i.original)),
             amount(item.and_then(|i| i.remaining))
         );
+        if let Some(i) = item {
+            body.push_str(&format!(
+                "- Assignment: {}\n",
+                i.assignment_status.replace('_', " ")
+            ));
+            if let Some(issue) = &i.estimate_issue {
+                body.push_str(&format!("- Estimate ({}): {}\n", issue.kind, issue.message));
+            }
+        }
         for key in [
             "sprint",
             "owner",
@@ -456,6 +465,17 @@ impl Planner {
             let mut count = 0;
             for c in f.caps.iter().filter(|c| matches(c.sprint)) {
                 count += 1;
+                if !c.incomplete_items.is_empty() {
+                    text.push_str(&format!(
+                        "| {} / {} | {:.2} | {:.2} known | ? | Incomplete ({}) |\n",
+                        c.sprint,
+                        c.role,
+                        c.capacity,
+                        c.effort,
+                        c.incomplete_items.join(", ")
+                    ));
+                    continue;
+                }
                 let bar = if c.capacity > 0. {
                     let n = ((c.effort / c.capacity).min(1.) * 10.).round() as usize;
                     format!(
@@ -750,6 +770,7 @@ mod tests {
                 as_of: "2026-11-02".parse().unwrap(),
                 periods: vec![],
                 caps: vec![Capacity {
+                    incomplete_items: vec![],
                     sprint: 7,
                     role: "Backend".into(),
                     capacity: 7.2,
@@ -763,6 +784,10 @@ mod tests {
                     sprint: None,
                     original: None,
                     remaining: None,
+                    assignment_status: "unestimated".into(),
+                    estimate_issue: None,
+                    applicability: None,
+                    historical_comparison: None,
                 }],
                 messages: vec![],
             }),

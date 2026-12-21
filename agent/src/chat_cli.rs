@@ -24,6 +24,9 @@ pub struct ChatArgs {
     /// Review the phase conclusion, or supply its exact displayed digest to save.
     #[arg(long, num_args=0..=1, default_missing_value="preview", requires="session",conflicts_with_all=["prompt","answer","images","approve","deny","apply_draft","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
     finish_grilling: Option<String>,
+    /// Skip one unanswered question outside this task, preserving the Vault blocker.
+    #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    exclude_question: Option<String>,
     /// Attach a local PNG or JPEG for the model. Repeat for multiple images.
     #[arg(long = "image", value_name = "PATH", conflicts_with_all = ["approve", "apply_draft", "deny", "discard_pending", "reconcile", "independent"])]
     images: Vec<String>,
@@ -51,6 +54,12 @@ pub struct ChatArgs {
     recover_questions: bool,
     #[arg(long)]
     reconcile: Option<String>,
+    /// Review one stale split-estimate PBI or downstream case. No write without --accept-source.
+    #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    review_source: Option<String>,
+    /// Accept the exact reviewed pins and retain only the shown expected effort for unchanged work.
+    #[arg(long, requires = "review_source")]
+    accept_source: Option<String>,
     /// Continue evidence-backed independent work without answering open questions.
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "answer", "approve", "deny", "reconcile"])]
     independent: bool,
@@ -92,6 +101,17 @@ async fn run_chat(
     let config = config.unwrap_or(&default_config);
     let _lock = WorkspaceLock::acquire(&workspace)?;
 
+    if let Some(id) = &args.exclude_question {
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut session: Session =
+            store.load(args.session.as_deref().context("Session required")?)?;
+        session.exclude_question(&workspace, &store, id)?;
+        println!(
+            "Outside current scope: {id}. Unanswered; dependent work remains blocked. Use --independent to continue."
+        );
+        return Ok(0);
+    }
+
     if let Some(token) = &args.finish_grilling {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
         let mut session: Session =
@@ -108,6 +128,16 @@ async fn run_chat(
             );
         } else {
             println!("{result}");
+            for q in session.questions.iter().filter(|q| q.is_pending()) {
+                if pm_agent::clarification::execution::classify_estimate(&workspace, &q.path, None)
+                    .is_ok()
+                {
+                    println!(
+                        "If only effort is undecided, review independent test design with questions estimate-scope {} then confirm with --expect <review_sha256> before chat --session {} --independent.",
+                        q.path, session.id
+                    );
+                }
+            }
         }
         return Ok(0);
     }
@@ -240,6 +270,15 @@ async fn run_chat(
         .map(|path| Image::from_file(&workspace, path))
         .collect::<Result<Vec<_>>>()?;
     let runtime = Runtime::open_chat(workspace, config).await?;
+    if let Some(path) = &args.review_source {
+        println!(
+            "{}",
+            runtime
+                .review_source(&mut session, path, args.accept_source.as_deref())
+                .await?
+        );
+        return Ok(0);
+    }
     if !args.skills.is_empty() {
         ensure!(
             session.pending.is_empty(),

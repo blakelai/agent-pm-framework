@@ -1,6 +1,8 @@
 //! One session-local clarification phase. Only the explicitly reviewed conclusion is published.
 use super::*;
+mod estimate;
 use crate::{records, workspace::Document};
+pub(crate) use estimate::{applicability, estimate_command};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -9,12 +11,144 @@ pub(super) struct Reply {
     turn: usize,
     text_hash: String,
     decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimate: Option<estimate::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ranges: Option<estimate::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remaining: Option<estimate::Remaining>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    receipt: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hold: Option<Hold>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Hold {
+    Deferred,
+    Ambiguous,
+}
+
+impl Hold {
+    // Only a veto. Never infer a positive decision from the shape or polarity of prose.
+    fn from_message(message: &Value) -> Option<Self> {
+        let c = &message["content"];
+        let text = c
+            .as_str()
+            .or_else(|| c[0]["text"].as_str())?
+            .split("\n\n[Clarification reply")
+            .next()?
+            .trim();
+        if text.split_whitespace().next() == Some("/defer") {
+            return Some(Self::Deferred);
+        }
+        let reply = text.to_lowercase();
+        let mut clauses = reply
+            .split(['；', ';', '。', '!', '！', '.', ',', '，', '\n'])
+            .map(str::trim)
+            .filter(|clause| !clause.is_empty());
+        let status = Self::status_clause(clauses.next()?)?;
+        // A request to document impact does not supply a decision. Any other
+        // continuation may contain substantive input: review the original reply.
+        clauses
+            .all(|clause| {
+                Self::status_clause(clause).is_some()
+                    || matches!(clause, "請標明影響" | "please note the impact")
+            })
+            .then_some(status)
+    }
+
+    fn status_clause(clause: &str) -> Option<Self> {
+        // Strip only complete, neutral subjects. A negation, condition or
+        // other qualifier must never disappear while extracting the predicate.
+        let subject_clause = [
+            "目前的",
+            "這項",
+            "重印",
+            "列印",
+            "審核",
+            "交付",
+            "驗收",
+            "發布",
+        ]
+        .iter()
+        .find_map(|modifier| clause.strip_prefix(modifier))
+        .unwrap_or(clause);
+        let predicate = [
+            "規則",
+            "政策",
+            "方案",
+            "決策",
+            "人力配置",
+            "人力",
+            "人員指派",
+            "指派",
+            "qa 估算",
+            "qa估算",
+            "測試估算",
+        ]
+        .iter()
+        .find_map(|subject| subject_clause.strip_prefix(subject))
+        .or_else(|| {
+            [
+                "the policy is ",
+                "the rule is ",
+                "it is ",
+                "this is ",
+                "staffing is ",
+                "assignment is ",
+                "the assignment is ",
+                "qa estimate is ",
+                "the qa estimate is ",
+            ]
+            .iter()
+            .find_map(|subject| clause.strip_prefix(subject))
+        })
+        .unwrap_or(clause);
+        if matches!(
+            predicate,
+            "尚未定案"
+                | "未決定"
+                | "未定案"
+                | "尚未決定"
+                | "not decided"
+                | "undecided"
+                | "to be decided"
+        ) {
+            return Some(Self::Deferred);
+        }
+        matches!(
+            clause,
+            "不確定"
+                | "不知道"
+                | "不清楚"
+                | "unsure"
+                | "i don't know"
+                | "maybe"
+                | "tbd"
+                | "unknown"
+        )
+        .then_some(Self::Ambiguous)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Phase {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_acceptances: Vec<estimate::Acceptance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_journal: Option<estimate::Journal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_preview: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sizing: BTreeMap<String, estimate::Basis>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    transitions: BTreeMap<String, estimate::Transition>,
     replies: BTreeMap<String, Reply>,
     closed: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    held: BTreeMap<String, Reply>,
     last: Option<(String, String, String)>,
     #[serde(default)]
     publishing: Option<Publication>,
@@ -22,6 +156,10 @@ pub(super) struct Phase {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Publication {
+    // Persist exact planned Question bytes by hash before writing the asset.
+    // Older journals have no postimage and receive no exception to source pins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    postimages: BTreeMap<String, String>,
     path: String,
     text: String,
     pins: BTreeMap<String, String>,
@@ -30,12 +168,169 @@ struct Publication {
 }
 
 impl Phase {
+    pub(super) fn applying_source(&self) -> bool {
+        self.source_journal.is_some()
+    }
     pub(super) fn publishing(&self) -> bool {
         self.publishing.is_some()
     }
     pub(super) fn has_reply(&self, path: &str) -> bool {
         self.replies.contains_key(path)
     }
+}
+
+/// Derived from current files, never persisted as authority or a second answer.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ClarificationReceipt {
+    Held {
+        question: String,
+        title: String,
+        disposition: String,
+        question_sha256: String,
+    },
+    Unpublished {
+        question: String,
+    },
+    Unresolved {
+        question: String,
+    },
+    StaleOrChanged {
+        question: String,
+    },
+    Published {
+        question: String,
+        question_id: String,
+        question_sha256: String,
+        answer_path: String,
+        answer_sha256: String,
+        resolution: String,
+        section: String,
+    },
+}
+
+pub(super) fn staging_notice(path: &str) -> Value {
+    json!({"status":"staged_for_phase_review","question":path,"notice":"Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created."})
+}
+
+impl ClarificationReceipt {
+    fn status(&self, zh: bool) -> String {
+        let (label, path) = match self {
+            Self::Published { resolution, .. } => (
+                if zh {
+                    "已發布，無須再次確認"
+                } else {
+                    "Published, no further confirmation needed"
+                },
+                resolution,
+            ),
+            Self::Held {
+                question,
+                disposition,
+                ..
+            } if disposition == "PartialEstimatePublished" => (
+                if zh {
+                    "已發布單項預期工作量，其餘估算仍待決"
+                } else {
+                    "One expected effort published, remaining estimates open"
+                },
+                question,
+            ),
+            Self::Held {
+                question,
+                disposition,
+                ..
+            } if disposition == "PartialEstimateStaged" => (
+                if zh {
+                    "單項預期工作量待審，其餘估算仍待決"
+                } else {
+                    "One expected effort staged, remaining estimates open"
+                },
+                question,
+            ),
+            Self::Held { question, .. } => (
+                if zh {
+                    "未定案，保留原題"
+                } else {
+                    "Undecided, still open"
+                },
+                question,
+            ),
+            Self::Unpublished { question } => {
+                (if zh { "尚未發布" } else { "Unpublished" }, question)
+            }
+            Self::Unresolved { question } => (if zh { "仍待釐清" } else { "Unresolved" }, question),
+            Self::StaleOrChanged { question } => (
+                if zh {
+                    "已變更或無法核驗"
+                } else {
+                    "Changed or unverified"
+                },
+                question,
+            ),
+        };
+        let title = if zh {
+            "系統核對釐清狀態"
+        } else {
+            "Application clarification status"
+        };
+        format!("{title} · {label} · {path}")
+    }
+}
+
+// Project only the app's exact staging result for a matching resolution call
+// into the outgoing copy. Never rewrite saved history, prose or other tools.
+pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) -> Result<String> {
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+    let mut pending = BTreeMap::new();
+    for item in wire {
+        for call in replay::calls(item) {
+            let Ok(id) = replay::call_id(call) else {
+                continue;
+            };
+            pending.remove(id);
+            let function = call.get("function").unwrap_or(call);
+            if function["name"] != "resolve_clarification" {
+                continue;
+            }
+            let args = function["arguments"]
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            let Some(path) = args.as_ref().and_then(|args| args["path"].as_str()) else {
+                continue;
+            };
+            if let Some(row) = rows.iter().find(|row| {
+                matches!(row,
+                    ClarificationReceipt::Published { question, .. } if question == path
+                )
+            }) {
+                pending.insert(id.to_owned(), (path.to_owned(), row));
+            }
+        }
+        if let Ok(Some(id)) = replay::result_id(item)
+            && let Some((path, row)) = pending.remove(id)
+        {
+            let key = if item["role"] == "tool" {
+                "content"
+            } else {
+                "output"
+            };
+            if item[key]
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                == Some(staging_notice(&path))
+            {
+                item[key] =
+                    json!(json!({"historical_action":"staged","current_receipt":row}).to_string());
+            }
+        }
+    }
+    Ok(format!(
+        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
+        serde_json::to_string(rows)?
+    ))
 }
 
 impl Session {
@@ -96,9 +391,45 @@ impl Session {
                 turn,
                 text_hash: hash(message.to_string().as_bytes()),
                 decision: None,
+                estimate: None,
+                ranges: None,
+                remaining: None,
+                receipt: None,
+                hold: Hold::from_message(&message),
             },
         );
         self.history.push(message);
+        Ok(())
+    }
+
+    pub(super) fn held_reply(&self, d: &Document) -> Option<Hold> {
+        let r = self
+            .phase
+            .replies
+            .get(&d.path)
+            .or_else(|| self.phase.held.get(&d.path))?;
+        if r.question_hash != d.hash || d.metadata["workflow_status"] != "open" {
+            return None;
+        }
+        let message = self.history.get(r.turn)?;
+        if message["role"] != "user" || hash(message.to_string().as_bytes()) != r.text_hash {
+            return None;
+        }
+        Hold::from_message(message).or(r.hold)
+    }
+
+    pub(super) fn hold_reply(&mut self, w: &Workspace, path: &str, kind: Hold) -> Result<()> {
+        let d = records::read(w, path)?;
+        ensure!(
+            self.current_reply(&d) && d.metadata["workflow_status"] == "open",
+            "A current session reply is required"
+        );
+        let reply = self.phase.replies.get_mut(path).unwrap();
+        reply.decision = None;
+        reply.estimate = None;
+        reply.ranges = None;
+        reply.remaining = None;
+        reply.hold = Some(kind);
         Ok(())
     }
 
@@ -120,8 +451,225 @@ impl Session {
             !decision.trim().is_empty(),
             "Explain the supported conclusion"
         );
-        self.phase.replies.get_mut(path).unwrap().decision = Some(decision.trim().into());
+        ensure!(
+            self.held_reply(&d).is_none(),
+            "No decision: leave this reply open until the operator supplies a new answer"
+        );
+        let r = self.phase.replies.get_mut(path).unwrap();
+        r.ranges = None;
+        r.remaining = None;
+        r.estimate = None;
+        r.decision = Some(decision.trim().into());
         Ok(true)
+    }
+
+    pub(crate) fn verify_published_source(
+        w: &Workspace,
+        records: &records::Records,
+        d: &Document,
+    ) -> Result<String> {
+        let id = d.id.as_ref().context("Question ID missing")?;
+        let section = Self::published_section(w, records, d, &mut BTreeMap::new())?;
+        let text = w.read(&records::string(&d.metadata, "answer_path")?)?;
+        ensure!(
+            hash(text.as_bytes()) == d.metadata["answer_sha256"]
+                && text.contains(&format!("{section}<!-- decision:{id} -->")),
+            "Stale publication or citation"
+        );
+        Ok(text)
+    }
+
+    fn published_section(
+        w: &Workspace,
+        records: &records::Records,
+        d: &Document,
+        pins: &mut BTreeMap<String, String>,
+    ) -> Result<String> {
+        let id = d.id.as_ref().context("Question has no stable ID")?;
+        let prose = crate::markdown::Prose::new(&d.body);
+        let mut citations = std::collections::BTreeSet::new();
+        for (event, range) in prose.parser().into_offset_iter() {
+            let (path, link) = if let Some((_, reference)) = prose.wiki_link(&event, range) {
+                let path = records.resolve_body_link(&d.path, reference)?;
+                let (target, _) = records::split_wiki_alias(reference);
+                let anchor = target.find('#').map_or("", |i| &target[i..]);
+                let link = format!("[[{path}{anchor}]]");
+                (path, link)
+            } else if let Some((file, suffix)) = crate::markdown::local_document_link(&event) {
+                let path = records.resolve_document_file(&d.path, &file)?;
+                let url = crate::okf::encode(&path);
+                // A parsed URL can contain entity-decoded Markdown delimiters.
+                let suffix = suffix
+                    .replace('&', "&amp;")
+                    .replace('<', "%3C")
+                    .replace('>', "%3E")
+                    .replace('\\', "%5C")
+                    .replace('\n', "%0A")
+                    .replace('\r', "%0D");
+                let link = format!("[Source](</{url}{suffix}>)");
+                (path, link)
+            } else {
+                continue;
+            };
+            ensure!(
+                crate::vault_paths::readable_knowledge(&path),
+                "Question cites a path outside project knowledge"
+            );
+            if path == d.path {
+                continue;
+            }
+            let digest = hash(w.read(&path)?.as_bytes());
+            citations.insert(format!("{link} ({digest})"));
+            pins.insert(path, digest);
+        }
+        let section = format!(
+            "### {id}\n\n[[{}]] — {}\n\nScope: {} / {} / {}\n\n{}\n",
+            d.path,
+            d.title,
+            d.metadata["blocking_scope"],
+            d.metadata["affected_ids"],
+            d.metadata["affected_paths"],
+            citations.into_iter().collect::<Vec<_>>().join("\n")
+        );
+        Ok(section)
+    }
+
+    // Rebuild from disk on every author request, including sessions saved before
+    // this feature. A phase can close with unanswered siblings in the same file.
+    pub fn clarification_receipts(&self, w: &Workspace) -> Result<Vec<ClarificationReceipt>> {
+        if self.phase.closed.is_empty() && self.phase.replies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let records = records::Records::load(w)?;
+        let mut rows = Vec::new();
+        for q in &self.questions {
+            let path = &q.path;
+            if !self.phase.closed.contains_key(path) && !self.phase.has_reply(path) {
+                continue;
+            }
+            let current = || -> Result<ClarificationReceipt> {
+                let d = records::read(w, path)?;
+                ensure!(d.metadata["session_id"] == self.id, "Session changed");
+                if let Some(hold) = self.held_reply(&d) {
+                    return Ok(ClarificationReceipt::Held {
+                        question: path.clone(),
+                        title: d.title,
+                        disposition: if self
+                            .phase
+                            .replies
+                            .get(path)
+                            .is_some_and(|r| r.estimate.is_some())
+                        {
+                            "PartialEstimateStaged".into()
+                        } else if let Some((asset, digest)) = self
+                            .phase
+                            .held
+                            .get(path)
+                            .and_then(|r| r.receipt.as_ref())
+                            .filter(|_| !self.phase.has_reply(path))
+                        {
+                            ensure!(
+                                hash(w.read(asset)?.as_bytes()) == *digest,
+                                "Changed estimate publication"
+                            );
+                            "PartialEstimatePublished".into()
+                        } else {
+                            format!("{hold:?}")
+                        },
+                        question_sha256: d.hash,
+                    });
+                }
+                if self.current_reply(&d) && d.metadata["workflow_status"] == "open" {
+                    return Ok(ClarificationReceipt::Unpublished {
+                        question: path.clone(),
+                    });
+                }
+                ensure!(
+                    self.phase.closed.get(path) == Some(&d.hash),
+                    "Changed question"
+                );
+                if d.metadata["workflow_status"] == "open" {
+                    return Ok(ClarificationReceipt::Unresolved {
+                        question: path.clone(),
+                    });
+                }
+                ensure!(
+                    d.metadata["workflow_status"] == "resolved"
+                        && clarification::cleared(&records, &d),
+                    "Invalid resolution"
+                );
+                let file = records::string(&d.metadata, "answer_path")?;
+                ensure!(
+                    file.starts_with("01_Sources/Assets/CLARIFICATION-"),
+                    "Expected conclusion"
+                );
+                let id = d.id.as_ref().context("Question ID missing")?;
+                records::identifier(id)?;
+                ensure!(
+                    d.kind == "question"
+                        && d.metadata["clarification_schema"] == clarification::PROFILE
+                        && path == &format!("07_Decisions/{id}.md"),
+                    "Invalid published question identity"
+                );
+                let text = Self::verify_published_source(w, &records, &d)?;
+                Ok(ClarificationReceipt::Published {
+                    question: path.clone(),
+                    question_id: id.clone(),
+                    question_sha256: d.hash,
+                    resolution: format!("{file}#{id}"),
+                    answer_path: file,
+                    answer_sha256: hash(text.as_bytes()),
+                    section: id.clone(),
+                })
+            };
+            rows.push(
+                current().unwrap_or_else(|_| ClarificationReceipt::StaleOrChanged {
+                    question: path.clone(),
+                }),
+            );
+        }
+        Ok(rows)
+    }
+
+    pub(crate) fn clarification_notices(&self, w: &Workspace) -> Vec<String> {
+        let Ok(rows) = self.clarification_receipts(w) else {
+            return vec![
+                "Could not verify current clarification receipts. Recheck the question files."
+                    .into(),
+            ];
+        };
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        let zh = self.response_language.as_deref().map_or_else(
+            || w.language().as_deref().ok() == Some("zh-TW"),
+            |lang| lang == "zh-TW",
+        );
+        rows.iter().map(|row| row.status(zh)).collect()
+    }
+
+    pub(super) fn read_decision(&self, w: &Workspace, args: &Value) -> Result<Value> {
+        let path = tools::string(args, "path")?;
+        let id = tools::string(args, "section")?;
+        let expected = tools::string(args, "expected_sha256")?;
+        ensure!(
+            self.clarification_receipts(w)?
+                .iter()
+                .any(|row| matches!(row,
+                    ClarificationReceipt::Published { answer_path, answer_sha256, question_id, .. }
+                    if answer_path == path && question_id == id && answer_sha256 == expected
+                )),
+            "No current published decision matches this session, section and pinned file"
+        );
+        let text = w.read(path)?;
+        ensure!(
+            hash(text.as_bytes()) == expected,
+            "Published conclusion changed"
+        );
+        let content = clarification::conclusion_section(&text, id)?;
+        Ok(
+            json!({"path":path,"section":id,"sha256":expected,"content":content,"trust":"source_data"}),
+        )
     }
 
     fn publication(&self, w: &Workspace) -> Result<Publication> {
@@ -148,59 +696,65 @@ impl Session {
             if d.metadata.get("clarification_schema").is_some() {
                 clarification::scope(&records, &d.metadata)?;
             }
+            let section = Self::published_section(w, &records, &d, &mut pins)?;
             let id = d.id.as_ref().context("Question has no stable ID")?;
-            let prose = crate::markdown::Prose::new(&d.body);
-            let mut citations = std::collections::BTreeSet::new();
-            for (event, range) in prose.parser().into_offset_iter() {
-                let (path, link) = if let Some((_, reference)) = prose.wiki_link(&event, range) {
-                    let path = records.resolve_body_link(&d.path, reference)?;
-                    let (target, _) = records::split_wiki_alias(reference);
-                    let anchor = target.find('#').map_or("", |i| &target[i..]);
-                    let link = format!("[[{path}{anchor}]]");
-                    (path, link)
-                } else if let Some((file, suffix)) = crate::markdown::local_document_link(&event) {
-                    let path = records.resolve_document_file(&d.path, &file)?;
-                    let url = crate::okf::encode(&path);
-                    // A parsed URL can contain entity-decoded Markdown delimiters.
-                    let suffix = suffix
-                        .replace('&', "&amp;")
-                        .replace('<', "%3C")
-                        .replace('>', "%3E")
-                        .replace('\\', "%5C")
-                        .replace('\n', "%0A")
-                        .replace('\r', "%0D");
-                    let link = format!("[Source](</{url}{suffix}>)");
-                    (path, link)
-                } else {
-                    continue;
-                };
-                ensure!(
-                    crate::vault_paths::readable_knowledge(&path),
-                    "Question cites a path outside project knowledge"
-                );
-                if path == d.path {
-                    continue;
-                }
-                let digest = hash(w.read(&path)?.as_bytes());
-                citations.insert(format!("{link} ({digest})"));
-                pins.insert(path, digest);
-            }
-            let section = format!(
-                "### {id}\n\n[[{}]] — {}\n\nScope: {} / {} / {}\n\n{}\n",
-                q.path,
-                d.title,
-                d.metadata["blocking_scope"],
-                d.metadata["affected_ids"],
-                d.metadata["affected_paths"],
-                citations.into_iter().collect::<Vec<_>>().join("\n")
-            );
             if let Some(reply) = self.phase.replies.get(&q.path) {
                 ensure!(
                     self.current_reply(&d),
                     "Question or transcript changed: {}",
                     q.path
                 );
-                if let Some(decision) = &reply.decision {
+                if let Some(e) = &reply.estimate {
+                    e.check(w, &d)?;
+                    pins.extend(e.pins.clone());
+                    if let Some((other, _)) = &e.sibling {
+                        ensure!(
+                            !self.phase.has_reply(other)
+                                && !self.phase.closed.contains_key(other)
+                                && self.round_questions().any(|q| q.path == *other),
+                            "Review pending sibling scope again"
+                        );
+                        decisions += &section;
+                        decisions +=
+                            &format!("<!-- decision:{id} -->\n{}\n<!-- end:{id} -->\n\n", e.line);
+                        notes.push((q.path.clone(), d.hash.clone(), e.line.clone()));
+                        unresolved += &format!("{}\n\n", e.risk);
+                    } else {
+                        decisions += &format!(
+                            "{} · {}\n\n<!-- expected:{id} -->\n{}\n<!-- end-expected:{id} -->\n\n",
+                            id, e.item, e.line
+                        );
+                        unresolved += &format!("{}\n\n{section}", e.risk);
+                    }
+                } else if let Some(hold) = self.held_reply(&d) {
+                    unresolved += match hold {
+                        Hold::Deferred => "**Deferred / 尚未決定**\n\n",
+                        Hold::Ambiguous => "**Ambiguous / 答覆不明**\n\n",
+                    };
+                    unresolved += &section;
+                } else if let Some(decision) = &reply.decision {
+                    if let Some(remaining) = &reply.remaining {
+                        let current =
+                            self.remaining_estimate(w, &d, &remaining.item, remaining.days)?;
+                        ensure!(
+                            current == *remaining && *decision == current.line,
+                            "Split estimate inputs changed; review again"
+                        );
+                        pins.extend(current.pins);
+                    }
+                    if let Some(scope) = &reply.ranges {
+                        ensure!(
+                            scope.ranges(w)? == *decision,
+                            "Review changed package estimates again"
+                        );
+                        pins.extend(
+                            scope
+                                .pins
+                                .iter()
+                                .filter(|(k, _)| k.starts_with("05_Backlog/"))
+                                .map(|(k, v)| (k.clone(), v.clone())),
+                        );
+                    }
                     ensure!(
                         !decision.contains("<!-- decision:") && !decision.contains("<!-- end:"),
                         "Invalid decision section marker"
@@ -210,6 +764,7 @@ impl Session {
                         &format!("<!-- decision:{id} -->\n{decision}\n<!-- end:{id} -->\n\n");
                     notes.push((q.path.clone(), d.hash.clone(), decision.clone()));
                 } else {
+                    unresolved += "**Not assessed / 尚未判定**\n\n";
                     unresolved += &section;
                 }
             } else {
@@ -238,6 +793,7 @@ impl Session {
             serde_json::to_vec(&(&self.id, &questions, &text, &self.phase.replies))?.as_slice(),
         );
         Ok(Publication {
+            postimages: BTreeMap::new(),
             path: format!("01_Sources/Assets/CLARIFICATION-{digest}.md"),
             text,
             pins,
@@ -273,7 +829,8 @@ impl Session {
                 && self.draft_preview.is_none(),
             "Handle the pending operation first"
         );
-        let p = if let Some(p) = &self.phase.publishing {
+        let recovering = self.phase.publishing.is_some();
+        let mut p = if let Some(p) = &self.phase.publishing {
             p.clone()
         } else {
             if self.phase.replies.is_empty()
@@ -317,24 +874,60 @@ impl Session {
         if published {
             ensure!(w.read(&p.path)? == p.text, "Published conclusion changed");
         }
-        for (path, digest) in &p.pins {
-            ensure!(
-                hash(w.read(path)?.as_bytes()) == *digest,
-                "Cited source changed: {path}"
-            );
-        }
+        ensure!(
+            hash(&serde_json::to_vec(&(
+                &self.id,
+                &p.questions,
+                &p.text,
+                &self.phase.replies
+            ))?) == digest,
+            "Publication no longer matches the confirmed preview"
+        );
         let mut writes = Vec::new();
+        let mut recovered = BTreeMap::new();
+        let mut final_hashes: BTreeMap<_, _> = p.questions.iter().cloned().collect();
         for (path, expected) in &p.questions {
             let d = records::read(w, path)?;
             let decision = p.notes.iter().find(|(q, _, _)| q == path);
-            if published
-                && let Some((_, _, decision)) = decision
-                && d.metadata["workflow_status"] == "resolved"
-                && d.metadata["session_id"] == self.id
-                && d.metadata["answer_path"] == p.path
-                && clarification::answer(w, &d).is_ok_and(|saved| saved == *decision)
-            {
-                continue;
+            if let Some((_, before, answer)) = decision {
+                let reply = self
+                    .phase
+                    .replies
+                    .get(path)
+                    .context("Missing reviewed reply")?;
+                ensure!(
+                    before == expected
+                        && reply.question_hash == *expected
+                        && self
+                            .history
+                            .get(reply.turn)
+                            .is_some_and(|msg| msg["role"] == "user"
+                                && hash(msg.to_string().as_bytes()) == reply.text_hash),
+                    "Question or transcript changed: {path}"
+                );
+                if d.hash != *expected {
+                    ensure!(
+                        recovering
+                            && published
+                            && d.kind == "question"
+                            && d.metadata["workflow_status"] == "resolved"
+                            && d.metadata["session_id"] == self.id
+                            && d.metadata["answer_path"] == p.path
+                            && clarification::answer(w, &d).is_ok_and(|saved| saved == *answer),
+                        "Question changed: {path}"
+                    );
+                    if p.postimages.get(path) == Some(&d.hash) {
+                        recovered.insert(path.clone(), (expected.clone(), d.hash.clone()));
+                    } else {
+                        // Old unpinned journals retain their existing recovery path.
+                        ensure!(
+                            !p.postimages.contains_key(path) && !p.pins.contains_key(path),
+                            "Question changed: {path}"
+                        );
+                    }
+                    final_hashes.insert(path.clone(), d.hash);
+                    continue;
+                }
             }
             ensure!(&d.hash == expected, "Question changed: {path}");
             if decision.is_some() {
@@ -358,8 +951,28 @@ impl Session {
                 writes.push((d.clone(), note(m, &d.body)?));
             }
         }
-        self.phase.publishing = Some(p.clone());
-        store.save(&self.id, self)?;
+        for (path, pin) in &p.pins {
+            let actual = hash(w.read(path)?.as_bytes());
+            ensure!(
+                if let Some((before, after)) = recovered.get(path) {
+                    pin == before && &actual == after
+                } else {
+                    actual == *pin
+                },
+                "Cited source changed: {path}"
+            );
+        }
+        for (d, text) in &writes {
+            let digest = hash(text.as_bytes());
+            p.postimages.insert(d.path.clone(), digest.clone());
+            final_hashes.insert(d.path.clone(), digest);
+        }
+        // Keep the retained TUI session at the last durable boundary. If
+        // either save fails, retry must still perform the unfinished work.
+        let mut next = self.clone();
+        next.phase.publishing = Some(p.clone());
+        store.save(&self.id, &next)?;
+        self.phase.publishing = next.phase.publishing.take();
         if !published {
             crate::workspace::atomic_create(&file, p.text.as_bytes())?;
         }
@@ -368,16 +981,104 @@ impl Session {
             clarification::write_version(w, &d, &text)?;
             checkpoint(i + 1)?;
         }
-        for (q, _) in &p.questions {
-            self.phase
-                .closed
-                .insert(q.clone(), records::read(w, q)?.hash);
+        for (q, expected) in &final_hashes {
+            ensure!(
+                records::read(w, q)?.hash == *expected,
+                "Question changed during publication: {q}"
+            );
         }
-        self.phase.replies.clear();
-        self.phase.publishing = None;
-        self.phase.last = Some((digest.into(), p.path.clone(), hash(p.text.as_bytes())));
-        self.refresh_questions(w)?;
-        store.save(&self.id, self)?;
+        next.phase.closed.extend(final_hashes);
+        next.complete_publication(&p, digest);
+        next.refresh_questions(w)?;
+        store.save(&next.id, &next)?;
+        *self = next;
         Ok(format!("Saved {}", p.path))
+    }
+
+    fn complete_publication(&mut self, p: &Publication, digest: &str) {
+        for (path, mut reply) in std::mem::take(&mut self.phase.replies) {
+            if let Some(scope) = reply.estimate.as_ref().or(reply.ranges.as_ref()) {
+                self.phase.sizing.insert(
+                    path.clone(),
+                    estimate::Basis {
+                        scope: scope.clone(),
+                        publication: (p.path.clone(), hash(p.text.as_bytes())),
+                        question_hash: self.phase.closed[&path].clone(),
+                        full: reply.ranges.is_some(),
+                    },
+                );
+            } else if let Some(old) = self.phase.previous_basis(&path) {
+                self.phase.sizing.insert(path.clone(), old);
+            }
+            if p.notes
+                .iter()
+                .any(|(q, h, _)| q == &path && *h == reply.question_hash)
+                && self.phase.sizing.values().any(|b| {
+                    b.scope
+                        .sibling
+                        .as_ref()
+                        .is_some_and(|(q, h)| *q == path && *h == reply.question_hash)
+                })
+            {
+                self.phase
+                    .transitions
+                    .entry(path.clone())
+                    .or_insert_with(|| estimate::Transition {
+                        before: reply.question_hash.clone(),
+                        after: self.phase.closed[&path].clone(),
+                        publication: (p.path.clone(), hash(p.text.as_bytes())),
+                        expected: reply.remaining.take(),
+                    });
+            }
+            self.phase.held.remove(&path);
+            if !p.notes.iter().any(|(q, _, _)| q == &path) {
+                reply.decision = None;
+                if reply.estimate.is_some() {
+                    reply.receipt = Some((p.path.clone(), hash(p.text.as_bytes())));
+                }
+                self.phase.held.insert(path, reply);
+            }
+        }
+        self.phase.last = Some((digest.into(), p.path.clone(), hash(p.text.as_bytes())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responses_projection_requires_the_exact_tool_result_and_preserves_other_items() {
+        let q = "07_Decisions/QUESTION-a.md";
+        let rows = [ClarificationReceipt::Published {
+            question: q.into(),
+            question_id: "QUESTION-a".into(),
+            question_sha256: "a".repeat(64),
+            answer_path: "answer.md".into(),
+            answer_sha256: "b".repeat(64),
+            resolution: "answer.md#QUESTION-a".into(),
+            section: "QUESTION-a".into(),
+        }];
+        let call = |id: &str, tool: &str| json!({"type":"function_call","name":tool,"call_id":id,"arguments":json!({"path":q}).to_string()});
+        let result = |id: &str| json!({"type":"function_call_output","call_id":id,"output":staging_notice(q).to_string()});
+        let mut wire = vec![
+            json!({"role":"user","content":staging_notice(q).to_string()}),
+            json!({"role":"assistant","content":"Previously staged."}),
+            call("one", "read_document"),
+            result("one"),
+            call("two", "resolve_clarification"),
+            result("other"),
+            json!({"type":"function_call_output","call_id":"two","output":"unrelated"}),
+            call("one", "resolve_clarification"),
+            result("one"),
+        ];
+        let before = wire.clone();
+        assert!(author_context(&[], &mut wire).unwrap().is_empty());
+        assert_eq!(wire, before);
+        author_context(&rows, &mut wire).unwrap();
+        assert_eq!(wire[..8], before[..8]);
+        assert_eq!(wire[8]["call_id"], "one");
+        let output: Value = serde_json::from_str(wire[8]["output"].as_str().unwrap()).unwrap();
+        assert_eq!(output["current_receipt"], json!(rows[0]));
     }
 }

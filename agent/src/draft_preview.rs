@@ -19,13 +19,21 @@ pub struct Preview {
     pub path: String,
     pub text: String,
     pub(crate) packet_sha256: String,
+    #[serde(default)]
+    pub(crate) scoped_prd: bool,
     call_sha256: String,
     baselines_sha256: String,
     pub(crate) confirmed_at: Option<String>,
 }
 
 impl Preview {
-    pub(crate) fn new(w: &Workspace, call: &Call, args: &Value, packet: &Packet) -> Result<Self> {
+    pub(crate) fn new(
+        w: &Workspace,
+        call: &Call,
+        args: &Value,
+        packet: &Packet,
+        scoped_prd: bool,
+    ) -> Result<Self> {
         let before = if let Some(expected) = args["expected_hash"].as_str() {
             let before = w.read(&packet.path)?;
             ensure!(
@@ -61,6 +69,31 @@ impl Preview {
         for source in &packet.sources {
             writeln!(text, "- {} · SHA256 {}", source.path, source.sha256)?;
         }
+        let meta = parse_note(&packet.candidate)?.0;
+        if let Some(obs) = meta.get("capacity_observation") {
+            let src = packet
+                .sources
+                .iter()
+                .find(|s| s.path == meta["capacity_source"])
+                .context("Missing original observation")?;
+            let (_, _, lo, hi) =
+                crate::planning::discussion_input(&meta, &src.content, &packet.document_language)?;
+            writeln!(
+                text,
+                "\nCheck the proposed transcription against {} lines {lo}-{hi}. Reject any mismatch, missing range or unsupported assumption. Discussion draft only.\n{}",
+                src.path,
+                serde_json::to_string_pretty(obs)?
+            )?;
+            for (i, line) in src
+                .content
+                .lines()
+                .enumerate()
+                .skip(lo - 1)
+                .take(hi - lo + 1)
+            {
+                writeln!(text, "  {} | {}", i + 1, line)?;
+            }
+        }
         if !baselines.is_empty() {
             text.push_str("\nApplicable baseline manifests\n");
             for baseline in &baselines {
@@ -88,18 +121,39 @@ impl Preview {
             path: packet.path.clone(),
             text,
             packet_sha256: packet.fingerprint()?,
+            scoped_prd,
             call_sha256: hash(&serde_json::to_vec(call)?),
             baselines_sha256: hash(&serde_json::to_vec(&baselines)?),
             confirmed_at: None,
         })
     }
 
-    pub(crate) fn ensure_current(&self, w: &Workspace, call: &Call, args: &Value) -> Result<()> {
+    pub(crate) fn ensure_current(
+        &self,
+        w: &Workspace,
+        call: &Call,
+        args: &Value,
+        session: &crate::runtime::Session,
+    ) -> Result<Packet> {
         ensure!(
             self.call_sha256 == hash(&serde_json::to_vec(call)?),
             "Draft call changed"
         );
-        let packet = Packet::prepare(w, args)?;
+        let packet = if self.scoped_prd && crate::runtime::estimate_command(args) {
+            session.estimate_packet(w, args)?
+        } else if self.scoped_prd {
+            let (meta, _) = parse_note(crate::tools::string(args, "content")?)?;
+            Packet::provisional(
+                w,
+                args,
+                &(
+                    crate::tools::string(&meta, "id")?.into(),
+                    crate::tools::string(&meta, "type")?.into(),
+                ),
+            )?
+        } else {
+            Packet::prepare(w, args)?
+        };
         ensure!(
             self.packet_sha256 == packet.fingerprint()?,
             "Draft or evidence changed"
@@ -109,7 +163,7 @@ impl Preview {
             self.baselines_sha256 == hash(&serde_json::to_vec(&baselines)?),
             "Applicable baseline versions or decisions changed"
         );
-        Ok(())
+        Ok(packet)
     }
 }
 
@@ -182,4 +236,10 @@ fn baseline_versions(records: &Records, packet: &Packet) -> Result<Vec<BaselineV
             })
         })
         .collect()
+}
+
+pub(crate) fn baseline_digest(records: &Records, packet: &Packet) -> Result<String> {
+    Ok(hash(&serde_json::to_vec(&baseline_versions(
+        records, packet,
+    )?)?))
 }

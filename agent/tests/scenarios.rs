@@ -273,3 +273,216 @@ fn failed_batch_audit_rolls_back_all_assignments_and_missing_destinations_are_re
         "missing field",
     );
 }
+
+#[test]
+fn advisory_simulation_does_not_schedule_an_unassigned_estimate() {
+    let (_dir, w) = fixture();
+    let (mut m, b) = workspace::parse_note(&w.read(A).unwrap()).unwrap();
+    m["owner"] = Value::Null;
+    m["sprint"] = Value::Null;
+    put(&w, A, m.clone(), &b);
+    let original = w.read(A).unwrap();
+    let report = pm_agent::planning::run(&w, &[]).unwrap();
+    let items = &report["forecast"]["items"];
+    for (id, state) in [
+        ("PBI-A", "estimated_unassigned"),
+        ("PBI-B", "assigned"),
+        ("PBI-C", "unestimated"),
+    ] {
+        assert!(
+            items
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == id && i["assignment_status"] == state),
+            "{items}"
+        );
+    }
+    let markdown = w.read(REPORT).unwrap();
+    assert!(
+        markdown
+            .lines()
+            .any(|l| l.contains("PBI-A") && l.contains("3.00") && l.contains("Unscheduled"))
+    );
+    assert!(
+        markdown
+            .lines()
+            .any(|l| l.contains("PBI-C") && l.contains("Unestimated") && l.contains("Unscheduled"))
+    );
+    let model = save_comparison(&w, specification().path());
+    assert_eq!(
+        model["scenarios"]["Together"]["forecast"]["caps"][1]["effort"],
+        5.
+    );
+    rejected(cli(&w, &["review", "MODEL-1", "Together"]), "OWNERSHIP");
+    assert_eq!(w.read(A).unwrap(), original);
+    m["owner"] = json!("Synthetic developer");
+    put(&w, A, m, &b);
+    rejected(
+        cli(&w, &["review", "MODEL-1", "Together"]),
+        "Planning inputs changed",
+    );
+}
+
+#[test]
+fn native_estimate_headers_preserve_bytes_and_distinguish_unknown_effort() {
+    let (_dir, w) = fixture();
+    let (mut meta, _) = workspace::parse_note(&w.read(A).unwrap()).unwrap();
+    meta["sprint"] = Value::Null;
+    let plan = || {
+        Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["--config", "/missing-provider.toml", "pm", "plan"])
+            .output()
+            .unwrap()
+    };
+    let write_est = |meta: &Value, table: &str| {
+        put(
+            &w,
+            A,
+            meta.clone(),
+            &format!("# Work\n\n- AC-01: Outcome.\n\n## Estimates and assumptions\n\n{table}"),
+        )
+    };
+    let row = |h: &str, n: &str| format!("| {h} |\n|---|---|---|---|\n| 開發 | {n} |");
+    let good = row("Role | O | M | P", "1 | 2 | 3");
+    let alias = row("角色 | O | M | P", "1 | 2 | 3");
+    let sample = format!("## Examples\n\n{good}");
+    let unrelated = "| Person | Role |\n|---|---|\n| Team | QA |";
+    for (t, state) in [
+        (good.clone(), "ok"),
+        (alias.clone(), "ok"),
+        (format!("{alias}\n\n{sample}"), "ok"),
+        (format!("{good}\n\n{alias}"), "invalid"),
+        (row("role | O | M | P", "1 | 2 | 3"), "invalid"),
+        (row("Team | O | M | P", "1 | 2 | 3"), "invalid"),
+        (row("角色 | M | O | P", "1 | 2 | 3"), "invalid"),
+        (row("Role | O | M | P", "1 | bad | 3"), "invalid"),
+        (row("角色 | O | M | P", "3 | 2 | 1"), "invalid"),
+        (row("角色 | O | M | P", " | | "), "missing"),
+        (String::new(), "missing"),
+        (sample, "missing"),
+        (unrelated.into(), "missing"),
+        (format!("```md\n{alias}\n```"), "missing"),
+    ] {
+        write_est(&meta, &t);
+        let before = w.read(A).unwrap();
+        let result = value(plan());
+        assert_eq!(before, w.read(A).unwrap());
+        let f = &result["forecast"];
+        let a = f["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == "PBI-A")
+            .unwrap();
+        assert!(
+            f["caps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| !c["items"].as_array().unwrap().contains(&json!("PBI-A")))
+        );
+        if state == "ok" {
+            assert_eq!(a["original"], 2.0, "{t} {a}");
+            assert_eq!(a["assignment_status"], "estimated_unassigned");
+        } else {
+            assert_eq!(a["estimate_issue"]["kind"], state, "{t} {a}");
+            assert!(a["remaining"].is_null() && a["sprint"].is_null());
+            let message = a["estimate_issue"]["message"].as_str().unwrap();
+            assert!(message.contains("PBI-A") && message.contains("Role | O | M | P"));
+            let mut assigned = meta.clone();
+            assigned["sprint"] = json!(1);
+            write_est(&assigned, &t);
+            let bad = plan();
+            assert!(!bad.status.success());
+            let problem: Value = serde_json::from_slice(&bad.stdout).unwrap();
+            assert!(
+                problem["forecast"].is_null()
+                    && problem["stderr"].as_str().unwrap().contains("PBI-A")
+            );
+        }
+    }
+    let people = "06_Delivery/People.md";
+    write(
+        &w,
+        people,
+        &w.read(people).unwrap().replace("Backend", "開發"),
+    );
+    let b = w.read(B).unwrap().replace("Backend", "開發");
+    write(&w, B, &b);
+    meta["delivery_status"] = json!("in_progress");
+    meta["sprint"] = json!(1);
+    for h in ["Role", "角色"] {
+        let remaining = row(
+            &format!("{h} | Remaining O | Remaining M | Remaining P"),
+            "0 | 1 | 2",
+        );
+        write_est(&meta, &format!("{alias}\n\n{remaining}"));
+        let result = value(plan());
+        let f = &result["forecast"];
+        assert_eq!(f["caps"][0]["effort"], 1.);
+        assert_eq!(f["items"][0]["original"], 2.);
+    }
+    write_est(
+        &meta,
+        &format!(
+            "{alias}\n\n{}",
+            row(
+                "角色 | Remaining M | Remaining O | Remaining P",
+                "0 | 1 | 2"
+            )
+        ),
+    );
+    assert!(!plan().status.success());
+}
+
+#[test]
+fn p2_only_unsectioned_or_designated_estimates_reach_the_move_preview() {
+    let (_dir, w) = fixture();
+    let (mut m, _) = workspace::parse_note(&w.read(A).unwrap()).unwrap();
+    m["sprint"] = Value::Null;
+    for (prefix, valid) in [
+        ("## Example", false),
+        ("### Example", false),
+        ("# Work\n\n## Example", false),
+        ("", true),
+        ("# Work", true),
+        ("# Work\n\n## Estimates", true),
+        ("# Work\n\n## 估算", true),
+        ("## Estimates", true),
+        ("## 估算", true),
+    ] {
+        let text = format!(
+            "{prefix}\n\n- AC-01: Fixture outcome.\n\n| 角色 | O | M | P |\n|---|---|---|---|\n| Backend | 1 | 2 | 3 |"
+        );
+        put(&w, A, m.clone(), &text);
+        let before = w.read(A).unwrap();
+        let f = value(
+            Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .args(["--config", "/missing-provider.toml", "pm", "plan"])
+                .output()
+                .unwrap(),
+        );
+        let item = &f["forecast"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == "PBI-A")
+            .unwrap();
+        assert_eq!(item["original"].as_f64(), valid.then_some(2.), "{prefix}");
+        let e = pm_agent::schedule::propose(&w, A, &workspace::hash(before.as_bytes()), Some(1))
+            .unwrap();
+        let r = e.preview(&w);
+        if prefix.starts_with("# ") {
+            assert_eq!(r.is_ok(), valid, "{prefix}: {:?}", r.err());
+        } else {
+            // Legacy inputs are readable. Editing still requires a document title.
+            assert!(r.err().unwrap().to_string().contains("document heading"));
+        }
+        assert_eq!(before, w.read(A).unwrap());
+    }
+}

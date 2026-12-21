@@ -12,8 +12,7 @@ const PEOPLE: &[&str] = &[
     "Person", "Role", "Sprint", "Project", "FTE", "Workdays", "Absence", "Focus", "Reserve",
 ];
 const PERIODS: &[&str] = &["Sprint", "Start", "End", "Goal"];
-const ESTIMATE: &[&str] = &["Role", "O", "M", "P"];
-const REMAINING: &[&str] = &["Role", "Remaining O", "Remaining M", "Remaining P"];
+use crate::planning::{ESTIMATE, REMAINING};
 
 #[derive(Clone, Copy, Debug)]
 pub enum FieldType {
@@ -224,6 +223,9 @@ fn display(v: &Value) -> String {
     }
 }
 fn table_range(body: &str, columns: &[&str]) -> Result<Option<std::ops::Range<usize>>> {
+    if columns == ESTIMATE || columns == REMAINING {
+        return planning::estimate_range(body, columns);
+    }
     let mut start = 0;
     let mut found = None;
     let mut fenced = false;
@@ -268,7 +270,13 @@ fn tables(path: &str, kind: &str, body: &str) -> Result<Vec<Table>> {
             let range = table_range(body, columns)?;
             let rows = range
                 .as_ref()
-                .map(|r| planning::table(&body[r.clone()], columns))
+                .map(|r| {
+                    if kind == "pbi" {
+                        planning::estimate_rows(&body[r.clone()], columns)
+                    } else {
+                        planning::table(&body[r.clone()], columns)
+                    }
+                })
                 .transpose()?
                 .unwrap_or_default();
             Ok(Table {
@@ -583,9 +591,26 @@ impl Edit {
                 continue;
             }
             let range = table_range(&body, table.columns)?;
+            let mut header = table.columns.join(" | ");
+            if let Some(r) = &range
+                && (table.columns == ESTIMATE || table.columns == REMAINING)
+            {
+                let raw = &body[r.clone()];
+                if planning::estimate_rows(raw, table.columns)? == table.rows {
+                    continue;
+                }
+                header = raw
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .trim_matches('|')
+                    .trim()
+                    .into();
+            }
             let mut rendered = format!(
                 "| {} |\n| {} |\n",
-                table.columns.join(" | "),
+                header,
                 vec!["---"; table.columns.len()].join(" | ")
             );
             for row in &table.rows {
@@ -594,6 +619,19 @@ impl Edit {
             if let Some(range) = range {
                 body.replace_range(range, &rendered);
             } else {
+                if table.columns == ESTIMATE || table.columns == REMAINING {
+                    // Keep an existing legacy table in the same scope when adding its sibling.
+                    let sibling = if table.columns == ESTIMATE {
+                        REMAINING
+                    } else {
+                        ESTIMATE
+                    };
+                    if let Some(other) = table_range(&body, sibling)? {
+                        body.insert_str(other.end, &format!("\n\n{rendered}"));
+                        continue;
+                    }
+                    body.push_str("\n\n## Estimates and assumptions");
+                }
                 body.push_str(&format!("\n\n{rendered}"));
             }
         }
@@ -748,6 +786,8 @@ impl Edit {
                     Some("done" | "cancelled")
                 )
             {
+                crate::schedule::require_assignment_owner(&d.metadata)?;
+                planning::require_applicable(w, &d.path, &d.metadata, &d.body)?;
                 let table = self
                     .tables
                     .iter()

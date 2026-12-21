@@ -1,0 +1,1 @@
+{"schema":"development-window-v1","condition":"首波人工補位","start_month":"2027-03","workdays":[20,19,21,19],"developers":2,"fte_each":0.75,"focus":0.8,"reserve":0.15,"absence_each":[0,0,0,0],"development_ranges":[["課程目錄及管理",12,18],["報名及狀態",18,26],["名額及名單",10,16],["初期候補流程",8,14],["串接與試辦修正",8,15]]}

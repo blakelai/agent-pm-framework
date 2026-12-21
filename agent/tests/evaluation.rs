@@ -890,13 +890,13 @@ fn supported_review(content: &str, source: &str, checked: &[String]) -> String {
         if unit.text.starts_with('#') || unit.text.starts_with('|') {
             json!({"unit_id":unit.id,"classification":"structural","rationale":"Synthetic fixture markup.","evidence":[]})
         } else {
-            json!({"unit_id":unit.id,"classification":"supported","rationale":"Scripted judgment for protocol testing only.","evidence":[{"path":"01_Sources/Assets/interview.txt","quote":source}]})
+            json!({"unit_id":unit.id,"classification":"supported","rationale":"Scripted judgment for protocol testing only.","evidence":[{"source_id":1,"start_line":1,"end_line":source.lines().count()}]})
         }
     }).collect();
     message(vec![call(
         "review",
         "submit_grounding_review",
-        json!({"decision":"supported","checked_sources":checked,"assessments":assessments,"findings":[],"question":"","body":""}),
+        json!({"decision":"supported","checked_sources":(1..=checked.len()).collect::<Vec<_>>(),"assessments":assessments,"findings":[],"question":"","body":""}),
     )])
 }
 

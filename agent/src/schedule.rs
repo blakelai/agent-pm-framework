@@ -12,6 +12,15 @@ pub const PEOPLE: &str = "06_Delivery/People.md";
 pub const ITERATIONS: &str = "06_Delivery/Iterations.md";
 pub const PLANNING: &str = "06_Delivery/Planning.md";
 
+fn excess(c: &planning::Capacity) -> String {
+    let qualifier = if c.incomplete_items.is_empty() {
+        ""
+    } else {
+        "at least "
+    };
+    format!("{qualifier}{:.2}", c.effort - c.capacity)
+}
+
 pub struct Snapshot {
     pub loaded_at: String,
     pub periods: Vec<Period>,
@@ -104,12 +113,17 @@ impl Snapshot {
             for c in &f.caps {
                 if c.effort > c.capacity {
                     result.push(format!(
-                        "Sprint {} / {}: demand {:.2} exceeds capacity {:.2} by {:.2} person-days",
+                        "Sprint {} / {}: {}demand {:.2} exceeds capacity {:.2} by {} person-days",
                         c.sprint,
                         c.role,
+                        if c.incomplete_items.is_empty() {
+                            ""
+                        } else {
+                            "known "
+                        },
                         c.effort,
                         c.capacity,
-                        c.effort - c.capacity
+                        excess(c)
                     ));
                 }
             }
@@ -133,6 +147,14 @@ impl Snapshot {
 
 /// The user's selected target is applied only in memory. Existing editor checks
 /// govern the later review/save; neither forecasts nor records are written here.
+pub(crate) fn require_assignment_owner(m: &serde_json::Value) -> Result<()> {
+    ensure!(
+        m["owner"].as_str().is_some_and(|s| !s.trim().is_empty()),
+        "OWNERSHIP: record the actual owner before assigning a Sprint. Keep sprint null and put tentative periods in an advisory plan or scenario."
+    );
+    Ok(())
+}
+
 pub fn propose(
     w: &Workspace,
     path: &str,
@@ -154,6 +176,10 @@ pub fn propose(
         "Completed or cancelled work is historical; create or refine active work instead"
     );
     if let Some(sprint) = sprint {
+        require_assignment_owner(&d.metadata)?;
+        let mut proposed = d.metadata.clone();
+        proposed["sprint"] = serde_json::json!(sprint);
+        planning::require_applicable(w, path, &proposed, &d.body)?;
         ensure!(
             periods(w)?.iter().any(|p| p.sprint == sprint),
             "Select a recorded iteration"
@@ -203,12 +229,21 @@ pub(crate) fn impact(before: Result<impl Borrow<Forecast>>, after: &Forecast) ->
             .as_ref()
             .and_then(|b| b.caps.iter().find(|c| c.sprint == sprint && c.role == role));
         if before.is_some()
-            && a.map(|c| (c.capacity, c.effort)) == b.map(|c| (c.capacity, c.effort))
+            && a.map(|c| (c.capacity, c.effort, &c.incomplete_items))
+                == b.map(|c| (c.capacity, c.effort, &c.incomplete_items))
         {
             continue;
         }
         let show = |c: Option<&planning::Capacity>| {
             c.map(|c| {
+                if !c.incomplete_items.is_empty() {
+                    return format!(
+                        "capacity {:.2}, known demand {:.2}, balance unknown ({})",
+                        c.capacity,
+                        c.effort,
+                        c.incomplete_items.join(", ")
+                    );
+                }
                 format!(
                     "capacity {:.2}, demand {:.2}, balance {:.2}",
                     c.capacity,
@@ -227,10 +262,10 @@ pub(crate) fn impact(before: Result<impl Borrow<Forecast>>, after: &Forecast) ->
     for c in &after.caps {
         if c.effort > c.capacity {
             lines.push(format!(
-                "Over capacity: Sprint {} / {} by {:.2} person-days",
+                "Over capacity: Sprint {} / {} by {} person-days",
                 c.sprint,
                 c.role,
-                c.effort - c.capacity
+                excess(c)
             ));
         }
     }
@@ -239,4 +274,47 @@ pub(crate) fn impact(before: Result<impl Borrow<Forecast>>, after: &Forecast) ->
             .into(),
     );
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn excess_is_only_a_lower_bound_with_unpriced_work() {
+        for incomplete in [true, false] {
+            let snapshot = Snapshot {
+                loaded_at: String::new(),
+                periods: vec![],
+                items: vec![],
+                people: vec![],
+                problems: vec![],
+                forecast: Some(Forecast {
+                    as_of: chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+                    periods: vec![],
+                    items: vec![],
+                    messages: vec![],
+                    caps: vec![planning::Capacity {
+                        sprint: 3,
+                        role: "QA".into(),
+                        capacity: 1.6,
+                        effort: 3.,
+                        incomplete_items: if incomplete {
+                            vec!["PBI-QA".into()]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    }],
+                }),
+            };
+            let f = snapshot.forecast.as_ref().unwrap();
+            let notice = if incomplete {
+                "by at least 1.40 person-days"
+            } else {
+                "by 1.40 person-days"
+            };
+            assert!(snapshot.signals().iter().any(|line| line.ends_with(notice)));
+            assert!(impact(Ok(f), f).iter().any(|line| line.ends_with(notice)));
+        }
+    }
 }

@@ -1,6 +1,6 @@
 //! Deterministic rolling forecasts from the existing Markdown contract.
 //! Unknown effort is represented explicitly; this module never assigns work or dates.
-use crate::workspace::{Document, Workspace, atomic_write, hash, note, parse_note};
+use crate::workspace::{Document, Workspace, atomic_write_with, hash, note, parse_note};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,26 @@ pub struct Capacity {
     pub capacity: f64,
     pub effort: f64,
     pub items: Vec<String>,
+    /// Known effort is only a subtotal if any assigned demand lacks a role split.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub incomplete_items: Vec<String>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateState {
+    ThreePoint,
+    ExpectedOnly(f64),
+    Pending,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Applicability {
+    pub question: String,
+    pub question_hash: String,
+    pub source: String,
+    pub sha256: String,
+    pub state: EstimateState,
+}
+type Decisions = BTreeMap<String, Applicability>;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
@@ -56,7 +75,21 @@ pub struct Item {
     pub sprint: Option<i64>,
     pub original: Option<f64>,
     pub remaining: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assignment_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_issue: Option<EstimateIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applicability: Option<Applicability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub historical_comparison: Option<f64>,
 }
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EstimateIssue {
+    pub kind: String,
+    pub message: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Forecast {
     pub as_of: NaiveDate,
@@ -122,20 +155,161 @@ fn finite(value: f64) -> Result<f64> {
     );
     Ok(value)
 }
+fn available_days(fte: f64, days: f64, absence: f64, focus: f64, reserve: f64) -> Result<f64> {
+    ensure!(
+        (0. ..=1.).contains(&fte)
+            && days >= 0.
+            && absence >= 0.
+            && absence <= fte * days
+            && focus > 0.
+            && focus <= 1.
+            && (0. ..1.).contains(&reserve),
+        "Capacity inputs outside allowed range"
+    );
+
+    finite((fte * days - absence) * focus * (1. - reserve))
+}
+fn capacity_balance(capacity: f64, demand: f64) -> Result<f64> {
+    finite(capacity - demand)
+}
+
 fn number(s: &str) -> Result<f64> {
     finite(s.parse().context("Expected a numeric planning input")?)
 }
 fn sum(values: impl Iterator<Item = f64>) -> Result<f64> {
     finite(values.fold(0., |total, value| total + value))
 }
-fn effort(body: &str, remaining: bool) -> Result<BTreeMap<String, f64>> {
-    let headers = if remaining {
-        ["Role", "Remaining O", "Remaining M", "Remaining P"]
-    } else {
-        ["Role", "O", "M", "P"]
-    };
+pub(crate) const ESTIMATE: &[&str] = &["Role", "O", "M", "P"];
+pub(crate) const REMAINING: &[&str] = &["Role", "Remaining O", "Remaining M", "Remaining P"];
+
+fn estimate_heading(title: &str) -> bool {
+    matches!(
+        title,
+        "Effort"
+            | "Effort and assumptions"
+            | "Estimation"
+            | "Three-point estimate"
+            | "Estimates and assumptions"
+            | "Estimate and assumptions"
+            | "Remaining effort"
+            | "估算與前提"
+            | "工作量估算"
+            | "三點估算與假設"
+            | "剩餘工作估算"
+            | "Estimates"
+            | "Estimate"
+            | "Three-point estimates"
+            | "Remaining estimates"
+            | "估算"
+            | "三點估算"
+            | "估算與假設"
+            | "估算及假設"
+            | "剩餘估算"
+            | "剩餘工作量"
+    )
+}
+
+// Share the exact Markdown range with the editor. Never search data rows,
+// fenced examples or comments for a header. Legacy unsectioned PBIs may
+// identify an estimate by the exact column signature alone.
+pub(crate) fn estimate_range(
+    body: &str,
+    columns: &[&str],
+) -> Result<Option<std::ops::Range<usize>>> {
+    use pulldown_cmark::{Event, Tag};
+    let prose = crate::markdown::Prose::new(body);
+    let headings = prose.headings();
+    let designated = headings
+        .iter()
+        .any(|h| h.path.last().is_some_and(|t| estimate_heading(t)));
+    let mut found = None;
+    for (event, span) in prose.parser().into_offset_iter() {
+        if !matches!(event, Event::Start(Tag::Table(_))) {
+            continue;
+        }
+        let Some(range) = prose.source_range(span) else {
+            continue;
+        };
+        let preceding = headings.partition_point(|h| h.content_end <= range.start);
+        let section = headings[..preceding].last();
+        let in_block = section.is_some_and(|h| h.path.iter().any(|t| estimate_heading(t)));
+        // A lone H2 has no ancestors either. Only the first H1 can be a
+        // document title in a legacy PBI with no explicit estimate section.
+        let unsectioned = preceding == 0
+            || (preceding == 1 && headings[0].level == pulldown_cmark::HeadingLevel::H1);
+        if !in_block && (designated || !unsectioned) {
+            continue;
+        }
+        let raw = &body[range.clone()];
+        let first = raw.lines().next().unwrap_or_default().trim();
+        let cells = first
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        if cells.len() == 4 && matches!(cells[0], "Role" | "角色") && cells[1..] == columns[1..] {
+            ensure!(
+                first.starts_with('|') && raw.lines().all(|l| l.trim_start().starts_with('|')),
+                "Use leading pipes on estimate rows"
+            );
+            ensure!(found.is_none(), "Duplicate estimate tables");
+            found = Some(range);
+        } else {
+            let attempted = columns[1..].iter().filter(|v| cells.contains(v)).count() >= 2;
+            let unknown = in_block
+                && columns == ESTIMATE
+                && cells.len() == 4
+                && matches!(cells[0], "Role" | "角色")
+                && !cells.iter().any(|c| c.starts_with("Remaining "));
+            ensure!(
+                !(unknown || attempted && (in_block || cells.len() == 4)),
+                "Invalid estimate header or order"
+            );
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn estimate_rows(block: &str, columns: &[&str]) -> Result<Vec<Vec<String>>> {
+    let mut actual = columns.to_vec();
+    if block.lines().next().is_some_and(|line| {
+        line.trim()
+            .trim_matches('|')
+            .split('|')
+            .next()
+            .is_some_and(|name| name.trim() == "角色")
+    }) {
+        actual[0] = "角色";
+    }
+    table(block, &actual)
+}
+
+#[derive(Debug)]
+pub(crate) struct MissingEstimate;
+impl std::fmt::Display for MissingEstimate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Missing estimate")
+    }
+}
+impl std::error::Error for MissingEstimate {}
+
+pub(crate) fn effort(body: &str, remaining: bool) -> Result<BTreeMap<String, f64>> {
+    let headers = if remaining { REMAINING } else { ESTIMATE };
+    parse_effort(body, headers).with_context(|| {
+        format!(
+            "Provide one | {} | table with numeric 0 <= O <= M <= P per role",
+            headers.join(" | ")
+        )
+    })
+}
+fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
+    let range = estimate_range(body, headers)?.context(MissingEstimate)?;
+    let rows = estimate_rows(&body[range], headers)?;
+    if rows.iter().all(|r| r[1..].iter().all(String::is_empty)) {
+        return Err(MissingEstimate.into());
+    }
     let mut result = BTreeMap::new();
-    for row in table(body, &headers)? {
+    for row in rows {
         let role = &row[0];
         ensure!(
             !role.is_empty() && !result.contains_key(role),
@@ -215,7 +389,7 @@ fn calculate_with(
             read(workspace, path)
         }
     };
-    let documents = || {
+    let documents = || -> Result<Vec<Document>> {
         let mut documents = workspace.documents()?;
         if let Some((path, content)) = replacement {
             let (metadata, body) = parse_note(content)?;
@@ -232,7 +406,9 @@ fn calculate_with(
         }
         Ok(documents)
     };
-    calculate_from(t, read_input, documents)
+    let docs = documents()?;
+    let decisions = crate::runtime::applicability(workspace, &docs)?;
+    calculate_from(t, read_input, || Ok(docs), &decisions, &BTreeMap::new())
 }
 
 fn check_links(workspace: &Workspace) -> Result<()> {
@@ -262,6 +438,7 @@ const INPUTS: [&str; 4] = [
 pub(crate) struct PinnedInputs {
     pub pins: BTreeMap<String, String>,
     pub items: Vec<Document>,
+    decisions: Decisions,
     notes: BTreeMap<&'static str, String>,
     catalog: Catalog,
 }
@@ -279,14 +456,22 @@ impl PinnedInputs {
             pins.insert(path.into(), hash(text.as_bytes()));
             notes.insert(path, text);
         }
-        let items: Vec<_> = w
-            .documents()?
+        let docs = w.documents()?;
+        let decisions = crate::runtime::applicability(w, &docs)?;
+        for (path, decision) in &decisions {
+            pins.insert(
+                format!("estimate:{path}"),
+                hash(&serde_json::to_vec(decision)?),
+            );
+        }
+        let items: Vec<_> = docs
             .into_iter()
             .filter(|d| managed(d) && d.kind == "pbi")
             .collect();
         pins.extend(items.iter().map(|d| (d.path.clone(), d.hash.clone())));
         Ok(Self {
             pins,
+            decisions,
             items,
             notes,
             catalog,
@@ -294,7 +479,7 @@ impl PinnedInputs {
     }
 
     pub fn forecast(&self, moves: &BTreeMap<String, Option<i64>>) -> Result<Forecast> {
-        self.calculate(|| {
+        self.calculate(moves, || {
             let mut docs = self.items.clone();
             for doc in &mut docs {
                 if let Some(sprint) = doc.id.as_ref().and_then(|id| moves.get(id)) {
@@ -306,7 +491,7 @@ impl PinnedInputs {
     }
 
     pub fn forecast_edits(&self, changes: &BTreeMap<&str, &str>) -> Result<Forecast> {
-        self.calculate(|| {
+        self.calculate(&BTreeMap::new(), || {
             let mut docs = self.items.clone();
             for doc in &mut docs {
                 if let Some(content) = changes.get(doc.path.as_str()) {
@@ -317,11 +502,17 @@ impl PinnedInputs {
         })
     }
 
-    fn calculate(&self, documents: impl FnOnce() -> Result<Vec<Document>>) -> Result<Forecast> {
+    fn calculate(
+        &self,
+        moves: &BTreeMap<String, Option<i64>>,
+        documents: impl FnOnce() -> Result<Vec<Document>>,
+    ) -> Result<Forecast> {
         calculate_from(
             &self.catalog,
             |path| parse_note(&self.notes[path]).with_context(|| path.to_owned()),
             documents,
+            &self.decisions,
+            moves,
         )
     }
 }
@@ -330,6 +521,8 @@ fn calculate_from(
     t: &Catalog,
     read_input: impl Fn(&str) -> Result<(Value, String)>,
     documents: impl FnOnce() -> Result<Vec<Document>>,
+    decisions: &Decisions,
+    moves: &BTreeMap<String, Option<i64>>,
 ) -> Result<Forecast> {
     let (_, body) = read_input("06_Delivery/Iterations.md")?;
     let mut periods = BTreeMap::new();
@@ -397,16 +590,7 @@ fn calculate_from(
             number(&row[7])?,
             number(&row[8])?,
         );
-        ensure!(
-            (0. ..=1.).contains(&fte)
-                && days >= 0.
-                && absence >= 0.
-                && absence <= fte * days
-                && focus > 0.
-                && focus <= 1.
-                && (0. ..1.).contains(&reserve),
-            "Capacity inputs outside allowed range"
-        );
+        let available = available_days(fte, days, absence, focus, reserve)?;
         let period = &periods[&sprint];
         let window = ((period.end - period.start.max(as_of)).num_days() + 1).max(0);
         ensure!(
@@ -437,7 +621,7 @@ fn calculate_from(
                 ..Default::default()
             });
         if period.end >= as_of {
-            cap.capacity = finite(cap.capacity + (fte * days - absence) * focus * (1. - reserve))?;
+            cap.capacity = finite(cap.capacity + available)?;
         }
     }
     if caps.is_empty() {
@@ -497,6 +681,10 @@ fn calculate_from(
             sprint,
             original: None,
             remaining: None,
+            assignment_status: "inactive".into(),
+            estimate_issue: None,
+            applicability: None,
+            historical_comparison: None,
         };
         if matches!(state, "done" | "cancelled") {
             item.remaining = Some(0.);
@@ -515,22 +703,99 @@ fn calculate_from(
             };
             Ok((sum(initial.values().copied())?, remaining))
         })();
-        let estimate = match estimates {
-            Ok((initial, remaining)) => {
-                item.original = Some(initial);
-                item.remaining = Some(sum(remaining.values().copied())?);
-                Some(remaining)
+        let mut comparison = false;
+        let estimate = if let Some(basis) = decisions
+            .get(&d.path)
+            .filter(|b| b.state != EstimateState::ThreePoint)
+        {
+            item.applicability = Some(basis.clone());
+            item.historical_comparison = estimates.as_ref().ok().map(|v| v.0);
+            if let EstimateState::ExpectedOnly(days) = basis.state {
+                item.remaining = Some(days);
             }
-            Err(e) if sprint.is_some() => return Err(e.context(id.clone())),
-            Err(_) => None,
+            comparison = sprint.is_some() && moves.contains_key(id);
+            let label = match (&basis.state, t.language.as_str()) {
+                (EstimateState::ExpectedOnly(days), "zh-TW") => {
+                    format!("僅確認預期工作量 {days} 人日，三點估算待確認")
+                }
+                (EstimateState::ExpectedOnly(days), _) => {
+                    format!("Only expected effort confirmed: {days} person-days. Range pending")
+                }
+                (_, "zh-TW") => "工作量待確認，合計未知".to_owned(),
+                _ => "Effort pending. Total unknown".to_owned(),
+            };
+            let comparison_label = if t.language == "zh-TW" {
+                "原表僅供歷史模擬，不可指派"
+            } else {
+                "Historical comparison only, not assignable"
+            };
+            messages.push(format!("{id}: {label}. {comparison_label}."));
+            if comparison {
+                Some(
+                    estimates
+                        .with_context(|| format!("{id}: unavailable historical simulation"))?
+                        .1,
+                )
+            } else {
+                None
+            }
+        } else {
+            item.applicability = decisions.get(&d.path).cloned();
+            match estimates {
+                Ok((initial, remaining)) => {
+                    item.original = Some(initial);
+                    item.remaining = Some(sum(remaining.values().copied())?);
+                    Some(remaining)
+                }
+                Err(e) if sprint.is_some() => return Err(e.context(id.clone())),
+                Err(e) => {
+                    let kind = if e.is::<MissingEstimate>() {
+                        "missing"
+                    } else {
+                        "invalid"
+                    };
+                    item.estimate_issue = Some(EstimateIssue {
+                        kind: kind.into(),
+                        message: format!("{id}: {e:#}"),
+                    });
+                    None
+                }
+            }
         };
+        item.assignment_status = if comparison {
+            "historical_simulation"
+        } else if item
+            .applicability
+            .as_ref()
+            .is_some_and(|a| a.state != EstimateState::ThreePoint)
+        {
+            if sprint.is_some() {
+                "assignment_needs_review"
+            } else if item.remaining.is_some() {
+                "expected_only_unassigned"
+            } else {
+                "pending_estimate"
+            }
+        } else {
+            match (sprint, &estimate) {
+                (Some(_), _) => "assigned",
+                (None, Some(_)) => "estimated_unassigned",
+                (None, None) => "unestimated",
+            }
+        }
+        .into();
         if let Some(sprint) = sprint {
             let period = &periods[&sprint];
             ensure!(
                 period.end >= as_of,
                 "{id}: unfinished work assigned to a past Sprint; reschedule it"
             );
-            for (role, amount) in estimate.unwrap() {
+            if estimate.is_none() {
+                for c in caps.values_mut().filter(|c| c.sprint == sprint) {
+                    c.incomplete_items.push(id.clone());
+                }
+            }
+            for (role, amount) in estimate.into_iter().flatten() {
                 let cap = caps.get_mut(&(sprint, role.clone())).with_context(|| {
                     format!("{id}: no capacity row for {role}, Sprint {sprint}")
                 })?;
@@ -642,6 +907,13 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
             ]
         )?
     );
+    if plan
+        .items
+        .iter()
+        .any(|i| i.assignment_status == "assignment_needs_review")
+    {
+        body.push_str(if t.language=="zh-TW" {"> 已排程工作僅列已知小計。部分角色需求待確認，受影響迭代的餘裕未知。\n\n"} else {"> Scheduled effort is a known subtotal. Role demand is incomplete and affected Sprint balances are unknown.\n\n"});
+    }
     if !plan
         .items
         .iter()
@@ -664,7 +936,24 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
         t.text("capacity_header")?
     ));
     for c in &plan.caps {
-        let gap = c.capacity - c.effort;
+        if !c.incomplete_items.is_empty() {
+            let label = if t.language == "zh-TW" {
+                "需求不完整，僅列已知小計"
+            } else {
+                "Incomplete demand, known subtotal only"
+            };
+            body.push_str(&format!(
+                "| {} | {} | {:.2} | {:.2} | ? | {} ({}) |\n",
+                c.sprint,
+                c.role,
+                c.effort,
+                c.capacity,
+                label,
+                c.incomplete_items.join(", ")
+            ));
+            continue;
+        }
+        let gap = capacity_balance(c.capacity, c.effort)?;
         body.push_str(&format!(
             "| {} | {} | {:.2} | {:.2} | {:.2} | {} |\n",
             c.sprint,
@@ -696,6 +985,24 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
                 .unwrap_or(t.text("unscheduled")?)
         ));
     }
+    for item in &plan.items {
+        if let Some(value) = item.historical_comparison {
+            let label = if t.language == "zh-TW" {
+                "歷史估值，僅供比較"
+            } else {
+                "Historical estimate for comparison only"
+            };
+            body.push_str(&format!("\n> {} · {label}: {value:.2}\n", item.id));
+        }
+    }
+    for issue in plan
+        .items
+        .iter()
+        .filter_map(|i| i.estimate_issue.as_ref())
+        .filter(|e| e.kind == "invalid")
+    {
+        body.push_str(&format!("\n> {}\n", issue.message));
+    }
     let messages = if plan.messages.is_empty() {
         t.text("no_conflict")?
     } else {
@@ -718,19 +1025,44 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
 /// Generate a report and the same tool envelope as the PM helper. No Python process is started.
 pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
     if args == ["--help"] {
+        let help = "plan: Recalculate effort and capacity from Markdown tables. No arguments.\nUse | Role | O | M | P | and | Role | Remaining O | Remaining M | Remaining P |. Only Role also accepts 角色. zh-TW example row (illustrative only): | 開發 | 2 | 4 | 6 |. Match the People role and replace all figures with sourced effort.\n";
         return Ok(
-            json!({"exit_code":0,"successful":true,"stdout":"plan: Recalculate effort and capacity from Markdown tables. No arguments.\n","stderr":"","reports":[],"engine":"rust"}),
+            json!({"exit_code":0,"successful":true,"stdout":help,"stderr":"","reports":[],"engine":"rust"}),
         );
     }
     ensure!(args.is_empty(), "plan accepts no arguments (use --help)");
     crate::scenarios::require_no_pending_apply(workspace)?;
-    // Invalid or unavailable translations leave the previous report intact.
-    let catalog = Catalog::load(workspace)?;
+    run_at(workspace, Utc::now())
+}
+
+// Only the tool envelope has a wall clock. The citable file is a deterministic
+// projection of one captured planning snapshot, including blocked outcomes.
+fn run_at(workspace: &Workspace, now: chrono::DateTime<Utc>) -> Result<Value> {
+    let generated_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let dest = workspace.path(REPORT)?;
+    let previous = read_report(&dest)?;
+    let inputs = match PinnedInputs::capture(workspace) {
+        Ok(p) => p,
+        Err(error) => {
+            // Locale problems are hard failures as before. Without a safe
+            // capture there is no verifiable report to publish.
+            Catalog::load(workspace)?;
+            return Ok(
+                json!({"exit_code":2,"successful":false,"stdout":"","stderr":format!("{error:#}"),"reports":[],"forecast":null,"totals":null,"engine":"rust","generated_at":generated_at}),
+            );
+        }
+    };
+    let catalog = &inputs.catalog;
     let title = catalog.text("plan_title")?;
-    let result = calculate_with(workspace, &catalog, None)
-        .and_then(|plan| Ok((render(&plan, &catalog)?, plan)));
-    let (body, status, error, forecast) = match result {
-        Ok((body, plan)) => (body, "forecast", String::new(), Some(plan)),
+    let result=inputs.forecast(&BTreeMap::new())
+        .and_then(|plan| {
+            let known=sum(plan.items.iter().filter_map(|i|i.remaining)).context("Total remaining effort overflow")?;
+            let pending=plan.items.iter().filter(|i|i.remaining.is_none()).count();
+            let totals=json!({"known_remaining":known,"pending_items":pending,"total_remaining":(pending==0).then_some(known)});
+            Ok((render(&plan,catalog)?,plan,totals))
+        });
+    let (body, status, error, forecast, totals) = match result {
+        Ok((body, plan, totals)) => (body, "forecast", String::new(), Some(plan), totals),
         Err(e) => {
             let error = format!("{e:#}");
             (
@@ -741,15 +1073,445 @@ pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
                 "blocked",
                 error,
                 None,
+                Value::Null,
             )
         }
     };
+    let snapshot = hash(&serde_json::to_vec(&(
+        "pm-plan-v1",
+        &inputs.pins,
+        &forecast,
+        &totals,
+        status,
+        &body,
+    ))?);
     let content = note(
-        json!({"id":"REPORT-PLAN","type":"report","title":title,"language":catalog.language,"workflow_status":status,"generated_at":Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)}),
+        json!({"id":"REPORT-PLAN","type":"report","title":title,"language":catalog.language,"workflow_status":status,"plan_snapshot_sha256":snapshot}),
         &body,
     )?;
-    atomic_write(&workspace.path(REPORT)?, content.as_bytes())?;
+    publish_report(
+        workspace,
+        &dest,
+        previous.as_deref(),
+        &inputs.pins,
+        &content,
+    )?;
     Ok(
-        json!({"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"engine":"rust"}),
+        json!({"generated_at":generated_at,"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
     )
+}
+
+fn publish_report(
+    workspace: &Workspace,
+    dest: &std::path::Path,
+    previous: Option<&[u8]>,
+    pins: &BTreeMap<String, String>,
+    content: &str,
+) -> Result<()> {
+    let verify = || -> Result<()> {
+        crate::scenarios::require_no_pending_apply(workspace)?;
+        ensure!(
+            PinnedInputs::capture(workspace)?.pins == *pins,
+            "Planning inputs changed during calculation; rerun pm plan"
+        );
+        ensure!(
+            workspace.path(REPORT)? == dest && read_report(dest)?.as_deref() == previous,
+            "Plan report changed during calculation; rerun pm plan"
+        );
+        Ok(())
+    };
+    if previous == Some(content.as_bytes()) {
+        verify()?;
+    } else {
+        atomic_write_with(dest, content.as_bytes(), |_| verify())?;
+    }
+    Ok(())
+}
+
+fn read_report(dest: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(dest) {
+        Ok(bytes) => {
+            let (meta, _) = parse_note(std::str::from_utf8(&bytes)?)?;
+            ensure!(
+                meta["type"] == "report"
+                    && (meta.get("id").is_none() || meta["id"] == "REPORT-PLAN"),
+                "The report path contains a different record"
+            );
+            Ok(Some(bytes))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Used by Chat, structured editing, individual moves and batch review.
+/// Only check the moved item and its unfinished prerequisites. Simulations
+/// deliberately do not call this and cannot themselves authorize a move.
+pub(crate) fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
+    if m["sprint"].is_null() || matches!(m["delivery_status"].as_str(), Some("done" | "cancelled"))
+    {
+        return Ok(());
+    }
+    let mut docs = w.documents()?;
+    if let Some(d) = docs.iter_mut().find(|d| d.path == path) {
+        d.metadata = m.clone();
+        d.body = body.into();
+        d.hash = hash(note(m.clone(), body)?.as_bytes());
+    }
+    let decisions = crate::runtime::applicability(w, &docs)?;
+    if decisions.is_empty() {
+        return Ok(());
+    }
+    docs.retain(|d| managed(d) && d.kind == "pbi" && d.id.is_some());
+    let mut stack = vec![(path, m)];
+    let mut seen = BTreeSet::new();
+    while let Some((p, meta)) = stack.pop() {
+        if !seen.insert(p) || meta["delivery_status"] == "done" {
+            continue;
+        }
+        if let Some(a) = decisions.get(p) {
+            ensure!(
+                a.state == EstimateState::ThreePoint,
+                "ESTIMATE_APPLICABILITY: {p}: confirm current role O/M/P for this scope before assigning; expected-only and historical comparisons cannot allocate capacity ({})",
+                a.question
+            );
+        }
+        for reference in meta["depends_on"].as_array().into_iter().flatten() {
+            let id = dependency(reference.as_str().context("Expected dependency")?, &docs)?;
+            let dep = docs
+                .iter()
+                .find(|d| d.id.as_deref() == Some(id))
+                .context("Missing predecessor")?;
+            stack.push((&dep.path, &dep.metadata));
+        }
+    }
+    Ok(())
+}
+
+// Structured transcription of participant G3 lines 3 and 5, SHA-256
+// 184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.
+// The planning engine does not infer inputs from free text.
+#[test]
+fn conditional_manual_fill_capacity() -> Result<()> {
+    let development = [(12., 18.), (18., 26.), (10., 16.), (8., 14.), (8., 15.)];
+    let low = sum(development.iter().map(|p| p.0))?;
+    let high = sum(development.iter().map(|p| p.1))?;
+    let months =
+        [20., 19., 21., 19.].map(|days| available_days(0.75, days, 0., 0.8, 0.15).map(|v| v * 2.));
+    let capacity = sum(months.into_iter().collect::<Result<Vec<_>>>()?.into_iter())?;
+    assert_eq!((low, high), (56., 89.));
+    assert!((capacity - 80.58).abs() < 1e-9);
+    assert!((capacity_balance(capacity, high)? + 8.42).abs() < 1e-9);
+    assert!(capacity_balance(capacity, low)? > 0.);
+    assert!(available_days(1.5, 20., 0., 0.8, 0.15).is_err());
+    Ok(())
+}
+
+// Only an explicitly cited, content-addressed scenario is numeric input.
+// Free-form resource notes and generated plans are never parsed as estimates.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscussionInputs {
+    schema: String,
+    condition: String,
+    start_month: String,
+    workdays: Vec<u8>,
+    developers: u8,
+    fte_each: f64,
+    focus: f64,
+    reserve: f64,
+    absence_each: Vec<f64>,
+    development_ranges: Vec<(String, f64, f64)>,
+}
+
+// The author may propose a transcription, never approve an estimate. The
+// original source lines, published premise, independent review and explicit
+// operator preview remain required. Do not parse prose into official effort.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    start_line: usize,
+    end_line: usize,
+    scenario: DiscussionInputs,
+}
+
+pub(crate) fn discussion_input(
+    meta: &Value,
+    raw: &str,
+    language: &str,
+) -> Result<(String, String, usize, usize)> {
+    let Some(value) = meta.get("capacity_observation") else {
+        let (condition, line) = discussion_comparison(raw, language)?;
+        return Ok((condition, line, 1, 1));
+    };
+    let obs:Observation=serde_json::from_value(value.clone()).context("Expected capacity_observation {start_line,end_line,scenario} with development-window-v1 fields")?;
+    let Observation {
+        start_line,
+        end_line,
+        scenario: d,
+    } = obs;
+    ensure!(
+        start_line > 0 && start_line <= end_line && end_line <= raw.lines().count(),
+        "Invalid capacity source line interval"
+    );
+    let excerpt = raw
+        .lines()
+        .skip(start_line - 1)
+        .take(end_line - start_line + 1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    ensure!(
+        excerpt.len() <= 2048
+            && !excerpt.trim().is_empty()
+            && serde_json::to_vec(value)?.len() <= 3072,
+        "Use one short, inspectable capacity passage"
+    );
+    // Require the concrete numeric inputs and each named range in the
+    // evidence. Presence cannot prove interpretation, so show both to users.
+    let numbers: Vec<_> = excerpt
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .filter_map(|v| v.trim_end_matches('.').parse::<f64>().ok())
+        .collect();
+    let mut cursor = 0;
+    for day in &d.workdays {
+        cursor += numbers[cursor..]
+            .iter()
+            .position(|n| *n == f64::from(*day))
+            .context("Workdays must appear in order in the cited passage")?
+            + 1;
+    }
+    let year = d
+        .start_month
+        .split('-')
+        .next()
+        .context("Missing scenario year")?;
+    ensure!(
+        excerpt.contains(year)
+            && [d.fte_each, d.focus, d.reserve]
+                .iter()
+                .all(|n| numbers.contains(n))
+            && d.absence_each
+                .iter()
+                .all(|n| *n == 0. || numbers.contains(n)),
+        "Recheck capacity assumptions against the cited lines"
+    );
+    for (label, low, high) in &d.development_ranges {
+        let tail = excerpt
+            .split_once(label)
+            .context("Copy each development range label verbatim")?
+            .1;
+        let range: Vec<_> = tail
+            .split(|c: char| !c.is_ascii_digit() && c != '.')
+            .filter_map(|v| v.trim_end_matches('.').parse::<f64>().ok())
+            .take(2)
+            .collect();
+        ensure!(
+            range == [*low, *high],
+            "Range does not match the cited source for {label}"
+        );
+    }
+    let (condition, line) = calculate_discussion(d, language, true)?;
+    Ok((condition, line, start_line, end_line))
+}
+
+pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String, String)> {
+    ensure!(
+        raw.lines().count() == 1 && raw.len() <= 1024,
+        "Expected one short JSON scenario line"
+    );
+    let d: DiscussionInputs =
+        serde_json::from_str(raw).context("Expected structured development scenario")?;
+    calculate_discussion(d, language, false)
+}
+fn calculate_discussion(
+    d: DiscussionInputs,
+    language: &str,
+    transcription: bool,
+) -> Result<(String, String)> {
+    let n = d.workdays.len();
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.trim() == s
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || " -，。、".contains(c))
+    };
+    // A transcript must match the published decision byte for byte. Accept
+    // ordinary range and date punctuation without enabling Markdown markup.
+    ensure!(
+        plain(&d.condition)
+            || transcription
+                && !d.condition.trim().is_empty()
+                && d.condition.chars().all(|c| c.is_alphanumeric()
+                    || " ，。；：、（）,.!;-～〜–—／/「」『』％%:？?".contains(c)),
+        "Expected a single plain-text published condition. Keep the exact decision, without Markdown or control characters"
+    );
+    ensure!(
+        d.schema == "development-window-v1"
+            && (1..=12).contains(&n)
+            && d.absence_each.len() == n
+            && d.developers > 0
+            && d.fte_each > 0.
+            && (1..=32).contains(&d.development_ranges.len()),
+        "Incomplete conditional development scenario"
+    );
+    let start = date(&format!("{}-01", d.start_month))?;
+    let mut capacity = 0.;
+    let mut end = start;
+    for (i, (&days, &absence)) in d.workdays.iter().zip(&d.absence_each).enumerate() {
+        end = start
+            .checked_add_months(chrono::Months::new(i as u32))
+            .context("Invalid month")?;
+        let next = end
+            .checked_add_months(chrono::Months::new(1))
+            .context("Invalid month")?;
+        ensure!(
+            days > 0 && i64::from(days) <= (next - end).num_days(),
+            "Invalid workdays"
+        );
+        capacity = finite(
+            capacity
+                + available_days(d.fte_each, days.into(), absence, d.focus, d.reserve)?
+                    * f64::from(d.developers),
+        )?;
+    }
+    let mut ids = BTreeSet::new();
+    for (id, lo, hi) in &d.development_ranges {
+        ensure!(
+            (plain(id) || transcription && plain(&id.replace(['/', '／'], " ")))
+                && ids.insert(id)
+                && *lo >= 0.
+                && lo <= hi,
+            "Expected distinct, ordered development ranges"
+        );
+    }
+    let low = sum(d.development_ranges.iter().map(|v| v.1))?;
+    let high = sum(d.development_ranges.iter().map(|v| v.2))?;
+    let gap = (-capacity_balance(capacity, high)?).max(0.);
+    ensure!(
+        gap == 0. || gap >= 0.005,
+        "Shortfall below report precision"
+    );
+    let condition = d.condition;
+    let window = format!("{}–{}", d.start_month, end.format("%Y-%m"));
+    let line = if language == "zh-TW" {
+        format!(
+            "條件式開發容量比較（{condition}，{window}）：開發需求 {low:.2}–{high:.2} 人日，容量 {capacity:.2} 人日，高情境缺口 {gap:.2} 人日。測試工作量未知，未含後續月份，不代表順序、指派、日期承諾或核准。"
+        )
+    } else {
+        format!(
+            "Conditional development comparison ({condition}, {window}): demand {low:.2}–{high:.2} person-days, capacity {capacity:.2}, high-case shortfall {gap:.2} person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval."
+        )
+    };
+    Ok((condition, line))
+}
+
+#[test]
+fn discussion_comparison_rejects_prose_and_unusable_inputs() {
+    let raw = include_str!("../tests/fixtures/development-window.txt");
+    for bad in [
+        "Two people at 75% for March through June".to_string(),
+        raw.replace("0.75", "1.5"),
+        raw.replace("20,19", "32,19"),
+        raw.replace("12,18", "18,12"),
+        raw.replace("0,0,0,0", "0,0,0"),
+        raw.replace("課程目錄及管理", "名額及名單"),
+        raw.replace("developers", "qa"),
+        raw.replace("0.15", "1.0"),
+    ] {
+        assert!(discussion_comparison(&bad, "zh-TW").is_err());
+    }
+    let (_, line) = discussion_comparison(raw, "zh-TW").unwrap();
+    assert!(line.contains("高情境缺口 8.42 人日") && line.contains("測試工作量未知"));
+}
+
+#[test]
+fn report_clock_is_not_evidence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let w = Workspace::at(dir.path().to_owned());
+    let save =
+        |path: &str, bytes: &str| atomic_write_with(&w.path(path)?, bytes.as_bytes(), |_| Ok(()));
+    save(
+        "tools/locales/en.json",
+        include_str!("../../tools/locales/en.json"),
+    )?;
+    save(
+        "00_Governance/Settings.md",
+        &note(
+            json!({"type":"settings","agent_language":"en","document_language":"en"}),
+            "# Settings",
+        )?,
+    )?;
+    for path in INPUTS {
+        save(
+            path,
+            &note(
+                json!({"type":"Reference","title":"Input","language":"en"}),
+                "# Input",
+            )?,
+        )?;
+    }
+    let first = run_at(&w, "2026-01-01T00:00:00Z".parse()?)?;
+    let later = run_at(&w, "2030-02-01T00:00:00Z".parse()?)?;
+    assert_ne!(first["generated_at"], later["generated_at"]);
+    assert_eq!(first["exit_code"], 2);
+    assert_eq!(first["reports"], later["reports"]);
+    assert_eq!(later["reports"][0]["content"], w.read(REPORT)?);
+    save(
+        crate::schedule::ITERATIONS,
+        &note(
+            json!({"type":"Reference"}),
+            "| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 1 | 2026-01-02 | 2026-01-05 | Test |",
+        )?,
+    )?;
+    save(
+        crate::schedule::PLANNING,
+        &note(json!({"as_of":"2026-01-01"}), "# Planning")?,
+    )?;
+    save(
+        "00_Governance/Project.md",
+        &note(json!({"id":"PROJECT-TEST"}), "# Project")?,
+    )?;
+    save(
+        crate::schedule::PEOPLE,
+        &note(
+            json!({"type":"Reference"}),
+            "| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| X | Dev | 1 | PROJECT-TEST | 1 | 2 | 0.8 | 1 | 0 |",
+        )?,
+    )?;
+    let a = run_at(&w, "2026-01-01T00:00:00Z".parse()?)?;
+    let b = run_at(&w, "2030-02-01T00:00:00Z".parse()?)?;
+    assert_eq!(a["exit_code"], 0, "{}", a["stderr"]);
+    assert_ne!(a["generated_at"], b["generated_at"]);
+    assert_eq!(a["reports"], b["reports"]);
+    let pins = PinnedInputs::capture(&w)?.pins;
+    let bytes = w.read(REPORT)?;
+    save(
+        crate::schedule::PLANNING,
+        &note(json!({"as_of":"2026-01-02"}), "# Planning")?,
+    )?;
+    let err =
+        publish_report(&w, &w.path(REPORT)?, Some(bytes.as_bytes()), &pins, "stale").unwrap_err();
+    assert!(err.to_string().contains("inputs changed"));
+    assert_eq!(w.read(REPORT)?, bytes);
+    let pins = PinnedInputs::capture(&w)?.pins;
+    save(REPORT, &format!("{bytes}\nExternal edit"))?;
+    let err =
+        publish_report(&w, &w.path(REPORT)?, Some(bytes.as_bytes()), &pins, "stale").unwrap_err();
+    assert!(err.to_string().contains("report changed"));
+    assert!(w.read(REPORT)?.ends_with("External edit"));
+    for meta in [
+        json!({"type":"report","id":"REPORT-OTHER"}),
+        json!({"type":"pbi","id":"PBI-OTHER"}),
+    ] {
+        let other = note(meta, "# Other")?;
+        save(REPORT, &other)?;
+        assert!(
+            run(&w, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("different record")
+        );
+        assert_eq!(w.read(REPORT)?, other);
+    }
+    Ok(())
 }

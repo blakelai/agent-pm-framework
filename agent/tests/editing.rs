@@ -314,6 +314,23 @@ fn feature_readiness_and_done_require_the_pinned_baseline_and_passing_run() {
     );
     run["simulation"] = json!(false);
     put(&w, "08_Verification/TR-1.md", run, "# Synthetic test run");
+    let case = "08_Verification/Cases/TC-1.md";
+    let original = w.read(case).unwrap();
+    let run_path = "08_Verification/TR-1.md";
+    let history = w.read(run_path).unwrap();
+    let (mut meta, body) = workspace::parse_note(&original).unwrap();
+    let pbi = "05_Backlog/PBI-1.md";
+    meta["sources"] = json!([{"resource":pbi,"sha256":workspace::hash(b"other scope")}]);
+    put(&w, case, meta, &body);
+    assert!(
+        e.preview(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_SOURCE_REVIEW")
+    );
+    assert_eq!(w.read(run_path).unwrap(), history);
+    assert_eq!(baselines::load(&w, "BASE-TEST").unwrap().1, sha);
+    workspace::atomic_write(&w.path(case).unwrap(), original.as_bytes()).unwrap();
     save(&w, &e);
 }
 

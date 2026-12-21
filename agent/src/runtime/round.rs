@@ -338,6 +338,10 @@ impl Session {
 impl Session {
     pub(crate) fn require_withdrawal_recovery(&self) -> Result<()> {
         ensure!(
+            !self.phase.applying_source(),
+            "Resume the pending --review-source with its original --accept-source token first"
+        );
+        ensure!(
             !self.phase.publishing(),
             "Recover the reviewed conclusion with /finish-grilling before continuing"
         );
@@ -596,6 +600,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn excluding_one_question_preserves_guards_other_questions_and_answer_history() {
+        let (_dir, rt, mut s, replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let path = &replies[1].path;
+        let original = w.read(path).unwrap();
+        s.exclude_question(w, &rt.store, path).unwrap();
+        let mut loaded: Session = rt.store.load(&s.id).unwrap();
+        loaded.refresh_questions(w).unwrap();
+        assert!(loaded.question_excluded(path));
+        assert_eq!(
+            loaded
+                .round_questions()
+                .map(|q| &q.path)
+                .collect::<Vec<_>>(),
+            vec![&replies[0].path]
+        );
+        assert_eq!(w.read(path).unwrap(), original);
+        assert!(!loaded.phase.has_reply(path));
+        assert!(
+            clarification::blockers(w, "04_Requirements/SCOPE.md", None, &[])
+                .unwrap()
+                .iter()
+                .any(|q| q.path == *path)
+        );
+        atomic_write(
+            &w.path(path).unwrap(),
+            format!("{original}\nChanged question context.").as_bytes(),
+        )
+        .unwrap();
+        loaded.refresh_questions(w).unwrap();
+        assert!(!loaded.question_excluded(path));
+        assert_eq!(loaded.round_questions().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn p2_negated_holds_can_be_reviewed_but_not_automatically_confirmed() {
+        for (reply, decision) in [
+            (
+                "The policy is no longer undecided. Reprints keep the original number.",
+                "Reprints keep the original number.",
+            ),
+            (
+                "Staffing is no longer undecided.",
+                "Staffing has been decided.",
+            ),
+            ("人力不是尚未定案。", "人力已定案。"),
+            (
+                "If staffing is undecided, keep the date open.",
+                "Keep the date open if staffing is undecided.",
+            ),
+            ("如果人力尚未定案，就保留日期。", "人力未定案時保留日期。"),
+            (
+                "The QA estimate is undecided, but the scope is fixed.",
+                "The scope is fixed.",
+            ),
+            ("QA 估算尚未決定；範圍已確定。", "範圍已確定。"),
+            ("不是尚未定案。重印保留原號。", "重印保留原號。"),
+            (
+                "Staffing is undecided, but reprints keep the original number.",
+                "Reprints keep the original number.",
+            ),
+            (
+                "Undecided, correction: reprints retain the number.",
+                "Reprints retain the number.",
+            ),
+            ("未定案；更正，重印保留原號。", "重印保留原號。"),
+            ("人力尚未定案；重印保留原號。", "重印保留原號。"),
+        ] {
+            let (_dir, rt, mut s, mut replies) = round_fixture().await;
+            let w = &rt.workspace;
+            replies[1].answer = Some(reply.into());
+            let q = &replies[1].path;
+            let before = w.read(q).unwrap();
+            s.submit_round(w, &rt.store, &replies).unwrap();
+            assert!(s.stage_decision(w, q, decision).unwrap(), "{reply}");
+            let preview = s.finish_grilling(w, &rt.store, None).unwrap();
+            assert!(preview.contains(decision));
+            assert_eq!(w.read(q).unwrap(), before);
+        }
+    }
+
+    #[tokio::test]
+    async fn held_replies_cannot_be_promoted_by_rephrasing() {
+        for text in [
+            "尚未定案；請標明影響",
+            "Staffing is undecided.",
+            "人力尚未定案。",
+            "Assignment is undecided.",
+            "人員指派未定案。",
+            "The QA estimate is undecided.",
+            "QA 估算尚未決定。",
+            "The policy is undecided.",
+            "重印規則尚未定案。",
+            "Undecided.",
+            "Not decided",
+            "尚未決定。",
+            "不知道",
+            "/defer revisit after discovery",
+        ] {
+            let (_dir, rt, mut s, mut replies) = round_fixture().await;
+            replies[1].answer = Some(text.into());
+            let w = &rt.workspace;
+            s.submit_round(w, &rt.store, &replies).unwrap();
+            let p = &replies[1].path;
+            let before = w.read(p).unwrap();
+            assert!(s.stage_decision(w, p, "Confirmed as decided.").is_err());
+            s.stage_decision(w, &replies[0].path, "Design lead.")
+                .unwrap();
+            let preview = s.finish_grilling(w, &rt.store, None).unwrap();
+            assert!(
+                preview.contains("Design lead.")
+                    && (preview.contains("**Deferred") || preview.contains("**Ambiguous"))
+            );
+            let token = preview.split_whitespace().last().unwrap();
+            s.finish_grilling(w, &rt.store, Some(token)).unwrap();
+            let restored: Session = rt.store.load(&s.id).unwrap();
+            assert_eq!(before, w.read(p).unwrap());
+            let mut ask = json!({"question":"What deadline applies?","existing_question":p,"body":"Still missing","blocking_scope":"records","affected_ids":["REQ-SCOPE"]});
+            let same = rt.plan_questions(&restored, &ask).unwrap();
+            assert!(same.questions.is_empty() && same.already_open.is_empty());
+            ask.as_object_mut().unwrap().remove("existing_question");
+            ask["question"] = json!("Which separate limit applies?");
+            assert_eq!(
+                rt.plan_questions(&restored, &ask).unwrap().questions.len(),
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn phase_preview_binds_citations_and_deferral_is_not_assent() {
         let (_dir, rt, mut s, mut replies) = round_fixture().await;
         let w = &rt.workspace;
@@ -680,6 +814,40 @@ mod tests {
             );
             let mut reopened: Session = rt.store.load(&session.id).unwrap();
             assert!(reopened.require_withdrawal_recovery().is_err());
+            // Older pending journals did not record output digests. Verify
+            // the original unpinned recovery route on a persisted copy.
+            if boundary == 1 {
+                let mut old: Value = rt.store.load(&session.id).unwrap();
+                old["phase"]["publishing"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("postimages")
+                    .unwrap();
+                rt.store.save(&session.id, &old).unwrap();
+                reopened = rt.store.load(&session.id).unwrap();
+            }
+            if boundary == 0 {
+                let first = &replies[0].path;
+                let original = rt.workspace.read(first).unwrap();
+                atomic_write(
+                    &rt.workspace.path(first).unwrap(),
+                    format!("{original}\nEdited.").as_bytes(),
+                )
+                .unwrap();
+                assert!(
+                    reopened
+                        .finish_grilling(&rt.workspace, &rt.store, Some(token))
+                        .is_err()
+                );
+                atomic_write(&rt.workspace.path(first).unwrap(), original.as_bytes()).unwrap();
+                let mut changed: Session = rt.store.load(&session.id).unwrap();
+                changed.history.clear();
+                assert!(
+                    changed
+                        .finish_grilling(&rt.workspace, &rt.store, Some(token))
+                        .is_err()
+                );
+            }
             for _ in 0..2 {
                 reopened
                     .finish_grilling(&rt.workspace, &rt.store, Some(token))

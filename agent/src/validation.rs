@@ -146,6 +146,7 @@ fn property_types(d: &Document, findings: &mut Findings) {
         "requirement_versions",
         "items",
         "test_runs",
+        "covers_ac",
         "ac_coverage",
     ] {
         if let Some(value) = d.metadata.get(field) {
@@ -430,6 +431,14 @@ fn require_targets(
     ensure!(!targets.is_empty(), "{missing}");
     Ok(targets)
 }
+pub(crate) const ENABLER_ORIGINS: &[&str] = &[
+    "system_analysis",
+    "design",
+    "decision",
+    "requirement",
+    "question",
+];
+
 fn pbi(
     records: &Records,
     d: &Document,
@@ -456,13 +465,7 @@ fn pbi(
     }
     let allowed: &[&str] = match work {
         "bug" => &["issue", "requirement"],
-        "enabler" => &[
-            "system_analysis",
-            "design",
-            "decision",
-            "requirement",
-            "question",
-        ],
+        "enabler" => ENABLER_ORIGINS,
         "spike" => &["question"],
         _ => &[],
     };
@@ -482,11 +485,7 @@ fn pbi(
             "Spike needs a research question and positive timebox_days",
         );
     }
-    let acs: BTreeSet<_> = Regex::new(r"AC-\d+")
-        .unwrap()
-        .find_iter(&d.body)
-        .map(|m| m.as_str().to_owned())
-        .collect();
+    let acs = traceability::declared_criteria(&d.body);
     if acs.is_empty() {
         findings.error(
             "AC_REQUIRED",
@@ -547,6 +546,13 @@ fn pbi(
         }
     }
     if delivery != "done" {
+        if m["ac_coverage"].as_array().is_some_and(|a| !a.is_empty()) {
+            findings.check(
+                "AC_COVERAGE",
+                &d.path,
+                traceability::acceptance_map(records, d),
+            );
+        }
         return;
     }
     for field in ["acceptance_evidence", "dod_evidence"] {
@@ -556,29 +562,34 @@ fn pbi(
             require_targets(records, m.get(field), &[], &format!("Missing {field}")),
         );
     }
-    if !["feature", "migration", "bug"].contains(&work) {
+    if !traceability::requires_case(work) {
         return;
     }
-    let mut mapped = BTreeSet::new();
-    let mut case_ids = BTreeSet::new();
+    let reverse = findings
+        .check(
+            "AC_COVERAGE",
+            &d.path,
+            traceability::reverse_criteria(records, d),
+        )
+        .unwrap_or_default();
+    let mut mapped: BTreeSet<_> = reverse.keys().cloned().collect();
+    let mut case_ids: BTreeSet<_> = reverse.values().flatten().map(String::as_str).collect();
+    let mut required_cases = BTreeSet::new();
+    let mut explicit_acs = BTreeSet::new();
     for value in m["ac_coverage"].as_array().into_iter().flatten() {
         let Some((ac, id)) = value.as_str().and_then(|s| s.split_once('=')) else {
             findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
             continue;
         };
         case_ids.insert(id);
+        required_cases.insert(id);
         if !acs.contains(ac) {
             findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
             continue;
         }
-        let checked = (|| -> Result<()> {
-            ensure!(
-                records.by_id(id)?.kind == "testcase",
-                "AC must map to a test case"
-            );
-            Ok(())
-        })();
+        let checked = traceability::check_legacy_case(records, d, ac, id);
         if findings.check("AC_COVERAGE", &d.path, checked).is_some() {
+            explicit_acs.insert(ac.to_owned());
             mapped.insert(ac.to_owned());
         }
     }
@@ -610,8 +621,12 @@ fn pbi(
                 let runs = records.targets(m.get("acceptance_evidence"), &["test_run"])?;
                 let latest = traceability::latest_results_from(records, &cases, &pinned, &runs)?;
                 ensure!(
-                    latest.keys().map(String::as_str).collect::<BTreeSet<_>>() == case_ids
-                        && latest.values().all(|d| d.metadata["result"] == "passed"),
+                    latest.values().all(|r| r.metadata["result"] == "passed")
+                        && required_cases.iter().all(|id| latest.contains_key(*id))
+                        && reverse.keys().all(|ac| explicit_acs.contains(ac)
+                            || reverse
+                                .get(ac)
+                                .is_some_and(|ids| ids.iter().any(|id| latest.contains_key(id)))),
                     "AC lacks an actual passing run for its execution baseline"
                 );
                 Ok(())
@@ -992,6 +1007,11 @@ fn inspect_record(
     }
     if kind == "testcase" {
         findings.check(
+            "AC_COVERAGE",
+            &d.path,
+            traceability::case_criteria(records, d),
+        );
+        findings.check(
             "TEST_TRACE",
             &d.path,
             require_targets(
@@ -1086,6 +1106,12 @@ fn baseline_checks(records: &Records, paths: &[String], findings: &mut Findings)
     }
 }
 pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
+    Ok(inspect_inventory(workspace)?.0)
+}
+
+fn inspect_inventory(
+    workspace: &Workspace,
+) -> Result<(Vec<Finding>, Records, crate::freshness::Inventory)> {
     let mut findings = Findings::default();
     let language = findings.check(
         "LANGUAGE_SETTINGS",
@@ -1116,6 +1142,10 @@ pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
     for d in &records.active {
         inspect_record(&records, focused, d, language, &contexts, &mut findings);
     }
+    let inventory = crate::freshness::Inventory::scan(&records);
+    for issue in inventory.issues.values().flatten() {
+        findings.warn(issue.code(), &issue.downstream, issue.message());
+    }
     let profile = profile::inspect_paths(workspace, &paths)?;
     for message in profile.errors {
         findings.error("OKF_PROFILE", "90_Agent/OKF-Profile.md", message);
@@ -1124,7 +1154,7 @@ pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
         findings.warn("OKF_GUIDANCE", "90_Agent/OKF-Profile.md", message);
     }
     baseline_checks(&records, &paths, &mut findings);
-    Ok(findings.0)
+    Ok((findings.0, records, inventory))
 }
 /// Reuse PBI completion checks for delivery gates without recursively checking releases.
 pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
@@ -1181,6 +1211,19 @@ fn change_references(
 ) -> BTreeSet<String> {
     let mut paths = linked_paths(records, document, checks, false);
     let meta = &document.metadata;
+    if document.kind == "testcase"
+        && let Some(pairs) = checks.check(
+            "AC_COVERAGE",
+            &document.path,
+            traceability::case_criteria(records, document),
+        )
+    {
+        paths.extend(
+            pairs
+                .into_iter()
+                .filter_map(|(id, _)| records.by_id(&id).ok().map(|p| p.path.clone())),
+        );
+    }
     paths.extend(
         meta["evidence_paths"]
             .as_array()
@@ -1304,6 +1347,10 @@ fn inspect_change(
     // one record must never cancel a newly introduced error elsewhere.
     let mut prior = BTreeMap::new();
     let old = records.active.iter().find(|d| d.path == candidate.path);
+    let entering_done = readiness
+        && candidate.kind == "pbi"
+        && candidate.metadata["delivery_status"] == "done"
+        && old.is_none_or(|prior| prior.metadata["delivery_status"] != "done");
     let mut dependencies = old
         .map(|d| change_references(records, d, &mut Findings::default()))
         .unwrap_or_default();
@@ -1348,6 +1395,13 @@ fn inspect_change(
     }
     records.overlay(candidate);
     let mut checks = Findings::default();
+    if entering_done {
+        checks.check(
+            "DONE_SOURCE_REVIEW",
+            &candidate.path,
+            crate::freshness::check_transition(records, candidate),
+        );
+    }
     impacted.extend(change_references(records, candidate, &mut checks));
     for ((d, error), (previous, previous_findings)) in records.invalid.iter().zip(invalid_before) {
         let mut checks = Findings::default();
@@ -1437,8 +1491,129 @@ pub(crate) fn candidate_findings(
     );
     findings.0
 }
+fn human_findings(findings: &[Finding]) -> String {
+    let drafts: BTreeSet<_> = findings
+        .iter()
+        .filter(|f| f.code == "DRAFT")
+        .map(|f| &f.file)
+        .collect();
+    let unknown: BTreeSet<_> = findings
+        .iter()
+        .filter(|f| f.code == "DRAFT_OWNER_UNKNOWN")
+        .map(|f| &f.file)
+        .collect();
+    let followups = findings
+        .iter()
+        .filter(|f| matches!(f.code, "EVIDENCE_REVIEW" | "FOLLOWUP_OWNER"))
+        .count();
+    let mut body = format!(
+        "Provisional documents: {}. Evidence or ownership follow-ups: {followups}.\n\n",
+        drafts.len()
+    );
+    for f in findings {
+        if f.code == "DRAFT_OWNER_UNKNOWN" && drafts.contains(&f.file) {
+            continue;
+        }
+        let message = match f.code {
+            "DRAFT" if unknown.contains(&f.file) => {
+                "Draft/proposed; owner unspecified. Assign an actual owner before review, sprint assignment or readiness."
+            }
+            "EVIDENCE_REVIEW" => {
+                "Review this evidence before approval. Draft design may continue; evidence review alone does not approve business decisions."
+            }
+            _ => &f.message,
+        };
+        body.push_str(&format!(
+            "- **{} {}** [[{}]]：{}\n",
+            f.level,
+            f.code,
+            f.file.strip_suffix(".md").unwrap_or(&f.file),
+            message
+        ));
+    }
+    body
+}
+
+/// Display projection only. The saved report and the tool response retain all diagnostics.
+pub fn human_report(result: &Value, workspace: Option<&Workspace>) -> Option<String> {
+    let rows = result["findings"].as_array()?;
+    let drafts: BTreeSet<_> = rows
+        .iter()
+        .filter(|r| r["level"] == "WARN" && r["code"] == "DRAFT")
+        .filter_map(|r| r["file"].as_str())
+        .collect();
+    let followups = rows
+        .iter()
+        .filter(|r| {
+            r["level"] == "WARN"
+                && matches!(
+                    r["code"].as_str(),
+                    Some("EVIDENCE_REVIEW" | "FOLLOWUP_OWNER")
+                )
+        })
+        .count();
+    let mut text = format!(
+        "{} errors · {} provisional documents · {} follow-ups\n",
+        result["errors"].as_u64()?,
+        drafts.len(),
+        followups
+    );
+    if let Some(steps) = result["source_review"]["steps"].as_array() {
+        for step in steps {
+            text.push_str(&format!(
+                "{} {}\n",
+                step["state"].as_str()?,
+                step["path"].as_str()?
+            ));
+        }
+    }
+    for row in rows {
+        let path = row["file"].as_str()?;
+        let code = row["code"].as_str()?;
+        let level = row["level"].as_str()?;
+        if level == "WARN"
+            && matches!(code, "DRAFT" | "DRAFT_OWNER_UNKNOWN")
+            && drafts.contains(path)
+        {
+            continue;
+        }
+        let message = if code == "EVIDENCE_REVIEW" {
+            "Review this evidence before approval. Evidence review alone does not establish business approval.".to_owned()
+        } else {
+            row["message"].as_str()?.to_owned()
+        };
+        text.push_str(&format!("\n{level} {code} · {path}: {message}"));
+        if code == "FOLLOWUP_OWNER"
+            && let Some(w) = workspace
+            && let Ok(question) = records::read(w, path)
+            && let Some(session) = question.metadata["session_id"].as_str()
+            && let Ok(scopes) = crate::clarification::execution::current_targets(
+                w,
+                session,
+                &BTreeSet::from([path]),
+            )
+        {
+            let targets: BTreeSet<_> = scopes.iter().filter_map(|s| s["target"].as_str()).collect();
+            if !targets.is_empty() {
+                text.push_str(&format!(" Execution remains pending. For this question only, design may continue for these confirmed targets: {}. Other checks still apply.",targets.into_iter().collect::<Vec<_>>().join(", ")));
+            }
+        }
+    }
+    if let Some(next) = result["source_reviews"]["next_step"].as_str() {
+        text.push_str(&format!("\n{next}"));
+    }
+    if !drafts.is_empty() {
+        text.push_str(
+            "\nProvisional documents still require review and ownership before readiness.",
+        );
+    }
+    text.push_str("\nUse pm validate --json for all diagnostic rows.");
+    Some(text)
+}
+
 pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
-    let findings = inspect(workspace)?;
+    let (findings, records, inventory) = inspect_inventory(workspace)?;
+    let review = inventory.review(&records, None);
     let errors = findings.iter().filter(|f| f.level == "ERROR").count();
     let warnings = findings.iter().filter(|f| f.level == "WARN").count();
     let mut body = format!(
@@ -1454,15 +1629,8 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
     if pending > 0 {
         body.push_str(&format!("{next_step}\n\n"));
     }
-    for f in &findings {
-        body.push_str(&format!(
-            "- **{} {}** [[{}]]：{}\n",
-            f.level,
-            f.code,
-            f.file.strip_suffix(".md").unwrap_or(&f.file),
-            f.message
-        ));
-    }
+    body.push_str(&review.summary());
+    body.push_str(&human_findings(&findings));
     if findings.is_empty() {
         body.push_str("No detectable issues.\n");
     }
@@ -1473,6 +1641,44 @@ pub fn run(workspace: &Workspace, strict: bool) -> Result<Value> {
         &body,
     )?;
     Ok(
-        json!({"report":report,"findings":findings,"source_reviews":{"pending":pending,"next_step":(pending > 0).then_some(next_step)},"errors":errors,"warnings":warnings,"strict":strict,"exit_code":if errors > 0 || strict && warnings > 0 {1} else {0}}),
+        json!({"report":report,"findings":findings,"source_review":review,"source_reviews":{"pending":pending,"next_step":(pending > 0).then_some(next_step)},"errors":errors,"warnings":warnings,"strict":strict,"exit_code":if errors > 0 || strict && warnings > 0 {1} else {0}}),
     )
+}
+
+#[cfg(test)]
+mod human_tests {
+    use super::*;
+    #[test]
+    fn groups_only_matching_provisional_rows_and_retains_actionable_followups() {
+        let mut findings = Findings::default();
+        for i in 0..9 {
+            let path = format!("Draft-{i}.md");
+            for code in ["DRAFT", "DRAFT_OWNER_UNKNOWN"] {
+                findings.warn(code, &path, "Draft");
+            }
+        }
+        findings.warn("EVIDENCE_REVIEW", "Evidence.md", "Evidence needs review");
+        findings.warn(
+            "FOLLOWUP_OWNER",
+            "Question.md",
+            "Open follow-up needs an owner and due date",
+        );
+        let report = human_findings(&findings.0);
+        assert!(report.contains("Provisional documents: 9. Evidence or ownership follow-ups: 2."));
+        assert_eq!(report.matches("Draft-").count(), 9);
+        assert!(report.contains("Review this evidence before approval"));
+        assert!(report.contains("owner and due date"));
+        assert_eq!(
+            serde_json::to_value(&findings.0)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            20
+        );
+        findings.error("OWNERSHIP", "Ready.md", "Required owner missing");
+        findings.warn("DRAFT_OWNER_UNKNOWN", "Other.md", "Unknown owner");
+        let report = human_findings(&findings.0);
+        assert!(report.contains("ERROR OWNERSHIP") && report.contains("Other"));
+    }
 }

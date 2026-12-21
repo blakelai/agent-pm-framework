@@ -33,6 +33,14 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect or confirm a scoped forecast interpretation offline (operator only).
+    ForecastInput {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        review: bool,
+    },
+
     /// Initialize, inspect, or upgrade a Framework Vault offline.
     Vault {
         #[command(subcommand)]
@@ -149,6 +157,22 @@ enum SessionAction {
 
 #[derive(Subcommand)]
 enum QuestionAction {
+    /// Review a split effort question against the package's evidenced AC for draft test design only.
+    EstimateScope {
+        question: String,
+        #[arg(long)]
+        expect: Option<String>,
+    },
+    /// Classify an open execution prerequisite for one evidenced design draft (operator terminal).
+    ExecutionScope {
+        question: String,
+        #[arg(long)]
+        target: String,
+        #[arg(long)]
+        evidence: String,
+        #[arg(long)]
+        expect: Option<String>,
+    },
     /// Preview or confirm a forced withdrawal and preserve the original file.
     ForceWithdraw {
         /// Exact managed question Markdown path relative to the Vault.
@@ -462,6 +486,33 @@ async fn main() -> Result<()> {
     }
     let workspace = Workspace::open(&cli.vault)?;
     let catalog_report = match &cli.command {
+        Some(Command::Questions {
+            action: QuestionAction::EstimateScope { question, expect },
+        }) => Some(pm_agent::clarification::execution::classify_estimate(
+            &workspace,
+            question,
+            expect.as_deref(),
+        )?),
+        Some(Command::Questions {
+            action:
+                QuestionAction::ExecutionScope {
+                    question,
+                    target,
+                    evidence,
+                    expect,
+                },
+        }) => Some(pm_agent::clarification::execution::classify(
+            &workspace,
+            question,
+            target,
+            evidence,
+            expect.as_deref(),
+        )?),
+        Some(Command::ForecastInput { file, review }) => Some(if *review {
+            pm_agent::grounding::package_forecast::review(&workspace, file)?
+        } else {
+            pm_agent::grounding::package_forecast::preview(&workspace, file)?
+        }),
         Some(Command::Retention { action }) => Some(pm_agent::retention::run(&workspace, action)?),
         Some(Command::Consolidate { action }) => {
             use pm_agent::consolidation;
@@ -614,7 +665,11 @@ async fn main() -> Result<()> {
             );
             tui::run(workspace, config_path, lock).await?;
         }
-        Command::Catalog
+        Command::Questions {
+            action: QuestionAction::ExecutionScope { .. } | QuestionAction::EstimateScope { .. },
+        }
+        | Command::ForecastInput { .. }
+        | Command::Catalog
         | Command::Context(_)
         | Command::Research { .. }
         | Command::Search(_)
@@ -679,9 +734,22 @@ async fn main() -> Result<()> {
                 "Some Skills are invalid; see the reported errors"
             );
         }
-        Command::Pm { command, args } => {
+        Command::Pm { command, mut args } => {
+            use std::io::IsTerminal;
+            let raw = command == "validate" && args.iter().any(|a| a == "--json");
+            if raw {
+                args.retain(|a| a != "--json");
+            }
             let result = tools::run_pm(&workspace, &command, &args).await?;
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            if command == "validate"
+                && !raw
+                && std::io::stdout().is_terminal()
+                && let Some(body) = pm_agent::validation::human_report(&result, Some(&workspace))
+            {
+                println!("{body}");
+            } else {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            }
             if result["successful"] != true {
                 std::process::exit(result["exit_code"].as_i64().unwrap_or(2) as i32);
             }

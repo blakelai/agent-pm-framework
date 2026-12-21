@@ -232,6 +232,9 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
         "# Change impact candidates\n\nStarting point: {}\n\nExpanded through document and context references. Matches are review candidates, not proof of invalidity. Historical baselines preserve their pinned versions.\n\n{list}",
         records::link(source)
     );
+    let index = crate::freshness::Inventory::scan(records);
+    let review = index.review(records, Some(&source.path));
+    let body = format!("{body}\n\n{}", review.summary());
     let report = records::write_report(
         &records.workspace,
         &format!("90_Agent/Reports/Impact-{id}.md"),
@@ -239,6 +242,6 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
         &body,
     )?;
     Ok(
-        json!({"report":report,"affected":candidates.iter().map(|d| d.id.as_deref().unwrap()).collect::<Vec<_>>()}),
+        json!({"report":report,"source_review":review,"affected":candidates.iter().map(|d| d.id.as_deref().unwrap()).collect::<Vec<_>>()}),
     )
 }

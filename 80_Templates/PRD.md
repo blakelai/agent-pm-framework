@@ -19,7 +19,7 @@ title: "Product requirements"
 
 ## Product behavior and atomic requirements
 
-Link each verifiable claim to a REQ. Record normal, rejected, timeout, duplicate and recovery behavior.
+Use plain scenario labels such as “Print scenario 1” in the first draft. Do not preassign REQ IDs or link future files. After saving this PRD, create each atomic requirement with this PRD in parents and its own evidence. No PRD backlink or rewrite is needed. Record normal, rejected, timeout, duplicate and recovery behavior.
 
 ## Nonfunctional and integration requirements
 

@@ -381,12 +381,30 @@ impl Workspace {
         expected_hash: Option<&str>,
         citations: &[Value],
     ) -> Result<String> {
+        ensure!(
+            parse_note(content)?.0.get("capacity_source").is_none(),
+            "Capacity comparison requires a confirmed Chat preview"
+        );
         let output = self.prepare_draft(relative, content, expected_hash, citations)?;
         atomic_write(&self.path(relative)?, output.as_bytes())?;
         Ok(hash(output.as_bytes()))
     }
     /// Check the complete write contract without changing a file.
     pub(crate) fn prepare_draft(
+        &self,
+        relative: &str,
+        content: &str,
+        expected_hash: Option<&str>,
+        citations: &[Value],
+    ) -> Result<String> {
+        let output = self.prepare_review_candidate(relative, content, expected_hash, citations)?;
+        crate::clarification::ensure_draft(self, relative, &output, citations)?;
+        Ok(output)
+    }
+
+    /// Structural and provenance checks shared by ordinary and provisional review.
+    /// This function only renders bytes. It never authorizes a write.
+    pub(crate) fn prepare_review_candidate(
         &self,
         relative: &str,
         content: &str,
@@ -404,7 +422,7 @@ impl Workspace {
             relative.ends_with(".md") && content.len() <= MAX_FILE as usize,
             "Expected a Markdown draft under 2 MiB"
         );
-        let (m, body) = parse_note(content)?;
+        let (mut m, body) = parse_note(content)?;
         ensure!(
             m["type"] != "question" && m.get("clarification_schema").is_none(),
             "Use ask_clarification to surface questions to the user"
@@ -419,6 +437,18 @@ impl Workspace {
             m["language"] == self.language()?,
             "Draft language must match project Settings"
         );
+        if m["type"] == "pbi" && m["work_type"] == "enabler" && !m["origins"].is_null() {
+            crate::records::Records::load(self)?
+                .targets(m.get("origins"), crate::validation::ENABLER_ORIGINS)
+                .context("WORK_ORIGIN: enabler origins must reference existing system_analysis, design, decision, requirement or question records. Keep a PRD as evidence only. Do not invent a requirement.")?;
+        }
+        if m["type"] == "pbi" && !m["sprint"].is_null() {
+            crate::schedule::require_assignment_owner(&m)?;
+            crate::planning::require_applicable(self, relative, &m, &body)?;
+            crate::planning::effort(&body, false).with_context(|| {
+                format!("{}: check the original estimate before assignment", m["id"])
+            })?;
+        }
         ensure!(body.starts_with("# "), "Draft needs a readable heading");
         ensure!(
             m["doc_status"] == "draft",
@@ -456,7 +486,7 @@ impl Workspace {
             let current = self.read(path)?;
             ensure!(
                 citation["sha256"] == hash(current.as_bytes()),
-                "Source changed or hash missing: {path}; reread and review the draft"
+                "Source hash mismatch: {path}. Reread this source and review the draft against its current bytes."
             );
         }
         let dest = self.path(relative)?;
@@ -489,11 +519,37 @@ impl Workspace {
                 expected_hash == Some(hash(old.as_bytes()).as_str()),
                 "Document changed; refresh and reconcile before writing"
             );
+            if meta["type"] == "brd" || m["type"] == "brd" {
+                ensure!(
+                    meta["type"] == m["type"],
+                    "Preserve the existing BRD record type"
+                );
+                if m["version"].is_null() {
+                    ensure!(
+                        !meta["version"].is_null(),
+                        "Existing BRD has no recorded version; supply the verified positive revision explicitly"
+                    );
+                    m["version"] = meta["version"].clone();
+                }
+                let proposed = crate::records::positive_version(&m)?;
+                if !meta["version"].is_null() {
+                    ensure!(
+                        proposed >= crate::records::positive_version(&meta)?,
+                        "Cannot downgrade an existing BRD version"
+                    );
+                }
+            }
         } else {
             ensure!(
                 expected_hash.is_none(),
                 "Expected document no longer exists"
             );
+            if m["type"] == "brd" {
+                if m["version"].is_null() {
+                    m["version"] = json!(1);
+                }
+                crate::records::positive_version(&m)?;
+            }
         }
         let id = m["id"].as_str().unwrap();
         ensure!(
@@ -503,27 +559,90 @@ impl Workspace {
                 .any(|d| d.path != relative && d.id.as_deref() == Some(id)),
             "Duplicate document ID: {id}"
         );
-        let mut properties = m.as_object().unwrap().clone();
-        properties.insert(
-            "evidence_paths".into(),
-            json!(
-                citations
-                    .iter()
-                    .filter_map(|c| c["path"].as_str())
-                    .collect::<Vec<_>>()
-            ),
+        let mut body = body;
+        ensure!(
+            m.get("capacity_observation").is_none() || m["capacity_source"].is_string(),
+            "capacity_observation requires a pinned capacity_source"
         );
-        properties.insert(
-            "sources".into(),
-            json!(
-                citations
+        if let Some(src) = m.get("capacity_source") {
+            let path = src
+                .as_str()
+                .context("Expected capacity_source asset path")?;
+            ensure!(
+                crate::grounding::standalone_discussion(&m, relative)
+                    && !dest.exists()
+                    && m["version"] == 1
+                    && [
+                        "owner",
+                        "sprint",
+                        "baseline_id",
+                        "workflow_status",
+                        "delivery_status",
+                        "forecast_version",
+                        "work_packages",
+                        "pending_decisions"
+                    ]
                     .iter()
-                    .map(|c| json!({"resource": c["path"], "sha256": c["sha256"]}))
-                    .collect::<Vec<_>>()
-            ),
-        );
-        let output = note(Value::Object(properties), &body)?;
-        crate::clarification::ensure_draft(self, relative, &output, citations)?;
+                    .all(|k| m[*k].is_null()),
+                "Capacity comparison requires a new unassigned advisory discussion draft"
+            );
+            ensure!(
+                citations.iter().any(|c| c["path"] == path
+                    && c["sha256"]
+                        .as_str()
+                        .is_some_and(|h| path == format!("01_Sources/Assets/{h}.md"))),
+                "Pin the content-addressed discussion input"
+            );
+            let raw = self.read(path)?;
+            let digest = hash(raw.as_bytes());
+            ensure!(
+                path == format!("01_Sources/Assets/{digest}.md")
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == path && c["sha256"] == digest),
+                "Pin the exact original capacity scenario asset"
+            );
+            let (condition, line, _, _) =
+                crate::planning::discussion_input(&m, &raw, &self.language()?)?;
+            let records = crate::records::Records::for_edit(self)?;
+            let parents = records.targets(m.get("parents"), &["brd"])?;
+            ensure!(
+                parents.len() == 1
+                    && parents[0].metadata["doc_status"] == "draft"
+                    && parents[0].metadata["baseline_id"].is_null()
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == parents[0].path && c["sha256"] == parents[0].hash),
+                "Pin the current BRD draft for this comparison"
+            );
+            let question = m["capacity_question"]
+                .as_str()
+                .context("Pin capacity_question for this condition")?;
+            ensure!(
+                question.starts_with("07_Decisions/QUESTION-")
+                    && citations.iter().any(|c| c["path"] == question),
+                "Pin the condition question"
+            );
+            let q = crate::records::read(self, question)?;
+            ensure!(
+                q.kind == "question"
+                    && q.metadata["workflow_status"] == "resolved"
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == q.path && c["sha256"] == q.hash)
+                    && crate::clarification::active_roots(&records, &q.metadata)?
+                        .contains(&parents[0].path)
+                    && crate::clarification::answer(self, &q)? == condition,
+                "Expected an exact published condition for this BRD"
+            );
+
+            ensure!(
+                !body.contains(&line),
+                "Omit the generated comparison from authored prose"
+            );
+            body = format!("{}\n\n{line}", body.trim_end());
+        }
+        let output = sourced_note(m, &body, citations)?;
         let candidate = crate::records::parse_document(relative, &output)?;
         crate::validation::inspect_draft_links(
             &mut crate::records::Records::for_edit(self)?,
@@ -531,6 +650,28 @@ impl Workspace {
         )?;
         Ok(output)
     }
+}
+pub(crate) fn sourced_note(mut m: Value, body: &str, citations: &[Value]) -> Result<String> {
+    let properties = m.as_object_mut().context("Expected draft properties")?;
+    properties.insert(
+        "evidence_paths".into(),
+        json!(
+            citations
+                .iter()
+                .filter_map(|c| c["path"].as_str())
+                .collect::<Vec<_>>()
+        ),
+    );
+    properties.insert(
+        "sources".into(),
+        json!(
+            citations
+                .iter()
+                .map(|c| json!({"resource": c["path"], "sha256": c["sha256"]}))
+                .collect::<Vec<_>>()
+        ),
+    );
+    note(m, body)
 }
 pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> Result<()> {
     atomic_create_with(path, bytes, |_| Ok(()))
@@ -711,6 +852,35 @@ mod tests {
             assert!(w.path("escape/x").is_err());
         }
         assert!(w.read(".pm-agent/config.toml").is_err());
+    }
+    #[test]
+    fn brd_initial_version_uses_front_matter_and_preserves_legacy_state() {
+        let (_dir, w) = workspace();
+        let path = "04_Requirements/BRD-V.md";
+        let source = "00_Governance/Project.md";
+        let citations = [json!({"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())})];
+        let draft = |version: Value| {
+            note(json!({"type":"brd","id":"BRD-V","language":"en","title":"Version fixture","doc_status":"draft","version":version}),"# Title\n\n> version: 9").unwrap()
+        };
+        let ready =
+            |v, expected: Option<&str>| w.prepare_draft(path, &draft(v), expected, &citations);
+        for invalid in [json!(0), json!(-1), json!("1"), json!(true), json!(1.5)] {
+            assert!(ready(invalid, None).is_err());
+        }
+        for (v, n) in [(Value::Null, 1), (json!(6), 6)] {
+            let (m, body) = parse_note(&ready(v, None).unwrap()).unwrap();
+            assert_eq!(m["version"], n);
+            assert!(body.contains("> version: 9"));
+        }
+        let old = draft(Value::Null);
+        atomic_write(&w.path(path).unwrap(), old.as_bytes()).unwrap();
+        let old_hash = hash(old.as_bytes());
+        assert!(ready(Value::Null, Some(&old_hash)).is_err());
+        assert!(ready(json!(4), Some("stale")).is_err());
+        let saved = w
+            .save_draft(path, &draft(json!(4)), Some(&old_hash), &citations)
+            .unwrap();
+        assert!(ready(json!(1), Some(&saved)).is_err());
     }
     #[test]
     fn rejects_stale_source_and_overwriting_external_edit() {

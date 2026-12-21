@@ -19,7 +19,7 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 | brd / prd / requirement | id, type, version, doc_status, owner, contexts, evidence, language | Business intent, product behavior and atomic assertions |
 | glossary | id, type, context, version, doc_status, language | Authoritative meaning within one bounded context |
 | pbi | id, type, work_type, delivery_status, owner, contexts, sprint, depends_on, language | Executable work; sprint may be null |
-| testcase | id, type, requirements, language | Test design, separate from execution |
+| testcase | id, type, requirements, language | Test design, separate from execution. Agent writes require `doc_status: draft` in addition to any `workflow_status`. Existing manual cases need no migration. |
 | test_run | id, type, cases, result, executed_at, executed_by, environment, build, evidence, requirement_versions | Actual execution evidence |
 | release | id, type, workflow_status, items, test_runs, baseline_id | Release scope and outcomes |
 | risk / issue / action / question | id, type, workflow_status, owner, due_date | Open management follow-up |
@@ -37,8 +37,9 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 | spike | origins: question; research_question; positive timebox_days | Timeboxed findings, evidence, options and next step |
 
 - Number each PBI's ACs. Ready work requires `ready_by`, `ready_at` and `readiness_evidence`. Executing feature and migration PBIs pin a [baseline](Baselines-and-Changes.md) with the applicable PRD, REQs and glossaries.
-- Done work requires `acceptance_evidence` and `dod_evidence`. Feature, migration and bug work maps each AC to a case in `ac_coverage`, using entries such as `AC-01=TC-001`.
-- Link each independently verifiable REQ to its PRD and evidence. Use kind `FR`, `NFR`, `INT`, `DATA` or `TR`. Test cases link REQs. Record `ID@version:hash` tokens from `fingerprint` in test runs. Exclude `simulation: true` from actual passes. See [Planning](../06_Delivery/Planning.md) for scheduling.
+- Done work requires `acceptance_evidence` and `dod_evidence`. Feature, migration and bug work needs a case per AC. Declare `covers_ac: ["PBI-001#AC-01"]` on the test case and link its requirement. An older PBI-side `ac_coverage` entry remains readable for legacy cases and must agree with explicit TC coverage.
+- For PRD or Backlog delivery, inspect current in-scope AC coverage. Save or update grounded draft cases in the same round, then rerun `pm coverage` and report saved TC IDs and any blocked AC. Reuse valid cases. Before stable links exist, describe test scenarios in the PRD. Ask which missing decision would change the expected result for this AC. If none, save the grounded AC and draft TC now. List unavailable representative data, environment, access or scheduling as execution prerequisites and leave execution pending. If the expected behavior itself is undecided, defer only its dependent design. Never infer a pass, available resources or approval.
+- Link each independently verifiable REQ to its PRD and evidence. Use kind `FR`, `NFR`, `INT`, `DATA` or `TR`. Test cases link REQs. A TC may cover an AC only when requirements on the TC overlap satisfies on the PBI. Origins explain the work but do not establish this relation. Enablers and spikes with a genuine satisfies link may have optional cases. Without it, retain their actual origins and record inspectable acceptance and DoD evidence at completion. Never manufacture a link. Record `ID@version:hash` tokens from `fingerprint` in test runs. Exclude `simulation: true` from actual passes. See [Planning](../06_Delivery/Planning.md) for scheduling.
 
 ## Delivery workflow extension
 

@@ -1,5 +1,6 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
 pub(crate) mod correction;
+pub mod execution;
 pub mod force_withdrawal;
 pub(crate) mod withdrawal;
 use crate::{
@@ -173,6 +174,40 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
     }
     Ok(())
 }
+/// Resolve only explicitly named, existing records. A downstream dependency
+/// or a planned path cannot authorize an estimate or a discussion parent.
+pub(crate) fn active_roots(records: &Records, meta: &Value) -> Result<BTreeSet<String>> {
+    scope(records, meta)?;
+    ensure!(
+        meta["blocking_scope"] == "records",
+        "Expected bounded record scope"
+    );
+    let mut paths = BTreeSet::new();
+    for id in list(meta, "affected_ids")? {
+        paths.insert(records.by_id(&id)?.path.clone());
+    }
+    // The same record may be identified by both its ID and exact path.
+    // Preserve uniqueness checks within each representation before union.
+    let mut explicit = BTreeSet::new();
+    for path in list(meta, "affected_paths")? {
+        let path = records.scope_path(&path)?;
+        let doc = records
+            .active
+            .iter()
+            .find(|d| d.path == path)
+            .context("Expected existing affected record")?;
+        ensure!(
+            records
+                .by_id(doc.id.as_deref().context("Missing affected record ID")?)?
+                .path
+                == path
+                && explicit.insert(path),
+            "Ambiguous or repeated affected record"
+        );
+    }
+    paths.extend(explicit);
+    Ok(paths)
+}
 #[derive(Debug)]
 pub(crate) struct InvalidQuestionScope;
 impl std::fmt::Display for InvalidQuestionScope {
@@ -251,19 +286,22 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
             d.metadata["resolution"] == format!("{path}#{id}"),
             "Missing reviewed conclusion locator"
         );
-        let start = format!("<!-- decision:{id} -->\n");
-        let end = format!("\n<!-- end:{id} -->");
-        ensure!(
-            text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
-            "Ambiguous or missing conclusion section"
-        );
-        let (_, tail) = text.split_once(&start).context("Missing decision start")?;
-        let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
-        ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
-        let decision = decision.to_owned();
-        return Ok(decision);
+        return Ok(conclusion_section(&text, &id)?.to_owned());
     }
     Ok(text)
+}
+
+pub(crate) fn conclusion_section<'a>(text: &'a str, id: &str) -> Result<&'a str> {
+    let start = format!("<!-- decision:{id} -->\n");
+    let end = format!("\n<!-- end:{id} -->");
+    ensure!(
+        text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
+        "Ambiguous or missing conclusion section"
+    );
+    let (_, tail) = text.split_once(&start).context("Missing decision start")?;
+    let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
+    ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
+    Ok(decision)
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
     let d = records::read(w, path)?;
@@ -525,6 +563,60 @@ fn effective_affected(records: &Records, d: &Document) -> Result<BTreeMap<String
     }
 }
 
+// Keep the full diagnostic on the Question. Only a concrete target set can
+// prove an answer failure irrelevant, never a missing or malformed scope.
+pub(crate) fn affected_for_work(
+    records: &Records,
+    d: &Document,
+    targets: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>> {
+    let (impact, unavailable) = work_impact(records, d)?;
+    if let Some(path) = unavailable {
+        ensure!(
+            !targets.is_empty()
+                && !targets.contains(&d.path)
+                && !targets.contains(&path)
+                && !impact.contains_key("*")
+                && !impact.keys().any(|p| targets.contains(p)),
+            "Answer unavailable for a relevant question: {}",
+            d.path
+        );
+    }
+    Ok(impact)
+}
+
+// The declared impact survives an invalid response, even on a previously
+// resolved record. It is never eligible for provisional or execution waivers.
+fn work_impact(
+    records: &Records,
+    d: &Document,
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    if !withdrawn(d)
+        && d.metadata.get("answer_path").is_some()
+        && answer(&records.workspace, d).is_err()
+    {
+        ensure!(
+            matches!(
+                d.metadata["workflow_status"].as_str(),
+                Some("open" | "resolved")
+            ),
+            "Unexpected response on inactive question"
+        );
+        if d.metadata["workflow_status"] == "resolved" {
+            ensure!(
+                d.metadata["answer_for_sha256"] == basis(d)?,
+                "Resolved question or scope changed"
+            );
+            records::string(&d.metadata, "resolution")?;
+            chrono::DateTime::parse_from_rfc3339(&records::string(&d.metadata, "resolution_at")?)?;
+        }
+        scope(records, &d.metadata)?;
+        let path = records.scope_path(&records::string(&d.metadata, "answer_path")?)?;
+        return Ok((declared_impact(records, d)?, Some(path)));
+    }
+    Ok((effective_affected(records, d)?, None))
+}
+
 fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     if d.metadata["workflow_status"] == "withdrawn" {
         ensure!(
@@ -547,6 +639,12 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
             "Scoped questions must be open, resolved with an actual response, or withdrawn by the user"
         ),
     }
+    declared_impact(records, d)
+}
+
+// Caller has validated the explicit scope. Include descendants even for an
+// invalidated resolution. A stale answer can never establish independence.
+fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     let mut paths = BTreeMap::new();
     if d.metadata["blocking_scope"] == "project" {
         paths.insert("*".into(), "Project-wide information gap".into());
@@ -608,7 +706,14 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
             q.id.as_deref().unwrap_or(&q.path),
             q.title
         ));
-        match effective_affected(&records, q) {
+        match work_impact(&records, q).map(|(impact, unavailable)| {
+            if unavailable.is_some() {
+                lines.push(
+                    "  Answer unavailable. Recheck this question before relying on it.".into(),
+                );
+            }
+            impact
+        }) {
             Ok(paths) if !paths.is_empty() && !paths.contains_key("*") => {
                 lines.extend(
                     paths
@@ -633,7 +738,7 @@ pub(crate) fn work_scope(w: &Workspace) -> Result<(String, bool)> {
     }
     let eligible = scoped && !lines.is_empty();
     let mut next = if eligible {
-        "Can continue: evidence-backed work outside the listed dependencies. Each proposed write is checked against its targets, sources and dependencies."
+        "Can continue: evidence-backed work outside the listed dependencies. For an explicitly affected BRD or provisional plan, resubmit the original record and path for ordinary grounding review. Preserve pending decisions and qualify conditional work. Each proposed write is checked against its targets, sources and dependencies."
     } else {
         "Independent writes cannot be established. Inspect existing evidence and clarify the scope first."
     }.to_string();
@@ -677,7 +782,7 @@ pub fn blockers(
 }
 
 /// Follow dependencies from the proposed version, the persisted version and citations.
-fn candidate_scope(
+pub(crate) fn candidate_scope(
     records: &Records,
     path: &str,
     content: Option<&str>,
@@ -706,7 +811,10 @@ fn candidate_scope(
     dependency_closure(records, seeds)
 }
 
-fn dependency_closure(records: &Records, seeds: BTreeSet<String>) -> Result<BTreeSet<String>> {
+pub(crate) fn dependency_closure(
+    records: &Records,
+    seeds: BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
     let mut pending: Vec<_> = seeds.into_iter().collect();
     let mut visited = BTreeSet::new();
     while let Some(path) = pending.pop() {
@@ -742,15 +850,30 @@ fn blockers_in(
     let targets = candidate_scope(records, path, content, citations);
     let mut found = vec![];
     for q in questions {
-        let reason = match effective_affected(records, q) {
+        // A path-only preflight has no proposed dependency graph. Preserve
+        // its conservative diagnostic on broken resolutions.
+        let result = match (&targets, content) {
+            (Ok(paths), Some(_)) => affected_for_work(records, q, paths),
+            _ => effective_affected(records, q),
+        };
+        let reason = match result {
             Err(e) => Some(format!("Question contract unavailable: {e:#}")),
             Ok(paths) if paths.is_empty() => None,
             Ok(paths) if paths.contains_key("*") => paths.get("*").cloned(),
             Ok(paths) => match &targets {
                 Err(error) => Some(format!("Cannot establish independence: {error:#}")),
-                Ok(targets) => targets
-                    .iter()
-                    .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}"))),
+                Ok(targets) => {
+                    let hit = targets
+                        .iter()
+                        .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}")));
+                    if hit.is_some()
+                        && let Some(text) = content
+                        && execution::permits(&records.workspace, q, path, text, citations)?
+                    {
+                        continue;
+                    }
+                    hit
+                }
             },
         };
         if let Some(reason) = reason {
@@ -763,6 +886,197 @@ fn blockers_in(
     }
     Ok(found)
 }
+/// Determine whether the only intersections are explicit open questions on this
+/// exact draft. Project, inherited, invalid and ambiguous scopes stay blocked.
+// A joint decision round can cover the existing BRD and its discussion plan.
+// Only explicit record IDs count here, never a transitive hit or a title.
+fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result<bool> {
+    if q.metadata["blocking_scope"] != "records" || !list(&q.metadata, "affected_paths")?.is_empty()
+    {
+        return Ok(false);
+    }
+    let ids = list(&q.metadata, "affected_ids")?;
+    let paths = ids
+        .iter()
+        .map(|id| Ok(records.by_id(id)?.path.clone()))
+        .collect::<Result<BTreeSet<_>>>()?;
+    Ok(paths == BTreeSet::from([brd.to_owned(), plan.to_owned()]))
+}
+
+pub(crate) struct ProvisionalScope {
+    pub questions: Vec<(String, String, String)>,
+    // A publication may contain several decisions. Bind eligibility to the
+    // exact pinned Question, not just its shared conclusion asset.
+    pub advisory_pins: BTreeMap<String, String>,
+}
+
+pub(crate) fn provisional_questions(
+    w: &Workspace,
+    path: &str,
+    affected_path: &str,
+    lineage: &BTreeSet<&str>,
+    discussion: Option<(&str, &str)>,
+    content: &str,
+    citations: &[Value],
+) -> Result<ProvisionalScope> {
+    let records = Records::for_edit(w)?;
+    let targets = candidate_scope(&records, path, Some(content), citations)?;
+    let meta = records::parse_document(path, content)?.metadata;
+    let mut questions = Vec::new();
+    let mut advisory_pins = BTreeMap::new();
+    for q in records
+        .active
+        .iter()
+        .filter(|q| q.kind == "question" && q.metadata.get("clarification_schema").is_some())
+    {
+        let affected = affected_for_work(&records, q, &targets)?;
+        ensure!(
+            !affected.contains_key("*"),
+            "Project clarification still blocks this draft"
+        );
+        let intersections: Vec<_> = targets
+            .iter()
+            .filter(|p| affected.contains_key(*p))
+            .collect();
+        if intersections.is_empty() || execution::permits(w, q, path, content, citations)? {
+            continue;
+        }
+        if meta["type"] == "plan" && meta["advisory_only"] == true {
+            let pins = |d: &Document| {
+                citations
+                    .iter()
+                    .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
+            };
+            let targets = list(&q.metadata, "affected_paths")?;
+            let future = targets
+                .iter()
+                .find(|p| p.starts_with("05_Backlog/"))
+                .context("Expected a scoped future work item")?;
+            ensure!(
+                questions.is_empty()
+                    && pins(q)
+                    && q.metadata["workflow_status"] == "open"
+                    && q.metadata["blocking_scope"] == "records"
+                    && list(&q.metadata, "affected_ids")?.is_empty()
+                    && targets.len() == 2
+                    && targets.iter().any(|p| p == path)
+                    && !w.path(future)?.exists()
+                    && intersections.iter().all(|p| p.as_str() == path),
+                "Only the proposal itself may intersect this pinned open scope"
+            );
+            let session = records::string(&q.metadata, "session_id")?;
+            advisory_pins.extend(
+                records
+                    .active
+                    .iter()
+                    .filter(|r| {
+                        r.kind == "question"
+                            && pins(r)
+                            && r.metadata["session_id"] == session
+                            && r.metadata["workflow_status"] == "resolved"
+                            && list(&r.metadata, "affected_paths")
+                                .is_ok_and(|paths| paths.contains(future))
+                            && cleared(&records, r)
+                            && crate::runtime::Session::verify_published_source(w, &records, r)
+                                .is_ok()
+                    })
+                    .map(|r| (r.path.clone(), r.hash.clone())),
+            );
+            ensure!(
+                !advisory_pins.is_empty(),
+                "Pin the published decision for the same proposed work. This does not settle the open question."
+            );
+        } else if crate::grounding::standalone_discussion(&meta, path) {
+            let only_parent = |d: &Document| {
+                active_roots(&records, &d.metadata)
+                    .is_ok_and(|roots| roots.len() == 1 && roots.contains(affected_path))
+            };
+            let pinned = |d: &Document| {
+                citations
+                    .iter()
+                    .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
+            };
+            ensure!(
+                q.metadata["workflow_status"] == "open"
+                    && only_parent(q)
+                    && pinned(q)
+                    && intersections.iter().all(|p| p.as_str() == affected_path),
+                "Pin the open BRD decision; other dependencies remain blocked"
+            );
+            let session = records::string(&q.metadata, "session_id")?;
+            let mut found = false;
+            for d in records.active.iter().filter(|d| {
+                d.kind == "question"
+                    && d.metadata["session_id"] == session
+                    && d.metadata["workflow_status"] == "resolved"
+                    && pinned(d)
+                    && only_parent(d)
+            }) {
+                if cleared(&records, d)
+                    && crate::runtime::Session::verify_published_source(w, &records, d).is_ok()
+                {
+                    advisory_pins.insert(d.path.clone(), d.hash.clone());
+                    found = true;
+                }
+            }
+            ensure!(found, "Pin a published decision on this same BRD");
+        } else if let Some((brd, plan)) = discussion {
+            ensure!(
+                q.metadata["workflow_status"] == "open"
+                    && joint_scope(&records, q, brd, plan)?
+                    && intersections
+                        .iter()
+                        .all(|p| p.as_str() == brd || p.as_str() == plan)
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == q.path && c["sha256"] == q.hash),
+                "Pin each open decision on exactly this BRD and plan. Other dependencies remain blocked."
+            );
+            let session = records::string(&q.metadata, "session_id")?;
+            ensure!(
+                records.active.iter().any(|r| r.kind == "question"
+                    && r.metadata["session_id"] == session
+                    && r.metadata["workflow_status"] == "resolved"
+                    && joint_scope(&records, r, brd, plan).unwrap_or(false)
+                    && citations
+                        .iter()
+                        .any(|c| c["path"] == r.path && c["sha256"] == r.hash)
+                    && cleared(&records, r)
+                    && crate::runtime::Session::verify_published_source(w, &records, r).is_ok()),
+                "Pin the verified published sibling decision for this exact pair"
+            );
+        } else {
+            ensure!(
+                intersections.iter().any(|p| p.as_str() == affected_path)
+                    && intersections
+                        .iter()
+                        .all(|p| p.as_str() == affected_path || lineage.contains(p.as_str()))
+                    && q.metadata["workflow_status"] == "open"
+                    && q.metadata["blocking_scope"] == "records"
+                    && list(&q.metadata, "affected_paths")? == [affected_path]
+                    && list(&q.metadata, "affected_ids")?.is_empty(),
+                "Unresolved dependency blocks this draft: {}",
+                q.path
+            );
+        }
+        let id = q.id.as_deref().context("Question has no ID")?;
+        ensure!(
+            q.path == format!("07_Decisions/{id}.md") && records.by_id(id)?.path == q.path,
+            "Question identity mismatch"
+        );
+        questions.push((
+            id.to_owned(),
+            q.title.clone(),
+            workspace::hash(w.read(&q.path)?.as_bytes()),
+        ));
+    }
+    questions.sort();
+    Ok(ProvisionalScope {
+        questions,
+        advisory_pins,
+    })
+}
+
 pub fn ensure_draft(w: &Workspace, path: &str, content: &str, citations: &[Value]) -> Result<()> {
     let blocked = blockers(w, path, Some(content), citations)?;
     ensure!(
