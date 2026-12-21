@@ -231,7 +231,7 @@ impl Inventory {
 // Only the new transition is gated. A legacy case without a pin inventory
 // remains subject to its existing execution-baseline and passing-run checks.
 pub(crate) fn check_transition(r: &Records, item: &Document) -> Result<()> {
-    let map = crate::traceability::acceptance_map(r, item)?;
+    let map = crate::traceability::acceptance(r, item)?;
     let index = Inventory::scan(r);
     for tc in map.values().flatten().collect::<BTreeSet<_>>() {
         let case = r.by_id(tc)?;

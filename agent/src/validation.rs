@@ -547,11 +547,7 @@ fn pbi(
     }
     if delivery != "done" {
         if m["ac_coverage"].as_array().is_some_and(|a| !a.is_empty()) {
-            findings.check(
-                "AC_COVERAGE",
-                &d.path,
-                traceability::acceptance_map(records, d),
-            );
+            findings.check("AC_COVERAGE", &d.path, traceability::acceptance(records, d));
         }
         return;
     }
@@ -565,34 +561,14 @@ fn pbi(
     if !traceability::requires_case(work) {
         return;
     }
-    let reverse = findings
-        .check(
-            "AC_COVERAGE",
-            &d.path,
-            traceability::reverse_criteria(records, d),
-        )
-        .unwrap_or_default();
-    let mut mapped: BTreeSet<_> = reverse.keys().cloned().collect();
-    let mut case_ids: BTreeSet<_> = reverse.values().flatten().map(String::as_str).collect();
-    let mut required_cases = BTreeSet::new();
-    let mut explicit_acs = BTreeSet::new();
-    for value in m["ac_coverage"].as_array().into_iter().flatten() {
-        let Some((ac, id)) = value.as_str().and_then(|s| s.split_once('=')) else {
-            findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
-            continue;
-        };
-        case_ids.insert(id);
-        required_cases.insert(id);
-        if !acs.contains(ac) {
-            findings.error("AC_COVERAGE", &d.path, "Use AC mapping format AC-01=TC-001");
-            continue;
-        }
-        let checked = traceability::check_legacy_case(records, d, ac, id);
-        if findings.check("AC_COVERAGE", &d.path, checked).is_some() {
-            explicit_acs.insert(ac.to_owned());
-            mapped.insert(ac.to_owned());
-        }
+    let Some(links) = findings.check("AC_COVERAGE", &d.path, traceability::item_facts(records, d))
+    else {
+        return;
+    };
+    for error in links.errors {
+        findings.error("AC_COVERAGE", &d.path, error);
     }
+    let mapped: BTreeSet<_> = links.designs.keys().cloned().collect();
     if mapped != acs {
         findings.error(
             "AC_COVERAGE",
@@ -614,19 +590,30 @@ fn pbi(
                         baselines::pinned_document(records, baseline, d.id.as_deref().unwrap())
                     })
                     .collect::<Result<Vec<_>>>()?;
+                let case_ids: BTreeSet<_> = links
+                    .designs
+                    .values()
+                    .chain(links.explicit.values())
+                    .flatten()
+                    .collect();
                 let cases = case_ids
-                    .iter()
+                    .into_iter()
                     .map(|id| records.by_id(id).cloned())
                     .collect::<Result<Vec<_>>>()?;
                 let runs = records.targets(m.get("acceptance_evidence"), &["test_run"])?;
                 let latest = traceability::latest_results_from(records, &cases, &pinned, &runs)?;
                 ensure!(
                     latest.values().all(|r| r.metadata["result"] == "passed")
-                        && required_cases.iter().all(|id| latest.contains_key(*id))
-                        && reverse.keys().all(|ac| explicit_acs.contains(ac)
-                            || reverse
-                                .get(ac)
-                                .is_some_and(|ids| ids.iter().any(|id| latest.contains_key(id)))),
+                        && links
+                            .explicit
+                            .values()
+                            .flatten()
+                            .all(|id| latest.contains_key(id))
+                        && links
+                            .designs
+                            .iter()
+                            .all(|(ac, ids)| links.explicit.contains_key(ac)
+                                || ids.iter().any(|id| latest.contains_key(id))),
                     "AC lacks an actual passing run for its execution baseline"
                 );
                 Ok(())

@@ -698,3 +698,52 @@ fn native_coverage_distinguishes_enabler_origins_from_product_cases() {
         );
     }
 }
+
+#[test]
+fn malformed_legacy_list_cannot_hide_behind_valid_current_design() {
+    let (_dir, w) = fixture();
+    let p = "05_Backlog/PBI-1.md";
+    let t = "08_Verification/TC-1.md";
+    let mut case = records::read(&w, t).unwrap().metadata;
+    case["covers_ac"] = json!(["PBI-1#AC-01"]);
+    put(&w, t, case);
+    check(&w, uat()).unwrap();
+    let mut item = records::read(&w, p).unwrap().metadata;
+    item["ac_coverage"] = json!("AC-01=TC-OTHER");
+    put(&w, p, item);
+    let result = traceability::report(&Records::load(&w).unwrap()).unwrap();
+    assert_eq!(
+        result["pbi_design"]["PBI-1"]["acceptance_criteria"]["AC-01"],
+        json!(["TC-1"])
+    );
+    assert_eq!(result["mapping_diagnostics"][0]["path"], p);
+    assert_eq!(result["mapping_diagnostics"][0]["entry"], "AC-01=TC-OTHER");
+    assert!(check(&w, uat()).is_err());
+}
+
+#[test]
+fn invalid_current_sibling_blocks_only_the_affected_completion() {
+    let (_dir, w) = fixture();
+    let path = "08_Verification/TC-ALT.md";
+    let mut case = records::read(&w, "08_Verification/TC-1.md")
+        .unwrap()
+        .metadata;
+    case["id"] = json!("TC-ALT");
+    case["covers_ac"] = json!(["UNKNOWN#AC-99"]);
+    put(&w, path, case.clone());
+    check(&w, uat()).unwrap();
+    case["covers_ac"] = json!(["PBI-1#AC-01", "UNKNOWN#AC-99"]);
+    put(&w, path, case);
+    let result = traceability::report(&Records::load(&w).unwrap()).unwrap();
+    assert_eq!(
+        result["pbi_design"]["PBI-1"]["acceptance_criteria"]["AC-01"],
+        json!(["TC-1", "TC-ALT"])
+    );
+    assert_eq!(result["mapping_diagnostics"][0]["entry"], "UNKNOWN#AC-99");
+    assert!(
+        check(&w, uat())
+            .unwrap_err()
+            .to_string()
+            .contains("AC_COVERAGE")
+    );
+}

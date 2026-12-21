@@ -1,3 +1,9 @@
+---
+type: "Reference"
+title: "Original Brownfield and Greenfield acceptance"
+language: "en"
+---
+
 # Original Brownfield and Greenfield acceptance
 
 Use the synthetic [e2e/brownfield-greenfield dataset](https://github.com/blakelai/agent-pm-framework/tree/5bad6f8dcfdc582e51c8859dfbe43cb7f0352ae6). Export only its participant directory outside both Vaults. The observer pins MANIFEST.json (SHA-256 3d6bb445aa0a040ff605f56716c1ce06adff41d9d8b828e9970d922247e8e52f), including both START files. Read the separate operator runbook privately. Never put grading rules, answers or this guide in Chat inputs.
