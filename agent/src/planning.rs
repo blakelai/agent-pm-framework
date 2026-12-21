@@ -1145,30 +1145,42 @@ fn read_report(dest: &std::path::Path) -> Result<Option<Vec<u8>>> {
 }
 
 /// Used by Chat, structured editing, individual moves and batch review.
-/// Only check the moved item and its unfinished prerequisites. Simulations
-/// deliberately do not call this and cannot themselves authorize a move.
-pub(crate) fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
-    if m["sprint"].is_null() || matches!(m["delivery_status"].as_str(), Some("done" | "cancelled"))
-    {
-        return Ok(());
-    }
+/// Eligibility for an intentional assignment. Forecasts and scenario
+/// comparisons do not authorize writes. Callers retain their preview checks.
+pub(crate) fn require_assignment(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
+    ensure!(
+        m["owner"].as_str().is_some_and(|s| !s.trim().is_empty()),
+        "OWNERSHIP: record the actual owner before assigning a Sprint. Keep sprint null and put tentative periods in an advisory plan or scenario."
+    );
+    require_applicable(w, path, m, body)
+}
+
+fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
     let mut docs = w.documents()?;
+    let proposed = crate::records::parse_document(path, &note(m.clone(), body)?)?;
     if let Some(d) = docs.iter_mut().find(|d| d.path == path) {
-        d.metadata = m.clone();
-        d.body = body.into();
-        d.hash = hash(note(m.clone(), body)?.as_bytes());
+        *d = proposed;
+    } else {
+        docs.push(proposed);
     }
     let decisions = crate::runtime::applicability(w, &docs)?;
-    if decisions.is_empty() {
-        return Ok(());
-    }
     docs.retain(|d| managed(d) && d.kind == "pbi" && d.id.is_some());
-    let mut stack = vec![(path, m)];
-    let mut seen = BTreeSet::new();
-    while let Some((p, meta)) = stack.pop() {
-        if !seen.insert(p) || meta["delivery_status"] == "done" {
+    // Follow only unfinished prerequisites of this exact candidate. Mark
+    // the end of each visit so shared ancestors do not look like cycles.
+    let mut stack = vec![(path, Some(m))];
+    let mut active = BTreeSet::new();
+    let mut checked = BTreeSet::new();
+    while let Some((p, visit)) = stack.pop() {
+        let Some(meta) = visit else {
+            active.remove(p);
+            checked.insert(p);
+            continue;
+        };
+        if checked.contains(p) || meta["delivery_status"] == "done" {
             continue;
         }
+        ensure!(active.insert(p), "Cyclic PBI dependencies");
+        stack.push((p, None));
         if let Some(a) = decisions.get(p) {
             ensure!(
                 a.state == EstimateState::ThreePoint,
@@ -1176,13 +1188,16 @@ pub(crate) fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &st
                 a.question
             );
         }
-        for reference in meta["depends_on"].as_array().into_iter().flatten() {
+        let Some(refs) = meta.get("depends_on") else {
+            continue;
+        };
+        for reference in refs.as_array().context("depends_on must be a list")? {
             let id = dependency(reference.as_str().context("Expected dependency")?, &docs)?;
             let dep = docs
                 .iter()
                 .find(|d| d.id.as_deref() == Some(id))
                 .context("Missing predecessor")?;
-            stack.push((&dep.path, &dep.metadata));
+            stack.push((&dep.path, Some(&dep.metadata)));
         }
     }
     Ok(())

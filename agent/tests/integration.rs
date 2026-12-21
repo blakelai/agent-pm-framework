@@ -11815,7 +11815,33 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let direct = |path: &str| {
             pm_agent::schedule::propose(&w, path, &hash(w.read(path).unwrap().as_bytes()), Some(3))
         };
-        assert!(direct(qa).is_err());
+        let blocked_assignment = |path: &str| {
+            use pm_agent::editing::{Edit, Target};
+            let before = w.read(path).unwrap();
+            let (mut meta, body) = workspace::parse_note(&before).unwrap();
+            meta["sprint"] = json!(3);
+            let candidate = note(meta, &body).unwrap();
+            let mut edit = Edit::load(&w, path).unwrap();
+            edit.apply(&Target::Property("sprint".into()), "3").unwrap();
+            for error in [
+                direct(path).unwrap_err(),
+                edit.preview(&w).unwrap_err(),
+                w.save_draft(
+                    path,
+                    &candidate,
+                    Some(&hash(before.as_bytes())),
+                    &[pin(src)],
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    format!("{error:#}").contains("ESTIMATE_APPLICABILITY"),
+                    "{error:#}"
+                );
+            }
+            assert_eq!(w.read(path).unwrap(), before);
+        };
+        blocked_assignment(qa);
         let other = "05_Backlog/PBI-OTHER.md";
         let independent = w
             .read(qa)
@@ -11828,7 +11854,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             other,
             &independent.replace("depends_on: []", "depends_on: [\"PBI-QA\"]"),
         );
-        assert!(direct(other).is_err());
+        blocked_assignment(other);
         std::fs::remove_file(w.path(other).unwrap()).unwrap();
         // A separate synthetic control explicitly confirms both whole tables.
         let both = "The existing Dev 1/2/3 and QA 0.5/1/1.5 apply to the full current scope.";
@@ -11905,7 +11931,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             .status
             .success()
         );
-        assert!(direct(qa).is_err());
+        blocked_assignment(qa);
         for path in [dev, qa] {
             assert!(workspace::parse_note(&w.read(path).unwrap()).unwrap().0["sprint"].is_null());
         }

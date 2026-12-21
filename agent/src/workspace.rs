@@ -448,8 +448,7 @@ impl Workspace {
                 .context("WORK_ORIGIN: enabler origins must reference existing system_analysis, design, decision, requirement or question records. Keep a PRD as evidence only. Do not invent a requirement.")?;
         }
         if m["type"] == "pbi" && !m["sprint"].is_null() {
-            crate::schedule::require_assignment_owner(&m)?;
-            crate::planning::require_applicable(self, relative, &m, &body)?;
+            crate::planning::require_assignment(self, relative, &m, &body)?;
             crate::planning::effort(&body, false).with_context(|| {
                 format!("{}: check the original estimate before assignment", m["id"])
             })?;
