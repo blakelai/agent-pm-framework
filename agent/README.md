@@ -248,9 +248,12 @@ pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 | `turn.steering` | `state` and a saved correction receipt, a deferred correction ID, or a rejection reason |
 | `context.compacted` | `archived_items`, `retained_items`, `archive_sha256`, `reference_count`, `previous_bytes`, and `compacted_bytes` when the local checkpoint is created or extended |
 | `assistant.text.delta` | `text`, in stream order |
+| `assistant.text.replace` | Replace the last `previous_bytes` UTF-8 bytes of assistant text with `text` when a completed Responses message corrects the stream. |
 | `usage.updated` | `usage` with service-reported token counts, or null when unavailable |
 | `tool.updated` | Provider `call_id`, local `execution_id` when available, `tool`, `state`, native PM `exit_code` when available, and `artifacts`. Use `execution_id` to distinguish repeated Provider call IDs. A `stopped` tool includes the execution `status`. A `superseded` tool was withdrawn before dispatch. |
 | `turn.finished` | Optional `clarification_receipts` for current session decisions, `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
+
+For Responses, terminal assistant text determines the saved answer. Explicit final answers take precedence over unlabelled messages. Commentary remains visible in history and does not count as a final answer. When the provider omits all terminal text parts, the streamed text remains the fallback. Matching item and content indexes allow appending a missing suffix or later parts. Missing coordinates use the available fields and an exact prefix match. Conflicting text or ordering produces a replacement for the current request, shown as a labelled correction on append-only displays.
 
 Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `limit_reached`, `waiting_clarification`, `waiting_approval`, `waiting_draft_review`, or `needs_reconciliation`. The pending object identifies the question paths, tool call, or exact draft preview for the associated pause. Reopening a saved clarification, approval, draft review, or reconciliation pause with a bare `--session ID` in JSON mode shows the saved state locally. Supply the corresponding `--answer`, `--approve`, `--apply-draft`, or `--reconcile` option to continue.
 

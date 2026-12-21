@@ -31,6 +31,10 @@ pub enum Event {
     },
     SessionForked(Box<crate::runtime::Session>),
     Text(String),
+    ReplaceText {
+        previous_bytes: usize,
+        text: String,
+    },
     Reasoning(String),
     Tool {
         call: Call,
@@ -262,7 +266,12 @@ impl Provider {
                 if !reasoning.is_empty() {
                     let _ = events.send(Event::Reasoning(reasoning));
                 }
-                if !text.is_empty() {
+                if let Some(previous_bytes) = decoded.replace_bytes.take() {
+                    let _ = events.send(Event::ReplaceText {
+                        previous_bytes,
+                        text,
+                    });
+                } else if !text.is_empty() {
                     let _ = events.send(Event::Text(text));
                 }
             }
@@ -320,7 +329,18 @@ impl Sse {
         Ok(output)
     }
 }
+// Contiguous streamed bytes with the same Responses address. End offsets
+// let us validate ordering without retaining a second copy of each delta.
+#[derive(PartialEq)]
+struct TextAddress {
+    item: Option<String>,
+    output: Option<u64>,
+    content: Option<u64>,
+}
+
 pub struct Decoder {
+    spans: Vec<(TextAddress, usize)>,
+    replace_bytes: Option<usize>,
     protocol: Protocol,
     text: String,
     reasoning: String,
@@ -337,6 +357,8 @@ impl Decoder {
     pub fn new(protocol: Protocol) -> Self {
         Self {
             protocol,
+            spans: vec![],
+            replace_bytes: None,
             text: String::new(),
             reasoning: String::new(),
             reasoning_delta: String::new(),
@@ -349,6 +371,72 @@ impl Decoder {
             usage: None,
         }
     }
+    // Terminal messages are authoritative. Commentary is displayed and
+    // replayed, but cannot satisfy the final-answer gate on its own.
+    fn reconcile_text(&mut self) -> String {
+        let mut visible = String::new();
+        let mut answer = String::new();
+        let mut spans = self.spans.iter().peekable();
+        let mut ordered = true;
+        let mut has_text = false;
+        let explicit_final = self.items.iter().any(|item| {
+            item["type"] == "message"
+                && item["role"] == "assistant"
+                && item["phase"] == "final_answer"
+        });
+        for (i, item) in self.items.iter().enumerate() {
+            if item["type"] != "message" || item["role"] != "assistant" {
+                continue;
+            }
+            for (j, part) in item["content"].as_array().into_iter().flatten().enumerate() {
+                if part["type"] != "output_text" {
+                    continue;
+                }
+                has_text = true;
+                let text = part["text"].as_str().unwrap_or_default();
+                visible.push_str(text);
+                if item["phase"] == "final_answer"
+                    || (!explicit_final && item["phase"] != "commentary")
+                {
+                    answer.push_str(text);
+                }
+                // Missing coordinates constrain only the supplied fields.
+                // A span without any metadata may cross part boundaries.
+                if text.is_empty() {
+                    continue;
+                }
+                while let Some((addr, end)) = spans.peek() {
+                    ordered &= addr.output.is_none_or(|o| o == i as u64)
+                        && addr.content.is_none_or(|c| c == j as u64)
+                        && addr
+                            .item
+                            .as_deref()
+                            .zip(item["id"].as_str())
+                            .is_none_or(|(a, b)| a == b);
+                    if *end > visible.len() {
+                        break;
+                    }
+                    spans.next();
+                }
+            }
+        }
+        // Some compatible endpoints omit the entire terminal text array.
+        if !has_text {
+            return String::new();
+        }
+        let streamed = std::mem::replace(&mut self.text, answer);
+        if visible == streamed {
+            return String::new();
+        }
+        if ordered && let Some(suffix) = visible.strip_prefix(&streamed) {
+            return suffix.to_owned();
+        }
+        // Append-only deltas cannot correct a contradiction or insert a
+        // missing earlier part. Replace this request's provisional text.
+        self.replace_bytes = Some(streamed.len());
+        visible
+    }
+
     pub fn accept(&mut self, data: &str) -> Result<String> {
         if data == "[DONE]" {
             ensure!(
@@ -363,6 +451,15 @@ impl Decoder {
             event.get("error").is_none(),
             "Provider stream returned an error; inspect provider logs"
         );
+        if self.protocol == Protocol::Responses && self.finished {
+            ensure!(
+                event["type"] == "response.completed"
+                    && event["response"]["status"] == "completed"
+                    && event["response"]["output"].as_array() == Some(&self.items),
+                "Unexpected event after completed response"
+            );
+            return Ok(String::new());
+        }
         self.reasoning_delta.clear();
         let mut delta = String::new();
         match self.protocol {
@@ -381,6 +478,21 @@ impl Decoder {
                 }
                 "response.output_text.delta" => {
                     delta = event["delta"].as_str().unwrap_or("").into();
+                    if !delta.is_empty() {
+                        let addr = TextAddress {
+                            item: event["item_id"].as_str().map(str::to_owned),
+                            output: event["output_index"].as_u64(),
+                            content: event["content_index"].as_u64(),
+                        };
+                        let end = self.text.len() + delta.len();
+                        if let Some((prev, offset)) = self.spans.last_mut()
+                            && *prev == addr
+                        {
+                            *offset = end;
+                        } else {
+                            self.spans.push((addr, end));
+                        }
+                    }
                 }
                 "response.refusal.delta" | "response.refusal.done" => self.refusal_seen = true,
                 "response.completed" => {
@@ -422,16 +534,8 @@ impl Decoder {
                         !refused || self.calls.is_empty(),
                         "Provider refused the request alongside tool calls. No tools were executed."
                     );
-                    // Some Responses endpoints send the answer only in the
-                    // terminal message. Preserve the original items for replay.
-                    if !refused && self.text.trim().is_empty() {
-                        let terminal = assistant_parts(&self.items)
-                            .filter(|part| part["type"] == "output_text")
-                            .filter_map(|part| part["text"].as_str())
-                            .collect::<String>();
-                        if !terminal.trim().is_empty() {
-                            delta = terminal;
-                        }
+                    if !refused {
+                        delta = self.reconcile_text();
                     }
                     if self.reasoning.is_empty() {
                         self.reasoning_delta = self
@@ -491,7 +595,9 @@ impl Decoder {
             }
         }
         self.reasoning.push_str(&self.reasoning_delta);
-        self.text.push_str(&delta);
+        if self.protocol != Protocol::Responses || !self.finished {
+            self.text.push_str(&delta);
+        }
         Ok(delta)
     }
     pub fn finish(self) -> Result<Completion> {
@@ -526,6 +632,23 @@ impl Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responses_reconcile_respects_part_identity_and_duplicate_completion() {
+        let mut decoder = Decoder::new(Protocol::Responses);
+        let delta = json!({"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":1,"delta":"A"});
+        let done = json!({"type":"response.completed","response":{"status":"completed","output":[
+            {"type":"message","id":"m","role":"assistant","content":[
+                {"type":"output_text","text":"AB"},{"type":"output_text","text":"A"}]}
+        ]}})
+        .to_string();
+        assert_eq!(decoder.accept(&delta.to_string()).unwrap(), "A");
+        // The matching first byte belongs to a different part.
+        assert_eq!(decoder.accept(&done).unwrap(), "ABA");
+        assert_eq!(decoder.replace_bytes.take(), Some(1));
+        assert_eq!(decoder.accept(&done).unwrap(), "");
+        assert_eq!(decoder.finish().unwrap().text, "ABA");
+    }
 
     #[test]
     fn reasoning_streams_are_separate_and_responses_only_display_public_summaries() {

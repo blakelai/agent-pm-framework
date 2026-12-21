@@ -12802,3 +12802,121 @@ async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
     assert_eq!(requests.lock().unwrap().len(), 4);
     task.abort();
 }
+
+async fn check_response_text(delta: Value, items: Value, visible: &str, answer: &str) {
+    let (_dir, w) = fixture();
+    let stream = format!("data: {delta}\n\n{}", response_items(items.clone()));
+    let (url, _, requests, task) = server(vec![stream]).await;
+    let cfg = config(url, Protocol::Responses);
+    let path = w.path(".pm-agent/response.toml").unwrap();
+    atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    let rt = Runtime::open(w.clone(), cfg).await.unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(path)
+        .args(["chat", "Synthetic request.", "--json"])
+        .output()
+        .await
+        .unwrap();
+    let events = if answer.is_empty() {
+        let events = chat_json_output(output, 2, "failed");
+        assert!(
+            events.last().unwrap()["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("No output")
+        );
+        events
+    } else {
+        chat_json_output(output, 0, "completed")
+    };
+    let mut text = String::new();
+    let mut replaced = false;
+    for e in &events {
+        match e["type"].as_str().unwrap() {
+            "assistant.text.delta" => text.push_str(e["text"].as_str().unwrap()),
+            "assistant.text.replace" => {
+                assert!(!replaced);
+                assert_eq!(e["previous_bytes"], text.len());
+                text = e["text"].as_str().unwrap().to_owned();
+                replaced = true;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        replaced,
+        !visible.starts_with(delta["delta"].as_str().unwrap())
+    );
+    assert_eq!(text, visible);
+    let saved: Session = rt
+        .store
+        .load(events[0]["session_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(saved.last_output, answer);
+    assert!(saved.history.ends_with(items.as_array().unwrap()));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_reconcile_terminal_message_after_commentary() {
+    let mut intro = response_message("Checking.");
+    intro["phase"] = json!("commentary");
+    intro["id"] = json!("intro");
+    let delta = json!({"type":"response.output_text.delta","item_id":"intro","output_index":0,"content_index":0,"delta":"Checking."});
+    check_response_text(
+        delta,
+        json!([intro, response_message("Final decision.")]),
+        "Checking.Final decision.",
+        "Final decision.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn responses_reconcile_terminal_suffix() {
+    let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Final "});
+    check_response_text(
+        delta,
+        json!([response_message("Final decision.")]),
+        "Final decision.",
+        "Final decision.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn responses_reconcile_content_parts_and_missing_coordinates() {
+    let mut message = response_message("First.");
+    message["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"output_text","text":"First."}));
+    let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"First."});
+    check_response_text(delta, json!([message]), "First.First.", "First.First.").await;
+    check_response_text(
+        json!({"type":"response.output_text.delta","delta":"答"}),
+        json!([response_message("答案")]),
+        "答案",
+        "答案",
+    )
+    .await;
+    check_response_text(
+        json!({"type":"response.output_text.delta","delta":"暫定"}),
+        json!([response_message("取消")]),
+        "取消",
+        "取消",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn responses_reconcile_commentary_is_not_an_answer() {
+    let mut intro = response_message("Checking.");
+    intro["phase"] = json!("commentary");
+    let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Checking."});
+    check_response_text(delta, json!([intro, response_message("")]), "Checking.", "").await;
+}

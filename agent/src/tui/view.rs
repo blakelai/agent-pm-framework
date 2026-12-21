@@ -687,6 +687,10 @@ impl App {
                 self.progress.update("Writing response");
                 self.append(&text);
             }
+            crate::provider::Event::ReplaceText { text, .. } => {
+                self.notice("Correction from completed response");
+                self.append(&text);
+            }
             crate::provider::Event::Reasoning(text) => {
                 self.progress.update("Processing model response");
                 self.messages.delta(Kind::Reasoning, &text);

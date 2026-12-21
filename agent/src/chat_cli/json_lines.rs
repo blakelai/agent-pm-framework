@@ -47,6 +47,11 @@ enum Line<'a> {
     },
     #[serde(rename = "assistant.text.delta")]
     Text { text: &'a str },
+    #[serde(rename = "assistant.text.replace")]
+    ReplaceText {
+        previous_bytes: usize,
+        text: &'a str,
+    },
     #[serde(rename = "usage.updated")]
     Usage { usage: &'a Option<Usage> },
     #[serde(rename = "tool.updated")]
@@ -242,6 +247,13 @@ impl Stream {
                 message,
             }),
             Event::Text(text) => self.emit(Line::Text { text }),
+            Event::ReplaceText {
+                previous_bytes,
+                text,
+            } => self.emit(Line::ReplaceText {
+                previous_bytes: *previous_bytes,
+                text,
+            }),
             Event::Usage(usage) => self.emit(Line::Usage { usage }),
             Event::Tool {
                 call,
