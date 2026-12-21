@@ -903,6 +903,11 @@ fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result
     Ok(paths == BTreeSet::from([brd.to_owned(), plan.to_owned()]))
 }
 
+pub(crate) enum Discussion<'a> {
+    Existing(&'a str, &'a str),
+    First(&'a crate::runtime::FirstDiscussion),
+}
+
 pub(crate) struct ProvisionalScope {
     pub questions: Vec<(String, String, String)>,
     // A publication may contain several decisions. Bind eligibility to the
@@ -915,7 +920,7 @@ pub(crate) fn provisional_questions(
     path: &str,
     affected_path: &str,
     lineage: &BTreeSet<&str>,
-    discussion: Option<(&str, &str)>,
+    discussion: Option<Discussion<'_>>,
     content: &str,
     citations: &[Value],
 ) -> Result<ProvisionalScope> {
@@ -986,6 +991,27 @@ pub(crate) fn provisional_questions(
                 !advisory_pins.is_empty(),
                 "Pin the published decision for the same proposed work. This does not settle the open question."
             );
+        } else if let Some(Discussion::First(pair)) = discussion {
+            let pinned = |path: &str, digest: &str| {
+                citations
+                    .iter()
+                    .any(|c| c["path"] == path && c["sha256"] == digest)
+            };
+            advisory_pins.extend(
+                pair.published
+                    .iter()
+                    .filter(|(p, h)| pinned(p, h))
+                    .map(|(p, h)| (p.clone(), h.clone())),
+            );
+            ensure!(
+                pair.held.get(&q.path) == Some(&q.hash)
+                    && pinned(&q.path, &q.hash)
+                    && intersections
+                        .iter()
+                        .all(|p| p.as_str() == pair.brd || p.as_str() == pair.plan)
+                    && !advisory_pins.is_empty(),
+                "Pin the deferred Questions and published decision for exactly this draft pair. Other dependencies remain blocked."
+            );
         } else if crate::grounding::standalone_discussion(&meta, path) {
             let only_parent = |d: &Document| {
                 active_roots(&records, &d.metadata)
@@ -1020,7 +1046,7 @@ pub(crate) fn provisional_questions(
                 }
             }
             ensure!(found, "Pin a published decision on this same BRD");
-        } else if let Some((brd, plan)) = discussion {
+        } else if let Some(Discussion::Existing(brd, plan)) = discussion {
             ensure!(
                 q.metadata["workflow_status"] == "open"
                     && joint_scope(&records, q, brd, plan)?

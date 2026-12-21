@@ -176,6 +176,11 @@ impl Phase {
     pub(super) fn publishing(&self) -> bool {
         self.publishing.is_some()
     }
+    pub(super) fn confirmed_deferred(&self, path: &str, digest: &str) -> bool {
+        !self.has_reply(path)
+            && self.held.contains_key(path)
+            && self.closed.get(path).is_some_and(|hash| hash == digest)
+    }
     pub(super) fn has_reply(&self, path: &str) -> bool {
         self.replies.contains_key(path)
     }

@@ -130,11 +130,12 @@ impl Preview {
 
     pub(crate) fn ensure_current(
         &self,
-        w: &Workspace,
+        runtime: &crate::runtime::Runtime,
         call: &Call,
         args: &Value,
         session: &crate::runtime::Session,
     ) -> Result<Packet> {
+        let w = &runtime.workspace;
         ensure!(
             self.call_sha256 == hash(&serde_json::to_vec(call)?),
             "Draft call changed"
@@ -143,8 +144,8 @@ impl Preview {
             session.estimate_packet(w, args)?
         } else if self.scoped_prd {
             let (meta, _) = parse_note(crate::tools::string(args, "content")?)?;
-            Packet::provisional(
-                w,
+            runtime.scoped_packet(
+                session,
                 args,
                 &(
                     crate::tools::string(&meta, "id")?.into(),

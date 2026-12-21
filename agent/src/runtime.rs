@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod ask_interruption;
 mod design_revision;
+mod discussion;
+pub(crate) use discussion::FirstDiscussion;
 mod grilling;
 pub use grilling::ClarificationReceipt;
 pub(crate) use grilling::{applicability, estimate_command};
@@ -1318,6 +1320,14 @@ impl Runtime {
             )
         } else if resume_risk {
             "Resume the verified risk update using the current application-supplied write_draft command. Source re-review was completed at this checkpoint. Check current pm validate before relying on earlier conversation. Review every old unit for outdated applicability, including clauses after formulas. If returned for wording, address every affected unit and resubmit while supported. Keep all outstanding estimates open.".to_owned()
+        } else if scopes.is_empty()
+            && self.preview_prd_drafts
+            && let Some(pair) = self.first_discussions(s)?.first()
+        {
+            format!(
+                "For the first independent draft at {}, pin current original evidence, the held Questions and the published sibling Questions with their verified decision sections. Keep unresolved premises unknown. Use a draft BRD first, then a conditional delivery_plan with advisory_only true and parents containing only {}. Use filename stems as IDs, version 1. No production permission, commitments or assignments. Each requires operator preview.",
+                pair.target, pair.brd
+            )
         } else if scopes.is_empty() {
             "Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body.".to_owned()
         } else {
@@ -1453,7 +1463,7 @@ impl Runtime {
             })
         {
             preview
-                .ensure_current(&self.workspace, call, &args, s)
+                .ensure_current(self, call, &args, s)
                 .context("Draft preview is stale; discard it and request a new review")?;
         }
         s.draft_preview.as_mut().unwrap().confirmed_at = Some(chrono::Utc::now().to_rfc3339());
@@ -2118,6 +2128,12 @@ impl Runtime {
                         }
                     }
                     if !blocked.is_empty() {
+                        let first_discussion = self.preview_prd_drafts
+                            && !self.workspace.path(path)?.exists()
+                            && self
+                                .first_discussions(s)?
+                                .iter()
+                                .any(|pair| pair.target == path);
                         // Re-entry is confined to a previously reviewed draft identity in
                         // this session, and to its own still-open questions.
                         if blocked.iter().all(|b| {
@@ -2139,7 +2155,8 @@ impl Runtime {
                             && self.preview_prd_drafts
                             && let Ok((m, _)) = parse_note(tools::string(&args, "content")?)
                             && let Some(kind) = m["type"].as_str()
-                            && (grounding::design_parent(kind).is_some()
+                            && (first_discussion
+                                || grounding::design_parent(kind).is_some()
                                 || kind == "plan" && m.get("forecast_version").is_some()
                                 || kind == "plan"
                                     && m["advisory_only"] == true
@@ -2177,8 +2194,7 @@ impl Runtime {
                             && let Some(id) = m["id"].as_str()
                         {
                             let identity = (id.to_owned(), kind.to_owned());
-                            match grounding::Packet::provisional(&self.workspace, &args, &identity)
-                            {
+                            match self.scoped_packet(s, &args, &identity) {
                                 Ok(_) => provisional_identity = Some(identity),
                                 Err(error) => {
                                     gate = Some(
@@ -2227,7 +2243,7 @@ impl Runtime {
                 let mut grounding_receipt = None;
                 let mut provisional_write = None;
                 if let Some(preview) = &s.draft_preview {
-                    let current = match preview.ensure_current(&self.workspace, &call, &args, s) {
+                    let current = match preview.ensure_current(self, &call, &args, s) {
                         Ok(packet) => packet,
                         Err(error) => {
                             let message = format!(
@@ -2273,7 +2289,7 @@ impl Runtime {
                         ),
                     });
                     let prepare = |s: &Session| match &provisional_identity {
-                        Some(identity) => s.scoped_packet(&self.workspace, &args, identity),
+                        Some(identity) => self.scoped_packet(s, &args, identity),
                         None => grounding::Packet::prepare(&self.workspace, &args),
                     };
                     let packet = match prepare(s) {
@@ -2499,7 +2515,8 @@ impl Runtime {
                         return Ok(());
                     }
                     if self.preview_prd_drafts
-                        && (parse_note(&packet.candidate)?.0["type"] == "prd"
+                        && (packet.first_discussion()
+                            || parse_note(&packet.candidate)?.0["type"] == "prd"
                             || packet.partial_line.is_some()
                             || parse_note(&packet.candidate)?
                                 .0
@@ -2649,7 +2666,7 @@ impl Runtime {
                         (&provisional_write, &provisional_identity)
                     {
                         (|| {
-                            let current = s.scoped_packet(&self.workspace, &args, identity)?;
+                            let current = self.scoped_packet(s, &args, identity)?;
                             ensure!(
                                 current.fingerprint()? == packet.fingerprint()?,
                                 "Provisional evidence or pending scope changed before write"
@@ -2659,12 +2676,24 @@ impl Runtime {
                                     preview.confirmed_at.is_some(),
                                     "Confirm this PRD preview before saving"
                                 );
-                                preview.ensure_current(&self.workspace, &call, &args, s)?;
+                                preview.ensure_current(self, &call, &args, s)?;
                             }
-                            crate::workspace::atomic_write(
-                                &self.workspace.path(&current.path)?,
-                                current.candidate.as_bytes(),
-                            )?;
+                            let target = self.workspace.path(&current.path)?;
+                            if current.first_discussion() {
+                                ensure!(
+                                    s.draft_preview.is_some(),
+                                    "Confirm the first draft preview"
+                                );
+                                crate::workspace::atomic_create(
+                                    &target,
+                                    current.candidate.as_bytes(),
+                                )?;
+                            } else {
+                                crate::workspace::atomic_write(
+                                    &target,
+                                    current.candidate.as_bytes(),
+                                )?;
+                            }
                             Ok(
                                 json!({"status":"draft_saved","sha256":current.candidate_sha256,"semantic_review":"required"}),
                             )
@@ -2681,8 +2710,7 @@ impl Runtime {
                                 .as_ref()
                                 .filter(|p| p.confirmed_at.is_some())
                                 .context("Confirm capacity comparison before saving")?;
-                            let current =
-                                preview.ensure_current(&self.workspace, &call, &args, s)?;
+                            let current = preview.ensure_current(self, &call, &args, s)?;
                             crate::workspace::atomic_create(
                                 &self.workspace.path(&current.path)?,
                                 current.candidate.as_bytes(),
@@ -3573,17 +3601,28 @@ impl Runtime {
     }
 }
 
-impl Session {
-    fn scoped_packet(
+impl Runtime {
+    pub(crate) fn scoped_packet(
         &self,
-        w: &Workspace,
+        session: &Session,
         args: &Value,
         identity: &(String, String),
     ) -> Result<grounding::Packet> {
+        let w = &self.workspace;
         if estimate_command(args) {
-            self.estimate_packet(w, args)
+            session.estimate_packet(w, args)
         } else {
-            grounding::Packet::provisional(w, args, identity)
+            let path = tools::string(args, "path")?;
+            let pair = if matches!(identity.1.as_str(), "brd" | "delivery_plan")
+                && !w.path(path)?.exists()
+            {
+                self.first_discussions(session)?
+                    .into_iter()
+                    .find(|pair| pair.target == path)
+            } else {
+                None
+            };
+            grounding::Packet::provisional(w, args, identity, pair.as_ref())
         }
     }
 }
