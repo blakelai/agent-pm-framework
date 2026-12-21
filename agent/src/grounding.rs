@@ -1422,7 +1422,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 #[derive(Debug)]
-pub(crate) enum ContractConflict {
+enum ContractConflict {
     PlanningOnly(Vec<usize>),
     EmptySupport(Vec<usize>),
     BlankRows(Vec<(usize, usize, usize, usize)>),

@@ -10566,13 +10566,50 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     assert!(error.contains("AC_COVERAGE"), "{error}");
                     assert_eq!(requests.lock().unwrap().len(), count);
                     std::fs::remove_file(w.path(ambiguous).unwrap()).unwrap();
-                    queue.lock().unwrap().push_back(chat(
-                        "",
-                        vec![call(0, "decline", "submit_grounding_review", v.clone())],
-                    ));
+                    let mut malformed = v.clone();
+                    malformed["assessments"][1]["findings_placeholder"] = json!(true);
+                    queue.lock().unwrap().extend([
+                        chat(
+                            "",
+                            vec![call(0, "extra", "submit_grounding_review", malformed)],
+                        ),
+                        chat(
+                            "",
+                            vec![call(0, "decline", "submit_grounding_review", v.clone())],
+                        ),
+                    ]);
                     let first = run(vec!["--session", &id, "--review-source", dev]).await;
                     let token = first.split("--accept-source ").last().unwrap().trim();
+                    let reopened = run(vec!["--session", &id, "--review-source", dev]).await;
+                    assert_eq!(reopened, first);
+                    save(input, &format!("{current}\nChanged."));
+                    rejected(vec!["--review-source", dev]).await;
+                    rejected(vec!["--review-source", dev, "--accept-source", token]).await;
+                    save(input, current);
                     let mut retained = load();
+                    let attempts = &retained.draft_reviews;
+                    let [.., first, retry] = &attempts[..] else {
+                        panic!("Missing source re-review")
+                    };
+                    assert_eq!(first.call_id, retry.call_id);
+                    assert_eq!(first.packet_sha256, retry.packet_sha256);
+                    assert_eq!(
+                        first.outcome,
+                        Some(pm_agent::grounding::ReviewOutcome::InvalidResponse)
+                    );
+                    assert_eq!(
+                        retry.outcome,
+                        Some(pm_agent::grounding::ReviewOutcome::Supported)
+                    );
+                    assert_eq!(retry.request_number, first.request_number + 1);
+                    {
+                        let req = requests.lock().unwrap();
+                        assert_eq!(req.len(), count + 2);
+                        assert_eq!(req[count]["messages"][0], req[count + 1]["messages"][0]);
+                        assert_eq!(req[count]["messages"][1], req[count + 1]["messages"][2]);
+                        assert_eq!(req[count]["tools"], req[count + 1]["tools"]);
+                    }
+                    assert_eq!(w.read(dev).unwrap(), old);
                     run(vec![
                         "--session",
                         &id,
@@ -10590,6 +10627,38 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                         .await
                         .unwrap_err();
                     assert_eq!(w.read(dev).unwrap(), old);
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+
+                    // Branch this synthetic checkpoint to exercise an exhausted repair
+                    // across two separate CLI processes, then continue the happy path.
+                    let checkpoint = load();
+                    let mut broken = v.clone();
+                    broken["assessments"][1]["extra"] = json!("x");
+                    for name in ["bad-first", "bad-second"] {
+                        queue.lock().unwrap().push_back(chat(
+                            "",
+                            vec![call(0, name, "submit_grounding_review", broken.clone())],
+                        ));
+                    }
+                    rejected(vec!["--review-source", dev]).await;
+                    let exhausted = load();
+                    assert_eq!(
+                        exhausted.draft_reviews.len(),
+                        checkpoint.draft_reviews.len() + 2
+                    );
+                    rejected(vec!["--review-source", dev]).await;
+                    assert_eq!(requests.lock().unwrap().len(), count + 4);
+                    assert_eq!(load().draft_reviews.len(), exhausted.draft_reviews.len());
+                    assert_eq!(w.read(dev).unwrap(), old);
+                    store.save(&id, &checkpoint).unwrap();
+                }
+                if p == qa {
+                    let mut malformed = v.clone();
+                    malformed["assessments"][0]["extra"] = json!(false);
+                    queue.lock().unwrap().push_back(chat(
+                        "",
+                        vec![call(0, "qa-extra", "submit_grounding_review", malformed)],
+                    ));
                 }
                 queue.lock().unwrap().push_back(chat(
                     "",

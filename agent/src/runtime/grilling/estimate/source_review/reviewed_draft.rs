@@ -40,6 +40,13 @@ impl Draft {
         })
     }
 
+    fn preview_message(&self, token: &str) -> String {
+        let notice = &self.notice;
+        format!(
+            "{notice}No draft changed. To discard repeat with --accept-source cancel. To accept these exact source changes and retain the shown expected effort, repeat with --accept-source {token}"
+        )
+    }
+
     fn recheck(&self, s: &Session, w: &Workspace) -> Result<Proposed> {
         let proposal = &self.proposal;
         let path = &proposal.packet.path;
@@ -99,7 +106,42 @@ impl Draft {
 
 impl Runtime {
     pub(super) async fn propose_source(&self, s: &mut Session, path: &str) -> Result<String> {
-        let draft = Draft::prepare(self, s, path)?;
+        let mut draft = Draft::prepare(self, s, path)?;
+        // Reopening a pending preview must not allocate a new reviewer call.
+        // A cancelled preview has no token and a later proposal is a new operation.
+        if let Some((target, token)) = &s.phase.source_preview {
+            ensure!(
+                target == path && draft.proof(self, s)?.acceptance.confirmation == *token,
+                "Source preview changed. Cancel the pending preview before reviewing again"
+            );
+            return Ok(draft.preview_message(token));
+        }
+        // Resume the same repair allowance across CLI processes. Bind it to
+        // the source-only checks which are outside the ordinary packet.
+        let identity = hash(&serde_json::to_vec(&(
+            &draft.proposal.context,
+            &draft.proposal.before,
+            &draft.digest,
+            &draft.preview,
+            &draft.scopes,
+        ))?);
+        let prefix = format!("source-review-{identity}-");
+        draft.call.id = match s
+            .draft_reviews
+            .iter()
+            .rev()
+            .find(|r| r.call_id.starts_with(&prefix))
+        {
+            Some(last)
+                if last.state != "completed"
+                    && s.draft_reviews
+                        .iter()
+                        .any(|r| r.call_id == last.call_id && r.contract_repair.is_some()) =>
+            {
+                last.call_id.clone()
+            }
+            _ => format!("{prefix}{}", uuid::Uuid::new_v4()),
+        };
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let first = self
@@ -113,7 +155,7 @@ impl Runtime {
             )
             .await;
         let review = match first {
-            Err(e) if e.is::<grounding::ContractConflict>() => {
+            Err(e) if grounding::repairable(&e) => {
                 draft
                     .recheck(s, &self.workspace)
                     .context("Inputs changed before source review repair")?;
@@ -137,14 +179,11 @@ impl Runtime {
         );
 
         let token = draft.proof(self, s)?.acceptance.confirmation;
-        let notice = draft.notice;
         let mut next = s.clone();
         next.phase.source_preview = Some((path.to_owned(), token.clone()));
         self.save(&next)?;
         *s = next;
-        Ok(format!(
-            "{notice}No draft changed. To discard repeat with --accept-source cancel. To accept these exact source changes and retain the shown expected effort, repeat with --accept-source {token}"
-        ))
+        Ok(draft.preview_message(&token))
     }
 
     pub(super) fn confirm_source(
