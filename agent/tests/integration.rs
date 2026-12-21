@@ -2139,6 +2139,17 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
         0,
         "completed",
     );
+    let saved = &second.last().unwrap()["continuation"]["saved_drafts"];
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+    assert_eq!(saved[0]["path"], target);
+    assert_eq!(saved[0]["sha256"], hash(w.read(target).unwrap().as_bytes()));
+    assert_eq!(
+        saved[0]["execution_id"],
+        second
+            .iter()
+            .find(|e| e["call_id"] == "goal-draft")
+            .unwrap()["execution_id"]
+    );
     let progress = &second.last().unwrap()["goal"];
     assert_eq!(progress["status"], "active");
     assert_eq!(progress["drafts"][0]["receipt"]["call_id"], "goal-draft");
@@ -2160,6 +2171,10 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
             .unwrap(),
         0,
         "completed",
+    );
+    assert_eq!(
+        failure.last().unwrap()["continuation"]["saved_drafts"],
+        json!([])
     );
     let failed_check = &failure.last().unwrap()["goal"];
     assert_eq!(failed_check["status"], "active");
@@ -2510,6 +2525,7 @@ async fn chat_json_surfaces_clarification_approval_and_offline_denial() {
         "waiting_clarification",
     );
     let end = question.last().unwrap();
+    assert_eq!(end["continuation"]["outcome"], "waiting_for_user");
     assert_eq!(end["pending"]["kind"], "clarification");
     let question_path = end["pending"]["questions"][0].as_str().unwrap();
     assert_eq!(end["artifacts"][0]["kind"], "question");
@@ -2596,6 +2612,7 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
         2,
         "failed",
     );
+    assert_eq!(failure.last().unwrap()["continuation"]["outcome"], "failed");
     assert_eq!(failure.last().unwrap()["run"], Value::Null);
 
     cfg.session_limits.max_total_tokens = Some(0);
@@ -3833,6 +3850,19 @@ async fn scoped_question_allows_explicit_independent_work_but_blocks_other_sessi
     let preview = s.draft_preview.as_ref().unwrap();
     assert!(preview.text.contains(&question));
     assert!(preview.text.contains("Which rule applies?"));
+    let inspect = || async {
+        let lines = chat_json_output(
+            json_chat(&w)
+                .args(["--session", &s.id])
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "waiting_draft_review",
+        );
+        lines.last().unwrap()["continuation"].clone()
+    };
+    assert_eq!(inspect().await["saved_drafts"], json!([]));
     let preview_id = preview.id.clone();
     rt.confirm_draft(&mut s, &preview_id).unwrap();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
@@ -3841,6 +3871,34 @@ async fn scoped_question_allows_explicit_independent_work_but_blocks_other_sessi
     assert_eq!(s.status, Status::WaitingClarification);
     assert!(w.path("04_Requirements/PRD-FREE.md").unwrap().exists());
     assert_eq!(w.read(&question).unwrap(), before);
+    let reopen = || async {
+        let lines = chat_json_output(
+            json_chat(&w)
+                .args(["--session", &s.id])
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "waiting_clarification",
+        );
+        lines.last().unwrap()["continuation"].clone()
+    };
+    let prior = rt.store.calls(&s.id).unwrap().len();
+    let mixed = reopen().await;
+    assert_eq!(mixed["outcome"], "waiting_for_user");
+    let free = "04_Requirements/PRD-FREE.md";
+    let bytes = w.read(free).unwrap();
+    assert_eq!(mixed["saved_drafts"][0]["path"], free);
+    assert_eq!(mixed["saved_drafts"][0]["sha256"], hash(bytes.as_bytes()));
+    assert_eq!(reopen().await, mixed);
+    atomic_write(
+        &w.path(free).unwrap(),
+        format!("{bytes}\nChanged").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(reopen().await["saved_drafts"], json!([]));
+    assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
+    atomic_write(&w.path(free).unwrap(), bytes.as_bytes()).unwrap();
     let mut other = Session::new(&cfg, "prd").unwrap();
     rt.input(&mut other, "Review the scoped requirement.")
         .unwrap();
@@ -13270,6 +13328,7 @@ async fn responses_empty_after_publication_requires_manual_continue() {
     assert!(
         message.contains("No output") && message.contains("/continue") && message.contains(&s.id)
     );
+    assert_eq!(last["continuation"]["outcome"], "no_output");
     let receipt = &last["clarification_receipts"];
     assert_eq!(receipt[0]["state"], "published");
     let saved: Session = rt.store.load(&s.id).unwrap();
@@ -13278,6 +13337,7 @@ async fn responses_empty_after_publication_requires_manual_continue() {
     assert_eq!(saved.history.last(), Some(&response_message("   ")));
     assert_eq!(saved.usage.unwrap().total_tokens, Some(12));
     let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+    assert_eq!(events.last().unwrap()["continuation"]["outcome"], "reply");
     assert_eq!(events.last().unwrap()["clarification_receipts"], *receipt);
     assert_eq!(events.last().unwrap()["status"], "completed");
     assert_eq!(
@@ -13309,6 +13369,7 @@ async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
     let done = response_items(json!([response_message("Visible.")]));
     let (url,_,requests,task)=server(vec![
         response_items(json!([response_message("")])),
+        response_items(json!([{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Declined."}]}])),
         response_items(json!([{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Declined."}]}])),
         done.clone(),
         format!("data: {}\n\n{done}",json!({"type":"response.output_text.delta","delta":"Visible."})),
@@ -13344,9 +13405,15 @@ async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
         diagnostic.contains("refused") && !diagnostic.contains("/continue"),
         "{diagnostic}"
     );
+    let refused = chat_json_output(run().arg("--json").output().await.unwrap(), 2, "failed");
+    assert_eq!(
+        refused.last().unwrap()["continuation"]["outcome"],
+        "refused"
+    );
     for _ in 0..2 {
         let visible = run().output().await.unwrap();
         assert!(visible.status.success());
+        assert!(String::from_utf8_lossy(&visible.stderr).contains("no draft save verified"));
         assert_eq!(
             String::from_utf8(visible.stdout)
                 .unwrap()
@@ -13355,7 +13422,7 @@ async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
             1
         );
     }
-    assert_eq!(requests.lock().unwrap().len(), 4);
+    assert_eq!(requests.lock().unwrap().len(), 5);
     task.abort();
 }
 
@@ -15212,6 +15279,14 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
         let targets = &rows[0]["adoption"];
         let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
         assert_eq!(last["clarification_receipts"][0]["adoption"], *targets);
+        let saves = &last["continuation"]["saved_drafts"];
+        assert_eq!(saves.as_array().unwrap().len(), 1, "{out}");
+        assert_eq!(saves[0]["path"], path);
+        assert_eq!(saves[0]["sha256"], pin(path)["sha256"]);
+        assert_ne!(last["continuation"]["outcome"], "waiting_for_user");
+        if path == plan {
+            assert_eq!(saves[0]["kind"], "delivery_plan");
+        }
         assert_eq!(targets.as_array().unwrap().len(), 2);
         assert!(w.read(path).unwrap().contains(body));
         if path == other {
@@ -15251,6 +15326,21 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
         server.abort();
         return;
     }
+    let plan_before = w.read(plan).unwrap();
+    let calls_before = store.calls(&id).unwrap().len();
+    queue
+        .lock()
+        .unwrap()
+        .push_back(reply("I updated the delivery plan.", vec![]));
+    let out = run(vec!["--session", &id, "--independent", "--json"]).await;
+    let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(last["continuation"]["saved_drafts"], json!([]));
+    assert_eq!(
+        last["clarification_receipts"][0]["adoption"][1]["state"],
+        "reflected"
+    );
+    assert_eq!(w.read(plan).unwrap(), plan_before);
+    assert_eq!(store.calls(&id).unwrap().len(), calls_before);
     let saved = w.read(brd).unwrap();
     save(brd, &draft(brd, 3, "Automatically fill every vacancy."));
     let reopened = observe().await;
@@ -15332,4 +15422,47 @@ fn greenfield_fixed_artifacts_survive_ambiguous_session_history() {
     let strict = run("brownfield");
     assert!(!strict.status.success());
     assert!(String::from_utf8_lossy(&strict.stderr).contains("single-session"));
+}
+
+#[tokio::test]
+async fn chat_continuation_distinguishes_a_reply_from_a_saved_plan() {
+    let (_dir, w) = fixture();
+    let (url, _, _, task) = server(vec![
+        chat("Hello!", vec![]),
+        chat("I updated the delivery plan.", vec![]),
+    ])
+    .await;
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let first = chat_json_output(
+        json_chat(&w).arg("Hi").output().await.unwrap(),
+        0,
+        "completed",
+    );
+    let end = first.last().unwrap();
+    assert_eq!(
+        end["continuation"],
+        json!({"outcome":"reply","saved_drafts":[]})
+    );
+    let second = chat_json_output(
+        json_chat(&w)
+            .args([
+                "--session",
+                end["session_id"].as_str().unwrap(),
+                "Update 09_Operations/PLAN-TEST.md",
+            ])
+            .output()
+            .await
+            .unwrap(),
+        0,
+        "completed",
+    );
+    assert_eq!(second.last().unwrap()["continuation"], end["continuation"]);
+    assert!(!w.path("09_Operations/PLAN-TEST.md").unwrap().exists());
+    task.abort();
 }

@@ -49,7 +49,7 @@ impl Progress {
         self.finish(match status {
             Status::Ready => "Ready",
             Status::Running => "Interrupted · inspect the saved session before continuing",
-            Status::Completed => "Completed",
+            Status::Completed => "Turn finished",
             Status::WaitingClarification => "Waiting for clarification",
             Status::WaitingApproval => "Waiting for approval · choose an option below",
             Status::WaitingDraftReview => "Waiting for draft review · review the proposed changes",
