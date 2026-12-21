@@ -940,3 +940,55 @@ async fn unsupported_proposal_requires_source_inspection_and_an_actual_unanswere
     assert!(r.current);
     task.abort();
 }
+
+#[test]
+fn fixed_observation_does_not_credit_an_empty_vault_or_a_generated_forecast() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&vault)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["vault", "init"]).status.success());
+    std::fs::write(dir.path().join("MANIFEST.json"), b"{}").unwrap();
+    let changed = run(&[
+        "eval",
+        "observe",
+        "--case",
+        "brownfield",
+        "--participant",
+        dir.path().to_str().unwrap(),
+        "--session",
+        "synthetic",
+    ]);
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("Unexpected participant manifest"));
+    assert!(!vault.join("06_Delivery/Plan-Report.md").exists());
+    for case in ["brownfield", "greenfield"] {
+        let output = run(&["eval", "observe", "--case", case, "--fixed"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["kind"], "fixed");
+        assert_eq!(result["semantic_review"], "not_run");
+        for key in ["brd", "delivery_plan"] {
+            assert!(
+                result["checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == key && c["outcome"] == "fail")
+            );
+        }
+        assert_eq!(result["native"]["coverage"]["exit_code"], 0);
+        assert!(result["native"]["validate"]["exit_code"].is_number());
+    }
+}

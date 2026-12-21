@@ -808,3 +808,50 @@ fn focused_editor_can_save_unassigned_proposal_but_cannot_mark_it_ready() {
     assert!(e.preview(&w).unwrap_err().to_string().contains("OWNERSHIP"));
     assert_eq!(w.read(path).unwrap(), before);
 }
+
+#[test]
+fn assignment_checks_the_candidate_owner_and_prerequisites_on_every_path() {
+    let (_dir, w) = fixture();
+    let path = "05_Backlog/PBI-1.md";
+    let source = "00_Governance/Project.md";
+    let citations =
+        [json!({"path":source,"sha256":workspace::hash(w.read(source).unwrap().as_bytes())})];
+    let (mut meta, body) = workspace::parse_note(&w.read(path).unwrap()).unwrap();
+    meta["doc_status"] = json!("draft");
+    let body = format!("{}\n| Backend | 1 | 2 | 3 |", body.trim_end());
+    for (owner, dependencies, reason) in [
+        (json!(null), json!([]), "OWNERSHIP"),
+        (
+            json!("Fixture person"),
+            json!(["PBI-MISSING"]),
+            "dependency",
+        ),
+        (json!("Fixture person"), json!(["PBI-1"]), "Cyclic"),
+    ] {
+        meta["owner"] = owner;
+        meta["depends_on"] = dependencies;
+        put(&w, path, meta.clone(), &body);
+        let before = w.read(path).unwrap();
+        let pin = workspace::hash(before.as_bytes());
+        let err = schedule::propose(&w, path, &pin, Some(1)).unwrap_err();
+        assert!(err.to_string().contains(reason), "{err}");
+        let mut edit = Edit::load(&w, path).unwrap();
+        set(&mut edit, "sprint", "1");
+        assert!(edit.preview(&w).is_err());
+        let mut candidate = meta.clone();
+        candidate["sprint"] = json!(1);
+        let draft = workspace::note(candidate, &body).unwrap();
+        let err = w
+            .save_draft(path, &draft, Some(&pin), &citations)
+            .unwrap_err();
+        assert!(err.to_string().contains(reason), "{err}");
+        assert_eq!(w.read(path).unwrap(), before);
+    }
+    // The candidate can correct the dependency before assignment.
+    let pin = workspace::hash(w.read(path).unwrap().as_bytes());
+    meta["depends_on"] = json!([]);
+    meta["sprint"] = json!(1);
+    let draft = workspace::note(meta, &body).unwrap();
+    w.save_draft(path, &draft, Some(&pin), &citations).unwrap();
+    assert_eq!(planning::calculate(&w).unwrap().items[0].sprint, Some(1));
+}

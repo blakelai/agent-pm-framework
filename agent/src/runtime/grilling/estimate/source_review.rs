@@ -25,6 +25,35 @@ struct Proposed {
 }
 
 impl Session {
+    /// Only the final session save contains an acceptance. Never follow a
+    /// preview or the journal intent, even if the disk replacement happened.
+    pub(crate) fn committed_source_changes<'a>(
+        &'a self,
+        w: &'a Workspace,
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
+        self.phase
+            .source_acceptances
+            .iter()
+            .filter(move |a| {
+                a.review.starts_with("source-review-")
+                    && !a.confirmation.is_empty()
+                    && a.before != a.after
+                    && records::read(w, &a.question)
+                        .is_ok_and(|q| q.metadata["session_id"] == self.id)
+                    && self.draft_reviews.iter().any(|r| {
+                        r.call_id == a.review
+                            && r.state == "completed"
+                            && r.outcome == Some(grounding::ReviewOutcome::Supported)
+                            && r.packet.path == a.path
+                            && r.candidate_sha256 == a.after
+                            && r.packet.candidate_sha256 == a.after
+                            && hash(r.packet.candidate.as_bytes()) == a.after
+                            && r.packet.fingerprint().is_ok_and(|h| h == r.packet_sha256)
+                    })
+            })
+            .map(|a| (a.path.as_str(), a.before.as_str(), a.after.as_str()))
+    }
+
     pub(super) fn needs_source_review(&self, key: &str) -> bool {
         self.phase
             .source_acceptances

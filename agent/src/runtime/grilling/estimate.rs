@@ -538,6 +538,51 @@ impl Session {
         )
     }
 
+    /// Observe a committed risk addendum against its published basis.
+    /// No preview is generated and no current file is used as its predecessor.
+    pub(crate) fn confirmed_estimate_revision(
+        &self,
+        w: &Workspace,
+        path: &str,
+        before: &str,
+        after: &str,
+        packet: &str,
+    ) -> bool {
+        self.draft_reviews.iter().any(|r| {
+            let p = &r.packet;
+            let Some((asset, _, line)) = &p.partial_line else {
+                return false;
+            };
+            p.path == path
+                && r.state == "completed"
+                && r.outcome == Some(grounding::ReviewOutcome::Supported)
+                && r.packet_sha256 == packet
+                && p.fingerprint().is_ok_and(|h| h == packet)
+                && r.candidate_sha256 == after
+                && p.candidate_sha256 == after
+                && p.sources.iter().all(|src| {
+                    w.read(&src.path)
+                        .is_ok_and(|t| hash(t.as_bytes()) == src.sha256)
+                })
+                && hash(p.candidate.as_bytes()) == after
+                && self.phase.estimate_keys().any(|key| {
+                    self.phase.previous_basis(key).is_some_and(|b| {
+                        !b.full
+                            && b.scope.plan == path
+                            && b.scope.pins.get(path).is_some_and(|h| h == before)
+                            && b.publication.0 == *asset
+                            && b.scope.line == *line
+                            && self.phase.closed.get(key) == Some(&b.question_hash)
+                            && records::read(w, key).is_ok_and(|q| {
+                                q.metadata["session_id"] == self.id && q.hash == b.question_hash
+                            })
+                            && w.read(asset)
+                                .is_ok_and(|text| hash(text.as_bytes()) == b.publication.1)
+                    })
+                })
+        })
+    }
+
     fn estimate_update(&self, w: &Workspace, path: &str, command: &str) -> Result<Update> {
         let basis = self
             .phase

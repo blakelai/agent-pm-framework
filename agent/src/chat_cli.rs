@@ -451,6 +451,9 @@ fn print_event(
             print!("{text}");
             let _ = std::io::stdout().flush();
         }
+        Event::ReplaceText { text, .. } => {
+            println!("\n[Correction from completed response]\n{text}");
+        }
         Event::Notice(text) => eprintln!("\n{text}"),
         Event::ContextCompacted(report) => eprintln!(
             "\nCompacted {} older history items for model replay. Full local history is saved.",

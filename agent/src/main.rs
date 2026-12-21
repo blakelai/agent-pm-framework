@@ -325,6 +325,17 @@ enum GoalAction {
 }
 #[derive(Subcommand)]
 enum EvalCommand {
+    /// Observe an isolated synthetic Vault after Chat. Refreshes native reports offline.
+    Observe {
+        #[arg(long, value_parser = ["brownfield","greenfield"])]
+        case: String,
+        #[arg(long, conflicts_with_all=["participant","session"])]
+        fixed: bool,
+        #[arg(long, required_unless_present = "fixed")]
+        participant: Option<PathBuf>,
+        #[arg(long, required_unless_present = "fixed")]
+        session: Option<String>,
+    },
     /// List the built-in synthetic cases without reading a Vault or contacting a model.
     List,
     /// Copy framework instructions into a new private evaluation directory; no model request.
@@ -400,6 +411,19 @@ async fn main() -> Result<()> {
     if let Some(Command::Eval { command }) = &cli.command {
         use pm_agent::evaluation;
         let observation = match command {
+            EvalCommand::Observe {
+                case,
+                participant,
+                session,
+                ..
+            } => {
+                let w = Workspace::open(&cli.vault)?;
+                let result =
+                    evaluation::observe(&w, case, participant.as_deref().zip(session.as_deref()))
+                        .await?;
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             EvalCommand::List => {
                 println!("{}", serde_json::to_string_pretty(&evaluation::cases())?);
                 return Ok(());

@@ -2885,6 +2885,9 @@ impl Runtime {
                     .insert(s.history.len(), completion.reasoning.clone());
             }
             self.provider.append_completion(&mut s.history, &completion);
+            if completion.refused() {
+                bail!("Provider refused this request. No automatic retry.");
+            }
             s.pending = completion.calls;
             // Surface a clarification before executing any other calls in the same response.
             if let Some(pos) = s.pending.iter().position(|c| c.name == "ask_clarification") {
@@ -2901,6 +2904,13 @@ impl Runtime {
                     || !s.blocked_questions.is_empty()
                 {
                     Status::WaitingClarification
+                } else if self.config.active()?.protocol == crate::config::Protocol::Responses
+                    && s.last_output.trim().is_empty()
+                {
+                    bail!(
+                        "No output from the provider. Review saved work, then use /continue or pm-agent chat --session {}",
+                        s.id
+                    );
                 } else {
                     Status::Completed
                 };

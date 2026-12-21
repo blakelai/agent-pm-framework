@@ -1145,30 +1145,42 @@ fn read_report(dest: &std::path::Path) -> Result<Option<Vec<u8>>> {
 }
 
 /// Used by Chat, structured editing, individual moves and batch review.
-/// Only check the moved item and its unfinished prerequisites. Simulations
-/// deliberately do not call this and cannot themselves authorize a move.
-pub(crate) fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
-    if m["sprint"].is_null() || matches!(m["delivery_status"].as_str(), Some("done" | "cancelled"))
-    {
-        return Ok(());
-    }
+/// Eligibility for an intentional assignment. Forecasts and scenario
+/// comparisons do not authorize writes. Callers retain their preview checks.
+pub(crate) fn require_assignment(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
+    ensure!(
+        m["owner"].as_str().is_some_and(|s| !s.trim().is_empty()),
+        "OWNERSHIP: record the actual owner before assigning a Sprint. Keep sprint null and put tentative periods in an advisory plan or scenario."
+    );
+    require_applicable(w, path, m, body)
+}
+
+fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<()> {
     let mut docs = w.documents()?;
+    let proposed = crate::records::parse_document(path, &note(m.clone(), body)?)?;
     if let Some(d) = docs.iter_mut().find(|d| d.path == path) {
-        d.metadata = m.clone();
-        d.body = body.into();
-        d.hash = hash(note(m.clone(), body)?.as_bytes());
+        *d = proposed;
+    } else {
+        docs.push(proposed);
     }
     let decisions = crate::runtime::applicability(w, &docs)?;
-    if decisions.is_empty() {
-        return Ok(());
-    }
     docs.retain(|d| managed(d) && d.kind == "pbi" && d.id.is_some());
-    let mut stack = vec![(path, m)];
-    let mut seen = BTreeSet::new();
-    while let Some((p, meta)) = stack.pop() {
-        if !seen.insert(p) || meta["delivery_status"] == "done" {
+    // Follow only unfinished prerequisites of this exact candidate. Mark
+    // the end of each visit so shared ancestors do not look like cycles.
+    let mut stack = vec![(path, Some(m))];
+    let mut active = BTreeSet::new();
+    let mut checked = BTreeSet::new();
+    while let Some((p, visit)) = stack.pop() {
+        let Some(meta) = visit else {
+            active.remove(p);
+            checked.insert(p);
+            continue;
+        };
+        if checked.contains(p) || meta["delivery_status"] == "done" {
             continue;
         }
+        ensure!(active.insert(p), "Cyclic PBI dependencies");
+        stack.push((p, None));
         if let Some(a) = decisions.get(p) {
             ensure!(
                 a.state == EstimateState::ThreePoint,
@@ -1176,13 +1188,16 @@ pub(crate) fn require_applicable(w: &Workspace, path: &str, m: &Value, body: &st
                 a.question
             );
         }
-        for reference in meta["depends_on"].as_array().into_iter().flatten() {
+        let Some(refs) = meta.get("depends_on") else {
+            continue;
+        };
+        for reference in refs.as_array().context("depends_on must be a list")? {
             let id = dependency(reference.as_str().context("Expected dependency")?, &docs)?;
             let dep = docs
                 .iter()
                 .find(|d| d.id.as_deref() == Some(id))
                 .context("Missing predecessor")?;
-            stack.push((&dep.path, &dep.metadata));
+            stack.push((&dep.path, Some(&dep.metadata)));
         }
     }
     Ok(())
@@ -1240,9 +1255,25 @@ pub(crate) fn discussion_input(
     raw: &str,
     language: &str,
 ) -> Result<(String, String, usize, usize)> {
+    let (comparison, start, end) = discussion_result(meta, raw, language)?;
+    Ok((comparison.condition, comparison.line, start, end))
+}
+
+pub(crate) struct DiscussionComparison {
+    condition: String,
+    pub(crate) line: String,
+    pub(crate) demand: (f64, f64),
+    pub(crate) capacity: f64,
+    pub(crate) shortfall: f64,
+}
+
+pub(crate) fn discussion_result(
+    meta: &Value,
+    raw: &str,
+    language: &str,
+) -> Result<(DiscussionComparison, usize, usize)> {
     let Some(value) = meta.get("capacity_observation") else {
-        let (condition, line) = discussion_comparison(raw, language)?;
-        return Ok((condition, line, 1, 1));
+        return Ok((discussion_comparison(raw, language)?, 1, 1));
     };
     let obs:Observation=serde_json::from_value(value.clone()).context("Expected capacity_observation {start_line,end_line,scenario} with development-window-v1 fields")?;
     let Observation {
@@ -1310,11 +1341,14 @@ pub(crate) fn discussion_input(
             "Range does not match the cited source for {label}"
         );
     }
-    let (condition, line) = calculate_discussion(d, language, true)?;
-    Ok((condition, line, start_line, end_line))
+    Ok((
+        calculate_discussion(d, language, true)?,
+        start_line,
+        end_line,
+    ))
 }
 
-pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String, String)> {
+fn discussion_comparison(raw: &str, language: &str) -> Result<DiscussionComparison> {
     ensure!(
         raw.lines().count() == 1 && raw.len() <= 1024,
         "Expected one short JSON scenario line"
@@ -1327,7 +1361,7 @@ fn calculate_discussion(
     d: DiscussionInputs,
     language: &str,
     transcription: bool,
-) -> Result<(String, String)> {
+) -> Result<DiscussionComparison> {
     let n = d.workdays.len();
     let plain = |s: &str| {
         !s.is_empty()
@@ -1402,7 +1436,13 @@ fn calculate_discussion(
             "Conditional development comparison ({condition}, {window}): demand {low:.2}–{high:.2} person-days, capacity {capacity:.2}, high-case shortfall {gap:.2} person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval."
         )
     };
-    Ok((condition, line))
+    Ok(DiscussionComparison {
+        condition,
+        line,
+        demand: (low, high),
+        capacity,
+        shortfall: gap,
+    })
 }
 
 #[test]
@@ -1420,7 +1460,7 @@ fn discussion_comparison_rejects_prose_and_unusable_inputs() {
     ] {
         assert!(discussion_comparison(&bad, "zh-TW").is_err());
     }
-    let (_, line) = discussion_comparison(raw, "zh-TW").unwrap();
+    let line = discussion_comparison(raw, "zh-TW").unwrap().line;
     assert!(line.contains("高情境缺口 8.42 人日") && line.contains("測試工作量未知"));
 }
 

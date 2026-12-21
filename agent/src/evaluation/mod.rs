@@ -1,6 +1,8 @@
 //! Operator-owned, isolated synthetic evaluations of the real Agent runtime.
 //! This is not an Agent tool and never grants approval or business acceptance.
 mod checks;
+mod participant;
+pub use participant::observe;
 mod fixtures;
 mod stages;
 

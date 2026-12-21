@@ -91,40 +91,169 @@ fn case_criterion(
     Ok((id.to_owned(), ac.to_owned()))
 }
 
-/// Legacy PBI declarations apply only to cases which have not declared their own coverage.
-pub(crate) fn reverse_criteria(
-    records: &Records,
-    pbi: &Document,
-) -> Result<BTreeMap<String, BTreeSet<String>>> {
-    let id = pbi.id.as_deref().context("Missing PBI ID")?;
-    let mut map = BTreeMap::<String, BTreeSet<String>>::new();
-    for case in records.active.iter().filter(|d| d.kind == "testcase") {
-        if !case.metadata["covers_ac"].as_array().is_some_and(|a| {
-            a.iter().any(|v| {
-                v.as_str()
-                    .and_then(|s| s.split_once('#'))
-                    .is_some_and(|(p, _)| p == id)
-            })
-        }) {
-            continue;
-        }
-        for (p, ac) in case_criteria(records, case)? {
-            if p == id {
-                map.entry(ac)
-                    .or_default()
-                    .insert(case.id.clone().context("Missing TC ID")?);
-            }
-        }
-    }
-    Ok(map)
+type Designs = BTreeMap<String, BTreeSet<String>>;
+
+#[derive(serde::Serialize)]
+struct MappingError {
+    path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry: Option<Value>,
+    message: String,
 }
 
-pub(crate) fn check_legacy_case(
-    records: &Records,
-    pbi: &Document,
-    ac: &str,
-    tc: &str,
-) -> Result<()> {
+#[derive(Default)]
+struct AcceptanceFacts {
+    designs: BTreeMap<String, Designs>,
+    explicit: BTreeMap<String, Designs>,
+    diagnostics: Vec<MappingError>,
+}
+
+impl AcceptanceFacts {
+    fn invalid(&mut self, d: &Document, entry: Option<&Value>, message: impl ToString) {
+        self.diagnostics.push(MappingError {
+            path: d.path.clone(),
+            entry: entry.cloned(),
+            message: message.to_string(),
+        });
+    }
+
+    // A malformed sibling invalidates the case for completion, but its valid
+    // links remain visible in coverage. Unrelated cases cannot block an item.
+    fn collect(records: &Records, target: Option<&Document>) -> Self {
+        let mut facts = Self::default();
+        for case in records.active.iter().filter(|d| d.kind == "testcase") {
+            let Some(raw) = case.metadata.get("covers_ac") else {
+                continue;
+            };
+            if let Some(item) = target
+                && !raw.as_array().is_some_and(|entries| {
+                    entries.iter().any(|v| {
+                        v.as_str()
+                            .and_then(|s| s.split_once('#'))
+                            .is_some_and(|(id, _)| Some(id) == item.id.as_deref())
+                    })
+                })
+            {
+                continue;
+            }
+            let result = (|| -> Result<()> {
+                let requirements =
+                    records.targets(case.metadata.get("requirements"), &["requirement"])?;
+                let id = case.id.as_ref().context("Missing TC ID")?;
+                records.by_id(id)?;
+                for entry in raw.as_array().context("covers_ac must be a list")? {
+                    match case_criterion(records, &requirements, entry) {
+                        Ok((pbi, ac)) => {
+                            facts
+                                .designs
+                                .entry(pbi)
+                                .or_default()
+                                .entry(ac)
+                                .or_default()
+                                .insert(id.clone());
+                        }
+                        Err(e) => facts.invalid(case, Some(entry), e),
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                facts.invalid(case, None, e);
+            }
+        }
+        for pbi in target.into_iter().chain(
+            records
+                .active
+                .iter()
+                .filter(|d| target.is_none() && d.kind == "pbi"),
+        ) {
+            let Some(id) = &pbi.id else { continue };
+            let Some(raw) = pbi.metadata.get("ac_coverage").filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let Some(entries) = raw.as_array() else {
+                facts.invalid(pbi, Some(raw), "ac_coverage must be a list");
+                continue;
+            };
+            for entry in entries {
+                let Some((ac, tc)) = entry.as_str().and_then(|s| s.split_once('=')) else {
+                    facts.invalid(
+                        pbi,
+                        Some(entry),
+                        if target.is_some() {
+                            "Use AC mapping format AC-01=TC-001"
+                        } else {
+                            "Use AC-01=TC-001 in ac_coverage"
+                        },
+                    );
+                    continue;
+                };
+                // Even an invalid selection is an execution obligation, never a valid design.
+                facts
+                    .explicit
+                    .entry(id.clone())
+                    .or_default()
+                    .entry(ac.into())
+                    .or_default()
+                    .insert(tc.into());
+                if !declared_criteria(&pbi.body).contains(ac) {
+                    facts.invalid(
+                        pbi,
+                        Some(entry),
+                        if target.is_some() {
+                            "Use AC mapping format AC-01=TC-001".into()
+                        } else {
+                            format!("Unknown legacy acceptance criterion {ac}")
+                        },
+                    );
+                    continue;
+                }
+                match check_legacy_case(records, pbi, ac, tc) {
+                    Ok(()) => {
+                        facts
+                            .designs
+                            .entry(id.clone())
+                            .or_default()
+                            .entry(ac.into())
+                            .or_default()
+                            .insert(tc.into());
+                    }
+                    Err(e) => facts.invalid(pbi, Some(entry), e),
+                }
+            }
+        }
+        facts
+    }
+}
+
+pub(crate) struct Acceptance {
+    pub designs: Designs,
+    // Legacy PBI selections require every selected case to pass. Other
+    // designs for the same criterion are alternatives.
+    pub explicit: Designs,
+    pub errors: Vec<String>,
+}
+
+pub(crate) fn acceptance(records: &Records, pbi: &Document) -> Result<Designs> {
+    let facts = item_facts(records, pbi)?;
+    if let Some(error) = facts.errors.first() {
+        anyhow::bail!("{}", error);
+    }
+    Ok(facts.designs)
+}
+
+pub(crate) fn item_facts(records: &Records, pbi: &Document) -> Result<Acceptance> {
+    let id = pbi.id.as_ref().context("Missing PBI ID")?;
+    let mut facts = AcceptanceFacts::collect(records, Some(pbi));
+
+    Ok(Acceptance {
+        errors: facts.diagnostics.into_iter().map(|e| e.message).collect(),
+        designs: facts.designs.remove(id).unwrap_or_default(),
+        explicit: facts.explicit.remove(id).unwrap_or_default(),
+    })
+}
+
+fn check_legacy_case(records: &Records, pbi: &Document, ac: &str, tc: &str) -> Result<()> {
     let case = records.by_id(tc)?;
     anyhow::ensure!(case.kind == "testcase", "AC must map to a test case");
     if case.metadata.get("covers_ac").is_some() {
@@ -141,35 +270,6 @@ pub(crate) fn check_legacy_case(
         "Legacy case tests a different requirement"
     );
     Ok(())
-}
-
-pub(crate) fn acceptance_map(
-    records: &Records,
-    pbi: &Document,
-) -> Result<BTreeMap<String, BTreeSet<String>>> {
-    let mut map = reverse_criteria(records, pbi)?;
-    for value in pbi.metadata["ac_coverage"].as_array().into_iter().flatten() {
-        let (ac, tc) = legacy_criterion(records, pbi, value)?;
-        map.entry(ac.to_owned()).or_default().insert(tc.to_owned());
-    }
-    Ok(map)
-}
-
-fn legacy_criterion<'a>(
-    records: &Records,
-    pbi: &Document,
-    value: &'a Value,
-) -> Result<(&'a str, &'a str)> {
-    let (ac, tc) = value
-        .as_str()
-        .and_then(|s| s.split_once('='))
-        .context("Use AC-01=TC-001 in ac_coverage")?;
-    anyhow::ensure!(
-        declared_criteria(&pbi.body).contains(ac),
-        "Unknown legacy acceptance criterion {ac}"
-    );
-    check_legacy_case(records, pbi, ac, tc)?;
-    Ok((ac, tc))
 }
 
 pub fn latest_results(
@@ -339,41 +439,11 @@ pub fn report(records: &Records) -> Result<Value> {
     let mut rows = vec![];
     let mut has_gaps = false;
     let index = crate::freshness::Inventory::scan(records);
-    let mut designs = BTreeMap::<String, BTreeMap<String, BTreeSet<String>>>::new();
-    let mut diagnostics = Vec::new();
-    for case in records
-        .active
-        .iter()
-        .filter(|d| d.kind == "testcase" && d.metadata.get("covers_ac").is_some())
-    {
-        let result = (|| -> Result<()> {
-            let requirements =
-                records.targets(case.metadata.get("requirements"), &["requirement"])?;
-            let id = case.id.as_ref().context("Missing TC ID")?;
-            records.by_id(id)?;
-            for entry in case.metadata["covers_ac"]
-                .as_array()
-                .context("covers_ac must be a list")?
-            {
-                match case_criterion(records, &requirements, entry) {
-                    Ok((pbi, ac)) => {
-                        designs
-                            .entry(pbi)
-                            .or_default()
-                            .entry(ac)
-                            .or_default()
-                            .insert(id.clone());
-                    }
-                    Err(e) => diagnostics
-                        .push(json!({"path":case.path,"entry":entry,"message":e.to_string()})),
-                }
-            }
-            Ok(())
-        })();
-        if let Err(e) = result {
-            diagnostics.push(json!({"path":case.path,"message":e.to_string()}));
-        }
-    }
+    let AcceptanceFacts {
+        mut designs,
+        diagnostics,
+        ..
+    } = AcceptanceFacts::collect(records, None);
     let mut policy = BTreeMap::new();
     for pbi in records.active.iter().filter(|d| d.kind == "pbi") {
         let Some(id) = &pbi.id else { continue };
@@ -393,16 +463,6 @@ pub fn report(records: &Records) -> Result<Value> {
         let map = designs.entry(id.clone()).or_default();
         for ac in declared_criteria(&pbi.body) {
             map.entry(ac).or_default();
-        }
-        for value in pbi.metadata["ac_coverage"].as_array().into_iter().flatten() {
-            match legacy_criterion(records, pbi, value) {
-                Ok((ac, tc)) => {
-                    map.entry(ac.to_owned()).or_default().insert(tc.to_owned());
-                }
-                Err(e) => {
-                    diagnostics.push(json!({"path":pbi.path,"entry":value,"message":e.to_string()}))
-                }
-            }
         }
     }
     for req in records.active.iter().filter(|d| d.kind == "requirement") {
@@ -546,7 +606,8 @@ pub fn report(records: &Records) -> Result<Value> {
     for diagnostic in &diagnostics {
         body.push_str(&format!(
             "\n- Invalid AC mapping in {}: {}\n",
-            diagnostic["path"], diagnostic["message"]
+            json!(diagnostic.path),
+            json!(diagnostic.message)
         ));
     }
     for (id, map) in &designs {

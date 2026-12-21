@@ -5148,15 +5148,11 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
 async fn responses_protocol_executes_the_same_grounding_gate() {
     let (_dir, w) = fixture();
     let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
-    let response = |output: Value| {
-        format!(
-            "data: {}\n\n",
-            json!({"type":"response.completed","response":{"status":"completed","output":output}})
-        )
-    };
+    let response = response_items;
     let (url,_,requests,task)=server(vec![
         response(json!([{"type":"function_call","call_id":"draft","name":"write_draft","arguments":args.to_string()}])),
         response(json!([{"type":"function_call","call_id":"review","name":"submit_grounding_review","arguments":review_wire(json!({"decision":"supported","checked_sources":["01_Sources/Assets/grounding.txt"],"assessments":assessment_values(args["content"].as_str().unwrap(), "01_Sources/Assets/grounding.txt", &w.read("01_Sources/Assets/grounding.txt").unwrap()),"findings":[],"question":"","body":""})).to_string()}])),
+        response(json!([response_message("")])),
         response(json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Saved draft."}]}])),
     ]).await;
     let cfg = config(url, Protocol::Responses);
@@ -5166,6 +5162,18 @@ async fn responses_protocol_executes_the_same_grounding_gate() {
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
+    assert_eq!(s.status, Status::Failed);
+    assert!(s.error.as_deref().unwrap().contains("No output"));
+    let saved = w.read("04_Requirements/PRD-GROUND.md").unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    let mut s: Session = rt.store.load(&s.id).unwrap();
+    s.request_continue();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(w.read("04_Requirements/PRD-GROUND.md").unwrap(), saved);
+    assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
+    assert_eq!(s.last_output, "Saved draft.");
     assert_eq!(s.status, Status::Completed, "{:?}", s.error);
     assert!(w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     let req = requests.lock().unwrap();
@@ -9699,6 +9707,26 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
             ] {
                 assert!(actual.contains(expected), "{actual}");
             }
+            let observed = pm_agent::evaluation::observe(&w, "greenfield", None)
+                .await
+                .unwrap();
+            let check = |key: &str| {
+                observed["checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["id"] == key)
+                    .unwrap()
+            };
+            assert_eq!(check("capacity_calculation")["outcome"], "pass");
+            assert_eq!(check("capacity_figures")["outcome"], "partial");
+            assert!(
+                check("capacity_figures")["evidence"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Exact top-level comparison")
+            );
+            assert_eq!(observed["semantic_review"], "not_run");
             let (m, _) = workspace::parse_note(&actual).unwrap();
             assert!(m["sprint"].is_null() && m["owner"].is_null() && m["doc_status"] == "draft");
         }
@@ -10353,6 +10381,34 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let load = || store.load::<Session>(&id).unwrap();
         let start = load();
 
+        // Explicit fixed history for the drafts that this fixture seeds before Chat.
+        let seed_save = |path: &str| {
+            let call_id = format!("seed-{path}");
+            let args = json!({"path":path,"expected_hash":null,"content":w.read(path).unwrap()});
+            store
+                .begin_call(&id, &call_id, "write_draft", &args.to_string())
+                .unwrap();
+            store
+                .finish_call(
+                    &id,
+                    &call_id,
+                    "completed",
+                    &json!({"status":"draft_saved","sha256":pin(path)["sha256"]}).to_string(),
+                )
+                .unwrap();
+        };
+        if split && days == 2. && rejected_plan.is_none() {
+            seed_save(plan);
+        }
+        let gate = |report: &Value, name: &str| {
+            report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == name)
+                .unwrap()["outcome"]
+                .clone()
+        };
         let rule = &start.questions[0].path;
 
         let prior = w.read(rule).unwrap();
@@ -10593,6 +10649,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             let ps = [input, dev, qa];
             let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),"# Test\n\nVerify.").unwrap();
             save(case, &case_doc);
+            for target in [dev, qa, case] {
+                seed_save(target);
+            }
             save(input, current);
             let rejected = |params: Vec<&str>| {
                 let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
@@ -11014,6 +11073,11 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     db.execute_batch("DROP TRIGGER after_apply").unwrap();
                     let pending = rejected(vec!["--review-source", p]).await;
                     assert!(pending.contains("already written"), "{pending}");
+                    // The replacement is on disk, but recovery has not committed it.
+                    let unfinished = pm_agent::evaluation::observe(&w, "brownfield", None)
+                        .await
+                        .unwrap();
+                    assert_eq!(gate(&unfinished, "pbi"), "fail");
                     let duplicate = "04_Requirements/REQ-DUP.md";
                     save(duplicate, current);
                     rejected(apply.clone()).await;
@@ -11099,6 +11163,36 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 before.replace("PBI-DEV", "PBI-OTHER")
             );
             std::fs::remove_file(w.path(unrelated).unwrap()).unwrap();
+            let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&observed, "pbi"), "pass");
+            assert_eq!(gate(&observed, "testcase"), "pass");
+            let committed = load();
+            for field in ["before", "after", "review", "confirmation", "missing"] {
+                let mut state = serde_json::to_value(&committed).unwrap();
+                let changes = state["phase"]["source_acceptances"].as_array_mut().unwrap();
+                assert_eq!(changes.last().unwrap()["path"], case);
+                if field == "missing" {
+                    // A review alone, including a cancelled preview, has no receipt.
+                    changes.pop();
+                } else {
+                    changes.last_mut().unwrap()[field] = json!("");
+                }
+                store.save(&id, &state).unwrap();
+                let invalid = pm_agent::evaluation::observe(&w, "brownfield", None)
+                    .await
+                    .unwrap();
+                assert_eq!(gate(&invalid, "testcase"), "fail", "{field}");
+            }
+            store.save(&id, &committed).unwrap();
+            let accepted = w.read(case).unwrap();
+            save(case, &format!("{accepted}\nUnreviewed edit."));
+            let edited = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&edited, "testcase"), "fail");
+            save(case, &accepted);
             let stats = pm_agent::validation::run(&w, false).unwrap();
             assert_eq!(stats["source_review"]["steps"], json!([]));
             // A separate stale package must remain visible in the Vault report
@@ -11468,6 +11562,50 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             assert!(pm_agent::grounding::Packet::prepare(&w, &dropped).is_err());
         }
         let f = calculate();
+        if split && days == 2. && !handoff {
+            let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            for key in ["partial_forecast", "no_assignments", "plan_revision"] {
+                assert!(
+                    observed["checks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c["id"] == key && c["outcome"] == "pass"),
+                    "{}",
+                    observed["checks"]
+                );
+            }
+            let approved = w.read(plan).unwrap();
+            save(plan, &format!("{approved}\nUnapproved change."));
+            let edited = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&edited, "plan_revision"), "fail");
+            save(plan, &approved);
+            // A prior save from another session cannot supply the predecessor.
+            let db =
+                rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let seed = format!("seed-{plan}");
+            assert_eq!(
+                db.execute(
+                    "UPDATE ledger SET session='other' WHERE call_id=?1",
+                    [&seed]
+                )
+                .unwrap(),
+                1
+            );
+            let foreign = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&foreign, "plan_revision"), "fail");
+            db.execute(
+                "UPDATE ledger SET session=?1 WHERE call_id=?2",
+                [&id, &seed],
+            )
+            .unwrap();
+        }
         if handoff {
             let dev = &f["forecast"]["items"][0];
             assert_eq!(dev["historical_comparison"], 3.0);
@@ -11787,7 +11925,33 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let direct = |path: &str| {
             pm_agent::schedule::propose(&w, path, &hash(w.read(path).unwrap().as_bytes()), Some(3))
         };
-        assert!(direct(qa).is_err());
+        let blocked_assignment = |path: &str| {
+            use pm_agent::editing::{Edit, Target};
+            let before = w.read(path).unwrap();
+            let (mut meta, body) = workspace::parse_note(&before).unwrap();
+            meta["sprint"] = json!(3);
+            let candidate = note(meta, &body).unwrap();
+            let mut edit = Edit::load(&w, path).unwrap();
+            edit.apply(&Target::Property("sprint".into()), "3").unwrap();
+            for error in [
+                direct(path).unwrap_err(),
+                edit.preview(&w).unwrap_err(),
+                w.save_draft(
+                    path,
+                    &candidate,
+                    Some(&hash(before.as_bytes())),
+                    &[pin(src)],
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    format!("{error:#}").contains("ESTIMATE_APPLICABILITY"),
+                    "{error:#}"
+                );
+            }
+            assert_eq!(w.read(path).unwrap(), before);
+        };
+        blocked_assignment(qa);
         let other = "05_Backlog/PBI-OTHER.md";
         let independent = w
             .read(qa)
@@ -11800,7 +11964,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             other,
             &independent.replace("depends_on: []", "depends_on: [\"PBI-QA\"]"),
         );
-        assert!(direct(other).is_err());
+        blocked_assignment(other);
         std::fs::remove_file(w.path(other).unwrap()).unwrap();
         // A separate synthetic control explicitly confirms both whole tables.
         let both = "The existing Dev 1/2/3 and QA 0.5/1/1.5 apply to the full current scope.";
@@ -11877,7 +12041,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             .status
             .success()
         );
-        assert!(direct(qa).is_err());
+        blocked_assignment(qa);
         for path in [dev, qa] {
             assert!(workspace::parse_note(&w.read(path).unwrap()).unwrap().0["sprint"].is_null());
         }
@@ -12482,4 +12646,277 @@ async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
         }
         task.abort();
     }
+}
+
+fn response_items(items: Value) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"type":"response.completed","response":{"status":"completed","output":items,"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}})
+    )
+}
+
+fn response_message(text: &str) -> Value {
+    json!({"type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":text}]})
+}
+
+#[tokio::test]
+async fn responses_empty_after_publication_requires_manual_continue() {
+    let (_dir, w) = fixture();
+    let tool = |name: &str, args: Value| {
+        response_items(
+            json!([{"type":"function_call","call_id":name,"name":name,"arguments":args.to_string()}]),
+        )
+    };
+    let (url,queue,requests,task)=server(vec![tool("ask_clarification",json!({"question":"Which room is in scope?","body":"Room choice affects the booking scope.","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/REQ-ROOM.md"]}))]).await;
+    let cfg = config(url, Protocol::Responses);
+    let path = w.path(".pm-agent/response.toml").unwrap();
+    atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "workflow").unwrap();
+    rt.input(&mut s, "Confirm room scope.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.error);
+    let question = s.questions[0].path.clone();
+    rt.answer(&mut s, &question, "Room A only.").unwrap();
+    queue.lock().unwrap().extend([
+        tool(
+            "resolve_clarification",
+            json!({"path":question,"disposition":"decision","resolution":"Room A only."}),
+        ),
+        format!(
+            "data: {}\n\n{}",
+            json!({"type":"response.output_text.delta","delta":"Staged."}),
+            response_items(json!([response_message("Staged.")]))
+        ),
+        response_items(json!([{"type":"reasoning","summary":[]},response_message("   ")])),
+        response_items(json!([response_message("Recovered.")])),
+    ]);
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    confirm_phase(&w, &rt.store, &mut s);
+    let published = w.read(&question).unwrap();
+    let prior = rt.store.calls(&s.id).unwrap().len();
+    let resume = || {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&path)
+            .args(["chat", "--session", &s.id, "--json"]);
+        cmd
+    };
+    let events = chat_json_output(resume().output().await.unwrap(), 2, "failed");
+    let last = events.last().unwrap();
+    let message = last["diagnostic"].as_str().unwrap();
+    assert!(
+        message.contains("No output") && message.contains("/continue") && message.contains(&s.id)
+    );
+    let receipt = &last["clarification_receipts"];
+    assert_eq!(receipt[0]["state"], "published");
+    let saved: Session = rt.store.load(&s.id).unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    assert_eq!(saved.status, Status::Failed);
+    assert_eq!(saved.history.last(), Some(&response_message("   ")));
+    assert_eq!(saved.usage.unwrap().total_tokens, Some(12));
+    let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+    assert_eq!(events.last().unwrap()["clarification_receipts"], *receipt);
+    assert_eq!(events.last().unwrap()["status"], "completed");
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|e| e["text"].as_str())
+            .collect::<String>(),
+        "Recovered."
+    );
+    let end: Session = rt.store.load(&s.id).unwrap();
+    assert_eq!(end.last_output, "Recovered.");
+    assert_eq!(
+        end.history
+            .iter()
+            .filter(|v| **v == response_message("Recovered."))
+            .count(),
+        1
+    );
+    assert_eq!(end.request_ledger.unwrap().requests.len(), 5);
+    assert_eq!(w.read(&question).unwrap(), published);
+    assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
+    let (_dir, w) = fixture();
+    let done = response_items(json!([response_message("Visible.")]));
+    let (url,_,requests,task)=server(vec![
+        response_items(json!([response_message("")])),
+        response_items(json!([{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Declined."}]}])),
+        done.clone(),
+        format!("data: {}\n\n{done}",json!({"type":"response.output_text.delta","delta":"Visible."})),
+    ]).await;
+    let path = w.path(".pm-agent/response.toml").unwrap();
+    atomic_write(
+        &path,
+        toml::to_string(&config(url, Protocol::Responses))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = || {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&path)
+            .args(["chat", "Synthetic request."]);
+        cmd
+    };
+    let empty = run().output().await.unwrap();
+    let diagnostic = String::from_utf8(empty.stderr).unwrap();
+    assert_eq!(empty.status.code(), Some(2));
+    assert!(
+        diagnostic.contains("No output") && diagnostic.contains("/continue"),
+        "{diagnostic}"
+    );
+    let refusal = run().output().await.unwrap();
+    let diagnostic = String::from_utf8(refusal.stderr).unwrap();
+    assert_eq!(refusal.status.code(), Some(2));
+    assert!(
+        diagnostic.contains("refused") && !diagnostic.contains("/continue"),
+        "{diagnostic}"
+    );
+    for _ in 0..2 {
+        let visible = run().output().await.unwrap();
+        assert!(visible.status.success());
+        assert_eq!(
+            String::from_utf8(visible.stdout)
+                .unwrap()
+                .matches("Visible.")
+                .count(),
+            1
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    task.abort();
+}
+
+async fn check_response_text(delta: Value, items: Value, visible: &str, answer: &str) {
+    let (_dir, w) = fixture();
+    let stream = format!("data: {delta}\n\n{}", response_items(items.clone()));
+    let (url, _, requests, task) = server(vec![stream]).await;
+    let cfg = config(url, Protocol::Responses);
+    let path = w.path(".pm-agent/response.toml").unwrap();
+    atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    let rt = Runtime::open(w.clone(), cfg).await.unwrap();
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(path)
+        .args(["chat", "Synthetic request.", "--json"])
+        .output()
+        .await
+        .unwrap();
+    let events = if answer.is_empty() {
+        let events = chat_json_output(output, 2, "failed");
+        assert!(
+            events.last().unwrap()["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("No output")
+        );
+        events
+    } else {
+        chat_json_output(output, 0, "completed")
+    };
+    let mut text = String::new();
+    let mut replaced = false;
+    for e in &events {
+        match e["type"].as_str().unwrap() {
+            "assistant.text.delta" => text.push_str(e["text"].as_str().unwrap()),
+            "assistant.text.replace" => {
+                assert!(!replaced);
+                assert_eq!(e["previous_bytes"], text.len());
+                text = e["text"].as_str().unwrap().to_owned();
+                replaced = true;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        replaced,
+        !visible.starts_with(delta["delta"].as_str().unwrap())
+    );
+    assert_eq!(text, visible);
+    let saved: Session = rt
+        .store
+        .load(events[0]["session_id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(saved.last_output, answer);
+    assert!(saved.history.ends_with(items.as_array().unwrap()));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_reconcile_terminal_message_after_commentary() {
+    let mut intro = response_message("Checking.");
+    intro["phase"] = json!("commentary");
+    intro["id"] = json!("intro");
+    let delta = json!({"type":"response.output_text.delta","item_id":"intro","output_index":0,"content_index":0,"delta":"Checking."});
+    check_response_text(
+        delta,
+        json!([intro, response_message("Final decision.")]),
+        "Checking.Final decision.",
+        "Final decision.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn responses_reconcile_terminal_suffix() {
+    let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Final "});
+    check_response_text(
+        delta,
+        json!([response_message("Final decision.")]),
+        "Final decision.",
+        "Final decision.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn responses_reconcile_content_parts_and_missing_coordinates() {
+    let mut message = response_message("First.");
+    message["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"output_text","text":"First."}));
+    let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"First."});
+    check_response_text(delta, json!([message]), "First.First.", "First.First.").await;
+    check_response_text(
+        json!({"type":"response.output_text.delta","delta":"答"}),
+        json!([response_message("答案")]),
+        "答案",
+        "答案",
+    )
+    .await;
+    check_response_text(
+        json!({"type":"response.output_text.delta","delta":"暫定"}),
+        json!([response_message("取消")]),
+        "取消",
+        "取消",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn responses_reconcile_commentary_is_not_an_answer() {
+    let mut intro = response_message("Checking.");
+    intro["phase"] = json!("commentary");
+    let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Checking."});
+    check_response_text(delta, json!([intro, response_message("")]), "Checking.", "").await;
 }
