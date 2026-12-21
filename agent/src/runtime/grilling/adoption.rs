@@ -25,7 +25,7 @@ pub(super) fn targets(
             let draft = records.active.iter().find(|d| d.path == path);
             let review = saves.get(&path).copied().filter(|r| {
                 draft.is_some_and(|d| {
-                    clarification::draft_context::eligible(question, d, support, &r.packet)
+                    clarification::draft_context::eligible(records, question, d, support, &r.packet)
                 })
             });
             project(&records.workspace, question, &path, draft, review)

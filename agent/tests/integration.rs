@@ -14981,15 +14981,33 @@ async fn fixture_evidence(w: &Workspace, src: &str, facts: &str) -> &'static str
 
 #[tokio::test]
 async fn greenfield_draft_context_survives_reviewed_revisions() {
-    check_greenfield_context(true).await;
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn greenfield_open_question_alone_cannot_support_adoption() {
-    check_greenfield_context(false).await;
+    check_greenfield_context("07_Decisions/Intake/Login.md", None).await;
 }
 
-async fn check_greenfield_context(independent: bool) {
+#[tokio::test]
+async fn greenfield_question_in_requirements_cannot_support_adoption() {
+    check_greenfield_context("04_Requirements/Intake/Login.md", None).await;
+}
+
+#[tokio::test]
+async fn greenfield_managed_source_supports_adoption_alongside_question() {
+    check_greenfield_context(
+        "04_Requirements/Intake/Login.md",
+        Some("04_Requirements/Intake/Policy.md"),
+    )
+    .await;
+}
+
+async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
     // Fixed judgments based on participant/greenfield G2 and G3 at 5bad6f8.
     let protocol = Protocol::ChatCompletions;
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
@@ -14998,11 +15016,18 @@ async fn check_greenfield_context(independent: bool) {
     let brd = "04_Requirements/BRD-CLASS-SIGNUP.md";
     let plan = "09_Operations/PLAN-CLASS-SIGNUP.md";
     let other = "04_Requirements/BRD-OTHER.md";
-    let src = "01_Sources/Assets/G3.md";
+    let independent = published_source.is_some();
+    let src = published_source.unwrap_or("01_Sources/Assets/G3.md");
     let fact = "The initial waitlist estimate of 8–14 developer days assumes manual backfill.";
     let save =
         |path: &str, text: &str| atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
-    save(src, fact);
+    if src.starts_with("04_Requirements/") {
+        std::fs::create_dir_all(w.path(src).unwrap().parent().unwrap()).unwrap();
+        let source=note(json!({"type":"reference","id":"REF-G3","title":"Planning assumptions","language":"en"}),&format!("# Planning assumptions\n\n{fact}\n\nThe intake form displays the literal text `type: question`.")).unwrap();
+        save(src, &source);
+    } else {
+        save(src, fact);
+    }
     let draft = |path: &str, version: i32, body: &str| {
         let mut meta = json!({"language":w.language().unwrap(),"version":version,"doc_status":"draft","title":"Course signup","id":"BRD-CLASS-SIGNUP","type":"brd"});
         if path == other {
@@ -15020,12 +15045,11 @@ async fn check_greenfield_context(independent: bool) {
         save(path, &draft(path, 1, "Waitlist policy pending."));
     }
     let prior = [pin(brd), pin(plan)];
-    let open = "07_Decisions/Intake/Login.md";
-    std::fs::create_dir_all(w.path("07_Decisions/Intake").unwrap()).unwrap();
+    std::fs::create_dir_all(w.path(open).unwrap().parent().unwrap()).unwrap();
     save(open,&note(json!({"type":"question","id":"QUESTION-AUTH","title":"Authentication","language":"en","workflow_status":"open","clarification_schema":"clarification-v1","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"],"affected_ids":[]}),"# Authentication\n\nWhich login?").unwrap());
     let mut context = format!("Login remains pending in [[{open}]].");
     if independent {
-        context.push_str(" See [[01_Sources/Assets/G3.md]] for the estimate assumption.");
+        context.push_str(&format!(" See [[{src}]] for the estimate assumption."));
     }
     let first = json!({"question":"How should we backfill the waitlist?","body":context,"decision_impact":"decision","blocking_scope":"records","affected_paths":[brd,plan],"draft_context":[brd,plan],
         "related":[{"question":"How should real signup authenticate?","body":"Login is unresolved.","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"]},
@@ -15054,7 +15078,12 @@ async fn check_greenfield_context(independent: bool) {
             .args(args);
         async move {
             let o = cmd.output().await.unwrap();
-            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            assert!(
+                o.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&o.stderr),
+                String::from_utf8_lossy(&o.stdout)
+            );
             String::from_utf8(o.stdout).unwrap()
         }
     };
@@ -15160,7 +15189,7 @@ async fn check_greenfield_context(independent: bool) {
             vec![pin(open), pin(decided)]
         };
         let args = json!({"path":path,"expected_hash":pin(path)["sha256"],"content":candidate,"citations":citations});
-        let mut review = json!({"decision":"supported","checked_sources":[src,open,decided,asset],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
+        let mut review = json!({"decision":"supported","checked_sources":[src,open,decided,asset],"assessments":assessment_values(&candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
         if !original {
             review["checked_sources"] = json!([open, decided, asset]);
         }
@@ -15240,7 +15269,10 @@ async fn check_greenfield_context(independent: bool) {
     );
     assert_eq!(observe().await[0]["state"], "stale_or_changed");
     save(decided, &question);
-    save(src, "Changed estimate.");
+    save(
+        src,
+        &w.read(src).unwrap().replace(fact, "Changed estimate."),
+    );
     assert_eq!(observe().await[0]["state"], "stale_or_changed");
     server.abort();
 }

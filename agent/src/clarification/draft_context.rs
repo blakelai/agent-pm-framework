@@ -83,6 +83,7 @@ pub(crate) fn section(q: &Document) -> Result<String> {
 }
 
 pub(crate) fn eligible(
+    records: &Records,
     q: &Document,
     d: &Document,
     support: &BTreeMap<String, String>,
@@ -102,6 +103,9 @@ pub(crate) fn eligible(
         support.get(&source.path) == Some(&source.sha256)
             && value.get(&source.path).is_none()
             && !source.requires_decision_span()
+            // The record index recognizes Questions outside 07_Decisions
+            // without interpreting imported source bytes as project records.
+            && !records.active.iter().any(|d| d.path == source.path && d.kind == "question")
             && !source.content.trim().is_empty()
     }) && support.iter().all(|pin| packet.pins().any(|p| p == pin))
         && Anchor::read(d)
