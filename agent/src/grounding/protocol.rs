@@ -149,22 +149,67 @@ impl Packet {
                 && retry.contract_repair.is_none(),
             "Grounding contract repair already attempted; discard the pending draft and re-plan"
         );
-        let review = retry.review.as_ref().context("Missing completed repair")?;
-        let replay = parse_calls(self, &retry.saved_calls()?).map_err(|_| {
-            anyhow::anyhow!(
-                "Saved repair response is invalid; discard the pending draft and re-plan"
-            )
-        })?;
+        Ok(ReviewStep::Reuse(retry.replay(self)?))
+    }
+
+    // Reconstruct a lost preview only from a complete, verified execution.
+    // This path must never dispatch, even if the history is incomplete.
+    pub(crate) fn verify_support(
+        &self,
+        observations: &[Observation],
+        execution: &str,
+        scopes: &[Value],
+        reviewed_after: usize,
+    ) -> Result<()> {
+        let last = observations.last().context("Missing source review")?;
         ensure!(
-            retry.outcome == Some(replay.outcome())
-                && serde_json::to_value(&replay)? == serde_json::to_value(review)?,
-            "Saved repair does not match its response"
+            last.call_id == execution && last.candidate_sha256 == self.candidate_sha256,
+            "Superseded source review"
         );
-        Ok(ReviewStep::Reuse(review))
+        let attempts: Vec<_> = observations
+            .iter()
+            .filter(|r| r.call_id == execution || r.execution_id.as_deref() == Some(execution))
+            .collect();
+        ensure!(
+            attempts.iter().all(|r| r.execution_id.is_none()),
+            "Invalid source review execution"
+        );
+        match attempts.as_slice() {
+            [single] => {
+                single.replay(self)?;
+            }
+            [first, _] if first.contract_repair.is_some() => {} // review_step replays both
+            _ => anyhow::bail!("Invalid source review history"),
+        }
+        let ReviewStep::Reuse(review) =
+            self.review_step(observations, execution, scopes, reviewed_after)?
+        else {
+            anyhow::bail!("Incomplete source review")
+        };
+        ensure!(
+            matches!(review.decision, Decision::Supported),
+            "Missing source support"
+        );
+        Ok(())
     }
 }
 
 impl Observation {
+    fn replay(&self, packet: &Packet) -> Result<&Review> {
+        let review = self.review.as_ref().context("Missing completed review")?;
+        let replay = parse_calls(packet, &self.saved_calls()?).map_err(|_| {
+            anyhow::anyhow!(
+                "Saved review response is invalid; discard the pending draft and re-plan"
+            )
+        })?;
+        ensure!(
+            self.outcome == Some(replay.outcome())
+                && serde_json::to_value(&replay)? == serde_json::to_value(review)?,
+            "Saved review does not match its response"
+        );
+        Ok(review)
+    }
+
     // Existing evidence-specific markers retain their wire representation.
     // A shape diagnosis alone cannot distinguish two different bad responses.
     fn repair_marker(&self, error: &anyhow::Error) -> Option<String> {

@@ -1454,10 +1454,19 @@ fn invalid_skill_is_visible_without_breaking_document_browsing() {
 
 type Requests = Arc<Mutex<Vec<Value>>>;
 async fn server(responses: Vec<String>) -> (String, Queue, Requests, tokio::task::JoinHandle<()>) {
+    server_with_hook(responses, |_| {}).await
+}
+
+async fn server_with_hook(
+    responses: Vec<String>,
+    before_response: impl Fn(&str) + Send + Sync + 'static,
+) -> (String, Queue, Requests, tokio::task::JoinHandle<()>) {
+    type Hook = Arc<dyn Fn(&str) + Send + Sync>;
+    let hook: Hook = Arc::new(before_response);
     let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
     let requests = Arc::new(Mutex::new(vec![]));
     async fn handler(
-        State((q, r)): State<(Queue, Requests)>,
+        State((q, r, hook)): State<(Queue, Requests, Hook)>,
         Json(input): Json<Value>,
     ) -> impl IntoResponse {
         r.lock().unwrap().push(input);
@@ -1466,12 +1475,13 @@ async fn server(responses: Vec<String>) -> (String, Queue, Requests, tokio::task
             .unwrap()
             .pop_front()
             .expect("Unexpected provider request");
+        hook(&data);
         ([("content-type", "text/event-stream")], data)
     }
     let app = Router::new()
         .route("/v1/chat/completions", post(handler))
         .route("/v1/responses", post(handler))
-        .with_state((queue.clone(), requests.clone()));
+        .with_state((queue.clone(), requests.clone(), hook));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
@@ -10296,10 +10306,24 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         } else {
             ask("Expected effort for both packages?", json!([dev, qa, plan]))
         };
-        let (url, queue, requests, server) = server(vec![chat(
-            "",
-            vec![call(0, "both", "ask_clarification", first)],
-        )])
+        // Install only after CLI startup, when the store has checked its schema.
+        let database = w.path(".pm-agent/runtime.sqlite3").unwrap();
+        let (url, queue, requests, server) = server_with_hook(
+            vec![chat("", vec![call(0, "both", "ask_clarification", first)])],
+            move |response| {
+                if response.contains("interrupt-preview") {
+                    rusqlite::Connection::open(&database)
+                        .unwrap()
+                        .execute_batch(
+                            r#"
+                    CREATE TRIGGER block_preview BEFORE UPDATE ON sessions
+                    WHEN instr(NEW.payload,'"source_preview":[')>0
+                    BEGIN SELECT RAISE(ABORT,'preview blocked'); END;"#,
+                        )
+                        .unwrap();
+                }
+            },
+        )
         .await;
         let cfg = w.path(".pm-agent/config.toml").unwrap();
         atomic_write(
@@ -10717,7 +10741,16 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 }
                 queue.lock().unwrap().push_back(chat(
                     "",
-                    vec![call(0, "check", "submit_grounding_review", v)],
+                    vec![call(
+                        0,
+                        if p == dev || p == qa {
+                            "interrupt-preview"
+                        } else {
+                            "check"
+                        },
+                        "submit_grounding_review",
+                        v,
+                    )],
                 ));
                 let other_q = "07_Decisions/QUESTION-OTHER.md";
                 let question = |scope: Value| {
@@ -10732,7 +10765,64 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 if p == dev || p == qa {
                     save(other_q, &question(json!(["PBI-OTHER"])));
                 }
+                let count = requests.lock().unwrap().len();
+                let unblock = || {
+                    rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                        .unwrap()
+                        .execute_batch("DROP TRIGGER block_preview")
+                        .unwrap()
+                };
+                if p == dev {
+                    // A new operation after cancellation, then retry in the same runtime.
+                    let rt = Runtime::open_chat(w.clone(), Config::load(&cfg).unwrap())
+                        .await
+                        .unwrap();
+                    let mut active = load();
+                    let err = rt.review_source(&mut active, p, None).await.unwrap_err();
+                    assert!(format!("{err:#}").contains("preview blocked"), "{err:#}");
+                    unblock();
+                    assert_eq!(requests.lock().unwrap().len(), count + 1);
+                    assert_eq!(w.read(p).unwrap(), old);
+                    rt.review_source(&mut active, p, None).await.unwrap();
+                    assert_eq!(requests.lock().unwrap().len(), count + 1);
+                }
+                if p == qa {
+                    // A fresh process must replay the persisted repair, never call again.
+                    let err = rejected(vec!["--review-source", p]).await;
+                    assert!(err.contains("preview blocked"), "{err}");
+                    unblock();
+                    let saved = load();
+                    let last = saved.draft_reviews.last().unwrap();
+                    assert_eq!(
+                        last.outcome,
+                        Some(pm_agent::grounding::ReviewOutcome::Supported)
+                    );
+                    assert!(
+                        serde_json::to_value(&saved).unwrap()["phase"]["source_preview"].is_null()
+                    );
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                    assert_eq!(w.read(p).unwrap(), old);
+                    save(input, &format!("{current}\nChanged."));
+                    rejected(vec!["--review-source", p]).await;
+                    save(input, current);
+                    save(p, &format!("{old}\nChanged."));
+                    rejected(vec!["--review-source", p]).await;
+                    save(p, &old);
+                    let mut invalid = saved.clone();
+                    invalid.draft_reviews.last_mut().unwrap().response = saved.draft_reviews
+                        [saved.draft_reviews.len() - 2]
+                        .response
+                        .clone();
+                    store.save(&id, &invalid).unwrap();
+                    rejected(vec!["--review-source", p]).await;
+                    store.save(&id, &saved).unwrap();
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                    assert_eq!(w.read(p).unwrap(), old);
+                }
                 let preview = run(vec!["--session", &id, "--review-source", p]).await;
+                if p == qa {
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                }
                 let token = preview
                     .split("--accept-source ")
                     .last()
@@ -10996,6 +11086,10 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     load().draft_reviews.last().unwrap().packet.candidate
                 );
                 rejected(apply).await;
+                if p == qa {
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                    assert_eq!(modified(), before_retry);
+                }
                 assert_eq!(w.read(plan).unwrap(), original);
                 assert_eq!(w.read(sibling).unwrap(), unchanged);
             }

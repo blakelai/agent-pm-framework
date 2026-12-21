@@ -104,6 +104,19 @@ impl Draft {
     }
 }
 
+impl Session {
+    // A completed observation alone may belong to a cancelled or applied preview.
+    fn awaiting_source_preview(&self) -> Option<(&str, &str)> {
+        let (path, execution) = self.phase.source_review.as_ref()?;
+        let last = self
+            .draft_reviews
+            .iter()
+            .rev()
+            .find(|r| r.call_id == *execution)?;
+        (last.outcome == Some(grounding::ReviewOutcome::Supported)).then_some((path, execution))
+    }
+}
+
 impl Runtime {
     pub(super) async fn propose_source(&self, s: &mut Session, path: &str) -> Result<String> {
         let mut draft = Draft::prepare(self, s, path)?;
@@ -126,11 +139,43 @@ impl Runtime {
             &draft.scopes,
         ))?);
         let prefix = format!("source-review-{identity}-");
+        if let Some((target, execution)) = s.awaiting_source_preview() {
+            self.require_current_source_session(s)?;
+            ensure!(
+                target == path && execution.starts_with(&prefix),
+                "Source review changed. Cancel the pending review before reviewing again"
+            );
+            draft.proposal.packet.verify_support(
+                &s.draft_reviews,
+                execution,
+                &draft.scopes,
+                s.steering
+                    .last()
+                    .map_or(0, |r| r.requests_before_correction),
+            )?;
+        } else {
+            self.request_source_support(s, &mut draft, &prefix).await?;
+        }
+        let token = draft.proof(self, s)?.acceptance.confirmation;
+        let mut next = s.clone();
+        next.phase.source_review = None;
+        next.phase.source_preview = Some((path.to_owned(), token.clone()));
+        self.save(&next)?;
+        *s = next;
+        Ok(draft.preview_message(&token))
+    }
+
+    async fn request_source_support(
+        &self,
+        s: &mut Session,
+        draft: &mut Draft,
+        prefix: &str,
+    ) -> Result<()> {
         draft.call.id = match s
             .draft_reviews
             .iter()
             .rev()
-            .find(|r| r.call_id.starts_with(&prefix))
+            .find(|r| r.call_id.starts_with(prefix))
         {
             Some(last)
                 if last.state != "completed"
@@ -142,6 +187,9 @@ impl Runtime {
             }
             _ => format!("{prefix}{}", uuid::Uuid::new_v4()),
         };
+        // Persist intent alongside the observations. Only a completed support
+        // can finish this handoff. Saving or cancelling the preview consumes it.
+        s.phase.source_review = Some((draft.proposal.packet.path.clone(), draft.call.id.clone()));
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let first = self
@@ -177,13 +225,7 @@ impl Runtime {
             "Source review needs revision or a decision: {:?}",
             review.findings
         );
-
-        let token = draft.proof(self, s)?.acceptance.confirmation;
-        let mut next = s.clone();
-        next.phase.source_preview = Some((path.to_owned(), token.clone()));
-        self.save(&next)?;
-        *s = next;
-        Ok(draft.preview_message(&token))
+        Ok(())
     }
 
     pub(super) fn confirm_source(
@@ -198,10 +240,12 @@ impl Runtime {
                 s.phase
                     .source_preview
                     .as_ref()
-                    .is_some_and(|(p, _)| p == path),
+                    .is_some_and(|(p, _)| p == path)
+                    || s.awaiting_source_preview().is_some_and(|(p, _)| p == path),
                 "No matching source preview"
             );
             let mut next = s.clone();
+            next.phase.source_review = None;
             next.phase.source_preview = None;
             self.save(&next)?;
             *s = next;

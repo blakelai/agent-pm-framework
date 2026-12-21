@@ -141,6 +141,8 @@ pub(super) struct Phase {
     source_journal: Option<estimate::Journal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_preview: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_review: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     sizing: BTreeMap<String, estimate::Basis>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
