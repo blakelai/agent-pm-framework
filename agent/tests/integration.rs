@@ -14978,3 +14978,358 @@ async fn fixture_evidence(w: &Workspace, src: &str, facts: &str) -> &'static str
     assert_eq!(result["successful"], true, "{result}");
     "01_Sources/Evidence/EVD-REG.md"
 }
+
+#[tokio::test]
+async fn greenfield_draft_context_survives_reviewed_revisions() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn greenfield_open_question_alone_cannot_support_adoption() {
+    check_greenfield_context("07_Decisions/Intake/Login.md", None).await;
+}
+
+#[tokio::test]
+async fn greenfield_question_in_requirements_cannot_support_adoption() {
+    check_greenfield_context("04_Requirements/Intake/Login.md", None).await;
+}
+
+#[tokio::test]
+async fn greenfield_managed_source_supports_adoption_alongside_question() {
+    check_greenfield_context(
+        "04_Requirements/Intake/Login.md",
+        Some("04_Requirements/Intake/Policy.md"),
+    )
+    .await;
+}
+
+async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
+    // Fixed judgments based on participant/greenfield G2 and G3 at 5bad6f8.
+    let protocol = Protocol::ChatCompletions;
+    let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let brd = "04_Requirements/BRD-CLASS-SIGNUP.md";
+    let plan = "09_Operations/PLAN-CLASS-SIGNUP.md";
+    let other = "04_Requirements/BRD-OTHER.md";
+    let independent = published_source.is_some();
+    let src = published_source.unwrap_or("01_Sources/Assets/G3.md");
+    let fact = "The initial waitlist estimate of 8–14 developer days assumes manual backfill.";
+    let save =
+        |path: &str, text: &str| atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+    if src.starts_with("04_Requirements/") {
+        std::fs::create_dir_all(w.path(src).unwrap().parent().unwrap()).unwrap();
+        let source=note(json!({"type":"reference","id":"REF-G3","title":"Planning assumptions","language":"en"}),&format!("# Planning assumptions\n\n{fact}\n\nThe intake form displays the literal text `type: question`.")).unwrap();
+        save(src, &source);
+    } else {
+        save(src, fact);
+    }
+    let draft = |path: &str, version: i32, body: &str| {
+        let mut meta = json!({"language":w.language().unwrap(),"version":version,"doc_status":"draft","title":"Course signup","id":"BRD-CLASS-SIGNUP","type":"brd"});
+        if path == other {
+            meta["id"] = json!("BRD-OTHER");
+        }
+        if path == plan {
+            meta["id"] = json!("PLAN-CLASS-SIGNUP");
+            meta["type"] = json!("delivery_plan");
+            meta["advisory_only"] = json!(true);
+        }
+        note(meta, &format!("# Course signup\n\n{body}")).unwrap()
+    };
+    let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
+    for path in [brd, plan, other] {
+        save(path, &draft(path, 1, "Waitlist policy pending."));
+    }
+    let prior = [pin(brd), pin(plan)];
+    std::fs::create_dir_all(w.path(open).unwrap().parent().unwrap()).unwrap();
+    save(open,&note(json!({"type":"question","id":"QUESTION-AUTH","title":"Authentication","language":"en","workflow_status":"open","clarification_schema":"clarification-v1","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"],"affected_ids":[]}),"# Authentication\n\nWhich login?").unwrap());
+    let mut context = format!("Login remains pending in [[{open}]].");
+    if independent {
+        context.push_str(&format!(" See [[{src}]] for the estimate assumption."));
+    }
+    let first = json!({"question":"How should we backfill the waitlist?","body":context,"decision_impact":"decision","blocking_scope":"records","affected_paths":[brd,plan],"draft_context":[brd,plan],
+        "related":[{"question":"How should real signup authenticate?","body":"Login is unresolved.","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"]},
+        {"question":"Should the initial scope change?","body":"The baseline is [[04_Requirements/BRD-CLASS-SIGNUP.md]].","decision_impact":"decision","blocking_scope":"records","affected_paths":[brd]},
+        {"question":"Is the advisory plan approved?","body":"See [[09_Operations/PLAN-CLASS-SIGNUP.md]] for the exact proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":[plan],"draft_context":[plan]}]});
+    let (url, queue, _observed, server) = server(vec![reply(
+        "",
+        vec![call(0, "both", "ask_clarification", first)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, protocol.clone()))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(
+                o.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&o.stderr),
+                String::from_utf8_lossy(&o.stdout)
+            );
+            String::from_utf8(o.stdout).unwrap()
+        }
+    };
+    run(vec!["Review course signup."]).await;
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let start = store.load::<Session>(&id).unwrap();
+    let decided = &start.questions[0].path;
+    let held = &start.questions[1].path;
+    let before = w.read(held).unwrap();
+
+    let decision = "Use manual backfill for the initial waitlist.";
+    for (q, category, summary) in [
+        (decided, "decision", decision),
+        (held, "deferred", "Login pending"),
+        (
+            &start.questions[2].path,
+            "decision",
+            "Retain the original scope.",
+        ),
+        (
+            &start.questions[3].path,
+            "decision",
+            "The plan remains advisory.",
+        ),
+    ] {
+        queue.lock().unwrap().extend([
+            reply(
+                "",
+                vec![call(
+                    0,
+                    category,
+                    "resolve_clarification",
+                    json!({"path":q,"disposition":category,"resolution":summary}),
+                )],
+            ),
+            reply("Recorded.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--answer", q, summary]).await;
+    }
+    let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+    assert!(preview.contains("Draft context"), "{preview}");
+    for pin in &prior {
+        assert!(preview.contains(pin["sha256"].as_str().unwrap()));
+    }
+    let token = preview.split_whitespace().last().unwrap();
+    let old = w.read(plan).unwrap();
+    save(plan, &draft(plan, 2, "Unconfirmed edit."));
+    let expired = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .arg("--config")
+        .arg(&cfg)
+        .args(["chat", "--session", &id, "--finish-grilling", token])
+        .output()
+        .await
+        .unwrap();
+    assert!(!expired.status.success());
+    assert!(String::from_utf8_lossy(&expired.stderr).contains("Draft context changed"));
+    assert!(workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["answer_path"].is_null());
+    save(plan, &old);
+    run(vec!["--session", &id, "--finish-grilling", token]).await;
+    run(vec!["--session", &id, "--finish-grilling", token]).await;
+    let question = w.read(decided).unwrap();
+    let meta = workspace::parse_note(&question).unwrap().0;
+    let asset = meta["answer_path"].as_str().unwrap();
+    let published = w.read(asset).unwrap();
+    let observe = || async {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["eval", "observe", "--case", "greenfield", "--fixed"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["semantic_review"], "not_run");
+        report["questions"].clone()
+    };
+
+    let initial = observe().await;
+    for row in initial[0]["adoption"].as_array().unwrap() {
+        assert_eq!(row["state"], "pending");
+    }
+    assert_eq!(initial[2]["state"], "published");
+    assert_eq!(initial[3]["state"], "published");
+    for (path, body, applied, original) in [
+        (other, decision, true, true),
+        (brd, fact, false, true),
+        (brd, decision, true, false),
+        (brd, decision, true, true),
+        (plan, decision, true, true),
+    ] {
+        let candidate = draft(path, 2, body);
+        let citations = if original {
+            vec![pin(src), pin(open), pin(decided)]
+        } else {
+            vec![pin(open), pin(decided)]
+        };
+        let args = json!({"path":path,"expected_hash":pin(path)["sha256"],"content":candidate,"citations":citations});
+        let mut review = json!({"decision":"supported","checked_sources":[src,open,decided,asset],"assessments":assessment_values(&candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+        if !original {
+            review["checked_sources"] = json!([open, decided, asset]);
+        }
+        if applied {
+            review["assessments"][1]["evidence"] =
+                json!([{"path":asset,"line":fixture_line(&published,decision)}]);
+            review["assessments"][1]["applies_decisions"] = json!([meta["id"]]);
+        }
+        queue.lock().unwrap().extend([
+            reply("", vec![call(0, "edit", "write_draft", args)]),
+            reply(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ),
+            reply("Saved.", vec![]),
+        ]);
+        let out = run(vec!["--session", &id, "--independent", "--json"]).await;
+        let rows = observe().await;
+        assert_eq!(rows[0]["state"], "published", "{out}");
+        let targets = &rows[0]["adoption"];
+        let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        assert_eq!(last["clarification_receipts"][0]["adoption"], *targets);
+        assert_eq!(targets.as_array().unwrap().len(), 2);
+        assert!(w.read(path).unwrap().contains(body));
+        if path == other {
+            assert_eq!(*targets, initial[0]["adoption"]);
+            continue;
+        }
+        let index = usize::from(path == plan);
+        assert_eq!(
+            targets[index]["state"],
+            if applied && original && independent {
+                "reflected"
+            } else {
+                "pending"
+            },
+            "{out}"
+        );
+        assert_eq!(targets[index]["cited"], true);
+        assert_eq!(rows[2]["state"], "stale_or_changed");
+        if index == 0 {
+            assert_eq!(rows[3]["adoption"][0]["state"], "pending");
+        } else {
+            assert_eq!(rows[3]["state"], "stale_or_changed");
+        }
+        assert_eq!(targets[index]["sha256"], pin(path)["sha256"]);
+        if applied && original && independent {
+            assert_eq!(targets[0]["state"], "reflected");
+        }
+        if index == 0 {
+            assert_eq!(targets[1]["state"], "pending");
+        }
+        assert_eq!(rows[1]["state"], "held");
+        assert_eq!(w.read(held).unwrap(), before);
+        assert_eq!(w.read(decided).unwrap(), question);
+        assert_eq!(w.read(asset).unwrap(), published);
+    }
+    if !independent {
+        server.abort();
+        return;
+    }
+    let saved = w.read(brd).unwrap();
+    save(brd, &draft(brd, 3, "Automatically fill every vacancy."));
+    let reopened = observe().await;
+    assert_eq!(reopened[0]["adoption"][0]["state"], "pending");
+    assert_eq!(reopened[0]["adoption"][1]["state"], "reflected");
+    save(brd, &saved);
+    save(
+        asset,
+        &published.replace(decision, "Use automatic backfill."),
+    );
+    assert_eq!(observe().await[0]["state"], "stale_or_changed");
+    save(asset, &published);
+    save(
+        decided,
+        &question.replace("How should we backfill", "Who will backfill"),
+    );
+    assert_eq!(observe().await[0]["state"], "stale_or_changed");
+    save(decided, &question);
+    save(
+        src,
+        &w.read(src).unwrap().replace(fact, "Changed estimate."),
+    );
+    assert_eq!(observe().await[0]["state"], "stale_or_changed");
+    server.abort();
+}
+
+#[test]
+fn greenfield_fixed_artifacts_survive_ambiguous_session_history() {
+    let (_dir, w) = fixture();
+    let db = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let cfg = config("http://127.0.0.1:1".into(), Protocol::ChatCompletions);
+    for (path, id, kind) in [
+        ("04_Requirements/BRD-CLASS.md", "BRD-CLASS", "brd"),
+        ("09_Operations/PLAN-CLASS.md", "PLAN-CLASS", "delivery_plan"),
+    ] {
+        let doc=note(json!({"id":id,"type":kind,"version":1,"doc_status":"draft","title":"Course signup","language":"en"}),"# Course signup\n\nWaitlist under discussion.").unwrap();
+        atomic_write(&w.path(path).unwrap(), doc.as_bytes()).unwrap();
+    }
+    let run = |case: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["eval", "observe", "--case", case, "--fixed"])
+            .output()
+            .unwrap()
+    };
+    let observe = || {
+        let out = run("greenfield");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let empty = observe();
+    assert!(empty["questions"].is_null());
+    for kind in ["brd", "delivery_plan"] {
+        assert!(
+            empty["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == kind && row["outcome"] == "pass")
+        );
+    }
+    for count in 1..=2 {
+        let session = Session::new(&cfg, "workflow").unwrap();
+        db.save(&session.id, &session).unwrap();
+        let report = observe();
+        assert_eq!(report["checks"], empty["checks"]);
+        assert_eq!(report["artifacts"], empty["artifacts"]);
+        assert!(report["session"].is_null());
+        assert_eq!(
+            report["questions"],
+            if count == 1 { json!([]) } else { Value::Null }
+        );
+    }
+    let strict = run("brownfield");
+    assert!(!strict.status.success());
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("single-session"));
+}

@@ -1,5 +1,6 @@
 //! Explicit question scopes and fail-closed Agent draft gates. No inferred answers.
 pub(crate) mod correction;
+pub(crate) mod draft_context;
 pub mod execution;
 pub mod force_withdrawal;
 pub(crate) mod withdrawal;
@@ -230,7 +231,13 @@ pub fn ask_metadata(w: &Workspace, args: &Value, id: &str, session: &str) -> Res
         );
         meta["decision_impact"] = impact.clone();
     }
-    scope(&Records::load(w)?, &meta).context(InvalidQuestionScope)?;
+    let records = Records::load(w)?;
+    scope(&records, &meta).context(InvalidQuestionScope)?;
+    if args.get("draft_context").is_some() {
+        meta["draft_context"] =
+            draft_context::capture(&records, &meta, list(args, "draft_context")?)
+                .context(InvalidQuestionScope)?;
+    }
     Ok(meta)
 }
 pub(crate) fn basis(d: &Document) -> Result<String> {

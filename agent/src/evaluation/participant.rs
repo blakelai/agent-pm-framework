@@ -92,7 +92,7 @@ fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Evidence> 
 
 // A fixed fixture can supply the actual single-session ledger without the
 // participant archive. Never combine observations from different sessions.
-fn fixed_history(w: &Workspace) -> Result<Option<Evidence>> {
+fn fixed_history(w: &Workspace, case: &str) -> Result<Option<Evidence>> {
     let db = w.path(".pm-agent/runtime.sqlite3")?;
     if !db.is_file() {
         return Ok(None);
@@ -100,7 +100,7 @@ fn fixed_history(w: &Workspace) -> Result<Option<Evidence>> {
     let store = Store::open(&db)?;
     let sessions = store.sessions()?;
     ensure!(
-        sessions.len() <= 1,
+        case == "greenfield" || sessions.len() <= 1,
         "Use an isolated single-session fixed fixture"
     );
     let [(id, _)] = sessions.as_slice() else {
@@ -363,14 +363,16 @@ pub async fn observe(
     let _lock = WorkspaceLock::acquire(w)?;
     let evidence = match participant {
         Some((root, id)) => Some(verify(w, case, root, id)?),
-        None if case == "brownfield" => fixed_history(w)?,
-        None => None,
+        None => fixed_history(w, case)?,
     };
     let session = evidence.as_ref().and_then(|e| e.session.as_ref());
+    // Fixed Greenfield scores remain artifact-based. Only the question
+    // projection uses session history for that fixture.
     let credited = |d: &Document| {
-        evidence
-            .as_ref()
-            .is_none_or(|e| e.saved.get(&d.path) == Some(&d.hash))
+        (participant.is_none() && case == "greenfield")
+            || evidence
+                .as_ref()
+                .is_none_or(|e| e.saved.get(&d.path) == Some(&d.hash))
     };
     let records = Records::load(w)?;
     let mut native = json!({});
