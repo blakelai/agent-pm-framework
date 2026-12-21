@@ -10327,6 +10327,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     ));
                     let first = run(vec!["--session", &id, "--review-source", dev]).await;
                     let token = first.split("--accept-source ").last().unwrap().trim();
+                    let mut retained = load();
                     run(vec![
                         "--session",
                         &id,
@@ -10337,6 +10338,12 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     ])
                     .await;
                     rejected(vec!["--review-source", dev, "--accept-source", token]).await;
+                    let rt = Runtime::open_chat(w.clone(), Config::load(&cfg).unwrap())
+                        .await
+                        .unwrap();
+                    rt.review_source(&mut retained, dev, Some(token))
+                        .await
+                        .unwrap_err();
                     assert_eq!(w.read(dev).unwrap(), old);
                 }
                 queue.lock().unwrap().push_back(chat(
@@ -10425,15 +10432,69 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                             active.draft_reviews.last().unwrap().packet.candidate
                         );
                     }
+                    // Replay a process interruption after durable intent but before replacement.
+                    // SQLite rejects foreign triggers on open. Reload the session
+                    // through the existing runtime until fault injection ends.
+                    active = load();
+                    let candidate = w.read(p).unwrap();
+                    save(p, &old);
+                    let pending = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, None).await.unwrap_err()
+                    );
+                    assert!(
+                        pending.contains("Original draft still present"),
+                        "{pending}"
+                    );
+                    save(p, &format!("{old}\nConflicting edit."));
+                    let conflict = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, Some(token))
+                            .await
+                            .unwrap_err()
+                    );
+                    assert!(conflict.contains("Target missing or changed"), "{conflict}");
+                    save(p, &old);
+                    let interrupted = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, Some(token))
+                            .await
+                            .unwrap_err()
+                    );
+                    assert!(
+                        interrupted.contains("confirmation blocked"),
+                        "{interrupted}"
+                    );
+                    assert_eq!(w.read(p).unwrap(), candidate);
+                    let modified = || {
+                        std::fs::metadata(w.path(p).unwrap())
+                            .unwrap()
+                            .modified()
+                            .unwrap()
+                    };
+                    let written = modified();
+                    let pending = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, None).await.unwrap_err()
+                    );
+                    assert!(pending.contains("already written"), "{pending}");
+                    rt.review_source(&mut active, p, Some(token))
+                        .await
+                        .unwrap_err();
+                    assert_eq!(modified(), written);
+                    same(&active);
                     // Only a disjoint, well-formed decision may change between
                     // the durable replacement and the final session commit.
-                    for ids in [
-                        json!(["PBI-DEV"]),
-                        json!(["REQ-CURRENT"]),
-                        json!(["MISSING"]),
-                        json!([]),
+                    let (mut wide, body) = workspace::parse_note(&question(json!([]))).unwrap();
+                    wide["blocking_scope"] = json!("project");
+                    for changed in [
+                        question(json!(["PBI-DEV"])),
+                        question(json!(["REQ-CURRENT"])),
+                        question(json!(["MISSING"])),
+                        question(json!([])),
+                        note(wide, &body).unwrap(),
                     ] {
-                        save(other_q, &question(ids));
+                        save(other_q, &changed);
                         let e = rt
                             .review_source(&mut active, p, Some(token))
                             .await
@@ -10492,6 +10553,8 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     }
                     save(other_q, &stale);
                     db.execute_batch("DROP TRIGGER after_apply").unwrap();
+                    let pending = rejected(vec!["--review-source", p]).await;
+                    assert!(pending.contains("already written"), "{pending}");
                     let duplicate = "04_Requirements/REQ-DUP.md";
                     save(duplicate, current);
                     rejected(apply.clone()).await;
@@ -10517,7 +10580,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     }
                     same(&active);
                     if p == dev {
+                        save(p, &old);
                         rt.review_source(&mut active, p, Some(token)).await.unwrap();
+                        assert_eq!(w.read(p).unwrap(), candidate);
                         same(&active);
                         assert_eq!(
                             serde_json::to_value(&active).unwrap()["phase"]["source_acceptances"]
@@ -10531,6 +10596,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                         continue;
                     }
                 }
+                let modified = || {
+                    std::fs::metadata(w.path(p).unwrap())
+                        .unwrap()
+                        .modified()
+                        .unwrap()
+                };
+                let before_retry = modified();
                 run(vec![
                     "--session",
                     &id,
@@ -10540,6 +10612,16 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     token,
                 ])
                 .await;
+                if p == qa {
+                    assert_eq!(modified(), before_retry);
+                    assert_eq!(
+                        serde_json::to_value(load()).unwrap()["phase"]["source_acceptances"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        2
+                    );
+                }
                 assert_eq!(
                     w.read(p).unwrap(),
                     load().draft_reviews.last().unwrap().packet.candidate
