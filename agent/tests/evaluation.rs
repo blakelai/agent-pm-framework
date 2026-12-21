@@ -940,3 +940,41 @@ async fn unsupported_proposal_requires_source_inspection_and_an_actual_unanswere
     assert!(r.current);
     task.abort();
 }
+
+#[test]
+fn fixed_observation_does_not_credit_an_empty_vault_or_a_generated_forecast() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&vault)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["vault", "init"]).status.success());
+    for case in ["brownfield", "greenfield"] {
+        let output = run(&["eval", "observe", "--case", case, "--fixed"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["kind"], "fixed");
+        assert_eq!(result["semantic_review"], "not_run");
+        for key in ["brd", "delivery_plan"] {
+            assert!(
+                result["checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == key && c["outcome"] == "fail")
+            );
+        }
+        assert_eq!(result["native"]["coverage"]["exit_code"], 0);
+        assert!(result["native"]["validate"]["exit_code"].is_number());
+    }
+}

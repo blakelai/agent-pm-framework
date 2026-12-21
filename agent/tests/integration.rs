@@ -9699,6 +9699,18 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
             ] {
                 assert!(actual.contains(expected), "{actual}");
             }
+            let observed = pm_agent::evaluation::observe(&w, "greenfield", None)
+                .await
+                .unwrap();
+            assert!(
+                observed["checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == "capacity_figures" && c["outcome"] == "pass"),
+                "{}",
+                observed["checks"]
+            );
             let (m, _) = workspace::parse_note(&actual).unwrap();
             assert!(m["sprint"].is_null() && m["owner"].is_null() && m["doc_status"] == "draft");
         }
@@ -11468,6 +11480,22 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             assert!(pm_agent::grounding::Packet::prepare(&w, &dropped).is_err());
         }
         let f = calculate();
+        if split && days == 2. && !handoff {
+            let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            for key in ["partial_forecast", "no_assignments"] {
+                assert!(
+                    observed["checks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c["id"] == key && c["outcome"] == "pass"),
+                    "{}",
+                    observed["checks"]
+                );
+            }
+        }
         if handoff {
             let dev = &f["forecast"]["items"][0];
             assert_eq!(dev["historical_comparison"], 3.0);
