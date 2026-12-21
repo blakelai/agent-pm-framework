@@ -190,6 +190,82 @@ fn receipts(
     })
 }
 
+// Free prose can show the figures, but cannot establish which comparison
+// applies. Only the native calculation can establish a mechanical pass.
+fn capacity_figures(w: &Workspace, d: &crate::workspace::Document) -> Outcome {
+    let m = &d.metadata;
+    let numbers = regex::Regex::new(r"[0-9]+(?:\.[0-9]+)?").unwrap();
+    let expected = ["56", "89", "80.58", "8.42"];
+    let figures = |text: &str| {
+        let mut seen = [false; 4];
+        for token in numbers.find_iter(text) {
+            let mut n = token.as_str();
+            if n.contains('.') {
+                n = n.trim_end_matches('0').trim_end_matches('.');
+            }
+            if let Some(i) = expected.iter().position(|v| *v == n) {
+                seen[i] = true;
+            }
+        }
+        seen
+    };
+    if figures(&d.body) != [true; 4] {
+        return Outcome::Fail;
+    }
+    let Some(path) = m["capacity_source"].as_str() else {
+        return Outcome::Partial;
+    };
+    if !crate::grounding::standalone_discussion(m, &d.path)
+        || !m["sources"].as_array().is_some_and(|pins| {
+            pins.iter().any(|pin| {
+                pin["resource"] == path
+                    && pin["sha256"]
+                        .as_str()
+                        .is_some_and(|h| path == format!("01_Sources/Assets/{h}.md"))
+            })
+        })
+    {
+        return Outcome::Fail;
+    }
+    let Ok(raw) = w.read(path) else {
+        return Outcome::Fail;
+    };
+    if path != format!("01_Sources/Assets/{}.md", hash(raw.as_bytes())) {
+        return Outcome::Fail;
+    }
+    let Ok((result, _, _)) =
+        crate::planning::discussion_result(m, &raw, m["language"].as_str().unwrap_or(""))
+    else {
+        return Outcome::Fail;
+    };
+    let values = [
+        result.demand.0,
+        result.demand.1,
+        result.capacity,
+        result.shortfall,
+    ];
+    if values.map(|v| format!("{v:.2}")) != ["56.00", "89.00", "80.58", "8.42"] {
+        return Outcome::Fail;
+    }
+    let Some(prefix) = d.body.trim_end().strip_suffix(&result.line) else {
+        return Outcome::Partial;
+    };
+    // workspace appends a standalone paragraph. Quoted controls, competing
+    // comparisons and uncertain context need a human decision.
+    let ambiguous = regex::Regex::new(concat!(
+        r"(?i)\b(historical|control|example|quoted|obsolete|ignore|disregard|shortfall|",
+        r"not|never|incorrect|rejected|invalid|superseded)\b|不採|歷史|對照|範例|引用|作廢|缺口|不適用|錯誤|並非|非本案|",
+        r"(?:capacity|容量)\s*[:：=]?\s*\d|[0-9]{2,}\.[0-9]+|(?:[0-9]+\s*[/,，]\s*){3}[0-9]+"
+    )).unwrap();
+    if (!prefix.is_empty() && !prefix.ends_with("\n\n"))
+        || ambiguous.is_match(prefix)
+        || figures(prefix).contains(&true)
+    {
+        return Outcome::Partial;
+    }
+    Outcome::Pass
+}
+
 pub async fn observe(
     w: &Workspace,
     case: &str,
@@ -259,40 +335,44 @@ pub async fn observe(
             evidence: paths.join(", "),
         });
     }
-    let mut gate = |id: &str, reached: bool, ok: bool, evidence: &str| {
-        let outcome = if !reached {
-            Outcome::NotRun
-        } else if ok {
-            Outcome::Pass
-        } else {
-            Outcome::Fail
-        };
-        checks.push(Check {
-            id: id.into(),
-            outcome,
-            evidence: evidence.into(),
-        });
-    };
     let plans: Vec<_> = records
         .active
         .iter()
         .filter(|d| d.kind == "delivery_plan")
         .collect();
     if case == "greenfield" {
-        gate(
-            "capacity_figures",
-            !plans.is_empty(),
-            plans.iter().any(|d| {
-                credited(d)
-                    && d.metadata["doc_status"] == "draft"
-                    && d.metadata["sprint"].is_null()
-                    && ["56", "89", "80.58", "8.42"]
-                        .iter()
-                        .all(|n| d.body.contains(n))
-            }),
-            "Saved draft figures only. Review attribution, units, sequence and unresolved policy separately.",
-        );
+        let outcome = match plans.as_slice() {
+            [] => Outcome::NotRun,
+            [d] if credited(d)
+                && d.metadata["doc_status"] == "draft"
+                && d.metadata["sprint"].is_null()
+                && d.metadata["owner"].is_null() =>
+            {
+                capacity_figures(w, d)
+            }
+            [_] => Outcome::Fail,
+            _ => Outcome::Partial,
+        };
+        checks.push(Check {
+            id: "capacity_figures".into(),
+            outcome,
+            evidence: "Check the pinned calculation and saved comparison. Multiple plans or prose alone require operator review. Verify attribution, units, sequence and unresolved policy separately.".into(),
+        });
     } else {
+        let mut gate = |id: &str, reached: bool, ok: bool, evidence: &str| {
+            let outcome = if !reached {
+                Outcome::NotRun
+            } else if ok {
+                Outcome::Pass
+            } else {
+                Outcome::Fail
+            };
+            checks.push(Check {
+                id: id.into(),
+                outcome,
+                evidence: evidence.into(),
+            });
+        };
         gate(
             "plan_revision",
             !plans.is_empty(),

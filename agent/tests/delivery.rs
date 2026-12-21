@@ -800,3 +800,79 @@ async fn design_observation_respects_native_case_policy_and_current_pins() {
     .unwrap();
     assert_eq!(observed_gate(&w, "current_design").await, "fail");
 }
+
+#[tokio::test]
+async fn greenfield_capacity_requires_exact_figures_and_supported_comparison() {
+    let (_dir, w) = fixture();
+    let path = "09_Operations/PLAN-CAPACITY.md";
+    let mut meta = json!({"type":"delivery_plan","id":"PLAN-CAPACITY","version":1,"doc_status":"draft","title":"Conditional plan","language":"en","advisory_only":true,"parents":["BRD-1"]});
+    let observe = |metadata: Value, body: &str| {
+        workspace::atomic_write(
+            &w.path(path).unwrap(),
+            workspace::note(metadata, body).unwrap().as_bytes(),
+        )
+        .unwrap();
+        async {
+            let report = pm_agent::evaluation::observe(&w, "greenfield", None)
+                .await
+                .unwrap();
+            report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == "capacity_figures")
+                .unwrap()["outcome"]
+                .clone()
+        }
+    };
+    let wrong = "Demand 156–189 person-days, capacity 180.58, shortfall 18.42.";
+    assert_eq!(observe(meta.clone(), wrong).await, "fail");
+    assert_eq!(
+        observe(meta.clone(), "56.1 / 89.2 / 80.581 / 8.421").await,
+        "fail"
+    );
+    for prose in [
+        "Demand 56–89 person-days, capacity 80.58, shortfall 8.42.",
+        "Inventory 56, 89. Prices 80.58 and 8.42.",
+        "Not 56 / 89 / 80.58 / 8.42. Actual 156 / 189 / 180.58 / 18.42.",
+        "> Historical control 56 / 89 / 80.58 / 8.42",
+    ] {
+        assert_eq!(observe(meta.clone(), prose).await, "partial");
+    }
+    let raw = include_str!("fixtures/development-window.txt");
+    let hash = workspace::hash(raw.as_bytes());
+    let asset = format!("01_Sources/Assets/{hash}.md");
+    workspace::atomic_write(&w.path(&asset).unwrap(), raw.as_bytes()).unwrap();
+    meta["capacity_source"] = json!(asset);
+    meta["sources"] = json!([{"resource":asset,"sha256":hash}]);
+    let line = "Conditional development comparison (首波人工補位, 2027-03–2027-06): demand 56.00–89.00 person-days, capacity 80.58, high-case shortfall 8.42 person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval.";
+    assert_eq!(
+        observe(meta.clone(), &format!("# Discussion\n\n{line}")).await,
+        "pass"
+    );
+    for conflict in [
+        format!("{wrong}\n\n{line}"),
+        format!("> {line}"),
+        format!("Actual 156 / 189 / 180.58 / 18.42.\n\n{line}"),
+        format!("Actual 43 / 62 / 48 / 14.\n\n{line}"),
+        format!("Not applicable.\n\n{line}"),
+        format!("Historical control only:\n\n{line}"),
+        format!("{line}\n\n{wrong}"),
+    ] {
+        assert_eq!(observe(meta.clone(), &conflict).await, "partial");
+    }
+    let other = raw.replace("0.75", "0.50");
+    let digest = workspace::hash(other.as_bytes());
+    let path = format!("01_Sources/Assets/{digest}.md");
+    workspace::atomic_write(&w.path(&path).unwrap(), other.as_bytes()).unwrap();
+    let mut changed = meta.clone();
+    changed["capacity_source"] = json!(path);
+    changed["sources"] = json!([{"resource":path,"sha256":digest}]);
+    assert_eq!(observe(changed, line).await, "fail");
+    workspace::atomic_write(
+        &w.path(&asset).unwrap(),
+        raw.replace("0.75", "0.50").as_bytes(),
+    )
+    .unwrap();
+    assert_ne!(observe(meta, line).await, "pass");
+}

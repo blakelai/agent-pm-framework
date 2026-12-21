@@ -1255,9 +1255,25 @@ pub(crate) fn discussion_input(
     raw: &str,
     language: &str,
 ) -> Result<(String, String, usize, usize)> {
+    let (comparison, start, end) = discussion_result(meta, raw, language)?;
+    Ok((comparison.condition, comparison.line, start, end))
+}
+
+pub(crate) struct DiscussionComparison {
+    condition: String,
+    pub(crate) line: String,
+    pub(crate) demand: (f64, f64),
+    pub(crate) capacity: f64,
+    pub(crate) shortfall: f64,
+}
+
+pub(crate) fn discussion_result(
+    meta: &Value,
+    raw: &str,
+    language: &str,
+) -> Result<(DiscussionComparison, usize, usize)> {
     let Some(value) = meta.get("capacity_observation") else {
-        let (condition, line) = discussion_comparison(raw, language)?;
-        return Ok((condition, line, 1, 1));
+        return Ok((discussion_comparison(raw, language)?, 1, 1));
     };
     let obs:Observation=serde_json::from_value(value.clone()).context("Expected capacity_observation {start_line,end_line,scenario} with development-window-v1 fields")?;
     let Observation {
@@ -1325,11 +1341,14 @@ pub(crate) fn discussion_input(
             "Range does not match the cited source for {label}"
         );
     }
-    let (condition, line) = calculate_discussion(d, language, true)?;
-    Ok((condition, line, start_line, end_line))
+    Ok((
+        calculate_discussion(d, language, true)?,
+        start_line,
+        end_line,
+    ))
 }
 
-pub(crate) fn discussion_comparison(raw: &str, language: &str) -> Result<(String, String)> {
+fn discussion_comparison(raw: &str, language: &str) -> Result<DiscussionComparison> {
     ensure!(
         raw.lines().count() == 1 && raw.len() <= 1024,
         "Expected one short JSON scenario line"
@@ -1342,7 +1361,7 @@ fn calculate_discussion(
     d: DiscussionInputs,
     language: &str,
     transcription: bool,
-) -> Result<(String, String)> {
+) -> Result<DiscussionComparison> {
     let n = d.workdays.len();
     let plain = |s: &str| {
         !s.is_empty()
@@ -1417,7 +1436,13 @@ fn calculate_discussion(
             "Conditional development comparison ({condition}, {window}): demand {low:.2}–{high:.2} person-days, capacity {capacity:.2}, high-case shortfall {gap:.2} person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval."
         )
     };
-    Ok((condition, line))
+    Ok(DiscussionComparison {
+        condition,
+        line,
+        demand: (low, high),
+        capacity,
+        shortfall: gap,
+    })
 }
 
 #[test]
@@ -1435,7 +1460,7 @@ fn discussion_comparison_rejects_prose_and_unusable_inputs() {
     ] {
         assert!(discussion_comparison(&bad, "zh-TW").is_err());
     }
-    let (_, line) = discussion_comparison(raw, "zh-TW").unwrap();
+    let line = discussion_comparison(raw, "zh-TW").unwrap().line;
     assert!(line.contains("高情境缺口 8.42 人日") && line.contains("測試工作量未知"));
 }
 
