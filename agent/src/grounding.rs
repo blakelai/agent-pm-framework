@@ -69,6 +69,13 @@ pub struct Source {
     pub content: String,
 }
 impl Source {
+    // A Question (including a resolved one) and its conclusion need a
+    // verified locator or decision span. A whole-file pin alone cannot
+    // establish independent evidence from either.
+    pub(crate) fn requires_decision_span(&self) -> bool {
+        self.question_context() || self.path.starts_with("01_Sources/Assets/CLARIFICATION-")
+    }
+
     // Classify the pinned document, not just the filename used by Chat.
     // A manual Question may be nested and has no publication authority.
     fn question_context(&self) -> bool {
@@ -1142,11 +1149,10 @@ impl Packet {
         }
         let path = e.path.as_str();
         let quote = e.quote.as_str();
-        let question = self
-            .sources
-            .iter()
-            .any(|s| s.path == path && s.question_context());
-        if !question && !path.starts_with("01_Sources/Assets/CLARIFICATION-") {
+        let Some(source) = self.sources.iter().find(|s| s.path == path) else {
+            return false;
+        };
+        if !source.requires_decision_span() {
             return true;
         }
         self.resolved_answers.iter().any(|(question_path, answer)| {
@@ -1339,11 +1345,7 @@ impl Packet {
         } else {
             policy
         };
-        let policy = if self
-            .sources
-            .iter()
-            .any(|s| s.question_context() || s.path.starts_with("01_Sources/Assets/CLARIFICATION-"))
-        {
+        let policy = if self.sources.iter().any(Source::requires_decision_span) {
             format!(
                 "{policy} A Question (including a nested manual note) is context only. Never use a proposal or pending section as positive evidence. For a decision cite its verified publication section with the current Question pinned."
             )
@@ -1761,9 +1763,7 @@ fn decode_sources(
             );
             if quote.trim().is_empty() {
                 ensure!(
-                    start == end
-                        && !source.question_context()
-                        && !source.path.starts_with("01_Sources/Assets/CLARIFICATION-"),
+                    start == end && !source.requires_decision_span(),
                     "Empty or oversized evidence in source {n} lines {start}..{end}"
                 );
                 blanks.push((unit, n, start, end));

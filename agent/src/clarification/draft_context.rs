@@ -96,8 +96,14 @@ pub(crate) fn eligible(
     };
     // Scope alone is never independent support. Any overlap still has to
     // satisfy the ordinary body-link pin and be present in the review.
-    support.keys().any(|path| value.get(path).is_none())
-        && support.iter().all(|pin| packet.pins().any(|p| p == pin))
+    // Only reviewed text linked at publication can count. Archive pins
+    // are integrity checks, and the applied decision cannot support itself.
+    packet.sources.iter().any(|source| {
+        support.get(&source.path) == Some(&source.sha256)
+            && value.get(&source.path).is_none()
+            && !source.requires_decision_span()
+            && !source.content.trim().is_empty()
+    }) && support.iter().all(|pin| packet.pins().any(|p| p == pin))
         && Anchor::read(d)
             .is_ok_and(|now| now.id == old.id && now.kind == old.kind && now.version > old.version)
 }

@@ -14981,6 +14981,15 @@ async fn fixture_evidence(w: &Workspace, src: &str, facts: &str) -> &'static str
 
 #[tokio::test]
 async fn greenfield_draft_context_survives_reviewed_revisions() {
+    check_greenfield_context(true).await;
+}
+
+#[tokio::test]
+async fn greenfield_open_question_alone_cannot_support_adoption() {
+    check_greenfield_context(false).await;
+}
+
+async fn check_greenfield_context(independent: bool) {
     // Fixed judgments based on participant/greenfield G2 and G3 at 5bad6f8.
     let protocol = Protocol::ChatCompletions;
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
@@ -15011,7 +15020,14 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
         save(path, &draft(path, 1, "Waitlist policy pending."));
     }
     let prior = [pin(brd), pin(plan)];
-    let first = json!({"question":"How should we backfill the waitlist?","body":"See [[01_Sources/Assets/G3.md]] for the estimate assumption.","decision_impact":"decision","blocking_scope":"records","affected_paths":[brd,plan],"draft_context":[brd,plan],
+    let open = "07_Decisions/Intake/Login.md";
+    std::fs::create_dir_all(w.path("07_Decisions/Intake").unwrap()).unwrap();
+    save(open,&note(json!({"type":"question","id":"QUESTION-AUTH","title":"Authentication","language":"en","workflow_status":"open","clarification_schema":"clarification-v1","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"],"affected_ids":[]}),"# Authentication\n\nWhich login?").unwrap());
+    let mut context = format!("Login remains pending in [[{open}]].");
+    if independent {
+        context.push_str(" See [[01_Sources/Assets/G3.md]] for the estimate assumption.");
+    }
+    let first = json!({"question":"How should we backfill the waitlist?","body":context,"decision_impact":"decision","blocking_scope":"records","affected_paths":[brd,plan],"draft_context":[brd,plan],
         "related":[{"question":"How should real signup authenticate?","body":"Login is unresolved.","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"]},
         {"question":"Should the initial scope change?","body":"The baseline is [[04_Requirements/BRD-CLASS-SIGNUP.md]].","decision_impact":"decision","blocking_scope":"records","affected_paths":[brd]},
         {"question":"Is the advisory plan approved?","body":"See [[09_Operations/PLAN-CLASS-SIGNUP.md]] for the exact proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":[plan],"draft_context":[plan]}]});
@@ -15139,14 +15155,14 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
     ] {
         let candidate = draft(path, 2, body);
         let citations = if original {
-            vec![pin(src), pin(decided)]
+            vec![pin(src), pin(open), pin(decided)]
         } else {
-            vec![pin(decided)]
+            vec![pin(open), pin(decided)]
         };
         let args = json!({"path":path,"expected_hash":pin(path)["sha256"],"content":candidate,"citations":citations});
-        let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
+        let mut review = json!({"decision":"supported","checked_sources":[src,open,decided,asset],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
         if !original {
-            review["checked_sources"] = json!([decided, asset]);
+            review["checked_sources"] = json!([open, decided, asset]);
         }
         if applied {
             review["assessments"][1]["evidence"] =
@@ -15176,7 +15192,7 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
         let index = usize::from(path == plan);
         assert_eq!(
             targets[index]["state"],
-            if applied && original {
+            if applied && original && independent {
                 "reflected"
             } else {
                 "pending"
@@ -15191,7 +15207,7 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
             assert_eq!(rows[3]["state"], "stale_or_changed");
         }
         assert_eq!(targets[index]["sha256"], pin(path)["sha256"]);
-        if applied && original {
+        if applied && original && independent {
             assert_eq!(targets[0]["state"], "reflected");
         }
         if index == 0 {
@@ -15201,6 +15217,10 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
         assert_eq!(w.read(held).unwrap(), before);
         assert_eq!(w.read(decided).unwrap(), question);
         assert_eq!(w.read(asset).unwrap(), published);
+    }
+    if !independent {
+        server.abort();
+        return;
     }
     let saved = w.read(brd).unwrap();
     save(brd, &draft(brd, 3, "Automatically fill every vacancy."));
@@ -15223,4 +15243,61 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
     save(src, "Changed estimate.");
     assert_eq!(observe().await[0]["state"], "stale_or_changed");
     server.abort();
+}
+
+#[test]
+fn greenfield_fixed_artifacts_survive_ambiguous_session_history() {
+    let (_dir, w) = fixture();
+    let db = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let cfg = config("http://127.0.0.1:1".into(), Protocol::ChatCompletions);
+    for (path, id, kind) in [
+        ("04_Requirements/BRD-CLASS.md", "BRD-CLASS", "brd"),
+        ("09_Operations/PLAN-CLASS.md", "PLAN-CLASS", "delivery_plan"),
+    ] {
+        let doc=note(json!({"id":id,"type":kind,"version":1,"doc_status":"draft","title":"Course signup","language":"en"}),"# Course signup\n\nWaitlist under discussion.").unwrap();
+        atomic_write(&w.path(path).unwrap(), doc.as_bytes()).unwrap();
+    }
+    let run = |case: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["eval", "observe", "--case", case, "--fixed"])
+            .output()
+            .unwrap()
+    };
+    let observe = || {
+        let out = run("greenfield");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let empty = observe();
+    assert!(empty["questions"].is_null());
+    for kind in ["brd", "delivery_plan"] {
+        assert!(
+            empty["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == kind && row["outcome"] == "pass")
+        );
+    }
+    for count in 1..=2 {
+        let session = Session::new(&cfg, "workflow").unwrap();
+        db.save(&session.id, &session).unwrap();
+        let report = observe();
+        assert_eq!(report["checks"], empty["checks"]);
+        assert_eq!(report["artifacts"], empty["artifacts"]);
+        assert!(report["session"].is_null());
+        assert_eq!(
+            report["questions"],
+            if count == 1 { json!([]) } else { Value::Null }
+        );
+    }
+    let strict = run("brownfield");
+    assert!(!strict.status.success());
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("single-session"));
 }
