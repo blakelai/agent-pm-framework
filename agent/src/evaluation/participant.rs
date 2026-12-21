@@ -363,14 +363,16 @@ pub async fn observe(
     let _lock = WorkspaceLock::acquire(w)?;
     let evidence = match participant {
         Some((root, id)) => Some(verify(w, case, root, id)?),
-        None if case == "brownfield" => fixed_history(w)?,
-        None => None,
+        None => fixed_history(w)?,
     };
     let session = evidence.as_ref().and_then(|e| e.session.as_ref());
+    // Fixed Greenfield scores remain artifact-based. Only the question
+    // projection uses session history for that fixture.
     let credited = |d: &Document| {
-        evidence
-            .as_ref()
-            .is_none_or(|e| e.saved.get(&d.path) == Some(&d.hash))
+        (participant.is_none() && case == "greenfield")
+            || evidence
+                .as_ref()
+                .is_none_or(|e| e.saved.get(&d.path) == Some(&d.hash))
     };
     let records = Records::load(w)?;
     let mut native = json!({});

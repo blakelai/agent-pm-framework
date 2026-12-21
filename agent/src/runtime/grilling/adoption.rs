@@ -5,6 +5,7 @@ pub(super) fn targets(
     records: &records::Records,
     question: &Document,
     saves: &BTreeMap<String, &grounding::Observation>,
+    support: &BTreeMap<String, String>,
 ) -> Vec<Value> {
     let strings = |field: &str| {
         question.metadata[field]
@@ -22,7 +23,11 @@ pub(super) fn targets(
         .into_iter()
         .map(|path| {
             let draft = records.active.iter().find(|d| d.path == path);
-            let review = saves.get(&path).copied();
+            let review = saves.get(&path).copied().filter(|r| {
+                draft.is_some_and(|d| {
+                    clarification::draft_context::eligible(question, d, support, &r.packet)
+                })
+            });
             project(&records.workspace, question, &path, draft, review)
         })
         .collect()

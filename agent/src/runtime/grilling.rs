@@ -494,8 +494,18 @@ impl Session {
         records: &records::Records,
         d: &Document,
     ) -> Result<String> {
+        clarification::draft_context::pin_originals(w, d, &mut BTreeMap::new())?;
+        Self::verified_decision(w, records, d, &mut BTreeMap::new())
+    }
+
+    fn verified_decision(
+        w: &Workspace,
+        records: &records::Records,
+        d: &Document,
+        support: &mut BTreeMap<String, String>,
+    ) -> Result<String> {
         let id = d.id.as_ref().context("Question ID missing")?;
-        let section = Self::published_section(w, records, d, &mut BTreeMap::new())?;
+        let section = Self::published_section(w, records, d, support)?;
         let text = w.read(&records::string(&d.metadata, "answer_path")?)?;
         ensure!(
             hash(text.as_bytes()) == d.metadata["answer_sha256"]
@@ -555,7 +565,8 @@ impl Session {
             d.metadata["blocking_scope"],
             d.metadata["affected_ids"],
             d.metadata["affected_paths"],
-            citations.into_iter().collect::<Vec<_>>().join("\n")
+            clarification::draft_context::section(d)?
+                + &citations.into_iter().collect::<Vec<_>>().join("\n")
         );
         Ok(section)
     }
@@ -638,7 +649,8 @@ impl Session {
                         && path == &format!("07_Decisions/{id}.md"),
                     "Invalid published question identity"
                 );
-                let text = Self::verify_published_source(w, &records, &d)?;
+                let mut support = BTreeMap::new();
+                let text = Self::verified_decision(w, &records, &d, &mut support)?;
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
@@ -647,7 +659,7 @@ impl Session {
                     answer_path: file,
                     answer_sha256: hash(text.as_bytes()),
                     section: id.clone(),
-                    adoption: adoption::targets(&records, &d, &saves),
+                    adoption: adoption::targets(&records, &d, &saves, &support),
                 })
             };
             rows.push(
@@ -724,6 +736,7 @@ impl Session {
             if d.metadata.get("clarification_schema").is_some() {
                 clarification::scope(&records, &d.metadata)?;
             }
+            clarification::draft_context::pin_originals(w, &d, &mut pins)?;
             let section = Self::published_section(w, &records, &d, &mut pins)?;
             let id = d.id.as_ref().context("Question has no stable ID")?;
             if let Some(reply) = self.phase.replies.get(&q.path) {
