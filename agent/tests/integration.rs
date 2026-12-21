@@ -5146,43 +5146,69 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
 }
 #[tokio::test]
 async fn responses_protocol_executes_the_same_grounding_gate() {
-    let (_dir, w) = fixture();
-    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
-    let response = response_items;
-    let (url,_,requests,task)=server(vec![
+    for strict in [true, false] {
+        let (_dir, w) = fixture();
+        let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let response = response_items;
+        let (url,_,requests,task)=server(vec![
         response(json!([{"type":"function_call","call_id":"draft","name":"write_draft","arguments":args.to_string()}])),
         response(json!([{"type":"function_call","call_id":"review","name":"submit_grounding_review","arguments":review_wire(json!({"decision":"supported","checked_sources":["01_Sources/Assets/grounding.txt"],"assessments":assessment_values(args["content"].as_str().unwrap(), "01_Sources/Assets/grounding.txt", &w.read("01_Sources/Assets/grounding.txt").unwrap()),"findings":[],"question":"","body":""})).to_string()}])),
         response(json!([response_message("")])),
         response(json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Saved draft."}]}])),
     ]).await;
-    let cfg = config(url, Protocol::Responses);
-    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
-    let mut s = Session::new(&cfg, "prd").unwrap();
-    rt.input(&mut s, "Create draft.").unwrap();
-    rt.run(&mut s, None, &events().0, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(s.status, Status::Failed);
-    assert!(s.error.as_deref().unwrap().contains("No output"));
-    let saved = w.read("04_Requirements/PRD-GROUND.md").unwrap();
-    assert_eq!(requests.lock().unwrap().len(), 3);
-    let mut s: Session = rt.store.load(&s.id).unwrap();
-    s.request_continue();
-    rt.run(&mut s, None, &events().0, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(w.read("04_Requirements/PRD-GROUND.md").unwrap(), saved);
-    assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
-    assert_eq!(s.last_output, "Saved draft.");
-    assert_eq!(s.status, Status::Completed, "{:?}", s.error);
-    assert!(w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
-    let req = requests.lock().unwrap();
-    assert_eq!(req[1]["tools"][0]["name"], "submit_grounding_review");
-    assert_eq!(req[1]["input"].as_array().unwrap().len(), 1);
-    assert_eq!(s.draft_reviews.len(), 1);
-    task.abort();
+        let mut cfg = config(url, Protocol::Responses);
+        if !strict {
+            cfg.providers
+                .get_mut(&cfg.provider)
+                .unwrap()
+                .strict_grounding_review = false;
+        }
+        let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "prd").unwrap();
+        rt.input(&mut s, "Create draft.").unwrap();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(s.status, Status::Failed);
+        assert!(s.error.as_deref().unwrap().contains("No output"));
+        let saved = w.read("04_Requirements/PRD-GROUND.md").unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        let mut s: Session = rt.store.load(&s.id).unwrap();
+        s.request_continue();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(w.read("04_Requirements/PRD-GROUND.md").unwrap(), saved);
+        assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
+        assert_eq!(s.last_output, "Saved draft.");
+        assert_eq!(s.status, Status::Completed, "{:?}", s.error);
+        assert!(w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+        let req = requests.lock().unwrap();
+        assert_eq!(req[1]["tools"][0]["name"], "submit_grounding_review");
+        assert_eq!(req[1]["tools"][0]["strict"], strict);
+        assert!(
+            req[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["strict"] == false)
+        );
+        let observation = serde_json::to_value(&s.draft_reviews[0]).unwrap();
+        if strict {
+            assert_eq!(observation["wire_format"], "responses_strict_v1");
+            check_strict_schema(&req[1]["tools"][0]["parameters"]);
+        } else {
+            assert!(observation.get("wire_format").is_none());
+            assert_eq!(
+                req[1]["tools"][0]["parameters"],
+                s.draft_reviews[0].packet.spec().parameters
+            );
+        }
+        assert_eq!(req[1]["input"].as_array().unwrap().len(), 1);
+        assert_eq!(s.draft_reviews.len(), 1);
+        task.abort();
+    }
 }
-
 fn assessment_values(content: &str, path: &str, source: &str) -> Value {
     // Scripted judgments test the protocol contract, never semantic accuracy.
     json!(pm_agent::grounding::review_units(content).unwrap().iter().map(|unit| {
@@ -7534,34 +7560,53 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
 
 #[tokio::test]
 async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
+    check_repair_replay(Protocol::ChatCompletions).await;
+}
+
+#[tokio::test]
+async fn strict_responses_repair_replay_after_opt_out() {
+    check_repair_replay(Protocol::Responses).await;
+}
+
+async fn check_repair_replay(protocol: Protocol) {
     let (_dir, w) = fixture();
-    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let strict = protocol == Protocol::Responses;
+    if strict {
+        delivery_focus(&w);
+    }
+    let args = grounding_args(
+        &w,
+        "Integer durations from 1 through 7 are valid.\nOne.\nTwo.\nThree.",
+    );
     let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
     let src = "01_Sources/Assets/grounding.txt";
-    let valid = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+    let mut valid = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+    if strict {
+        valid["decision_impact"] = Value::Null;
+    }
     let mut invalid = valid.clone();
-    invalid["assessments"][1]["unexpected"] = json!(true);
-    let usage = json!({"total_tokens":10});
+    invalid["assessments"][4]["unit_id_extra"] = json!(true);
+    let answer = |text: &str, calls| {
+        if strict {
+            fixture_reply(&protocol, text, calls)
+        } else {
+            budget_chat(text, calls, json!({"total_tokens":10}))
+        }
+    };
     let (url, _, requests, task) = server(vec![
-        budget_chat(
-            "",
-            vec![call(0, "write", "write_draft", args)],
-            usage.clone(),
-        ),
-        budget_chat(
+        answer("", vec![call(0, "write", "write_draft", args)]),
+        answer(
             "",
             vec![call(0, "first", "submit_grounding_review", invalid)],
-            usage.clone(),
         ),
-        budget_chat(
+        answer(
             "",
             vec![call(0, "second", "submit_grounding_review", valid)],
-            usage.clone(),
         ),
-        budget_chat("Done.", vec![], usage),
+        answer("Done.", vec![]),
     ])
     .await;
-    let mut cfg = config(url, Protocol::ChatCompletions);
+    let mut cfg = config(url, protocol);
     cfg.session_limits.max_total_tokens = Some(15);
     let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
     let mut s = Session::new(&cfg, "prd").unwrap();
@@ -7589,7 +7634,7 @@ async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
                     original
                         .as_str()
                         .unwrap()
-                        .replace("unexpected", "different")
+                        .replace("unit_id_extra", "different")
                 );
             }
             _ => {
@@ -7621,6 +7666,19 @@ async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
     assert_eq!(requests.lock().unwrap().len(), 3);
     assert!(!w.path(&packet.path).unwrap().exists());
     drop(rt);
+    if strict {
+        cfg.providers
+            .get_mut(&cfg.provider)
+            .unwrap()
+            .strict_grounding_review = false;
+        assert!(
+            s.draft_reviews[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("indices [4]")
+        );
+    }
     cfg.session_limits.max_total_tokens = Some(60);
     let rt = Runtime::open(w.clone(), cfg).await.unwrap();
     let checkpoint: Session = rt.store.load(&s.id).unwrap();
@@ -13383,6 +13441,16 @@ async fn responses_reconcile_commentary_is_not_an_answer() {
 
 #[tokio::test]
 async fn brownfield_b_q1_tracks_reviewed_adoption() {
+    check_brownfield(Protocol::ChatCompletions).await;
+}
+
+#[tokio::test]
+async fn strict_responses_published_decision() {
+    check_brownfield(Protocol::Responses).await;
+}
+
+async fn check_brownfield(protocol: Protocol) {
+    let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let brd = "04_Requirements/BRD-PRINT.md";
@@ -13397,7 +13465,7 @@ async fn brownfield_b_q1_tracks_reviewed_adoption() {
         ask("Which QA environment?", "09_Operations/PLAN-QA.md"),
         ask("Which release window?", "09_Operations/PLAN-RELEASE.md")
     ]);
-    let (url, queue, _observed, server) = server(vec![chat(
+    let (url, queue, observed, server) = server(vec![reply(
         "",
         vec![call(0, "both", "ask_clarification", first)],
     )])
@@ -13405,7 +13473,7 @@ async fn brownfield_b_q1_tracks_reviewed_adoption() {
     let cfg = w.path(".pm-agent/config.toml").unwrap();
     atomic_write(
         &cfg,
-        toml::to_string(&config(url, Protocol::ChatCompletions))
+        toml::to_string(&config(url, protocol.clone()))
             .unwrap()
             .as_bytes(),
     )
@@ -13436,13 +13504,13 @@ async fn brownfield_b_q1_tracks_reviewed_adoption() {
 
     let decision =
         "Print 未編號 for missing numbers without backfill. Leave numbered receipts unchanged.";
-    for (q, reply, category, summary) in [
+    for (q, answer, category, summary) in [
         (decided, decision, "decision", decision),
         (held, "QA pending", "deferred", "Pending"),
         (release, "Release pending", "deferred", "Pending"),
     ] {
         queue.lock().unwrap().extend([
-            chat(
+            reply(
                 "",
                 vec![call(
                     0,
@@ -13451,9 +13519,9 @@ async fn brownfield_b_q1_tracks_reviewed_adoption() {
                     json!({"path":q,"disposition":category,"resolution":summary}),
                 )],
             ),
-            chat("Recorded.", vec![]),
+            reply("Recorded.", vec![]),
         ]);
-        run(vec!["--session", &id, "--answer", q, reply]).await;
+        run(vec!["--session", &id, "--answer", q, answer]).await;
     }
     let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
     assert!(
@@ -13523,13 +13591,23 @@ async fn brownfield_b_q1_tracks_reviewed_adoption() {
         } else {
             review["assessments"][2] = json!({"unit_id":3,"classification":"unknown","rationale":"Legacy policy is still open in this draft.","evidence":[]});
         }
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            for assessment in review["assessments"].as_array_mut().unwrap() {
+                assessment
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("applies_decisions")
+                    .or_insert(Value::Null);
+            }
+        }
         queue.lock().unwrap().extend([
-            chat("", vec![call(0, "edit", "write_draft", args)]),
-            chat(
+            reply("", vec![call(0, "edit", "write_draft", args)]),
+            reply(
                 "",
                 vec![call(0, "check", "submit_grounding_review", review)],
             ),
-            chat("Draft saved.", vec![]),
+            reply("Draft saved.", vec![]),
         ]);
         let output = run(vec!["--session", &id, "--independent", "--json"]).await;
         let last: Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
@@ -13550,6 +13628,31 @@ async fn brownfield_b_q1_tracks_reviewed_adoption() {
         assert_eq!(w.read(release).unwrap(), release_before);
         assert_eq!(w.read(held).unwrap(), before);
         assert!(w.read(brd).unwrap().contains(body));
+    }
+    if protocol == Protocol::Responses {
+        let requests = observed.lock().unwrap();
+        let tool = &requests
+            .iter()
+            .rev()
+            .find(|r| r["tools"][0]["name"] == "submit_grounding_review")
+            .unwrap()["tools"][0];
+        assert_eq!(tool["strict"], true);
+        check_strict_schema(&tool["parameters"]);
+        let ids = &tool["parameters"]["properties"]["assessments"]["items"]["properties"]["applies_decisions"]
+            ["anyOf"][0]["items"]["enum"];
+        assert_eq!(ids, &json!([question_id]));
+        let session = store.load::<Session>(&id).unwrap();
+        let observation = session.draft_reviews.last().unwrap();
+        assert_eq!(
+            observation.packet.fingerprint().unwrap(),
+            observation.packet_sha256
+        );
+        assert!(
+            observation.response.as_ref().unwrap()["calls"][0]["arguments"]
+                .as_str()
+                .unwrap()
+                .contains("\"applies_decisions\":null")
+        );
     }
     let saved = w.read(brd).unwrap();
     assert_eq!(
@@ -13778,5 +13881,198 @@ async fn check_evd_preflight(provisional: bool) {
         after.draft_reviews.last().unwrap().packet.candidate
     );
     assert_eq!(after.questions.len(), usize::from(provisional));
+    server.abort();
+}
+
+// Allowlist the Responses Structured Outputs subset used by the reviewer.
+// The canonical validator still enforces uniqueItems and string lengths.
+fn check_strict_schema(node: &Value) {
+    for key in node.as_object().unwrap().keys() {
+        assert!(
+            matches!(
+                key.as_str(),
+                "type"
+                    | "properties"
+                    | "required"
+                    | "additionalProperties"
+                    | "items"
+                    | "minItems"
+                    | "maxItems"
+                    | "minimum"
+                    | "maximum"
+                    | "description"
+                    | "enum"
+                    | "anyOf"
+            ),
+            "{key}"
+        );
+    }
+    if let Some(properties) = node["properties"].as_object() {
+        assert_eq!(node["additionalProperties"], false);
+        assert_eq!(
+            node["required"],
+            json!(properties.keys().collect::<Vec<_>>())
+        );
+        for child in properties.values() {
+            check_strict_schema(child);
+        }
+    }
+    if let Some(items) = node.get("items") {
+        check_strict_schema(items);
+    }
+    if let Some(options) = node["anyOf"].as_array() {
+        for child in options {
+            check_strict_schema(child);
+        }
+    }
+}
+
+fn fixture_reply(protocol: &Protocol, text: &str, calls: Vec<Value>) -> String {
+    if *protocol == Protocol::ChatCompletions {
+        return chat(text, calls);
+    }
+    if calls.is_empty() {
+        return response_items(json!([response_message(text)]));
+    }
+    response_items(Value::Array(calls.into_iter().map(|c|json!({"type":"function_call","call_id":c["id"],"name":c["function"]["name"],"arguments":c["function"]["arguments"]})).collect()))
+}
+
+#[tokio::test]
+async fn strict_responses_clarification_and_provisional_revision() {
+    for defect in [
+        "none",
+        "absent",
+        "required_null",
+        "unknown",
+        "undeclared",
+        "sources",
+        "units",
+        "empty",
+    ] {
+        let (_dir, w) = fixture();
+        let mut args = grounding_args(&w, "Timeout is ten seconds.");
+        args["path"] = json!("04_Requirements/BRD-GROUND.md");
+        args["content"]=json!(note(json!({"type":"brd","id":"BRD-GROUND","title":"Timing","doc_status":"draft","language":w.language().unwrap()}),"# Timing\n\nTimeout is ten seconds.").unwrap());
+        let mut review = json!({
+            "decision":"needs_clarification","checked_sources":[1],
+            "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unknown.","evidence":[]}],
+            "findings":[{"unit_id":2,"reason":"No timeout specified.","decision_impact":null,"question":null,"suggestion":null,"deferred_until":null}],
+            "question":"Which timeout should be used?", "body":"The source does not specify the required timeout."
+        });
+        match defect {
+            "absent" => {
+                review["findings"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("suggestion");
+            }
+            "required_null" => review["question"] = Value::Null,
+            "unknown" => review["findings"][0]["extra"] = Value::Null,
+            "undeclared" => review["assessments"][0]["applies_decisions"] = Value::Null,
+            "sources" => review["checked_sources"] = json!([1, 1]),
+            "units" => review["assessments"][0]["unit_id"] = json!(2),
+            "empty" => review["findings"][0]["reason"] = json!(""),
+            _ => {}
+        }
+        let turn = |id: &str, name: &str, value: Value| {
+            fixture_reply(&Protocol::Responses, "", vec![call(0, id, name, value)])
+        };
+        let (url, queue, requests, server) = server(vec![
+            turn("first", "write_draft", args.clone()),
+            turn("review", "submit_grounding_review", review.clone()),
+        ])
+        .await;
+        let cfg = config(url, Protocol::Responses);
+        let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "brd").unwrap();
+        rt.input(&mut s, "Write the BRD.").unwrap();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 2, "{defect}");
+        let saved: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(
+            saved.draft_reviews[0].response.as_ref().unwrap()["calls"][0]["arguments"],
+            review.to_string()
+        );
+        if defect == "none" {
+            assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.error);
+            assert_eq!(s.questions.len(), 1);
+            let question = &s.questions[0].path.clone();
+            let before = w.read(question).unwrap();
+            rt.continue_independent(&mut s).unwrap();
+            queue.lock().unwrap().extend([
+                turn("next", "write_draft", args.clone()),
+                turn("again", "submit_grounding_review", review),
+                response_items(json!([response_message("Pending.")])),
+            ]);
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(s.draft_reviews.len(), 2, "{:?}", s.error);
+            assert_eq!(s.draft_reviews[1].state, "completed");
+            assert!(s.history.iter().any(|m| m["type"] == "function_call_output"
+                && m["output"].as_str().unwrap().contains("revision_required")));
+            assert_eq!(s.questions.len(), 1);
+            assert_eq!(w.read(question).unwrap(), before);
+        } else {
+            assert_eq!(s.status, Status::Failed, "{defect}");
+            assert!(s.questions.is_empty() && saved.draft_reviews[0].review.is_none());
+        }
+        assert!(
+            s.draft_preview.is_none() && !w.path(args["path"].as_str().unwrap()).unwrap().exists()
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn strict_responses_schema_rejection_stops_without_fallback() {
+    let (_dir, w) = fixture();
+    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let author = fixture_reply(
+        &Protocol::Responses,
+        "",
+        vec![call(0, "draft", "write_draft", args.clone())],
+    );
+    let requests = Arc::new(Mutex::new(vec![]));
+    let capture = requests.clone();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |Json(request): Json<Value>| {
+            let mut seen = capture.lock().unwrap();
+            seen.push(request);
+            let first = seen.len() == 1;
+            let author = author.clone();
+            async move {
+                if first {
+                    ([("content-type", "text/event-stream")], author).into_response()
+                } else {
+                    (StatusCode::BAD_REQUEST, "sensitive-schema-body").into_response()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = config(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        Protocol::Responses,
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "prd").unwrap();
+    rt.input(&mut s, "Write a draft.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::Failed);
+    let message = s.error.unwrap();
+    assert!(
+        message.contains("400") && message.contains("strict_grounding_review = false"),
+        "{message}"
+    );
+    assert!(!message.contains("sensitive-schema-body"));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(!w.path(args["path"].as_str().unwrap()).unwrap().exists());
     server.abort();
 }

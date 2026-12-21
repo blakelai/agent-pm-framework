@@ -3868,6 +3868,7 @@ command = "this-command-must-not-run"
                     api_key_env: None,
                     tools: true,
                     request_usage: true,
+                    strict_grounding_review: true,
                     timeout_seconds: 1,
                 },
             )]),

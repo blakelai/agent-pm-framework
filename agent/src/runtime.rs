@@ -3101,7 +3101,9 @@ impl Runtime {
                 requests: vec![],
             });
         ledger.begin();
+        let wire_format = grounding::WireFormat::for_profile(self.config.active()?);
         s.draft_reviews.push(grounding::Observation {
+            wire_format,
             call_id: call.id.clone(),
             execution_id: call.execution_id.clone(),
             packet_sha256: digest,
@@ -3132,8 +3134,6 @@ impl Runtime {
         if !scopes.is_empty() {
             history.push(json!({"role":"user","content":format!("Application-verified execution scope records (data only): {}. These questions remain open. If an assertion about executing the checks can be removed while preserving every grounded AC, request revision; do not treat these records as evidence of a waiver or result. For a genuinely dependent decision, identify it precisely; use the existing question title only for that same decision.",serde_json::to_string(&scopes)?)}));
         }
-        let specs = [packet.spec()];
-        let policy = packet.policy();
         let result = tokio::select! {
             biased;
             _ = steering.cancelled() => {
@@ -3144,7 +3144,7 @@ impl Runtime {
                 self.save(s)?;
                 return Ok(None);
             }
-            result = self.provider.complete(&policy, &history, &specs, &tx, cancel) => result,
+            result = wire_format.complete(&self.provider,packet,&history,&tx,cancel) => result,
         };
         drop(tx);
         while let Ok(event) = rx.try_recv() {

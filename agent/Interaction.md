@@ -173,6 +173,8 @@ The line directly below input shows the configured model, runtime state, short s
 
 Usage is parsed from the completed Responses response or Chat Completions usage chunk. Missing values remain "not provided"; zero appears only when reported as zero. No tokenizer, local estimate, model capacity assumption, accumulated-session approximation or inferred percentage is used. A new request clears the previous display; a response without usage does not reuse an earlier request's values.
 
+Responses profiles use [strict function calling](https://developers.openai.com/api/docs/guides/structured-outputs) for the isolated `submit_grounding_review` tool. For gateways that reject this schema, set `strict_grounding_review = false` in the provider profile. The agent never retries a rejected request in a different format. Saved review responses keep their original format for replay. Local evidence, clarification and approval checks apply in both modes.
+
 Chat Completions profiles request `stream_options.include_usage` by default. Set `request_usage = false` inside a provider profile if the gateway rejects that optional request field. There is no automatic retry or protocol fallback. This opt-out still accepts usage when a service sends it.
 
 `/budget` displays [session usage and an optional reported-token guard](Session-Limits.md) separately from Context. It is a local query that preserves input, model and session state. Normal Chat has no request-count cap, including for old configurations containing `max_steps` or `max_requests`. An explicitly enabled token guard can still produce `LimitReached` and preserve pending tools; `/continue` checks that guard again. Missing usage is never estimated or reset.

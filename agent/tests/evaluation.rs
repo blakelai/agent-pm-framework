@@ -73,6 +73,7 @@ async fn server(script: Vec<String>) -> (Config, Script, tokio::task::JoinHandle
                 api_key_env: None,
                 tools: true,
                 request_usage: true,
+                strict_grounding_review: true,
                 timeout_seconds: 5,
             },
         )]),

@@ -1,6 +1,7 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
 pub mod package_forecast;
 mod protocol;
+mod wire;
 use crate::{
     provider::{Completion, ToolSpec},
     tools,
@@ -11,6 +12,7 @@ pub(crate) use protocol::{ReviewStep, repairable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+pub(crate) use wire::WireFormat;
 
 pub(crate) fn risk_heading(language: &str) -> &'static str {
     if language == "zh-TW" {
@@ -1677,20 +1679,20 @@ fn decode_sources(
 }
 
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
-    parse_calls(packet, &completion.calls)
+    parse_calls(packet, &completion.calls, WireFormat::Legacy)
 }
 
-fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Review> {
+fn parse_calls(
+    packet: &Packet,
+    calls: &[crate::provider::Call],
+    format: WireFormat,
+) -> Result<Review> {
     ensure!(
         calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
     let value: Value = serde_json::from_str(&calls[0].arguments)?;
-    let schema = packet.spec().parameters;
-    if let Err(error) = tools::validate_arguments(&schema, &value) {
-        return Err(protocol::diagnose(packet, &schema, value).unwrap_or(error));
-    }
-    check_review(packet, value)
+    format.decode(packet, value)
 }
 
 fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
@@ -2341,6 +2343,8 @@ impl ReviewOutcome {
 /// Persisted with the session, before dispatch. No review receipt is a capability.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "WireFormat::legacy")]
+    pub(crate) wire_format: WireFormat,
     pub call_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_id: Option<String>,
