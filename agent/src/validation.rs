@@ -781,6 +781,7 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
         );
     }
 }
+
 /// Only the document's administrative owner can be deferred. A recorded
 /// assignment, readiness or baseline keeps the ordinary ownership requirement.
 fn provisional_ownership_draft(d: &Document) -> bool {
@@ -944,10 +945,13 @@ fn inspect_record(
         } else if !truth(&m["owner"]) || !truth(&m["contexts"]) {
             findings.error("OWNERSHIP", &d.path, "Specify owner and contexts");
         }
-        let evidence = m["evidence"].as_array().cloned().unwrap_or_default();
-        if kind != "pbi" && evidence.is_empty() {
-            findings.error("EVIDENCE_REQUIRED", &d.path, "Missing evidence links");
-        }
+        let evidence = findings
+            .check(
+                "EVIDENCE_REQUIRED",
+                &d.path,
+                records::evidence_links(kind, m),
+            )
+            .unwrap_or_default();
         let expected: &[&str] = match kind {
             "prd" => &["brd"],
             "requirement" => &["prd"],

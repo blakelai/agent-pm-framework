@@ -22,6 +22,19 @@ pub const MANAGED: &[&str] = &[
     "08_Verification",
     "09_Operations",
 ];
+/// Draft PBIs can trace to requirements or origins without their own EVD list.
+pub(crate) fn evidence_links<'a>(kind: &str, meta: &'a Value) -> Result<&'a [Value]> {
+    let links = meta["evidence"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    ensure!(
+        !matches!(kind, "brd" | "prd" | "requirement") || !links.is_empty(),
+        "Missing evidence links"
+    );
+    Ok(links)
+}
+
 pub fn truth(value: &Value) -> bool {
     match value {
         Value::Null => false,

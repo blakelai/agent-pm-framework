@@ -41,8 +41,27 @@ async fn server(script: Vec<String>) -> (Config, Script, tokio::task::JoinHandle
     ) -> ([(&'static str, &'static str); 1], String) {
         let response = {
             let mut s = state.lock().unwrap();
+            let mut reply = s.0.pop_front().unwrap_or_else(|| message(vec![]));
+            // Use the pins actually returned by pm evidence and the upstream read.
+            for (token, pointer) in [
+                ("EVD_HASH", "/reports/0/sha256"),
+                ("PARENT_HASH", "/sha256"),
+            ] {
+                if reply.contains(token) {
+                    let pin = request["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .rev()
+                        .take_while(|m| m["role"] == "tool")
+                        .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
+                        .find_map(|m| m.pointer(pointer)?.as_str().map(str::to_owned))
+                        .expect("Expected a current pin from the preceding tools");
+                    reply = reply.replace(token, &pin);
+                }
+            }
             s.1.push(request);
-            s.0.pop_front().unwrap_or_else(|| message(vec![]))
+            reply
         };
         if response == "DELAY" {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -113,6 +132,9 @@ async fn chain_checks_actual_linked_files_citations_and_unperformed_semantic_rev
         if kind == "glossary" {
             meta["context"] = json!("Access");
         }
+        if kind == "requirement" {
+            meta["evidence"] = json!(["EVD-EVAL"]);
+        }
         if kind == "pbi" {
             meta["satisfies"] = json!(["REQ-EVAL"]);
             meta["sprint"] = Value::Null;
@@ -126,7 +148,7 @@ async fn chain_checks_actual_linked_files_citations_and_unperformed_semantic_rev
         };
         let content = pm_agent::workspace::note(meta, body).unwrap();
         let path = format!("{folder}/{id}.md");
-        if let Some((prior, _)) = predecessors.last() {
+        if let Some(prior) = predecessors.last() {
             script.push(message(vec![call(
                 "inspect-parent",
                 "read_document",
@@ -208,6 +230,9 @@ fn staged_script(w: &Workspace) -> Vec<String> {
         let mut meta = json!({"id":id,"type":kind,"title":"Synthetic draft","language":"en","doc_status":"draft","version":1,"parents":parents,"contexts":["Access"],"owner":null});
         if kind == "glossary" {
             meta["context"] = json!("Access");
+        }
+        if kind == "requirement" {
+            meta["evidence"] = json!(["EVD-EVAL"]);
         }
         if kind == "pbi" {
             meta["satisfies"] = json!(["REQ-EVAL"]);
@@ -849,7 +874,7 @@ async fn cli_list_and_inspection_need_no_provider_and_path_boundaries_fail_close
 // Script the exact materialized predecessor bytes that the later read will return.
 fn scripted_write(
     script: &mut Vec<String>,
-    predecessors: &mut Vec<(String, String)>,
+    predecessors: &mut Vec<String>,
     interview: &Value,
     w: &Workspace,
     path: &str,
@@ -857,11 +882,43 @@ fn scripted_write(
     content: &str,
 ) {
     let mut citations = vec![interview.clone()];
-    if let Some((path, sha)) = predecessors.last() {
-        citations.push(json!({"path":path,"sha256":sha}));
+    if let Some(path) = predecessors.last() {
+        citations.push(json!({"path":path,"sha256":"PARENT_HASH"}));
     }
     let mut checked = vec![interview["path"].as_str().unwrap().to_owned()];
-    checked.extend(predecessors.iter().map(|(p, _)| p.clone()));
+    checked.extend(predecessors.iter().cloned());
+    // Use the registered copy of the interview as the original behind the EVD.
+    if id == "REQ-EVAL" {
+        let records = pm_agent::records::Records::load(w).unwrap();
+        let source = records
+            .active
+            .iter()
+            .find(|d| d.kind == "source" && d.metadata["sha256"] == interview["sha256"])
+            .unwrap();
+        let mut capture = call(
+            "claim",
+            "pm",
+            json!({"command":"evidence","args":["--id","EVD-EVAL","--source",source.id,"--locator","line 1","--claim","Access requests last 1 through 7 days."]}),
+        );
+        capture["index"] = json!(1);
+        let read = call(
+            "inspect-prd",
+            "read_document",
+            json!({"path":predecessors.last().unwrap()}),
+        );
+        *script.last_mut().unwrap() = message(vec![read, capture]);
+        for (path, sha) in [
+            ("01_Sources/Evidence/EVD-EVAL.md", json!("EVD_HASH")),
+            (
+                source.metadata["asset"].as_str().unwrap(),
+                interview["sha256"].clone(),
+            ),
+        ] {
+            citations.push(json!({"path":path,"sha256":sha}));
+            checked.push(path.into());
+            predecessors.push(path.into());
+        }
+    }
     script.push(message(vec![call(
         id,
         "write_draft",
@@ -872,17 +929,8 @@ fn scripted_write(
         &w.read(checked[0].as_str()).unwrap(),
         &checked,
     ));
-    if id.starts_with("BRD") || id.starts_with("PRD") || id.starts_with("REQ") {
-        let (mut meta, body) = pm_agent::workspace::parse_note(content).unwrap();
-        meta["evidence_paths"] = json!(citations.iter().map(|c| &c["path"]).collect::<Vec<_>>());
-        meta["sources"] = json!(
-            citations
-                .iter()
-                .map(|c| json!({"resource":c["path"],"sha256":c["sha256"]}))
-                .collect::<Vec<_>>()
-        );
-        let stored = pm_agent::workspace::note(meta, &body).unwrap();
-        predecessors.push((path.into(), hash(stored.as_bytes())));
+    if matches!(id, "BRD-EVAL" | "PRD-EVAL" | "REQ-EVAL") {
+        predecessors.push(path.into());
     }
 }
 

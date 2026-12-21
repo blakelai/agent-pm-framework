@@ -138,13 +138,8 @@ pub(super) fn evidence_feedback(
             stale.push(pin);
         }
     };
-    let allowed = |d: &crate::workspace::Document| {
-        d.kind == "evidence"
-            && d.path != target
-            && source_navigation::visible(&d.path)
-            && d.id
-                .as_deref()
-                .is_some_and(|id| records::identifier(id).is_ok())
+    let evidence_at = |path: &str| {
+        source_navigation::active_evidence(&records, path).filter(|d| d.path != target)
     };
     for (index, reference) in refs.iter().enumerate() {
         let Some(link) = reference.as_str() else {
@@ -155,13 +150,13 @@ pub(super) fn evidence_feedback(
             invalid.push(index);
             if let Some(doc) = records
                 .target_hint(link, &["evidence"])
-                .filter(|d| allowed(d))
+                .and_then(|d| evidence_at(&d.path))
             {
                 hints.push(json!({"index":index,"path":doc.path}));
             }
             continue;
         };
-        let Some(doc) = records.active.iter().find(|d| d.path == path && allowed(d)) else {
+        let Some(doc) = evidence_at(&path) else {
             invalid.push(index);
             continue;
         };

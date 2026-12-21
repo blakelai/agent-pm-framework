@@ -3454,10 +3454,18 @@ async fn classroom_booking(focused: bool) {
         };
         json!({"path":path,"content":note(meta,&body).unwrap(),"expected_hash":null,"citations":citations})
     };
+    let original = "01_Sources/Assets/booking.txt";
+    atomic_write(&w.path(original).unwrap(), rule.as_bytes()).unwrap();
+    let evd = fixture_evidence(&w, original, rule).await;
     let r = args(
         req,
-        json!({"type":"requirement","id":"REQ-SMALL","parents":["[[PRD-BOOK]]"],"version":1}),
-        json!([pin(prd, &prd_note), pin(brd, &brd_note)]),
+        json!({"type":"requirement","id":"REQ-SMALL","evidence":["EVD-REG"],"parents":["[[PRD-BOOK]]"],"version":1}),
+        json!([
+            pin(prd, &prd_note),
+            pin(brd, &brd_note),
+            pin(original, rule),
+            pin(evd, &w.read(evd).unwrap())
+        ]),
     );
     let mut missing = r.clone();
     missing["citations"] = json!([pin(brd, &brd_note)]);
@@ -3487,9 +3495,9 @@ async fn classroom_booking(focused: bool) {
     );
     let mut script = Vec::new();
     for (id, draft, sources) in [
-        ("req", r, vec![brd, prd]),
-        ("pbi", b, vec![brd, prd, req]),
-        ("tc", t, vec![brd, prd, req]),
+        ("req", r, vec![brd, prd, original, evd]),
+        ("pbi", b, vec![brd, prd, req, original, evd]),
+        ("tc", t, vec![brd, prd, req, original, evd]),
     ] {
         script.push(chat("", vec![call(0, id, "write_draft", draft.clone())]));
         script.push(chat("",vec![call(0,&format!("review-{id}"),"submit_grounding_review",json!({"decision":"supported","checked_sources":sources,"assessments":assessment_values(draft["content"].as_str().unwrap(),brd,rule),"findings":[],"question":"","body":""}))]));
@@ -7196,19 +7204,20 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     atomic_write(&w.path(path).unwrap(), parent.as_bytes()).unwrap();
 
     assert_eq!(w.read(q).unwrap(), question);
+    let evd = fixture_evidence(&w, source, facts).await;
     let req_path = "04_Requirements/REQ-PURCHASE.md";
     let pbi_path = "05_Backlog/PBI-PURCHASE.md";
     for (target, fields, direct, quote, reject) in [
         (
             req_path,
-            json!({"type":"requirement","id":"REQ-PURCHASE","parents":["PRD-PURCHASE"],"requirement_kind":"FR"}),
+            json!({"type":"requirement","id":"REQ-PURCHASE","evidence":["EVD-REG"],"parents":["PRD-PURCHASE"],"requirement_kind":"FR"}),
             prd_path,
             "Route intake via the unconfirmed Finance entry point.",
             true,
         ),
         (
             req_path,
-            json!({"type":"requirement","id":"REQ-PURCHASE","parents":["PRD-PURCHASE"],"requirement_kind":"FR"}),
+            json!({"type":"requirement","id":"REQ-PURCHASE","evidence":["EVD-REG"],"parents":["PRD-PURCHASE"],"requirement_kind":"FR"}),
             prd_path,
             "Capture the request ID.",
             false,
@@ -7241,7 +7250,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         properties["doc_status"] = json!("draft");
         properties["version"] = json!(1);
         let content = note(properties, &format!("# Intake\n\n{quote}")).unwrap();
-        let mut paths = vec![source, path, prd_path, q.as_str()];
+        let mut paths = vec![source, path, prd_path, q.as_str(), evd];
         if direct == req_path {
             paths.push(req_path);
         }
@@ -8102,17 +8111,18 @@ async fn brownfield_receipt_test_design_round() {
     let facts = "Print and reprint booking BK-0138 with its existing number, room A and time 14:00. For a legacy booking without a number, the confirmed paper decision is to display 未編號 without allocating or backfilling an ID. Preserve its room and time. No representative data or environment is available. The online entry point is undecided.";
     let save = |path, text: &str| atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
     save(source, facts);
+    let evd = fixture_evidence(&w, source, facts).await;
     save(
         req,
         &note(
-            json!({"type":"requirement","id":"REQ-PRINT","title":"Paper receipt","version":1}),
+            json!({"type":"requirement","id":"REQ-PRINT","title":"Paper receipt","version":1,"evidence":["EVD-REG"]}),
             facts,
         )
         .unwrap(),
     );
     let backlog = note(json!({"type":"pbi","id":"PBI-PRINT","title":"Paper receipt","doc_status":"draft","language":w.language().unwrap(),"satisfies":[req],"delivery_status":"proposed"}),
         "# Receipt backlog\n\nAC-01: First print retains the existing number.\nAC-02: Reprint retains the number, room and time.\nAC-03: Legacy prints preserve missing identity.\nAC-04: Online entry point awaits a decision.").unwrap();
-    let backlog_args = json!({"path":pbi,"expected_hash":null,"content":backlog,"citations":[{"path":req,"sha256":hash(w.read(req).unwrap().as_bytes())},{"path":source,"sha256":hash(facts.as_bytes())}]});
+    let backlog_args = json!({"path":pbi,"expected_hash":null,"content":backlog,"citations":[{"path":evd,"sha256":hash(w.read(evd).unwrap().as_bytes())},{"path":req,"sha256":hash(w.read(req).unwrap().as_bytes())},{"path":source,"sha256":hash(facts.as_bytes())}]});
     let planned_pbi = pm_agent::grounding::Packet::prepare(&w, &backlog_args).unwrap();
     let unrelated = "05_Backlog/PBI-INVENTORY.md";
     let inventory = note(
@@ -8122,7 +8132,7 @@ async fn brownfield_receipt_test_design_round() {
     save(unrelated, &inventory);
     let body = "# Receipt design\n\nGiven BK-0138 in room A at 14:00, print the receipt; expect BK-0138, room A and 14:00.\nReprint the same booking; compare both copies and the record. Expect identical numbers, room and time.\nGiven a legacy booking with no number, note its room and time. Print and reprint; expect 未編號 on both copies, unchanged room and time, and no number allocated or written back.\nExecution pending: representative data and an environment are required before running these steps.";
     let content = note(json!({"id":"TC-PRINT","type":"testcase","title":"Paper receipt","language":w.language().unwrap(),"doc_status":"draft","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-PRINT#AC-01","PBI-PRINT#AC-02","PBI-PRINT#AC-03"]}), body).unwrap();
-    let paths = [source, req, pbi];
+    let paths = [source, req, pbi, evd];
     let pins: Vec<_> = paths
         .iter()
         .map(|p| json!({"path":p,"sha256":if *p==pbi {planned_pbi.candidate_sha256.clone()} else {hash(w.read(p).unwrap().as_bytes())}}))
@@ -8141,7 +8151,7 @@ async fn brownfield_receipt_test_design_round() {
         )
     };
     let (url,queue,requests,task)=server(vec![chat("",vec![call(0,"backlog","write_draft",backlog_args)]),
-        chat("",vec![call(0,"review-pbi","submit_grounding_review",json!({"decision":"supported","checked_sources":[source, req],"assessments":assessment_values(&backlog,source,facts),"findings":[],"question":"","body":""}))]),check(),chat("",vec![call(0,"design","write_draft",args.clone())]),
+        chat("",vec![call(0,"review-pbi","submit_grounding_review",json!({"decision":"supported","checked_sources":[source, req,evd],"assessments":assessment_values(&backlog,source,facts),"findings":[],"question":"","body":""}))]),check(),chat("",vec![call(0,"design","write_draft",args.clone())]),
         chat("",vec![call(0,"review","submit_grounding_review",json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""}))]),check(),chat("Paper cases designed. Entry point pending.",vec![])]).await;
     let cfg = w.path(".pm-agent/receipt.toml").unwrap();
     atomic_write(
@@ -8265,6 +8275,7 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
     let facts = "For a valid old booking without a number, print and reprint show 未編號 without allocating or backfilling a number; keep room and time unchanged.";
     let source = format!("01_Sources/Assets/{}.md", hash(facts.as_bytes()));
     atomic_write(&w.path(&source).unwrap(), facts.as_bytes()).unwrap();
+    let evd = fixture_evidence(&w, &source, facts).await;
     let req = "04_Requirements/REQ-LEGACY.md";
     let pbi = "05_Backlog/PBI-LEGACY.md";
     let tc = "08_Verification/Cases/TC-LEGACY.md";
@@ -8307,7 +8318,7 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
     for (path, mut meta, body, upstream) in [
         (
             req,
-            json!({"type":"requirement","id":"REQ-LEGACY","requirement_kind":"FR"}),
+            json!({"type":"requirement","id":"REQ-LEGACY","requirement_kind":"FR","evidence":["EVD-REG"]}),
             facts,
             vec![],
         ),
@@ -8331,6 +8342,7 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
         let content = note(meta, &format!("# Paper\n\n{body}")).unwrap();
         let mut paths = upstream;
         paths.push(source.as_str());
+        paths.push(evd);
         let pins: Vec<_> = paths
             .iter()
             .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
@@ -8660,6 +8672,7 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
     let facts = "For a valid old booking without a number, print and reprint show 未編號 without allocating or backfilling a number; keep room and time unchanged.";
     let source = format!("01_Sources/Assets/{}.md", hash(facts.as_bytes()));
     atomic_write(&w.path(&source).unwrap(), facts.as_bytes()).unwrap();
+    let evd = fixture_evidence(&w, &source, facts).await;
     let req = "04_Requirements/REQ-LEGACY.md";
     let pbi = "05_Backlog/PBI-LEGACY.md";
     let tc = "08_Verification/Cases/TC-LEGACY.md";
@@ -8760,7 +8773,7 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
     let props = [
         (
             req,
-            json!({"type":"requirement","id":"REQ-LEGACY","requirement_kind":"FR"}),
+            json!({"type":"requirement","id":"REQ-LEGACY","requirement_kind":"FR","evidence":["EVD-REG"]}),
             facts,
         ),
         (
@@ -8775,7 +8788,10 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
         ),
     ];
     let mut script = vec![];
-    let mut upstream = vec![(source.clone(), hash(facts.as_bytes()))];
+    let mut upstream = vec![
+        (source.clone(), hash(facts.as_bytes())),
+        (evd.to_owned(), hash(w.read(evd).unwrap().as_bytes())),
+    ];
     let mut expected = vec![];
     for (path, mut meta, body) in props {
         meta["title"] = json!("Legacy receipt");
@@ -10165,7 +10181,8 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
     let rule = &start.questions[0].path;
     let answer = "Valid historical blanks print and reprint 未編號 without backfill, new identifier or new booking.";
-    let rm = json!({"type":"requirement","id":"REQ-PRINT","doc_status":"draft","language":"en","title":"Print","version":1});
+    let evd = fixture_evidence(&w, source, basis).await;
+    let rm = json!({"type":"requirement","id":"REQ-PRINT","evidence":["EVD-REG"],"doc_status":"draft","language":"en","title":"Print","version":1});
     let content = note(rm, &format!("# Print\n\n{answer}")).unwrap();
     let attempt =
         json!({"path":req,"content":content,"expected_hash":null,"citations":[pin(source)]});
@@ -10255,8 +10272,8 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
     let design = note(pm, &ac).unwrap();
     let test=note(json!({"type":"testcase","doc_status":"draft","language":"en","title":"Print cases","id":"TC-PRINT","requirements":[req],"covers_ac":["PBI-PRINT#AC-01","PBI-PRINT#AC-02"]}),&cases).unwrap();
     for (path, text) in [(pbi, design), (tc, test)] {
-        let mut pins = vec![pin(req), pin(rule), pin(source)];
-        let mut paths = vec![req, rule, source, &asset];
+        let mut pins = vec![pin(req), pin(rule), pin(source), pin(evd)];
+        let mut paths = vec![req, rule, source, &asset, evd];
         let mut expected = Value::Null;
         if path == tc {
             pins.push(pin(pbi));
@@ -10476,9 +10493,6 @@ async fn estimate_rounds(decision_case: bool) {
         }
         let input = "04_Requirements/REQ-CURRENT.md";
         let case = "08_Verification/Cases/TC-CURRENT.md";
-        let requirement = |body: &str| {
-            note(json!({"id":"REQ-CURRENT","title":"Paper","type":"requirement","doc_status":"draft","language":"en"}),body).unwrap()
-        };
         let (_dir, w) = fixture();
         delivery_focus(&w);
         let plan = "09_Operations/PLAN-TEST.md";
@@ -10521,9 +10535,17 @@ async fn estimate_rounds(decision_case: bool) {
         let design = split && days == 2.25;
         let behavior = "Verify the printed number.";
         let archive = format!("01_Sources/Assets/{}.md", hash(behavior.as_bytes()));
-        if design {
+        let evd = if design || handoff {
             save(&archive, behavior);
-        }
+            Some(fixture_evidence(&w, &archive, behavior).await)
+        } else {
+            None
+        };
+        let requirement = |body: &str| {
+            let pins = [evd.unwrap(), archive.as_str()]
+                .map(|p| json!({"resource":p,"sha256":pin(p)["sha256"]}));
+            note(json!({"id":"REQ-CURRENT","title":"Paper","type":"requirement","doc_status":"draft","language":"en","evidence":["EVD-REG"],"sources":pins}),body).unwrap()
+        };
         for (path, id) in [(dev, "PBI-DEV"), (qa, "PBI-QA")] {
             let (role, values, dependencies) = if path == dev {
                 (
@@ -11041,7 +11063,7 @@ async fn estimate_rounds(decision_case: bool) {
             );
             for p in [dev, qa, case] {
                 let old = w.read(p).unwrap();
-                let mut checked = vec![input];
+                let mut checked = vec![input, evd.unwrap(), archive.as_str()];
                 if p != dev {
                     checked.push(dev);
                     if p == case {
@@ -11728,16 +11750,18 @@ async fn estimate_rounds(decision_case: bool) {
             save(unrelated, &separate);
             let stats = pm_agent::validation::run(&w, false).unwrap();
             assert_eq!(stats["source_review"]["frontier"], json!([unrelated]));
-            review["checked_sources"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(input));
+            review["checked_sources"].as_array_mut().unwrap().extend([
+                json!(input),
+                json!(evd.unwrap()),
+                json!(archive),
+            ]);
         }
         if design {
-            review["checked_sources"]
-                .as_array_mut()
-                .unwrap()
-                .extend([json!(input), json!(archive)]);
+            review["checked_sources"].as_array_mut().unwrap().extend([
+                json!(input),
+                json!(archive),
+                json!(evd.unwrap()),
+            ]);
         }
         queue
             .lock()
@@ -12920,6 +12944,7 @@ async fn source_review_resubmits_exact_candidates_through_native_chat() {
     let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
     let rule = "Keep the original identifier.";
     save(source, rule);
+    let evd = fixture_evidence(&w, source, rule).await;
     let rows = [
         (req, "requirement", source),
         (dev, "pbi", req),
@@ -12930,6 +12955,14 @@ async fn source_review_resubmits_exact_candidates_through_native_chat() {
     let text = |p: &str, k: &str, parent: &str| {
         let id = Path::new(p).file_stem().unwrap().to_str().unwrap();
         let mut m = json!({"id":id,"type":k,"version":1,"title":id,"doc_status":"draft","language":w.language().unwrap(),"sources":[{"resource":parent,"sha256":pin(parent)["sha256"]}],"evidence_paths":[parent]});
+        if p == req {
+            m["evidence"] = json!(["EVD-REG"]);
+            m["sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"resource":evd,"sha256":pin(evd)["sha256"]}));
+            m["evidence_paths"].as_array_mut().unwrap().push(json!(evd));
+        }
         if p == dev {
             m["delivery_status"] = json!("proposed");
             m["satisfies"] = json!(["REQ-PAPER"]);
@@ -12954,7 +12987,7 @@ async fn source_review_resubmits_exact_candidates_through_native_chat() {
     let (url, queue, _, task) = server(vec![]).await;
     let cfg = config(url, Protocol::ChatCompletions);
     save(".pm-agent/config.toml", &toml::to_string(&cfg).unwrap());
-    let mut paths = vec![source, req];
+    let mut paths = vec![source, req, evd];
     for (p, k, parent) in rows.into_iter().skip(1) {
         let review = pm_agent::validation::run(&w, false).unwrap();
         assert_eq!(review["source_review"]["frontier"], json!([p]));
@@ -14691,4 +14724,257 @@ async fn evd_preflight_inbox_markdown_checks_only_cited_extraction() {
         }
         check_origin_write(&w, "EVD-TEXT", pins, &readable, case != "altered", false).await;
     }
+}
+
+#[tokio::test]
+async fn requirement_evidence_precedes_review_and_dependent_writes() {
+    let (_dir, w) = fixture();
+    let src = "01_Sources/Assets/registration.txt";
+    let facts = "Record the enrollment number.";
+    let prd = "04_Requirements/PRD-REG.md";
+    let req = "04_Requirements/Items/REQ-REG.md";
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    atomic_write(&w.path(src).unwrap(), facts.as_bytes()).unwrap();
+    let document = |mut meta: Value| {
+        meta["title"] = json!("Registration");
+        meta["language"] = json!(w.language().unwrap());
+        meta["version"] = json!(1);
+        meta["doc_status"] = json!("draft");
+        note(meta, &format!("# Registration\n\n{facts}")).unwrap()
+    };
+    atomic_write(
+        &w.path(prd).unwrap(),
+        document(json!({"id":"PRD-REG","type":"prd"})).as_bytes(),
+    )
+    .unwrap();
+    let mut meta =
+        json!({"id":"REQ-REG","type":"requirement","requirement_kind":"FR","parents":["PRD-REG"]});
+    let write = |id: &str, path: &str, content: String, citations: Value| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "write_draft",
+                json!({"path":path,"content":content,"expected_hash":null,"citations":citations}),
+            )],
+        )
+    };
+    let pins = json!([pin(src), pin(prd)]);
+    let omitted = write("omitted", req, document(meta.clone()), pins.clone());
+    meta["evidence"] = json!([]);
+    let (url, queue, requests, task) = server(vec![
+        omitted,
+        write("empty", req, document(meta.clone()), pins),
+        chat("Repair evidence.", vec![]),
+    ])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = || async {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .args(["chat", "Draft registration."])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run().await;
+    assert!(!w.path(req).unwrap().exists());
+    for index in [1, 2] {
+        let feedback = requests.lock().unwrap()[index]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(feedback["role"], "tool");
+        let message = feedback["content"].as_str().unwrap();
+        for hint in [
+            "EVIDENCE_REQUIRED",
+            "evidence",
+            "EVD",
+            "citations",
+            "original",
+        ] {
+            assert!(message.contains(hint), "{message}");
+        }
+    }
+    let pbi = "05_Backlog/PBI-REG.md";
+    let tc = "08_Verification/Cases/TC-REG.md";
+    let children = [
+        (
+            pbi,
+            document(
+                json!({"type":"pbi","id":"PBI-REG","parents":["PRD-REG"],"work_type":"feature","delivery_status":"proposed","satisfies":["[[REQ-REG]]"]}),
+            ),
+        ),
+        (
+            tc,
+            document(
+                json!({"type":"testcase","id":"TC-REG","workflow_status":"draft","requirements":[req]}),
+            ),
+        ),
+    ];
+    // A requirement saved by an earlier version still needs repair.
+    atomic_write(&w.path(req).unwrap(), document(meta.clone()).as_bytes()).unwrap();
+    let old = pin(req);
+    let start = requests.lock().unwrap().len();
+    for (path, content) in &children {
+        queue.lock().unwrap().push_back(write(
+            "blocked",
+            path,
+            content.clone(),
+            json!([pin(src), pin(prd), old]),
+        ));
+    }
+    queue
+        .lock()
+        .unwrap()
+        .push_back(chat("Repair the upstream requirement.", vec![]));
+    run().await;
+    for (index, (path, _)) in children.iter().enumerate() {
+        assert!(!w.path(path).unwrap().exists());
+        let request = &requests.lock().unwrap()[start + index + 1];
+        let message = request["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            message.contains("EVIDENCE_REQUIRED") && message.contains(req),
+            "{message}"
+        );
+    }
+    let unrelated = "04_Requirements/Items/REQ-OTHER.md";
+    atomic_write(
+        &w.path(unrelated).unwrap(),
+        document(json!({"id":"REQ-OTHER","type":"requirement"})).as_bytes(),
+    )
+    .unwrap();
+    let evd = fixture_evidence(&w, src, facts).await;
+    meta["evidence"] = json!(["EVD-REG"]);
+    let fixed = document(meta);
+    let review = |content: &str, paths: Value| {
+        chat(
+            "",
+            vec![call(
+                0,
+                "review",
+                "submit_grounding_review",
+                json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(content,src,facts),"findings":[],"question":"","body":""}),
+            )],
+        )
+    };
+    queue.lock().unwrap().extend([
+        chat("",vec![call(0,"correct","write_draft",json!({"path":req,"expected_hash":old["sha256"],"content":fixed,"citations":[pin(prd),pin(evd),pin(src)]}))]),
+        review(&fixed,json!([prd,evd,src])),
+        chat("Repaired.",vec![]),
+    ]);
+    run().await;
+    let current = pin(req);
+    assert_ne!(old, current);
+    // Fresh byte pins alone cannot legitimize an EVD whose original changed.
+    let saved = w.read(req).unwrap();
+    atomic_write(&w.path(req).unwrap(), fixed.as_bytes()).unwrap();
+    atomic_write(&w.path(src).unwrap(), b"Changed enrollment policy.").unwrap();
+    queue.lock().unwrap().extend([
+        write(
+            "unverified",
+            tc,
+            children[1].1.clone(),
+            json!([pin(req), pin(evd), pin(src), pin(prd)]),
+        ),
+        chat("Recheck the original.", vec![]),
+    ]);
+    run().await;
+    assert!(!w.path(tc).unwrap().exists());
+    let rejected = requests.lock().unwrap().last().unwrap().clone();
+    assert!(
+        rejected["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Recheck the original sources")
+    );
+    atomic_write(&w.path(src).unwrap(), facts.as_bytes()).unwrap();
+    atomic_write(&w.path(req).unwrap(), saved.as_bytes()).unwrap();
+    for (path, content) in &children {
+        queue.lock().unwrap().extend([
+            write("child", path, content.clone(), json!([current])),
+            review(content, json!([req, prd, evd, src])),
+            chat("Saved.", vec![]),
+        ]);
+        run().await;
+        assert!(
+            w.read(path)
+                .unwrap()
+                .contains(current["sha256"].as_str().unwrap())
+        );
+    }
+    let changed = format!("{}\nAlso record the date.\n", w.read(req).unwrap());
+    atomic_write(&w.path(req).unwrap(), changed.as_bytes()).unwrap();
+    let next = "08_Verification/Cases/TC-NEXT.md";
+    queue.lock().unwrap().extend([
+        write(
+            "stale",
+            next,
+            children[1].1.replace("TC-REG", "TC-NEXT"),
+            json!([current]),
+        ),
+        chat("Reread the requirement.", vec![]),
+    ]);
+    run().await;
+    assert!(!w.path(next).unwrap().exists());
+    let last = requests.lock().unwrap().last().unwrap().clone();
+    let error = last["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert!(
+        error.contains("Source hash mismatch") && error.contains(req),
+        "{error}"
+    );
+    for (path, _) in &children {
+        assert!(
+            w.read(path)
+                .unwrap()
+                .contains(current["sha256"].as_str().unwrap())
+        );
+    }
+    assert!(queue.lock().unwrap().is_empty());
+    task.abort();
+}
+
+async fn fixture_evidence(w: &Workspace, src: &str, facts: &str) -> &'static str {
+    let source=note(json!({"type":"source","id":"SRC-REG","title":"Brief","asset":src,"sha256":hash(w.read(src).unwrap().as_bytes())}),"# Brief").unwrap();
+    atomic_write(
+        &w.path("01_Sources/Notes/SRC-REG.md").unwrap(),
+        source.as_bytes(),
+    )
+    .unwrap();
+    let args = [
+        "--id",
+        "EVD-REG",
+        "--source",
+        "SRC-REG",
+        "--locator",
+        "line 1",
+        "--claim",
+        facts,
+    ]
+    .map(String::from);
+    let result = tools::run_pm(w, "evidence", &args).await.unwrap();
+    assert_eq!(result["successful"], true, "{result}");
+    "01_Sources/Evidence/EVD-REG.md"
 }

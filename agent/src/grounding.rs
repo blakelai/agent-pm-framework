@@ -237,11 +237,19 @@ fn check_question_links(
     }
     Ok(())
 }
+
+fn requirement_evidence<'a>(path: &str, meta: &'a Value) -> Result<&'a [Value]> {
+    crate::records::evidence_links("requirement", meta).with_context(|| format!(
+        "EVIDENCE_REQUIRED: {path} needs a non-empty evidence list. Link the supporting EVD records, inspect and pin each EVD and its current original sources in citations, then resubmit the requirement with write_draft before drafting dependent PBIs or test cases."
+    ))
+}
+
 /// Resolve declared upstream records before the semantic reviewer sees the draft.
 fn check_upstream_pins(
     w: &Workspace,
     meta: &Value,
-    sources: &BTreeMap<String, Source>,
+    packet: &Packet,
+    citations: &[Value],
 ) -> Result<()> {
     let Some((field, kind)) = meta["type"].as_str().and_then(design_parent) else {
         return Ok(());
@@ -256,11 +264,41 @@ fn check_upstream_pins(
     let records = crate::records::Records::for_edit(w)?;
     for target in records.targets(meta.get(field), &[kind])? {
         ensure!(
-            sources.contains_key(&target.path),
+            packet
+                .sources
+                .iter()
+                .any(|s| s.path == target.path && s.sha256 == target.hash),
             "Read the existing upstream {kind} at {} with expected_sha256 {} and include its version in citations before retrying.",
             target.path,
             target.hash
         );
+        if kind == "requirement" {
+            for reference in requirement_evidence(&target.path, &target.metadata)? {
+                let link = reference
+                    .as_str()
+                    .context("Evidence must link to an EVD record")?;
+                let path = records.resolve_path(link)?;
+                let evd = crate::source_navigation::active_evidence(&records, &path)
+                    .with_context(|| format!("Link an active EVD record in {}", target.path))?;
+                let originals =
+                    crate::source_navigation::evidence_originals(&records, evd, citations)
+                        .with_context(|| {
+                            format!(
+                                "Recheck the original sources for {} supporting {}",
+                                evd.path, target.path
+                            )
+                        })?;
+                for (path, sha) in
+                    std::iter::once((evd.path.clone(), evd.hash.clone())).chain(originals)
+                {
+                    ensure!(
+                        packet.pins().any(|(p, h)| p == &path && h == &sha),
+                        "Pin the current evidence and original sources for {} in citations. Missing {path} at {sha}.",
+                        target.path
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1011,9 +1049,11 @@ impl Packet {
         }
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
         let (meta, body) = parse_note(&candidate)?;
-        check_upstream_pins(w, &meta, &sources)?;
+        if meta["type"] == "requirement" {
+            requirement_evidence(path, &meta)?;
+        }
         check_question_links(w, path, &body, &sources)?;
-        Ok(Self {
+        let packet = Self {
             resolved_answers,
             delivery_focused: w.delivery_focused()?,
             document_language: w.language()?,
@@ -1024,7 +1064,9 @@ impl Packet {
             candidate,
             sources: sources.into_values().collect(),
             archive_pins,
-        })
+        };
+        check_upstream_pins(w, &meta, &packet, citations)?;
+        Ok(packet)
     }
     // Use the same canonical, pinned question/asset pair as independent_quote.
     // The two HTML delimiters are navigation, never part of a decision.
