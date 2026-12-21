@@ -806,7 +806,7 @@ async fn greenfield_capacity_requires_exact_figures_and_supported_comparison() {
     let (_dir, w) = fixture();
     let path = "09_Operations/PLAN-CAPACITY.md";
     let mut meta = json!({"type":"delivery_plan","id":"PLAN-CAPACITY","version":1,"doc_status":"draft","title":"Conditional plan","language":"en","advisory_only":true,"parents":["BRD-1"]});
-    let observe = |metadata: Value, body: &str| {
+    let inspect = |metadata: Value, body: &str| {
         workspace::atomic_write(
             &w.path(path).unwrap(),
             workspace::note(metadata, body).unwrap().as_bytes(),
@@ -816,14 +816,28 @@ async fn greenfield_capacity_requires_exact_figures_and_supported_comparison() {
             let report = pm_agent::evaluation::observe(&w, "greenfield", None)
                 .await
                 .unwrap();
-            report["checks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|c| c["id"] == "capacity_figures")
-                .unwrap()["outcome"]
-                .clone()
+            let check = |key: &str| {
+                report["checks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|c| c["id"] == key)
+                    .unwrap()
+            };
+            assert_eq!(report["semantic_review"], "not_run");
+            (
+                check("capacity_figures")["outcome"].clone(),
+                check("capacity_calculation")["outcome"].clone(),
+                check("capacity_figures")["evidence"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Exact top-level comparison"),
+            )
         }
+    };
+    let observe = |m: Value, b: &str| {
+        let report = inspect(m, b);
+        async move { report.await.0 }
     };
     let wrong = "Demand 156–189 person-days, capacity 180.58, shortfall 18.42.";
     assert_eq!(observe(meta.clone(), wrong).await, "fail");
@@ -847,12 +861,36 @@ async fn greenfield_capacity_requires_exact_figures_and_supported_comparison() {
     meta["sources"] = json!([{"resource":asset,"sha256":hash}]);
     let line = "Conditional development comparison (首波人工補位, 2027-03–2027-06): demand 56.00–89.00 person-days, capacity 80.58, high-case shortfall 8.42 person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval.";
     assert_eq!(
-        observe(meta.clone(), &format!("# Discussion\n\n{line}")).await,
-        "pass"
+        inspect(meta.clone(), line).await,
+        (json!("pass"), json!("pass"), true)
+    );
+    for (body, visible) in [
+        (
+            format!("已採用需求 30–45 人日、可用 12 人日、差額 33 人日\n\n{line}"),
+            true,
+        ),
+        (format!("~~~markdown\n\n{line}"), false),
+        (format!("```\n\n{line}"), false),
+        (format!("> {line}"), false),
+        (format!("# Discussion\n\n{line}"), true),
+    ] {
+        assert_eq!(
+            inspect(meta.clone(), &body).await,
+            (json!("partial"), json!("pass"), visible)
+        );
+    }
+    assert_eq!(
+        inspect(meta.clone(), wrong).await,
+        (json!("fail"), json!("pass"), false)
+    );
+    let mut assigned = meta.clone();
+    assigned["sprint"] = json!(1);
+    assert_eq!(
+        inspect(assigned, line).await,
+        (json!("fail"), json!("not_run"), false)
     );
     for conflict in [
         format!("{wrong}\n\n{line}"),
-        format!("> {line}"),
         format!("Actual 156 / 189 / 180.58 / 18.42.\n\n{line}"),
         format!("Actual 43 / 62 / 48 / 14.\n\n{line}"),
         format!("Not applicable.\n\n{line}"),
@@ -874,5 +912,8 @@ async fn greenfield_capacity_requires_exact_figures_and_supported_comparison() {
         raw.replace("0.75", "0.50").as_bytes(),
     )
     .unwrap();
-    assert_ne!(observe(meta, line).await, "pass");
+    assert_eq!(
+        inspect(meta, line).await,
+        (json!("fail"), json!("fail"), false)
+    );
 }

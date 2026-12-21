@@ -9702,15 +9702,23 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
             let observed = pm_agent::evaluation::observe(&w, "greenfield", None)
                 .await
                 .unwrap();
-            assert!(
+            let check = |key: &str| {
                 observed["checks"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|c| c["id"] == "capacity_figures" && c["outcome"] == "pass"),
-                "{}",
-                observed["checks"]
+                    .find(|c| c["id"] == key)
+                    .unwrap()
+            };
+            assert_eq!(check("capacity_calculation")["outcome"], "pass");
+            assert_eq!(check("capacity_figures")["outcome"], "partial");
+            assert!(
+                check("capacity_figures")["evidence"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Exact top-level comparison")
             );
+            assert_eq!(observed["semantic_review"], "not_run");
             let (m, _) = workspace::parse_note(&actual).unwrap();
             assert!(m["sprint"].is_null() && m["owner"].is_null() && m["doc_status"] == "draft");
         }

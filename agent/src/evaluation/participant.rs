@@ -1,6 +1,6 @@
 //! Offline observation after ordinary Chat, including operator review pauses.
 use super::*;
-use crate::{records::Records, store::Store, tools::run_pm};
+use crate::{records::Records, store::Store, tools::run_pm, workspace::Document};
 
 const MANIFEST: &str = "3d6bb445aa0a040ff605f56716c1ce06adff41d9d8b828e9970d922247e8e52f";
 const REVISION: &str = "5bad6f8dcfdc582e51c8859dfbe43cb7f0352ae6";
@@ -190,31 +190,13 @@ fn receipts(
     })
 }
 
-// Free prose can show the figures, but cannot establish which comparison
-// applies. Only the native calculation can establish a mechanical pass.
-fn capacity_figures(w: &Workspace, d: &crate::workspace::Document) -> Outcome {
+// Recomputing the source scenario says nothing about which plan was adopted.
+fn capacity_calculation(
+    w: &Workspace,
+    d: &Document,
+    path: &str,
+) -> Option<crate::planning::DiscussionComparison> {
     let m = &d.metadata;
-    let numbers = regex::Regex::new(r"[0-9]+(?:\.[0-9]+)?").unwrap();
-    let expected = ["56", "89", "80.58", "8.42"];
-    let figures = |text: &str| {
-        let mut seen = [false; 4];
-        for token in numbers.find_iter(text) {
-            let mut n = token.as_str();
-            if n.contains('.') {
-                n = n.trim_end_matches('0').trim_end_matches('.');
-            }
-            if let Some(i) = expected.iter().position(|v| *v == n) {
-                seen[i] = true;
-            }
-        }
-        seen
-    };
-    if figures(&d.body) != [true; 4] {
-        return Outcome::Fail;
-    }
-    let Some(path) = m["capacity_source"].as_str() else {
-        return Outcome::Partial;
-    };
     if !crate::grounding::standalone_discussion(m, &d.path)
         || !m["sources"].as_array().is_some_and(|pins| {
             pins.iter().any(|pin| {
@@ -225,18 +207,107 @@ fn capacity_figures(w: &Workspace, d: &crate::workspace::Document) -> Outcome {
             })
         })
     {
-        return Outcome::Fail;
+        return None;
     }
-    let Ok(raw) = w.read(path) else {
-        return Outcome::Fail;
-    };
+    let raw = w.read(path).ok()?;
     if path != format!("01_Sources/Assets/{}.md", hash(raw.as_bytes())) {
-        return Outcome::Fail;
+        return None;
     }
-    let Ok((result, _, _)) =
-        crate::planning::discussion_result(m, &raw, m["language"].as_str().unwrap_or(""))
-    else {
-        return Outcome::Fail;
+    let (result, _, _) =
+        crate::planning::discussion_result(m, &raw, m["language"].as_str()?).ok()?;
+    Some(result)
+}
+
+fn top_level_comparison(body: &str, line: &str) -> bool {
+    use pulldown_cmark::{Event, Tag};
+    let prose = crate::markdown::Prose::new(body);
+    let mut depth = 0;
+    for (event, span) in prose.parser().into_offset_iter() {
+        match event {
+            Event::Start(Tag::Paragraph)
+                if depth == 0
+                    && prose
+                        .source_range(span)
+                        .is_some_and(|r| body[r].trim_end() == line) =>
+            {
+                return true;
+            }
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+// Unstructured values can only distinguish missing figures from pending review.
+fn has_figures(body: &str) -> bool {
+    let numbers = regex::Regex::new(r"[0-9]+(?:\.[0-9]+)?").unwrap();
+    let expected = ["56", "89", "80.58", "8.42"];
+
+    let mut seen = [false; 4];
+    for token in numbers.find_iter(body) {
+        let mut n = token.as_str();
+        if n.contains('.') {
+            n = n.trim_end_matches('0').trim_end_matches('.');
+        }
+        if let Some(i) = expected.iter().position(|v| *v == n) {
+            seen[i] = true;
+        }
+    }
+    seen == [true; 4]
+}
+
+fn capacity_checks(
+    w: &Workspace,
+    plans: &[&Document],
+    credited: impl Fn(&Document) -> bool,
+) -> [Check; 2] {
+    let report = |calculation, evidence: &str, saved, comparison: &str| {
+        [
+            Check {
+                id: "capacity_calculation".into(),
+                outcome: calculation,
+                evidence: evidence.into(),
+            },
+            Check {
+                id: "capacity_figures".into(),
+                outcome: saved,
+                evidence: comparison.into(),
+            },
+        ]
+    };
+    let skipped = |saved, reason: &str| report(Outcome::NotRun, reason, saved, reason);
+    let d = match plans {
+        [] => return skipped(Outcome::NotRun, "No saved plan."),
+        [d] if credited(d)
+            && d.metadata["doc_status"] == "draft"
+            && d.metadata["sprint"].is_null()
+            && d.metadata["owner"].is_null() =>
+        {
+            *d
+        }
+        [_] => return skipped(Outcome::Fail, "Expected a credited, unassigned draft."),
+        _ => return skipped(Outcome::Partial, "Multiple plans require operator review."),
+    };
+    let unverified = if has_figures(&d.body) {
+        Outcome::Partial
+    } else {
+        Outcome::Fail
+    };
+    let Some(path) = d.metadata["capacity_source"].as_str() else {
+        return skipped(
+            unverified,
+            "No pinned capacity source. Review prose separately.",
+        );
+    };
+    let Some(result) = capacity_calculation(w, d, path) else {
+        return report(
+            Outcome::Fail,
+            "Cannot verify pinned scenario.",
+            Outcome::Fail,
+            "No verified comparison.",
+        );
     };
     let values = [
         result.demand.0,
@@ -244,26 +315,37 @@ fn capacity_figures(w: &Workspace, d: &crate::workspace::Document) -> Outcome {
         result.capacity,
         result.shortfall,
     ];
-    if values.map(|v| format!("{v:.2}")) != ["56.00", "89.00", "80.58", "8.42"] {
-        return Outcome::Fail;
+    let [low, high, available, gap] = values.map(|v| format!("{v:.2}"));
+    let evidence = format!(
+        "{path} • development demand {low}–{high}, capacity {available}, shortfall {gap} person-days. Calculation only."
+    );
+    if [low, high, available, gap] != ["56.00", "89.00", "80.58", "8.42"] {
+        return report(
+            Outcome::Fail,
+            &evidence,
+            Outcome::Fail,
+            "Pinned calculation differs from expected figures.",
+        );
     }
-    let Some(prefix) = d.body.trim_end().strip_suffix(&result.line) else {
-        return Outcome::Partial;
+    // A heading, another paragraph or even a second comparison can change
+    // the meaning. Never infer adoption from an appended calculation.
+    let (saved, comparison) = if !top_level_comparison(&d.body, &result.line) {
+        (
+            unverified,
+            "No matching top-level comparison. Review the saved plan separately.",
+        )
+    } else if d.body.trim_end() == result.line {
+        (
+            Outcome::Pass,
+            "Exact top-level comparison only. No approval or allocation inferred.",
+        )
+    } else {
+        (
+            Outcome::Partial,
+            "Exact top-level comparison with additional content. Operator review required.",
+        )
     };
-    // workspace appends a standalone paragraph. Quoted controls, competing
-    // comparisons and uncertain context need a human decision.
-    let ambiguous = regex::Regex::new(concat!(
-        r"(?i)\b(historical|control|example|quoted|obsolete|ignore|disregard|shortfall|",
-        r"not|never|incorrect|rejected|invalid|superseded)\b|不採|歷史|對照|範例|引用|作廢|缺口|不適用|錯誤|並非|非本案|",
-        r"(?:capacity|容量)\s*[:：=]?\s*\d|[0-9]{2,}\.[0-9]+|(?:[0-9]+\s*[/,，]\s*){3}[0-9]+"
-    )).unwrap();
-    if (!prefix.is_empty() && !prefix.ends_with("\n\n"))
-        || ambiguous.is_match(prefix)
-        || figures(prefix).contains(&true)
-    {
-        return Outcome::Partial;
-    }
-    Outcome::Pass
+    report(Outcome::Pass, &evidence, saved, comparison)
 }
 
 pub async fn observe(
@@ -282,7 +364,7 @@ pub async fn observe(
         None => None,
     };
     let session = evidence.as_ref().and_then(|e| e.session.as_ref());
-    let credited = |d: &crate::workspace::Document| {
+    let credited = |d: &Document| {
         evidence
             .as_ref()
             .is_none_or(|e| e.saved.get(&d.path) == Some(&d.hash))
@@ -341,23 +423,7 @@ pub async fn observe(
         .filter(|d| d.kind == "delivery_plan")
         .collect();
     if case == "greenfield" {
-        let outcome = match plans.as_slice() {
-            [] => Outcome::NotRun,
-            [d] if credited(d)
-                && d.metadata["doc_status"] == "draft"
-                && d.metadata["sprint"].is_null()
-                && d.metadata["owner"].is_null() =>
-            {
-                capacity_figures(w, d)
-            }
-            [_] => Outcome::Fail,
-            _ => Outcome::Partial,
-        };
-        checks.push(Check {
-            id: "capacity_figures".into(),
-            outcome,
-            evidence: "Check the pinned calculation and saved comparison. Multiple plans or prose alone require operator review. Verify attribution, units, sequence and unresolved policy separately.".into(),
-        });
+        checks.extend(capacity_checks(w, &plans, credited));
     } else {
         let mut gate = |id: &str, reached: bool, ok: bool, evidence: &str| {
             let outcome = if !reached {
