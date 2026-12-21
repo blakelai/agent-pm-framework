@@ -2113,7 +2113,7 @@ impl Runtime {
                     if s.draft_preview.is_none()
                         && let Ok((meta, _)) = &parsed
                         && let Some(feedback) =
-                            source_refs::evidence_feedback(&self.workspace, path, meta, citations)
+                            source_refs::evidence_feedback(&self.workspace, &args, meta)
                                 .unwrap_or_else(|error| Some(json!({"error":error.to_string()})))
                     {
                         record_tool(&mut s.history, &call, &feedback.to_string());

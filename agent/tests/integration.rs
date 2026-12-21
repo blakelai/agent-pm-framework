@@ -4835,6 +4835,10 @@ async fn cancellation_interrupts_a_pending_network_request() {
 #[tokio::test]
 async fn rust_tools_capture_repository_and_openwiki_evidence() {
     let (_dir, w) = fixture();
+    let _repo = capture_handler_evidence(&w).await;
+}
+
+async fn capture_handler_evidence(w: &Workspace) -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
     std::fs::create_dir(repo.path().join("src")).unwrap();
     std::fs::create_dir(repo.path().join("openwiki")).unwrap();
@@ -4859,11 +4863,11 @@ async fn rust_tools_capture_repository_and_openwiki_evidence() {
         "src".into(),
     ];
     assert_eq!(
-        tools::run_pm(&w, "repo-add", &args).await.unwrap()["successful"],
+        tools::run_pm(w, "repo-add", &args).await.unwrap()["successful"],
         true
     );
     assert_eq!(
-        tools::run_pm(&w, "sync", &["--repo".into(), "fixture-service".into()])
+        tools::run_pm(w, "sync", &["--repo".into(), "fixture-service".into()])
             .await
             .unwrap()["successful"],
         true
@@ -4883,7 +4887,7 @@ async fn rust_tools_capture_repository_and_openwiki_evidence() {
         "1",
     ]
     .map(String::from);
-    let result = tools::run_pm(&w, "evidence", &args).await.unwrap();
+    let result = tools::run_pm(w, "evidence", &args).await.unwrap();
     assert_eq!(result["successful"], true, "{result}");
     let evidence = w.read("01_Sources/Evidence/EVD-TEST.md").unwrap();
     assert!(evidence.contains("handler.rs"));
@@ -4892,6 +4896,7 @@ async fn rust_tools_capture_repository_and_openwiki_evidence() {
         std::fs::read_to_string(repo.path().join("src/handler.rs")).unwrap(),
         "pub fn process() -> bool { true }\n"
     );
+    repo
 }
 
 #[tokio::test]
@@ -13717,16 +13722,27 @@ async fn check_evd_preflight(provisional: bool) {
         assert_eq!(result["successful"], true, "{result}");
         evidence.push(pin(&format!("01_Sources/Evidence/{id}.md")));
     }
-    let draft = |id: &str, refs: Value, pins: &[Value]| {
+    let renamed = "01_Sources/Evidence/Enrollment note.md";
+    std::fs::rename(
+        w.path(evidence[4]["path"].as_str().unwrap()).unwrap(),
+        w.path(renamed).unwrap(),
+    )
+    .unwrap();
+    evidence[4] = pin(renamed);
+    let with_pins = |id: &str, refs: Value, citations: Value| {
         let content=note(json!({"id":"BRD-CLASS","type":"brd","title":"Class","doc_status":"draft","language":w.language().unwrap(),"evidence":refs}),&format!("# Class\n\n{facts}")).unwrap();
-        let mut citations = vec![pin(src)];
-        citations.extend_from_slice(pins);
+
         call(
             0,
             id,
             "write_draft",
             json!({"path":path,"content":content,"expected_hash":null,"citations":citations}),
         )
+    };
+    let draft = |id: &str, refs: Value, pins: &[Value]| {
+        let mut citations = vec![pin(src)];
+        citations.extend_from_slice(pins);
+        with_pins(id, refs, Value::Array(citations))
     };
     let refs = json!([
         "[[EVD-CLASS-001]]",
@@ -13785,6 +13801,26 @@ async fn check_evd_preflight(provisional: bool) {
             .as_bytes(),
     )
     .unwrap();
+    let hidden = "01_Sources/Assets/.private.txt";
+    atomic_write(&w.path(hidden).unwrap(), b"Hidden fixture").unwrap();
+    let hidden_source=note(json!({"type":"source","id":"SRC-HIDDEN","title":"Private","asset":hidden,"sha256":pin(hidden)["sha256"]}),"# Private").unwrap();
+    atomic_write(
+        &w.path("01_Sources/Notes/SRC-HIDDEN.md").unwrap(),
+        hidden_source.as_bytes(),
+    )
+    .unwrap();
+    let mut bad_pins = vec![pin(src)];
+    for (id, source, digest) in [
+        ("EVD-HIDDEN", "SRC-HIDDEN", pin(hidden)["sha256"].clone()),
+        ("EVD-OLD", "SRC-CLASS", json!("a".repeat(64))),
+    ] {
+        let claim=note(json!({"type":"evidence","id":id,"title":"Claim","source_id":source,"source_sha256":digest}),"# Claim").unwrap();
+        let file = format!("01_Sources/Evidence/{id}.md");
+        atomic_write(&w.path(&file).unwrap(), claim.as_bytes()).unwrap();
+        bad_pins.push(pin(&file));
+    }
+    let mut stale_asset = evidence[..4].to_vec();
+    stale_asset.push(json!({"path":src,"sha256":"0".repeat(64)}));
     let count = requests.lock().unwrap().len();
     queue.lock().unwrap().extend([
         chat("", vec![draft("missing", refs.clone(), &[])]),
@@ -13805,6 +13841,38 @@ async fn check_evd_preflight(provisional: bool) {
             )],
         ),
         chat("", vec![draft("stale", refs.clone(), &stale)]),
+        chat(
+            "",
+            vec![with_pins("no-original", refs.clone(), json!(evidence[..4]))],
+        ),
+        chat(
+            "",
+            vec![with_pins(
+                "stale-original",
+                refs.clone(),
+                json!(stale_asset),
+            )],
+        ),
+        chat(
+            "",
+            vec![with_pins("both", refs.clone(), json!(evidence[..1]))],
+        ),
+        chat(
+            "",
+            vec![draft(
+                "renamed",
+                json!(["EVD-CLASS-005"]),
+                &[evidence[4].clone()],
+            )],
+        ),
+        chat(
+            "",
+            vec![with_pins(
+                "unverified",
+                json!(["EVD-HIDDEN", "EVD-OLD"]),
+                json!(bad_pins),
+            )],
+        ),
         chat("Review the source pins.", vec![]),
     ]);
     if provisional {
@@ -13817,7 +13885,7 @@ async fn check_evd_preflight(provisional: bool) {
     let load = || store.load::<Session>(&id).unwrap();
     let before = load();
     assert_eq!(before.draft_reviews.len(), usize::from(provisional));
-    assert_eq!(requests.lock().unwrap().len(), count + 6);
+    assert_eq!(requests.lock().unwrap().len(), count + 11);
     assert!(!w.path(path).unwrap().exists() && before.draft_preview.is_none());
     let feedback = |key: &str| {
         let item = before
@@ -13853,6 +13921,33 @@ async fn check_evd_preflight(provisional: bool) {
         feedback("stale")
             .to_string()
             .contains("Source hash mismatch")
+    );
+    assert_eq!(
+        feedback("no-original")["missing_citations"],
+        json!([pin(src)])
+    );
+    assert!(
+        feedback("stale-original")
+            .to_string()
+            .contains("Source hash mismatch")
+    );
+    assert_eq!(
+        feedback("both")["missing_citations"],
+        json!([evidence[1], evidence[2], evidence[3], pin(src)])
+    );
+    assert_eq!(feedback("renamed")["invalid_evidence_indices"], json!([0]));
+    assert_eq!(
+        feedback("renamed")["canonical_evidence_paths"],
+        json!([{"index":0,"path":renamed}])
+    );
+    let unverified = feedback("unverified");
+    assert_eq!(unverified["unverified_original_indices"], json!([0, 1]));
+    assert_eq!(unverified["missing_citations"], json!([]));
+    assert!(!unverified.to_string().contains(hidden));
+    assert!(
+        !unverified
+            .to_string()
+            .contains(pin(hidden)["sha256"].as_str().unwrap())
     );
     let pins = feedback("missing")["missing_citations"]
         .as_array()
@@ -14074,5 +14169,79 @@ async fn strict_responses_schema_rejection_stops_without_fallback() {
     assert!(!message.contains("sensitive-schema-body"));
     assert_eq!(requests.lock().unwrap().len(), 2);
     assert!(!w.path(args["path"].as_str().unwrap()).unwrap().exists());
+    server.abort();
+}
+
+#[tokio::test]
+async fn evd_preflight_checks_only_registered_originals_and_verified_transitive_pins() {
+    let (_dir, w) = fixture();
+    let _repo = capture_handler_evidence(&w).await;
+    let claim = "01_Sources/Evidence/EVD-TEST.md";
+    let (m, _) = workspace::parse_note(&w.read(claim).unwrap()).unwrap();
+    let code = format!(
+        "03_Systems/Snapshots/{}/files/src/handler.rs",
+        m["snapshot_id"].as_str().unwrap()
+    );
+    let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
+    let facts = "The handler returns true.";
+    let input = "01_Sources/Assets/interview.txt";
+    atomic_write(&w.path(input).unwrap(), facts.as_bytes()).unwrap();
+    let imported = pm_agent::sources::ingest(&w, input).unwrap();
+    let (source, _) =
+        workspace::parse_note(imported["report"]["content"].as_str().unwrap()).unwrap();
+    let asset = source["asset"].as_str().unwrap();
+    // Older claims can name the registered source by ID alone.
+    let legacy = "01_Sources/Evidence/EVD-LEGACY.md";
+    atomic_write(&w.path(legacy).unwrap(),note(json!({"type":"evidence","id":"EVD-LEGACY","title":"Legacy","source_id":source["id"],"source_sha256":source["sha256"],"locator":"L1","assertion_type":"reported_need"}),facts).unwrap().as_bytes()).unwrap();
+    let upstream = "03_Systems/Analysis/SYS-HANDLER.md";
+    let upstream_text=note(json!({"id":"SYS-HANDLER","type":"system_analysis","title":"Handler","sources":[{"resource":code,"sha256":pin(&code)["sha256"]},{"resource":asset,"sha256":pin(asset)["sha256"]}]}),facts).unwrap();
+    atomic_write(&w.path(upstream).unwrap(), upstream_text.as_bytes()).unwrap();
+    let path = "04_Requirements/BRD-HANDLER.md";
+    let content=note(json!({"id":"BRD-HANDLER","type":"brd","title":"Handler","doc_status":"draft","language":w.language().unwrap(),"evidence":["EVD-TEST","EVD-LEGACY"]}),&format!("# Handler\n\n{facts}")).unwrap();
+    let draft = |id: &str, citations: Value| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "write_draft",
+                json!({"path":path,"content":content,"expected_hash":null,"citations":citations}),
+            )],
+        )
+    };
+    let review = json!({"decision":"supported","checked_sources":[claim,legacy,upstream,asset,code],"assessments":assessment_values(&content,asset,facts),"findings":[],"question":"","body":""});
+    let (url, _, requests, server) = server(vec![
+        draft("missing", json!([pin(claim), pin(legacy)])),
+        draft("linked", json!([pin(claim), pin(legacy), pin(upstream)])),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Saved.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "brd").unwrap();
+    rt.input(&mut s, "Write the BRD.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::Completed, "{:?}", s.error);
+    assert_eq!(s.draft_reviews.len(), 1);
+    assert_eq!(s.draft_reviews[0].call_id, "linked");
+    assert_eq!(s.draft_reviews[0].packet.candidate, w.read(path).unwrap());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let feedback: Value = serde_json::from_str(
+        requests[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        feedback["missing_citations"],
+        json!([pin(asset), pin(&code)])
+    );
     server.abort();
 }

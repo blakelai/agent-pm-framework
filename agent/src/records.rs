@@ -422,6 +422,12 @@ impl Records {
         // Links may also name notes outside the active record set.
         read(&self.workspace, &path)
     }
+    /// Suggest only a unique record of the requested type. A suggestion is
+    /// never a successful link resolution.
+    pub(crate) fn target_hint(&self, reference: &str, expected: &[&str]) -> Option<&Document> {
+        let record = self.by_id(reference).ok()?;
+        (expected.is_empty() || expected.contains(&record.kind.as_str())).then_some(record)
+    }
     pub fn targets(&self, refs: Option<&Value>, expected: &[&str]) -> Result<Vec<Document>> {
         let Some(refs) = refs else {
             return Ok(vec![]);
@@ -432,9 +438,7 @@ impl Records {
             .map(|r| {
                 let reference = r.as_str().context("Reference must be a string")?;
                 let d = self.resolve(reference).map_err(|error| {
-                    if let Ok(record) = self.by_id(reference)
-                        && (expected.is_empty() || expected.contains(&record.kind.as_str()))
-                    {
+                    if let Some(record) = self.target_hint(reference, expected) {
                         return anyhow::anyhow!(
                             "{error:#}. Use the canonical Vault path {} for record ID {reference}.",
                             record.path
