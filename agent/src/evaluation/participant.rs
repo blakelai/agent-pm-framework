@@ -6,8 +6,9 @@ const MANIFEST: &str = "3d6bb445aa0a040ff605f56716c1ce06adff41d9d8b828e9970d9222
 const REVISION: &str = "5bad6f8dcfdc582e51c8859dfbe43cb7f0352ae6";
 
 struct Evidence {
-    session: Value,
+    session: Option<Value>,
     saved: BTreeMap<String, String>,
+    revisions: BTreeMap<String, String>,
 }
 
 fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Evidence> {
@@ -85,7 +86,39 @@ fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Evidence> 
                 == prompt.trim_end(),
         "Expected original workflow START"
     );
+    receipts(w, &store, id, &s, Some(&files[start]))
+}
+
+// A fixed fixture can supply the actual single-session ledger without the
+// participant archive. Never combine observations from different sessions.
+fn fixed_history(w: &Workspace) -> Result<Option<Evidence>> {
+    let db = w.path(".pm-agent/runtime.sqlite3")?;
+    if !db.is_file() {
+        return Ok(None);
+    }
+    let store = Store::open(&db)?;
+    let sessions = store.sessions()?;
+    ensure!(
+        sessions.len() <= 1,
+        "Use an isolated single-session fixed fixture"
+    );
+    let [(id, _)] = sessions.as_slice() else {
+        return Ok(None);
+    };
+    let session = store.load(id)?;
+    Ok(Some(receipts(w, &store, id, &session, None)?))
+}
+
+fn receipts(
+    w: &Workspace,
+    store: &Store,
+    id: &str,
+    s: &Session,
+    start_hash: Option<&Value>,
+) -> Result<Evidence> {
+    ensure!(s.id == id, "Session identity mismatch");
     let calls = store.calls(id)?;
+    let mut revisions = BTreeMap::new();
     let mut saved = BTreeMap::new();
     let mut actions = Vec::new();
     for call in calls {
@@ -103,11 +136,36 @@ fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Evidence> 
             let args: Value = serde_json::from_str(&call.arguments)?;
             let path = args["path"].as_str().context("Missing draft path")?;
             let digest = result["sha256"].as_str().context("Missing draft hash")?;
-            saved.insert(path.to_owned(), digest.to_owned());
+            revisions.remove(path);
+            if let Some(before) = saved.insert(path.to_owned(), digest.to_owned())
+                && before != digest
+                && args["expected_hash"] == before
+                && crate::runtime::estimate_command(&args)
+                && result["applied_preview"]["path"] == path
+                && result["applied_preview"]["confirmed_at"].is_string()
+                && let Some(packet) = result["grounding_review"]["packet_sha256"].as_str()
+                && s.confirmed_estimate_revision(w, path, &before, digest, packet)
+            {
+                revisions.insert(path.to_owned(), digest.to_owned());
+            }
             action["saved"] = json!({"path":path,"sha256":digest,"reviewed":result["applied_preview"].is_object()});
         }
         actions.push(action);
     }
+    for (path, before, after) in s.committed_source_changes(w) {
+        if let Some(current) = saved.get_mut(path)
+            && current == before
+        {
+            *current = after.to_owned();
+        }
+    }
+    let Some(start_hash) = start_hash else {
+        return Ok(Evidence {
+            session: None,
+            saved,
+            revisions,
+        });
+    };
     let reviews:Vec<_>=s.draft_reviews.iter().map(|r| {
         json!({
             "path":r.packet.path,"candidate_sha256":r.candidate_sha256,"state":r.state,
@@ -121,11 +179,15 @@ fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Evidence> 
         Ok(json!({"path":row["question"],"state":row["state"],"answer_sha256":row["answer_sha256"]}))
     }).collect::<Result<_>>()?;
     let session = json!({
-        "revision":REVISION,"manifest_sha256":MANIFEST,"start_sha256":files[start],
+        "revision":REVISION,"manifest_sha256":MANIFEST,"start_sha256":start_hash,
         "session_id":id,"status":s.status,"provider_fingerprint":s.provider_fingerprint,
         "actions":actions,"questions":questions,"reviews":reviews
     });
-    Ok(Evidence { session, saved })
+    Ok(Evidence {
+        session: Some(session),
+        saved,
+        revisions,
+    })
 }
 
 pub async fn observe(
@@ -138,10 +200,12 @@ pub async fn observe(
         "Unknown participant case"
     );
     let _lock = WorkspaceLock::acquire(w)?;
-    let evidence = participant
-        .map(|(root, id)| verify(w, case, root, id))
-        .transpose()?;
-    let session = evidence.as_ref().map(|e| &e.session);
+    let evidence = match participant {
+        Some((root, id)) => Some(verify(w, case, root, id)?),
+        None if case == "brownfield" => fixed_history(w)?,
+        None => None,
+    };
+    let session = evidence.as_ref().and_then(|e| e.session.as_ref());
     let credited = |d: &crate::workspace::Document| {
         evidence
             .as_ref()
@@ -234,7 +298,9 @@ pub async fn observe(
             !plans.is_empty(),
             plans.iter().any(|d| {
                 d.metadata["version"].as_u64().is_some_and(|v| v > 1)
-                    && credited(d)
+                    && evidence
+                        .as_ref()
+                        .is_some_and(|e| e.revisions.get(&d.path) == Some(&d.hash))
                     && d.metadata["doc_status"] == "draft"
             }),
             "Review the revised draft against the confirmed scope and pending QA estimate.",
@@ -278,23 +344,33 @@ pub async fn observe(
                 })
             })
         };
+        let mut applicable = false;
+        let mut pending = false;
+        let mut valid = coverage["mapping_diagnostics"] == json!([]);
+        if let Some(pbis) = coverage["pbi_design"].as_object() {
+            for pbi in pbis.values() {
+                match pbi["case_policy"].as_str() {
+                    Some("required") => applicable = true,
+                    Some("not_applicable" | "optional") => continue,
+                    _ => {
+                        pending = true;
+                        continue;
+                    }
+                }
+                valid &= pbi["acceptance_criteria"].as_object().is_some_and(|acs| {
+                    !acs.is_empty()
+                        && acs.values().all(|ids| {
+                            ids.as_array()
+                                .is_some_and(|cases| cases.iter().any(current))
+                        })
+                });
+            }
+        }
         gate(
             "current_design",
-            reached,
-            coverage["mapping_diagnostics"] == json!([])
-                && coverage["pbi_design"].as_object().is_some_and(|pbis| {
-                    !pbis.is_empty()
-                        && pbis.values().all(|p| {
-                            p["acceptance_criteria"].as_object().is_some_and(|acs| {
-                                !acs.is_empty()
-                                    && acs.values().all(|ids| {
-                                        ids.as_array()
-                                            .is_some_and(|cases| cases.iter().any(current))
-                                    })
-                            })
-                        })
-                }),
-            "See native.coverage for AC links, diagnostics and source freshness. Execution and UAT are unscored.",
+            reached && (!valid || (applicable && !pending)),
+            valid,
+            "See native.coverage for required AC links, case policy, diagnostics and source freshness. Execution and UAT are unscored.",
         );
     }
     Ok(json!({

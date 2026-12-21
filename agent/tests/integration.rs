@@ -10365,6 +10365,34 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let load = || store.load::<Session>(&id).unwrap();
         let start = load();
 
+        // Explicit fixed history for the drafts that this fixture seeds before Chat.
+        let seed_save = |path: &str| {
+            let call_id = format!("seed-{path}");
+            let args = json!({"path":path,"expected_hash":null,"content":w.read(path).unwrap()});
+            store
+                .begin_call(&id, &call_id, "write_draft", &args.to_string())
+                .unwrap();
+            store
+                .finish_call(
+                    &id,
+                    &call_id,
+                    "completed",
+                    &json!({"status":"draft_saved","sha256":pin(path)["sha256"]}).to_string(),
+                )
+                .unwrap();
+        };
+        if split && days == 2. && rejected_plan.is_none() {
+            seed_save(plan);
+        }
+        let gate = |report: &Value, name: &str| {
+            report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == name)
+                .unwrap()["outcome"]
+                .clone()
+        };
         let rule = &start.questions[0].path;
 
         let prior = w.read(rule).unwrap();
@@ -10605,6 +10633,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             let ps = [input, dev, qa];
             let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),"# Test\n\nVerify.").unwrap();
             save(case, &case_doc);
+            for target in [dev, qa, case] {
+                seed_save(target);
+            }
             save(input, current);
             let rejected = |params: Vec<&str>| {
                 let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
@@ -11026,6 +11057,11 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     db.execute_batch("DROP TRIGGER after_apply").unwrap();
                     let pending = rejected(vec!["--review-source", p]).await;
                     assert!(pending.contains("already written"), "{pending}");
+                    // The replacement is on disk, but recovery has not committed it.
+                    let unfinished = pm_agent::evaluation::observe(&w, "brownfield", None)
+                        .await
+                        .unwrap();
+                    assert_eq!(gate(&unfinished, "pbi"), "fail");
                     let duplicate = "04_Requirements/REQ-DUP.md";
                     save(duplicate, current);
                     rejected(apply.clone()).await;
@@ -11111,6 +11147,36 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 before.replace("PBI-DEV", "PBI-OTHER")
             );
             std::fs::remove_file(w.path(unrelated).unwrap()).unwrap();
+            let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&observed, "pbi"), "pass");
+            assert_eq!(gate(&observed, "testcase"), "pass");
+            let committed = load();
+            for field in ["before", "after", "review", "confirmation", "missing"] {
+                let mut state = serde_json::to_value(&committed).unwrap();
+                let changes = state["phase"]["source_acceptances"].as_array_mut().unwrap();
+                assert_eq!(changes.last().unwrap()["path"], case);
+                if field == "missing" {
+                    // A review alone, including a cancelled preview, has no receipt.
+                    changes.pop();
+                } else {
+                    changes.last_mut().unwrap()[field] = json!("");
+                }
+                store.save(&id, &state).unwrap();
+                let invalid = pm_agent::evaluation::observe(&w, "brownfield", None)
+                    .await
+                    .unwrap();
+                assert_eq!(gate(&invalid, "testcase"), "fail", "{field}");
+            }
+            store.save(&id, &committed).unwrap();
+            let accepted = w.read(case).unwrap();
+            save(case, &format!("{accepted}\nUnreviewed edit."));
+            let edited = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&edited, "testcase"), "fail");
+            save(case, &accepted);
             let stats = pm_agent::validation::run(&w, false).unwrap();
             assert_eq!(stats["source_review"]["steps"], json!([]));
             // A separate stale package must remain visible in the Vault report
@@ -11484,7 +11550,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
                 .await
                 .unwrap();
-            for key in ["partial_forecast", "no_assignments"] {
+            for key in ["partial_forecast", "no_assignments", "plan_revision"] {
                 assert!(
                     observed["checks"]
                         .as_array()
@@ -11495,6 +11561,34 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     observed["checks"]
                 );
             }
+            let approved = w.read(plan).unwrap();
+            save(plan, &format!("{approved}\nUnapproved change."));
+            let edited = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&edited, "plan_revision"), "fail");
+            save(plan, &approved);
+            // A prior save from another session cannot supply the predecessor.
+            let db =
+                rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let seed = format!("seed-{plan}");
+            assert_eq!(
+                db.execute(
+                    "UPDATE ledger SET session='other' WHERE call_id=?1",
+                    [&seed]
+                )
+                .unwrap(),
+                1
+            );
+            let foreign = pm_agent::evaluation::observe(&w, "brownfield", None)
+                .await
+                .unwrap();
+            assert_eq!(gate(&foreign, "plan_revision"), "fail");
+            db.execute(
+                "UPDATE ledger SET session=?1 WHERE call_id=?2",
+                [&id, &seed],
+            )
+            .unwrap();
         }
         if handoff {
             let dev = &f["forecast"]["items"][0];

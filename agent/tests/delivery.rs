@@ -747,3 +747,56 @@ fn invalid_current_sibling_blocks_only_the_affected_completion() {
             .contains("AC_COVERAGE")
     );
 }
+
+async fn observed_gate(w: &Workspace, id: &str) -> String {
+    let observation = pm_agent::evaluation::observe(w, "brownfield", None)
+        .await
+        .unwrap();
+    observation["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap()["outcome"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn isolated_version_two_is_not_a_committed_plan_revision() {
+    let (_dir, w) = fixture();
+    put(
+        &w,
+        "09_Operations/PLAN-FIRST.md",
+        json!({"type":"delivery_plan","id":"PLAN-FIRST","version":2,"doc_status":"draft","title":"First save","language":"en"}),
+    );
+    assert_eq!(observed_gate(&w, "plan_revision").await, "fail");
+}
+
+#[tokio::test]
+async fn design_observation_respects_native_case_policy_and_current_pins() {
+    let (_dir, w) = fixture();
+    let tc = "08_Verification/TC-1.md";
+    let pbi = "05_Backlog/PBI-1.md";
+    let mut metadata = records::read(&w, tc).unwrap().metadata;
+    metadata["covers_ac"] = json!(["PBI-1#AC-01"]);
+    metadata["sources"] =
+        json!([{"resource":pbi,"sha256":workspace::hash(w.read(pbi).unwrap().as_bytes())}]);
+    put(&w, tc, metadata);
+    let path = "05_Backlog/PBI-TECH.md";
+    let mut item = json!({"type":"pbi","id":"PBI-TECH","language":"en","title":"Technical","origins":["REQ-1"],"delivery_status":"proposed","work_type":"enabler"});
+    put(&w, path, item.clone());
+    assert_eq!(observed_gate(&w, "current_design").await, "pass");
+    item["work_type"] = json!("unknown");
+    put(&w, path, item.clone());
+    assert_eq!(observed_gate(&w, "current_design").await, "not_run");
+    item["work_type"] = json!("enabler");
+    put(&w, path, item);
+    workspace::atomic_write(
+        &w.path(pbi).unwrap(),
+        format!("{}\nChanged scope.", w.read(pbi).unwrap()).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(observed_gate(&w, "current_design").await, "fail");
+}
