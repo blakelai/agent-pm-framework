@@ -10312,6 +10312,15 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 }
                 let v = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&old,input,current),"findings":[],"question":"","body":""});
                 if p == dev {
+                    // A case can affect this package without citing its bytes.
+                    // An incomplete AC reference is not proof of independence.
+                    let ambiguous = "08_Verification/Cases/TC-AMBIGUOUS.md";
+                    save(ambiguous, &note(json!({"id":"TC-AMBIGUOUS","type":"testcase","title":"Ambiguous","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV"]}),"# Ambiguous").unwrap());
+                    let count = requests.lock().unwrap().len();
+                    let error = rejected(vec!["--review-source", dev]).await;
+                    assert!(error.contains("AC_COVERAGE"), "{error}");
+                    assert_eq!(requests.lock().unwrap().len(), count);
+                    std::fs::remove_file(w.path(ambiguous).unwrap()).unwrap();
                     queue.lock().unwrap().push_back(chat(
                         "",
                         vec![call(0, "decline", "submit_grounding_review", v.clone())],

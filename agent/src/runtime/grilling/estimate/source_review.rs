@@ -1,5 +1,7 @@
 //! Operator-only handoff. No author arguments, no implicit confirmation.
 use super::*;
+mod work_scope;
+use work_scope::{Outcome, Purpose};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(in crate::runtime::grilling) struct Acceptance {
@@ -28,91 +30,6 @@ impl Session {
             .any(|a| a.question == key)
     }
 
-    // Exact upstream records of one signed split pair. Include cases linked
-    // to either package, but never pull in sibling consumers of a shared REQ.
-    fn handoff_pins(
-        &self,
-        records: &records::Records,
-        key: &str,
-    ) -> Result<BTreeMap<String, String>> {
-        use std::collections::BTreeSet;
-        let b = self
-            .phase
-            .sizing
-            .get(key)
-            .context("Missing split estimate")?;
-        let (open, _) = b
-            .scope
-            .sibling
-            .as_ref()
-            .context("Missing pending sibling")?;
-        let mut roots = b.scope.pins.keys().cloned().collect::<BTreeSet<_>>();
-        roots.extend([key.to_owned(), open.clone(), b.publication.0.clone()]);
-        roots.extend(
-            self.phase
-                .source_acceptances
-                .iter()
-                .filter(|a| a.question == key)
-                .map(|a| a.path.clone()),
-        );
-        let packages = b
-            .scope
-            .packages()
-            .map(|p| {
-                records
-                    .active
-                    .iter()
-                    .find(|d| &d.path == p && d.kind == "pbi")
-                    .and_then(|d| d.id.as_deref())
-                    .context("Missing package identity")
-            })
-            .collect::<Result<BTreeSet<_>>>()?;
-        for d in records.active.iter().filter(|d| d.kind == "testcase") {
-            let mapped = d.metadata["covers_ac"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter_map(|s| s.split_once('#'))
-                .any(|(id, _)| packages.contains(id));
-            if mapped
-                || d.metadata["sources"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|row| b.scope.packages().any(|p| row["resource"] == *p))
-            {
-                roots.insert(d.path.clone());
-            }
-        }
-        let mut paths = clarification::dependency_closure(records, roots)?;
-        let mut legacy = Vec::new();
-        for q in records.active.iter().filter(|d| d.kind == "question") {
-            if q.metadata.get("clarification_schema").is_none() {
-                // Unscoped legacy records have no proof of independence.
-                legacy.push(q.path.clone());
-                continue;
-            }
-            let affected = clarification::affected_for_work(records, q, &paths)
-                .with_context(|| format!("Cannot verify Question scope: {}", q.path))?;
-            if q.path != *open {
-                ensure!(
-                    !affected.keys().any(|p| p == "*" || paths.contains(p)),
-                    "Another pending decision affects this handoff: {}",
-                    q.path
-                );
-            }
-        }
-        paths.extend(legacy);
-        paths
-            .into_iter()
-            .map(|p| {
-                let digest = hash(records.workspace.read(&p)?.as_bytes());
-                Ok((p, digest))
-            })
-            .collect()
-    }
-
     // This describes the current projection only. Neither a past acceptance
     // nor an empty frontier (cycles!) authorizes the next write.
     pub(super) fn completed_source_context(&self, w: &Workspace, key: &str) -> Option<String> {
@@ -127,16 +44,11 @@ impl Session {
             return None;
         }
         let records = records::Records::for_edit(w).ok()?;
-        let index = crate::freshness::Inventory::scan(&records);
-        let pins = self.handoff_pins(&records, key).ok()?;
-        let roots = pins.into_keys().collect::<Vec<_>>();
-        if !index
-            .project(&records, None, Some(&roots))
-            .summary()
-            .is_empty()
+        let work = self.evaluate_work(&records, Purpose::Continue(key)).ok()?;
+        if work.outcome != Outcome::Current
             || accepted
                 .iter()
-                .any(|(p, h)| !w.read(p).is_ok_and(|t| hash(t.as_bytes()) == *h))
+                .any(|(p, h)| work.pins.get(*p).map(String::as_str) != Some(*h))
         {
             return None;
         }
@@ -170,12 +82,6 @@ impl Session {
             );
         }
         let records = records::Records::for_edit(w)?;
-        let index = crate::freshness::Inventory::scan(&records);
-        let review = index.review(&records, None);
-        ensure!(
-            review.frontier.contains(&path),
-            "Select a draft from pm validate source_review.frontier"
-        );
         let old = w.read(path)?;
         let d = records::parse_document(path, &old)?;
         let id = d.id.as_deref().context("Missing target ID")?;
@@ -186,38 +92,15 @@ impl Session {
                 && d.metadata.get("capacity_source").is_none(),
             "Expected a unique editable draft"
         );
-        let mut matches = self.phase.sizing.iter().filter(|(_, b)| {
-            !b.full
-                && b.scope.sibling.is_some()
-                && b.scope.packages().any(|p| {
-                    p == path && d.kind == "pbi"
-                        || d.kind == "testcase"
-                            && path.starts_with("08_Verification/Cases/")
-                            && d.metadata["sources"]
-                                .as_array()
-                                .is_some_and(|a| a.iter().any(|r| r["resource"] == *p))
-                            && crate::traceability::case_criteria(&records, &d).is_ok_and(|items| {
-                                items.iter().any(|(item, _)| {
-                                    records.by_id(item).is_ok_and(|v| v.path == *p)
-                                })
-                            })
-                })
-        });
-        let (key, b) = matches
-            .next()
-            .context("No matching split estimate for this draft")?;
-        ensure!(matches.next().is_none(), "Ambiguous split estimate");
-        // Includes the exact publication, both Question hashes, plan and both PBI hashes.
-        self.estimate_update(w, key, UPDATE)?;
-        let (open, pin) = b.scope.sibling.as_ref().unwrap();
-        let q = records::read(w, open)?;
+        let work = self.evaluate_work(&records, Purpose::Review(&d))?;
         ensure!(
-            q.hash == *pin
-                && q.metadata["workflow_status"] == "open"
-                && q.metadata["session_id"] == self.id
-                && !clarification::withdrawn(&q),
-            "Pending question changed"
+            work.outcome == Outcome::Reviewable,
+            "Select a draft from pm validate source_review.frontier"
         );
+        let key = work.key;
+        let b = &self.phase.sizing[key];
+        let open = work.pending;
+        self.estimate_update(w, key, UPDATE)?;
         let mut meta = d.metadata.clone();
         let rows = meta["sources"]
             .as_array_mut()
@@ -281,7 +164,7 @@ impl Session {
             &self.questions,
             &self.history,
             &self.steering,
-            self.handoff_pins(&records, key)?,
+            work.pins,
         ))?);
         Ok(Proposed {
             key: key.clone(),
@@ -462,7 +345,9 @@ impl Session {
         let latest = self.draft_reviews.last().context("Missing review")?;
         let scoped = journal.basis.starts_with("scope-v1:");
         let mut pins = if scoped {
-            let mut pins = self.handoff_pins(&r, &journal.acceptance.question)?;
+            let mut pins = self
+                .evaluate_work(&r, Purpose::Recover(&journal.acceptance.question))?
+                .pins;
             ensure!(
                 pins.remove(path).is_some(),
                 "Target no longer belongs to the reviewed handoff"
