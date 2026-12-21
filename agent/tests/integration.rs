@@ -5554,16 +5554,43 @@ async fn check_saved_grounding_reuse(superseded: bool) {
 }
 #[tokio::test]
 async fn cancelling_read_only_grounding_preserves_pending_draft_without_uncertain_write() {
+    check_review_cancellation(false).await;
+}
+
+#[tokio::test]
+async fn cancelled_grounding_repair_stays_spent_on_reopen() {
+    check_review_cancellation(true).await;
+}
+
+async fn check_review_cancellation(repair: bool) {
     let (_dir, w) = fixture();
     let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let seen = Arc::new(tokio::sync::Notify::new());
-    let state = (args, seen.clone());
+    let state = (args, seen.clone(), repair);
     async fn handler(
-        State((args, seen)): State<(Value, Arc<tokio::sync::Notify>)>,
+        State((args, seen, repair)): State<(Value, Arc<tokio::sync::Notify>, bool)>,
         Json(req): Json<Value>,
     ) -> impl IntoResponse {
         if req["tools"][0]["function"]["name"] == "submit_grounding_review" {
+            if repair && req["messages"].as_array().unwrap().len() == 2 {
+                let path = "01_Sources/Assets/grounding.txt";
+                let mut assessments =
+                    assessment_values(args["content"].as_str().unwrap(), path, "One line");
+                assessments[1]["extra"] = json!(0);
+                return (
+                    [("content-type", "text/event-stream")],
+                    chat(
+                        "",
+                        vec![call(
+                            0,
+                            "bad",
+                            "submit_grounding_review",
+                            json!({"decision":"supported","checked_sources":[path],"assessments":assessments,"findings":[],"question":"","body":""}),
+                        )],
+                    ),
+                );
+            }
             seen.notify_one();
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             (
@@ -5607,20 +5634,31 @@ async fn cancelling_read_only_grounding_preserves_pending_draft_without_uncertai
         cancel.cancel();
     });
     result.unwrap();
+    let index = usize::from(repair);
     assert_eq!(s.status, Status::Cancelled);
     assert_eq!(
-        s.draft_reviews[0].outcome,
+        s.draft_reviews[index].outcome,
         Some(pm_agent::grounding::ReviewOutcome::Cancelled)
     );
-    assert_eq!(s.draft_reviews[0].state, "cancelled");
+    assert_eq!(s.draft_reviews[index].state, "cancelled");
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     assert!(rt.store.calls(&s.id).unwrap().is_empty());
     assert_eq!(s.pending.len(), 1);
     assert!(matches!(
-        s.request_ledger.as_ref().unwrap().requests[1].state,
+        s.request_ledger.as_ref().unwrap().requests[index + 1].state,
         pm_agent::budget::State::Cancelled
     ));
     task.abort();
+    if repair {
+        let mut reopened: Session = rt.store.load(&s.id).unwrap();
+        reopened.request_continue();
+        rt.run(&mut reopened, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(reopened.draft_reviews.len(), 2);
+        assert_eq!(reopened.request_ledger.unwrap().requests.len(), 3);
+        assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+    }
 }
 
 #[tokio::test]
@@ -7422,8 +7460,134 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
 }
 
 #[tokio::test]
+async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
+    let (_dir, w) = fixture();
+    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+    let src = "01_Sources/Assets/grounding.txt";
+    let valid = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+    let mut invalid = valid.clone();
+    invalid["assessments"][1]["unexpected"] = json!(true);
+    let usage = json!({"total_tokens":10});
+    let (url, _, requests, task) = server(vec![
+        budget_chat(
+            "",
+            vec![call(0, "write", "write_draft", args)],
+            usage.clone(),
+        ),
+        budget_chat(
+            "",
+            vec![call(0, "first", "submit_grounding_review", invalid)],
+            usage.clone(),
+        ),
+        budget_chat(
+            "",
+            vec![call(0, "second", "submit_grounding_review", valid)],
+            usage.clone(),
+        ),
+        budget_chat("Done.", vec![], usage),
+    ])
+    .await;
+    let mut cfg = config(url, Protocol::ChatCompletions);
+    cfg.session_limits.max_total_tokens = Some(15);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "prd").unwrap();
+    rt.input(&mut s, "Prepare the PRD.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::LimitReached, "{:?}", s.error);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(!w.path(&packet.path).unwrap().exists());
+    drop(rt);
+    cfg.session_limits.max_total_tokens = Some(25);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let paused: Session = rt.store.load(&s.id).unwrap();
+    for change in ["scope", "steering", "packet", "response", "same_defect"] {
+        let mut state = serde_json::to_value(&paused).unwrap();
+        let first = &mut state["draft_reviews"][0];
+        match change {
+            "scope" => first["execution_scopes"] = json!([{"question":"other"}]),
+            "packet" => first["packet"]["candidate"] = json!("Altered candidate"),
+            "response" => first["response"]["calls"][0]["arguments"] = json!("{}"),
+            "same_defect" => {
+                let original = &mut first["response"]["calls"][0]["arguments"];
+                *original = json!(
+                    original
+                        .as_str()
+                        .unwrap()
+                        .replace("unexpected", "different")
+                );
+            }
+            _ => {
+                state["steering"] = json!([{"correction_id":"later","turn_id":"next","received_at":"2026-12-01T00:00:00Z","sha256":hash(b"correction"),"requests_before_correction":2,"superseded_calls":[],"superseded_preview":null}])
+            }
+        }
+        rt.store.save(&paused.id, &state).unwrap();
+        let mut changed: Session = rt.store.load(&paused.id).unwrap();
+        changed.request_continue();
+        rt.run(&mut changed, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            changed.status,
+            Status::Failed,
+            "{change}: {:?}",
+            changed.error
+        );
+        assert_eq!(requests.lock().unwrap().len(), 2, "{change}");
+        assert!(!w.path(&packet.path).unwrap().exists());
+    }
+    rt.save(&paused).unwrap();
+    let mut s: Session = rt.store.load(&paused.id).unwrap();
+    s.request_continue();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::LimitReached, "{:?}", s.error);
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    assert!(!w.path(&packet.path).unwrap().exists());
+    drop(rt);
+    cfg.session_limits.max_total_tokens = Some(60);
+    let rt = Runtime::open(w.clone(), cfg).await.unwrap();
+    let checkpoint: Session = rt.store.load(&s.id).unwrap();
+    let mut changed = checkpoint.clone();
+    changed.draft_reviews[1].response = changed.draft_reviews[0].response.clone();
+    rt.save(&changed).unwrap();
+    let mut changed: Session = rt.store.load(&s.id).unwrap();
+    changed.request_continue();
+    rt.run(&mut changed, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        !w.path(&packet.path).unwrap().exists(),
+        "Reused a receipt inconsistent with its saved wire response"
+    );
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    rt.save(&checkpoint).unwrap();
+    let mut exact: Session = rt.store.load(&s.id).unwrap();
+    exact.request_continue();
+    rt.run(&mut exact, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(exact.status, Status::Completed, "{:?}", exact.error);
+    assert_eq!(w.read(&packet.path).unwrap(), packet.candidate);
+    assert_eq!(exact.draft_reviews.len(), 2);
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    task.abort();
+}
+
+#[tokio::test]
 async fn public_chat_repairs_only_verified_contract_conflicts_once() {
     for variant in [
+        "assessment_shape",
+        "assessment_transport",
+        "assessment_twice",
+        "assessment_then_roster",
+        "assessment_missing_support",
+        "assessment_bad_span",
+        "assessment_pending",
+        "assessment_extra_and_missing",
         "consistent",
         "roster",
         "bad_roster_twice",
@@ -7459,6 +7623,19 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
             "mixed_decision" | "disposition" | "invalid_revision"
         ) {
             args["content"]=json!(note(json!({"id":"BRD-GROUND","type":"brd","title":"Grounding fixture","doc_status":"draft","language":w.language().unwrap()}),"# Grounding fixture\n\nNo prerequisites exist.\nRefunds require manager approval.").unwrap());
+        }
+        if variant.starts_with("assessment_") {
+            let (meta, _) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+            let lines = (1..=9)
+                .map(|n| format!("Case {n}: integer durations from 1 through 7 are valid."))
+                .collect::<Vec<_>>();
+            args["content"] = json!(
+                note(
+                    meta,
+                    &format!("# Grounding fixture\n\n{}", lines.join("\n"))
+                )
+                .unwrap()
+            );
         }
         let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
         let path = w.path(&packet.path).unwrap();
@@ -7553,12 +7730,43 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
                 }
             }
         }
+        if variant.starts_with("assessment_") {
+            let src = "01_Sources/Assets/grounding.txt";
+            second = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+            conflict = second.clone();
+            conflict["assessments"][9]["findings_placeholder"] = json!("PRIVATE_REJECTED_TEXT");
+            match variant {
+                "assessment_twice" => second = conflict.clone(),
+                "assessment_then_roster" => {
+                    second = review_wire(second);
+                    second["checked_sources"] = json!([2]);
+                }
+                "assessment_missing_support" => conflict["assessments"][1]["evidence"] = json!([]),
+                "assessment_bad_span" => {
+                    conflict["assessments"][2]["evidence"][0]["end_line"] = json!(200)
+                }
+                "assessment_pending" => {
+                    conflict["assessments"][3]["classification"] = json!("needs_clarification")
+                }
+                "assessment_extra_and_missing" => {
+                    conflict["assessments"][1]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("rationale");
+                }
+                _ => {}
+            }
+        }
         let review =
             |name: &str, value| chat("", vec![call(0, name, "submit_grounding_review", value)]);
         let (url, _, requests, task) = server(vec![
             chat("", vec![call(0, "draft", "write_draft", args)]),
             review("initial", conflict),
-            review("repair", second),
+            if variant == "assessment_transport" {
+                "data: broken-provider-frame\n\n".into()
+            } else {
+                review("repair", second)
+            },
             chat("Finished.", vec![]),
         ])
         .await;
@@ -7586,7 +7794,11 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
         let req = requests.lock().unwrap().clone();
         let repaired = matches!(
             variant,
-            "consistent"
+            "assessment_shape"
+                | "assessment_transport"
+                | "assessment_twice"
+                | "assessment_then_roster"
+                | "consistent"
                 | "twice"
                 | "real_gap"
                 | "roster"
@@ -7594,7 +7806,7 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
                 | "stale_scope"
                 | "disposition"
         );
-        let saves = matches!(variant, "consistent" | "roster");
+        let saves = matches!(variant, "assessment_shape" | "consistent" | "roster");
         let asks = matches!(variant, "mixed_decision" | "disposition" | "real_gap");
         let packet_json: Value =
             serde_json::from_str(req[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -7669,6 +7881,26 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
                 s.draft_reviews[1].packet_sha256
             );
         }
+        if variant == "assessment_shape" {
+            use pm_agent::grounding::ReviewOutcome;
+            let [first, retry] = &s.draft_reviews[..] else {
+                panic!("Expected a full re-review")
+            };
+            assert_eq!(first.outcome, Some(ReviewOutcome::InvalidResponse));
+            assert!(first.review.is_none());
+            assert!(
+                first
+                    .response
+                    .as_ref()
+                    .unwrap()
+                    .to_string()
+                    .contains("findings_placeholder")
+            );
+            assert!(!req[2].to_string().contains("PRIVATE_REJECTED_TEXT"));
+            assert_eq!(retry.request_number, first.request_number + 1);
+            assert_eq!(retry.outcome, Some(ReviewOutcome::Supported));
+            assert_eq!(retry.candidate_sha256, first.candidate_sha256);
+        }
         if saves {
             assert!(out.status.success());
             assert_eq!(std::fs::read(&path).unwrap(), packet.candidate.as_bytes());
@@ -7700,7 +7932,20 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
             assert_eq!(requests.lock().unwrap().len(), 3);
             assert!(!path.exists());
         }
-        if matches!(variant, "twice" | "bad_roster_twice") {
+        if matches!(
+            variant,
+            "twice"
+                | "assessment_transport"
+                | "bad_roster_twice"
+                | "assessment_twice"
+                | "assessment_then_roster"
+        ) {
+            if variant == "assessment_transport" {
+                assert_eq!(
+                    s.draft_reviews[1].outcome,
+                    Some(pm_agent::grounding::ReviewOutcome::ProviderFailure)
+                );
+            }
             assert!(!out.status.success());
             let again = run(vec!["--session".into(), s.id.clone()]).await;
             assert!(!again.status.success());
