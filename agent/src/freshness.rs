@@ -263,6 +263,10 @@ struct Step<'a> {
 }
 
 impl Review<'_> {
+    pub(crate) fn is_current(&self) -> bool {
+        self.steps.is_empty()
+    }
+
     pub fn summary(&self) -> String {
         if self.steps.is_empty() {
             return String::new();

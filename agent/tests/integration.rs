@@ -1454,10 +1454,19 @@ fn invalid_skill_is_visible_without_breaking_document_browsing() {
 
 type Requests = Arc<Mutex<Vec<Value>>>;
 async fn server(responses: Vec<String>) -> (String, Queue, Requests, tokio::task::JoinHandle<()>) {
+    server_with_hook(responses, |_| {}).await
+}
+
+async fn server_with_hook(
+    responses: Vec<String>,
+    before_response: impl Fn(&str) + Send + Sync + 'static,
+) -> (String, Queue, Requests, tokio::task::JoinHandle<()>) {
+    type Hook = Arc<dyn Fn(&str) + Send + Sync>;
+    let hook: Hook = Arc::new(before_response);
     let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
     let requests = Arc::new(Mutex::new(vec![]));
     async fn handler(
-        State((q, r)): State<(Queue, Requests)>,
+        State((q, r, hook)): State<(Queue, Requests, Hook)>,
         Json(input): Json<Value>,
     ) -> impl IntoResponse {
         r.lock().unwrap().push(input);
@@ -1466,12 +1475,13 @@ async fn server(responses: Vec<String>) -> (String, Queue, Requests, tokio::task
             .unwrap()
             .pop_front()
             .expect("Unexpected provider request");
+        hook(&data);
         ([("content-type", "text/event-stream")], data)
     }
     let app = Router::new()
         .route("/v1/chat/completions", post(handler))
         .route("/v1/responses", post(handler))
-        .with_state((queue.clone(), requests.clone()));
+        .with_state((queue.clone(), requests.clone(), hook));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
@@ -5015,6 +5025,61 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     let review = json!({"decision":"supported","checked_sources":expected.sources.iter().map(|s|&s.path).collect::<Vec<_>>(),
         "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"supported","rationale":"Confirmed decision section.","evidence":[{"path":answer.path,"line":fixture_line(&answer.content,decision)}]}],
         "findings":[],"question":"","body":""});
+    // Hold the original citation fixed. Only one isolated defect may spend
+    // a repair request. A marker alone is never decision evidence.
+    let original = "01_Sources/Assets/measurement.txt";
+    atomic_write(&w.path(original).unwrap(), decision.as_bytes()).unwrap();
+    let mut probe = brd.clone();
+    probe["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":original,"sha256":hash(decision.as_bytes())}));
+    let line = fixture_line(&answer.content, decision);
+    for (extra, lo, hi, attempts) in [
+        (false, line - 1, line + 1, 2), // citation defect alone
+        (true, line - 1, line + 1, 1),  // same defect plus an extra key
+        (true, line - 1, line - 1, 1),  // marker alone alongside a good original
+        (true, line, line, 2),          // exact body, only an extra key
+    ] {
+        let mut mixed = review.clone();
+        mixed["checked_sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(original));
+        mixed["assessments"][1]["evidence"] = json!([
+            {"path":original,"line":1},
+            {"path":answer.path,"start_line":lo,"end_line":hi}
+        ]);
+        if extra {
+            mixed["assessments"][1]["extra"] = json!(true);
+        }
+        let start = requests.lock().unwrap().len();
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "probe", "write_draft", probe.clone())]),
+            chat("", vec![call(0, "mixed", "submit_grounding_review", mixed)]),
+            chat("Invalid second result", vec![]),
+        ]);
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg_path)
+            .args(["chat", "--session", &s.id])
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+        let failed: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(
+            requests.lock().unwrap().len() - start,
+            1 + attempts,
+            "extra={extra} locator={lo}..{hi}: {:?}",
+            failed.error
+        );
+        assert!(!w.path(&expected.path).unwrap().exists());
+        queue.lock().unwrap().clear();
+        rt.save(&resumed).unwrap();
+    }
     let start = requests.lock().unwrap().len();
     queue.lock().unwrap().extend([
         chat("", vec![call(0, "wrong", "read_document", wrong)]),
@@ -5554,16 +5619,43 @@ async fn check_saved_grounding_reuse(superseded: bool) {
 }
 #[tokio::test]
 async fn cancelling_read_only_grounding_preserves_pending_draft_without_uncertain_write() {
+    check_review_cancellation(false).await;
+}
+
+#[tokio::test]
+async fn cancelled_grounding_repair_stays_spent_on_reopen() {
+    check_review_cancellation(true).await;
+}
+
+async fn check_review_cancellation(repair: bool) {
     let (_dir, w) = fixture();
     let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let seen = Arc::new(tokio::sync::Notify::new());
-    let state = (args, seen.clone());
+    let state = (args, seen.clone(), repair);
     async fn handler(
-        State((args, seen)): State<(Value, Arc<tokio::sync::Notify>)>,
+        State((args, seen, repair)): State<(Value, Arc<tokio::sync::Notify>, bool)>,
         Json(req): Json<Value>,
     ) -> impl IntoResponse {
         if req["tools"][0]["function"]["name"] == "submit_grounding_review" {
+            if repair && req["messages"].as_array().unwrap().len() == 2 {
+                let path = "01_Sources/Assets/grounding.txt";
+                let mut assessments =
+                    assessment_values(args["content"].as_str().unwrap(), path, "One line");
+                assessments[1]["extra"] = json!(0);
+                return (
+                    [("content-type", "text/event-stream")],
+                    chat(
+                        "",
+                        vec![call(
+                            0,
+                            "bad",
+                            "submit_grounding_review",
+                            json!({"decision":"supported","checked_sources":[path],"assessments":assessments,"findings":[],"question":"","body":""}),
+                        )],
+                    ),
+                );
+            }
             seen.notify_one();
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             (
@@ -5607,20 +5699,31 @@ async fn cancelling_read_only_grounding_preserves_pending_draft_without_uncertai
         cancel.cancel();
     });
     result.unwrap();
+    let index = usize::from(repair);
     assert_eq!(s.status, Status::Cancelled);
     assert_eq!(
-        s.draft_reviews[0].outcome,
+        s.draft_reviews[index].outcome,
         Some(pm_agent::grounding::ReviewOutcome::Cancelled)
     );
-    assert_eq!(s.draft_reviews[0].state, "cancelled");
+    assert_eq!(s.draft_reviews[index].state, "cancelled");
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     assert!(rt.store.calls(&s.id).unwrap().is_empty());
     assert_eq!(s.pending.len(), 1);
     assert!(matches!(
-        s.request_ledger.as_ref().unwrap().requests[1].state,
+        s.request_ledger.as_ref().unwrap().requests[index + 1].state,
         pm_agent::budget::State::Cancelled
     ));
     task.abort();
+    if repair {
+        let mut reopened: Session = rt.store.load(&s.id).unwrap();
+        reopened.request_continue();
+        rt.run(&mut reopened, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(reopened.draft_reviews.len(), 2);
+        assert_eq!(reopened.request_ledger.unwrap().requests.len(), 3);
+        assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+    }
 }
 
 #[tokio::test]
@@ -7422,8 +7525,134 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
 }
 
 #[tokio::test]
+async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
+    let (_dir, w) = fixture();
+    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
+    let src = "01_Sources/Assets/grounding.txt";
+    let valid = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+    let mut invalid = valid.clone();
+    invalid["assessments"][1]["unexpected"] = json!(true);
+    let usage = json!({"total_tokens":10});
+    let (url, _, requests, task) = server(vec![
+        budget_chat(
+            "",
+            vec![call(0, "write", "write_draft", args)],
+            usage.clone(),
+        ),
+        budget_chat(
+            "",
+            vec![call(0, "first", "submit_grounding_review", invalid)],
+            usage.clone(),
+        ),
+        budget_chat(
+            "",
+            vec![call(0, "second", "submit_grounding_review", valid)],
+            usage.clone(),
+        ),
+        budget_chat("Done.", vec![], usage),
+    ])
+    .await;
+    let mut cfg = config(url, Protocol::ChatCompletions);
+    cfg.session_limits.max_total_tokens = Some(15);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "prd").unwrap();
+    rt.input(&mut s, "Prepare the PRD.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::LimitReached, "{:?}", s.error);
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(!w.path(&packet.path).unwrap().exists());
+    drop(rt);
+    cfg.session_limits.max_total_tokens = Some(25);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let paused: Session = rt.store.load(&s.id).unwrap();
+    for change in ["scope", "steering", "packet", "response", "same_defect"] {
+        let mut state = serde_json::to_value(&paused).unwrap();
+        let first = &mut state["draft_reviews"][0];
+        match change {
+            "scope" => first["execution_scopes"] = json!([{"question":"other"}]),
+            "packet" => first["packet"]["candidate"] = json!("Altered candidate"),
+            "response" => first["response"]["calls"][0]["arguments"] = json!("{}"),
+            "same_defect" => {
+                let original = &mut first["response"]["calls"][0]["arguments"];
+                *original = json!(
+                    original
+                        .as_str()
+                        .unwrap()
+                        .replace("unexpected", "different")
+                );
+            }
+            _ => {
+                state["steering"] = json!([{"correction_id":"later","turn_id":"next","received_at":"2026-12-01T00:00:00Z","sha256":hash(b"correction"),"requests_before_correction":2,"superseded_calls":[],"superseded_preview":null}])
+            }
+        }
+        rt.store.save(&paused.id, &state).unwrap();
+        let mut changed: Session = rt.store.load(&paused.id).unwrap();
+        changed.request_continue();
+        rt.run(&mut changed, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            changed.status,
+            Status::Failed,
+            "{change}: {:?}",
+            changed.error
+        );
+        assert_eq!(requests.lock().unwrap().len(), 2, "{change}");
+        assert!(!w.path(&packet.path).unwrap().exists());
+    }
+    rt.save(&paused).unwrap();
+    let mut s: Session = rt.store.load(&paused.id).unwrap();
+    s.request_continue();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::LimitReached, "{:?}", s.error);
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    assert!(!w.path(&packet.path).unwrap().exists());
+    drop(rt);
+    cfg.session_limits.max_total_tokens = Some(60);
+    let rt = Runtime::open(w.clone(), cfg).await.unwrap();
+    let checkpoint: Session = rt.store.load(&s.id).unwrap();
+    let mut changed = checkpoint.clone();
+    changed.draft_reviews[1].response = changed.draft_reviews[0].response.clone();
+    rt.save(&changed).unwrap();
+    let mut changed: Session = rt.store.load(&s.id).unwrap();
+    changed.request_continue();
+    rt.run(&mut changed, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(
+        !w.path(&packet.path).unwrap().exists(),
+        "Reused a receipt inconsistent with its saved wire response"
+    );
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    rt.save(&checkpoint).unwrap();
+    let mut exact: Session = rt.store.load(&s.id).unwrap();
+    exact.request_continue();
+    rt.run(&mut exact, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(exact.status, Status::Completed, "{:?}", exact.error);
+    assert_eq!(w.read(&packet.path).unwrap(), packet.candidate);
+    assert_eq!(exact.draft_reviews.len(), 2);
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    task.abort();
+}
+
+#[tokio::test]
 async fn public_chat_repairs_only_verified_contract_conflicts_once() {
     for variant in [
+        "assessment_shape",
+        "assessment_transport",
+        "assessment_twice",
+        "assessment_then_roster",
+        "assessment_missing_support",
+        "assessment_bad_span",
+        "assessment_pending",
+        "assessment_extra_and_missing",
         "consistent",
         "roster",
         "bad_roster_twice",
@@ -7459,6 +7688,19 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
             "mixed_decision" | "disposition" | "invalid_revision"
         ) {
             args["content"]=json!(note(json!({"id":"BRD-GROUND","type":"brd","title":"Grounding fixture","doc_status":"draft","language":w.language().unwrap()}),"# Grounding fixture\n\nNo prerequisites exist.\nRefunds require manager approval.").unwrap());
+        }
+        if variant.starts_with("assessment_") {
+            let (meta, _) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+            let lines = (1..=9)
+                .map(|n| format!("Case {n}: integer durations from 1 through 7 are valid."))
+                .collect::<Vec<_>>();
+            args["content"] = json!(
+                note(
+                    meta,
+                    &format!("# Grounding fixture\n\n{}", lines.join("\n"))
+                )
+                .unwrap()
+            );
         }
         let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
         let path = w.path(&packet.path).unwrap();
@@ -7553,12 +7795,43 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
                 }
             }
         }
+        if variant.starts_with("assessment_") {
+            let src = "01_Sources/Assets/grounding.txt";
+            second = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+            conflict = second.clone();
+            conflict["assessments"][9]["findings_placeholder"] = json!("PRIVATE_REJECTED_TEXT");
+            match variant {
+                "assessment_twice" => second = conflict.clone(),
+                "assessment_then_roster" => {
+                    second = review_wire(second);
+                    second["checked_sources"] = json!([2]);
+                }
+                "assessment_missing_support" => conflict["assessments"][1]["evidence"] = json!([]),
+                "assessment_bad_span" => {
+                    conflict["assessments"][2]["evidence"][0]["end_line"] = json!(200)
+                }
+                "assessment_pending" => {
+                    conflict["assessments"][3]["classification"] = json!("needs_clarification")
+                }
+                "assessment_extra_and_missing" => {
+                    conflict["assessments"][1]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("rationale");
+                }
+                _ => {}
+            }
+        }
         let review =
             |name: &str, value| chat("", vec![call(0, name, "submit_grounding_review", value)]);
         let (url, _, requests, task) = server(vec![
             chat("", vec![call(0, "draft", "write_draft", args)]),
             review("initial", conflict),
-            review("repair", second),
+            if variant == "assessment_transport" {
+                "data: broken-provider-frame\n\n".into()
+            } else {
+                review("repair", second)
+            },
             chat("Finished.", vec![]),
         ])
         .await;
@@ -7586,7 +7859,11 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
         let req = requests.lock().unwrap().clone();
         let repaired = matches!(
             variant,
-            "consistent"
+            "assessment_shape"
+                | "assessment_transport"
+                | "assessment_twice"
+                | "assessment_then_roster"
+                | "consistent"
                 | "twice"
                 | "real_gap"
                 | "roster"
@@ -7594,7 +7871,7 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
                 | "stale_scope"
                 | "disposition"
         );
-        let saves = matches!(variant, "consistent" | "roster");
+        let saves = matches!(variant, "assessment_shape" | "consistent" | "roster");
         let asks = matches!(variant, "mixed_decision" | "disposition" | "real_gap");
         let packet_json: Value =
             serde_json::from_str(req[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
@@ -7669,6 +7946,26 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
                 s.draft_reviews[1].packet_sha256
             );
         }
+        if variant == "assessment_shape" {
+            use pm_agent::grounding::ReviewOutcome;
+            let [first, retry] = &s.draft_reviews[..] else {
+                panic!("Expected a full re-review")
+            };
+            assert_eq!(first.outcome, Some(ReviewOutcome::InvalidResponse));
+            assert!(first.review.is_none());
+            assert!(
+                first
+                    .response
+                    .as_ref()
+                    .unwrap()
+                    .to_string()
+                    .contains("findings_placeholder")
+            );
+            assert!(!req[2].to_string().contains("PRIVATE_REJECTED_TEXT"));
+            assert_eq!(retry.request_number, first.request_number + 1);
+            assert_eq!(retry.outcome, Some(ReviewOutcome::Supported));
+            assert_eq!(retry.candidate_sha256, first.candidate_sha256);
+        }
         if saves {
             assert!(out.status.success());
             assert_eq!(std::fs::read(&path).unwrap(), packet.candidate.as_bytes());
@@ -7700,7 +7997,20 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
             assert_eq!(requests.lock().unwrap().len(), 3);
             assert!(!path.exists());
         }
-        if matches!(variant, "twice" | "bad_roster_twice") {
+        if matches!(
+            variant,
+            "twice"
+                | "assessment_transport"
+                | "bad_roster_twice"
+                | "assessment_twice"
+                | "assessment_then_roster"
+        ) {
+            if variant == "assessment_transport" {
+                assert_eq!(
+                    s.draft_reviews[1].outcome,
+                    Some(pm_agent::grounding::ReviewOutcome::ProviderFailure)
+                );
+            }
             assert!(!out.status.success());
             let again = run(vec!["--session".into(), s.id.clone()]).await;
             assert!(!again.status.success());
@@ -9792,14 +10102,27 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
-    for (split, days, handoff) in [
-        (false, 2., false),
-        (true, 2., false),
-        (true, 2.25, false),
-        (true, 2.5, false),
-        (true, 1.75, false),
-        (true, 2., true),
-    ] {
+    let invalid = [
+        ("workflow_status", json!("open")),
+        ("workflow_status", json!("approved")),
+        ("owner", json!("Test A")),
+        ("sprint", json!(2)),
+        ("baseline_id", json!("BL-1")),
+    ];
+    for (split, days, handoff, rejected_plan) in [
+        (false, 2., false, None),
+        (true, 2., false, None),
+        (true, 2.25, false, None),
+        (true, 2.5, false, None),
+        (true, 1.75, false, None),
+        (true, 2., true, None),
+    ]
+    .into_iter()
+    .chain(
+        invalid
+            .into_iter()
+            .map(|field| (true, 2., false, Some(field))),
+    ) {
         let input = "04_Requirements/REQ-CURRENT.md";
         let case = "08_Verification/Cases/TC-CURRENT.md";
         let requirement = |body: &str| {
@@ -9852,7 +10175,11 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         }
         for (path, id) in [(dev, "PBI-DEV"), (qa, "PBI-QA")] {
             let (role, values, dependencies) = if path == dev {
-                ("Dev", "1 | 2 | 3", json!([]))
+                (
+                    "Dev",
+                    if handoff { "2 | 3 | 4" } else { "1 | 2 | 3" },
+                    json!([]),
+                )
             } else {
                 ("QA", "0.5 | 1 | 1.5", json!(["PBI-DEV"]))
             };
@@ -9901,7 +10228,29 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         } else {
             original
         };
-        save(plan, &original);
+        let original = if handoff || days == 1.75 || rejected_plan.is_some() {
+            let (mut meta, body) = workspace::parse_note(&original).unwrap();
+            if let Some((field, value)) = &rejected_plan {
+                meta[*field] = value.clone();
+            } else {
+                meta["workflow_status"] = if handoff { json!("draft") } else { Value::Null };
+            }
+            if handoff {
+                w.save_draft(
+                    plan,
+                    &note(meta, &body).unwrap(),
+                    None,
+                    &[pin(src), pin("04_Requirements/BRD-1.md")],
+                )
+                .unwrap();
+            } else {
+                save(plan, &note(meta, &body).unwrap());
+            }
+            w.read(plan).unwrap()
+        } else {
+            save(plan, &original);
+            original
+        };
         let reverse = days == 1.75;
         let (dev, qa) = if reverse { (qa, dev) } else { (dev, qa) };
         let (first_index, second_index) = if reverse { (1, 0) } else { (0, 1) };
@@ -9957,10 +10306,24 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         } else {
             ask("Expected effort for both packages?", json!([dev, qa, plan]))
         };
-        let (url, queue, requests, server) = server(vec![chat(
-            "",
-            vec![call(0, "both", "ask_clarification", first)],
-        )])
+        // Install only after CLI startup, when the store has checked its schema.
+        let database = w.path(".pm-agent/runtime.sqlite3").unwrap();
+        let (url, queue, requests, server) = server_with_hook(
+            vec![chat("", vec![call(0, "both", "ask_clarification", first)])],
+            move |response| {
+                if response.contains("interrupt-preview") {
+                    rusqlite::Connection::open(&database)
+                        .unwrap()
+                        .execute_batch(
+                            r#"
+                    CREATE TRIGGER block_preview BEFORE UPDATE ON sessions
+                    WHEN instr(NEW.payload,'"source_preview":[')>0
+                    BEGIN SELECT RAISE(ABORT,'preview blocked'); END;"#,
+                        )
+                        .unwrap();
+                }
+            },
+        )
         .await;
         let cfg = w.path(".pm-agent/config.toml").unwrap();
         atomic_write(
@@ -10032,6 +10395,22 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             chat("Staged.", vec![]),
         ]);
         run(vec!["--session", &id, "--answer", rule, answer]).await;
+        if let Some((field, _)) = rejected_plan {
+            let expected = if field == "workflow_status" {
+                "Expected a single unassigned delivery draft"
+            } else {
+                "Require distinct unassigned draft inputs"
+            };
+            assert!(
+                load().history.iter().any(|e| e["role"] == "tool"
+                    && e["content"].as_str().is_some_and(|v| v.contains(expected))),
+                "{field}"
+            );
+            assert!(load().questions.iter().all(|q| q.is_pending()));
+            assert_eq!(w.read(plan).unwrap(), original);
+            server.abort();
+            continue;
+        }
         if days == 2.5 {
             assert!(load().history.iter().any(|e| {
                 e["role"] == "tool"
@@ -10209,7 +10588,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .push(json!("04_Requirements/BRD-1.md"));
             let before = w.read(dev).unwrap();
             let current = &requirement(
-                "# Paper\n\nAC-01: Verify. Dev 1 / 2 / 3, QA 0.5 / 1 / 1.5 historical comparison.",
+                "# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
             );
             let ps = [input, dev, qa];
             let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),"# Test\n\nVerify.").unwrap();
@@ -10257,12 +10636,59 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 }
                 let v = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&old,input,current),"findings":[],"question":"","body":""});
                 if p == dev {
-                    queue.lock().unwrap().push_back(chat(
-                        "",
-                        vec![call(0, "decline", "submit_grounding_review", v.clone())],
-                    ));
+                    // A case can affect this package without citing its bytes.
+                    // An incomplete AC reference is not proof of independence.
+                    let ambiguous = "08_Verification/Cases/TC-AMBIGUOUS.md";
+                    save(ambiguous, &note(json!({"id":"TC-AMBIGUOUS","type":"testcase","title":"Ambiguous","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV"]}),"# Ambiguous").unwrap());
+                    let count = requests.lock().unwrap().len();
+                    let error = rejected(vec!["--review-source", dev]).await;
+                    assert!(error.contains("AC_COVERAGE"), "{error}");
+                    assert_eq!(requests.lock().unwrap().len(), count);
+                    std::fs::remove_file(w.path(ambiguous).unwrap()).unwrap();
+                    let mut malformed = v.clone();
+                    malformed["assessments"][1]["findings_placeholder"] = json!(true);
+                    queue.lock().unwrap().extend([
+                        chat(
+                            "",
+                            vec![call(0, "extra", "submit_grounding_review", malformed)],
+                        ),
+                        chat(
+                            "",
+                            vec![call(0, "decline", "submit_grounding_review", v.clone())],
+                        ),
+                    ]);
                     let first = run(vec!["--session", &id, "--review-source", dev]).await;
                     let token = first.split("--accept-source ").last().unwrap().trim();
+                    let reopened = run(vec!["--session", &id, "--review-source", dev]).await;
+                    assert_eq!(reopened, first);
+                    save(input, &format!("{current}\nChanged."));
+                    rejected(vec!["--review-source", dev]).await;
+                    rejected(vec!["--review-source", dev, "--accept-source", token]).await;
+                    save(input, current);
+                    let mut retained = load();
+                    let attempts = &retained.draft_reviews;
+                    let [.., first, retry] = &attempts[..] else {
+                        panic!("Missing source re-review")
+                    };
+                    assert_eq!(first.call_id, retry.call_id);
+                    assert_eq!(first.packet_sha256, retry.packet_sha256);
+                    assert_eq!(
+                        first.outcome,
+                        Some(pm_agent::grounding::ReviewOutcome::InvalidResponse)
+                    );
+                    assert_eq!(
+                        retry.outcome,
+                        Some(pm_agent::grounding::ReviewOutcome::Supported)
+                    );
+                    assert_eq!(retry.request_number, first.request_number + 1);
+                    {
+                        let req = requests.lock().unwrap();
+                        assert_eq!(req.len(), count + 2);
+                        assert_eq!(req[count]["messages"][0], req[count + 1]["messages"][0]);
+                        assert_eq!(req[count]["messages"][1], req[count + 1]["messages"][2]);
+                        assert_eq!(req[count]["tools"], req[count + 1]["tools"]);
+                    }
+                    assert_eq!(w.read(dev).unwrap(), old);
                     run(vec![
                         "--session",
                         &id,
@@ -10273,11 +10699,58 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     ])
                     .await;
                     rejected(vec!["--review-source", dev, "--accept-source", token]).await;
+                    let rt = Runtime::open_chat(w.clone(), Config::load(&cfg).unwrap())
+                        .await
+                        .unwrap();
+                    rt.review_source(&mut retained, dev, Some(token))
+                        .await
+                        .unwrap_err();
                     assert_eq!(w.read(dev).unwrap(), old);
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+
+                    // Branch this synthetic checkpoint to exercise an exhausted repair
+                    // across two separate CLI processes, then continue the happy path.
+                    let checkpoint = load();
+                    let mut broken = v.clone();
+                    broken["assessments"][1]["extra"] = json!("x");
+                    for name in ["bad-first", "bad-second"] {
+                        queue.lock().unwrap().push_back(chat(
+                            "",
+                            vec![call(0, name, "submit_grounding_review", broken.clone())],
+                        ));
+                    }
+                    rejected(vec!["--review-source", dev]).await;
+                    let exhausted = load();
+                    assert_eq!(
+                        exhausted.draft_reviews.len(),
+                        checkpoint.draft_reviews.len() + 2
+                    );
+                    rejected(vec!["--review-source", dev]).await;
+                    assert_eq!(requests.lock().unwrap().len(), count + 4);
+                    assert_eq!(load().draft_reviews.len(), exhausted.draft_reviews.len());
+                    assert_eq!(w.read(dev).unwrap(), old);
+                    store.save(&id, &checkpoint).unwrap();
+                }
+                if p == qa {
+                    let mut malformed = v.clone();
+                    malformed["assessments"][0]["extra"] = json!(false);
+                    queue.lock().unwrap().push_back(chat(
+                        "",
+                        vec![call(0, "qa-extra", "submit_grounding_review", malformed)],
+                    ));
                 }
                 queue.lock().unwrap().push_back(chat(
                     "",
-                    vec![call(0, "check", "submit_grounding_review", v)],
+                    vec![call(
+                        0,
+                        if p == dev || p == qa {
+                            "interrupt-preview"
+                        } else {
+                            "check"
+                        },
+                        "submit_grounding_review",
+                        v,
+                    )],
                 ));
                 let other_q = "07_Decisions/QUESTION-OTHER.md";
                 let question = |scope: Value| {
@@ -10292,7 +10765,64 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 if p == dev || p == qa {
                     save(other_q, &question(json!(["PBI-OTHER"])));
                 }
+                let count = requests.lock().unwrap().len();
+                let unblock = || {
+                    rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                        .unwrap()
+                        .execute_batch("DROP TRIGGER block_preview")
+                        .unwrap()
+                };
+                if p == dev {
+                    // A new operation after cancellation, then retry in the same runtime.
+                    let rt = Runtime::open_chat(w.clone(), Config::load(&cfg).unwrap())
+                        .await
+                        .unwrap();
+                    let mut active = load();
+                    let err = rt.review_source(&mut active, p, None).await.unwrap_err();
+                    assert!(format!("{err:#}").contains("preview blocked"), "{err:#}");
+                    unblock();
+                    assert_eq!(requests.lock().unwrap().len(), count + 1);
+                    assert_eq!(w.read(p).unwrap(), old);
+                    rt.review_source(&mut active, p, None).await.unwrap();
+                    assert_eq!(requests.lock().unwrap().len(), count + 1);
+                }
+                if p == qa {
+                    // A fresh process must replay the persisted repair, never call again.
+                    let err = rejected(vec!["--review-source", p]).await;
+                    assert!(err.contains("preview blocked"), "{err}");
+                    unblock();
+                    let saved = load();
+                    let last = saved.draft_reviews.last().unwrap();
+                    assert_eq!(
+                        last.outcome,
+                        Some(pm_agent::grounding::ReviewOutcome::Supported)
+                    );
+                    assert!(
+                        serde_json::to_value(&saved).unwrap()["phase"]["source_preview"].is_null()
+                    );
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                    assert_eq!(w.read(p).unwrap(), old);
+                    save(input, &format!("{current}\nChanged."));
+                    rejected(vec!["--review-source", p]).await;
+                    save(input, current);
+                    save(p, &format!("{old}\nChanged."));
+                    rejected(vec!["--review-source", p]).await;
+                    save(p, &old);
+                    let mut invalid = saved.clone();
+                    invalid.draft_reviews.last_mut().unwrap().response = saved.draft_reviews
+                        [saved.draft_reviews.len() - 2]
+                        .response
+                        .clone();
+                    store.save(&id, &invalid).unwrap();
+                    rejected(vec!["--review-source", p]).await;
+                    store.save(&id, &saved).unwrap();
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                    assert_eq!(w.read(p).unwrap(), old);
+                }
                 let preview = run(vec!["--session", &id, "--review-source", p]).await;
+                if p == qa {
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                }
                 let token = preview
                     .split("--accept-source ")
                     .last()
@@ -10361,15 +10891,69 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                             active.draft_reviews.last().unwrap().packet.candidate
                         );
                     }
+                    // Replay a process interruption after durable intent but before replacement.
+                    // SQLite rejects foreign triggers on open. Reload the session
+                    // through the existing runtime until fault injection ends.
+                    active = load();
+                    let candidate = w.read(p).unwrap();
+                    save(p, &old);
+                    let pending = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, None).await.unwrap_err()
+                    );
+                    assert!(
+                        pending.contains("Original draft still present"),
+                        "{pending}"
+                    );
+                    save(p, &format!("{old}\nConflicting edit."));
+                    let conflict = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, Some(token))
+                            .await
+                            .unwrap_err()
+                    );
+                    assert!(conflict.contains("Target missing or changed"), "{conflict}");
+                    save(p, &old);
+                    let interrupted = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, Some(token))
+                            .await
+                            .unwrap_err()
+                    );
+                    assert!(
+                        interrupted.contains("confirmation blocked"),
+                        "{interrupted}"
+                    );
+                    assert_eq!(w.read(p).unwrap(), candidate);
+                    let modified = || {
+                        std::fs::metadata(w.path(p).unwrap())
+                            .unwrap()
+                            .modified()
+                            .unwrap()
+                    };
+                    let written = modified();
+                    let pending = format!(
+                        "{:#}",
+                        rt.review_source(&mut active, p, None).await.unwrap_err()
+                    );
+                    assert!(pending.contains("already written"), "{pending}");
+                    rt.review_source(&mut active, p, Some(token))
+                        .await
+                        .unwrap_err();
+                    assert_eq!(modified(), written);
+                    same(&active);
                     // Only a disjoint, well-formed decision may change between
                     // the durable replacement and the final session commit.
-                    for ids in [
-                        json!(["PBI-DEV"]),
-                        json!(["REQ-CURRENT"]),
-                        json!(["MISSING"]),
-                        json!([]),
+                    let (mut wide, body) = workspace::parse_note(&question(json!([]))).unwrap();
+                    wide["blocking_scope"] = json!("project");
+                    for changed in [
+                        question(json!(["PBI-DEV"])),
+                        question(json!(["REQ-CURRENT"])),
+                        question(json!(["MISSING"])),
+                        question(json!([])),
+                        note(wide, &body).unwrap(),
                     ] {
-                        save(other_q, &question(ids));
+                        save(other_q, &changed);
                         let e = rt
                             .review_source(&mut active, p, Some(token))
                             .await
@@ -10428,6 +11012,8 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     }
                     save(other_q, &stale);
                     db.execute_batch("DROP TRIGGER after_apply").unwrap();
+                    let pending = rejected(vec!["--review-source", p]).await;
+                    assert!(pending.contains("already written"), "{pending}");
                     let duplicate = "04_Requirements/REQ-DUP.md";
                     save(duplicate, current);
                     rejected(apply.clone()).await;
@@ -10453,7 +11039,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     }
                     same(&active);
                     if p == dev {
+                        save(p, &old);
                         rt.review_source(&mut active, p, Some(token)).await.unwrap();
+                        assert_eq!(w.read(p).unwrap(), candidate);
                         same(&active);
                         assert_eq!(
                             serde_json::to_value(&active).unwrap()["phase"]["source_acceptances"]
@@ -10467,6 +11055,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                         continue;
                     }
                 }
+                let modified = || {
+                    std::fs::metadata(w.path(p).unwrap())
+                        .unwrap()
+                        .modified()
+                        .unwrap()
+                };
+                let before_retry = modified();
                 run(vec![
                     "--session",
                     &id,
@@ -10476,11 +11071,25 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     token,
                 ])
                 .await;
+                if p == qa {
+                    assert_eq!(modified(), before_retry);
+                    assert_eq!(
+                        serde_json::to_value(load()).unwrap()["phase"]["source_acceptances"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        2
+                    );
+                }
                 assert_eq!(
                     w.read(p).unwrap(),
                     load().draft_reviews.last().unwrap().packet.candidate
                 );
                 rejected(apply).await;
+                if p == qa {
+                    assert_eq!(requests.lock().unwrap().len(), count + 2);
+                    assert_eq!(modified(), before_retry);
+                }
                 assert_eq!(w.read(plan).unwrap(), original);
                 assert_eq!(w.read(sibling).unwrap(), unchanged);
             }
@@ -10859,6 +11468,19 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             assert!(pm_agent::grounding::Packet::prepare(&w, &dropped).is_err());
         }
         let f = calculate();
+        if handoff {
+            let dev = &f["forecast"]["items"][0];
+            assert_eq!(dev["historical_comparison"], 3.0);
+            assert_eq!(dev["remaining"], 2.0);
+            assert!(dev["original"].is_null());
+            let caps = f["forecast"]["caps"].as_array().unwrap();
+            assert!(
+                !caps.is_empty()
+                    && caps
+                        .iter()
+                        .all(|c| c["effort"] == 0.0 && c["items"] == json!([]))
+            );
+        }
         if split {
             assert_eq!(
                 f["totals"],

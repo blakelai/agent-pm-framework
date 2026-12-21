@@ -2374,7 +2374,7 @@ impl Runtime {
                             self.save(s)?;
                             continue;
                         }
-                        Err(error) if error.is::<grounding::ContractConflict>() => {
+                        Err(error) if grounding::repairable(&error) => {
                             ensure!(!cancel.is_cancelled(), "Cancelled before review repair");
                             if steering.is_cancelled() {
                                 return Ok(());
@@ -3019,41 +3019,13 @@ impl Runtime {
             .steering
             .last()
             .map_or(0, |receipt| receipt.requests_before_correction);
-        let mut prior = s
-            .draft_reviews
-            .iter()
-            .filter(|r| r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id());
-        let conflict =
-            prior.find(|r| r.contract_repair.is_some() || !r.conflicting_units.is_empty());
         let mut history = vec![];
-        if let Some(previous) = conflict {
-            ensure!(
-                previous.packet_sha256 == digest
-                    && previous.packet.fingerprint()? == digest
-                    && previous.execution_scopes == scopes
-                    && previous.request_number > reviewed_after,
-                "Review packet, steering or execution scope changed. Discard the pending draft and re-plan."
-            );
-            let feedback = previous.verify_repair(packet)?;
-            if let Some(retry) = prior.next() {
-                ensure!(
-                    retry.state == "completed"
-                        && retry.packet_sha256 == digest
-                        && retry.execution_scopes == scopes
-                        && prior.next().is_none(),
-                    "Grounding contract repair already attempted; discard the pending draft and re-plan"
-                );
-                return Ok(retry.review.clone());
+        match packet.review_step(&s.draft_reviews, call.local_id(), &scopes, reviewed_after)? {
+            grounding::ReviewStep::Reuse(review) => return Ok(Some(review.clone())),
+            grounding::ReviewStep::Repair(feedback) => {
+                history.push(json!({"role":"user","content":feedback}))
             }
-            history.push(json!({"role":"user","content":format!("One contract repair. {feedback} Reassess every unit of the unchanged packet under the same policy. Findings must correspond exactly to needs_clarification units. Never infer missing facts, drop real gaps or assume approval. Return one complete review.")}));
-        } else if let Some(previous) = s.draft_reviews.iter().rev().find(|r| {
-            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
-                && r.packet_sha256 == digest
-                && r.execution_scopes == scopes
-                && r.state == "completed"
-                && r.request_number > reviewed_after
-        }) {
-            return Ok(previous.review.clone());
+            grounding::ReviewStep::Request => {}
         }
         ensure!(!cancel.is_cancelled(), "Cancelled before grounding review");
         if self.pause_for_limit(s, events)? {
@@ -3140,52 +3112,31 @@ impl Runtime {
             .unwrap()
             .finish(state, result.as_ref().ok().and_then(|c| c.usage.clone()));
         s.usage = result.as_ref().ok().and_then(|c| c.usage.clone());
-        s.draft_reviews.last_mut().unwrap().response = result
-            .as_ref()
-            .ok()
-            .map(|c| json!({"text":c.text,"calls":c.calls}));
         use grounding::ReviewOutcome;
-        let failure = if cancel.is_cancelled() {
-            ReviewOutcome::Cancelled
-        } else if result.is_err() {
-            ReviewOutcome::ProviderFailure
-        } else {
-            ReviewOutcome::InvalidResponse
-        };
-        let reviewed = result
-            .and_then(|c| grounding::parse(packet, &c))
-            .map_err(|error| {
-                let message = format!("{} {error:#}", failure.guidance());
-                if !cancel.is_cancelled()
-                    && let Some(conflict) = error.downcast_ref::<grounding::ContractConflict>()
-                {
-                    s.draft_reviews.last_mut().unwrap().contract_repair =
-                        Some(conflict.to_string());
-                }
-                error.context(message)
-            });
         let observation = s.draft_reviews.last_mut().unwrap();
-        match &reviewed {
-            Ok(review) => {
-                observation.state = "completed".into();
-                observation.outcome = Some(match review.decision {
-                    grounding::Decision::Supported => ReviewOutcome::Supported,
-                    grounding::Decision::NeedsClarification => ReviewOutcome::HumanDecision,
-                    grounding::Decision::ReviseDraft => ReviewOutcome::RevisionRequired,
-                });
-                observation.review = Some(review.clone());
+        let (reviewed, failure) = match result {
+            _ if cancel.is_cancelled() => (
+                Err(anyhow::anyhow!("Grounding review cancelled")),
+                ReviewOutcome::Cancelled,
+            ),
+            Err(error) => (Err(error), ReviewOutcome::ProviderFailure),
+            Ok(completion) => (
+                observation.assess(&completion),
+                ReviewOutcome::InvalidResponse,
+            ),
+        };
+        let reviewed = reviewed.map_err(|error| {
+            let message = format!("{} {error:#}", failure.guidance());
+            observation.state = if failure == ReviewOutcome::Cancelled {
+                "cancelled"
+            } else {
+                "failed"
             }
-            Err(error) => {
-                observation.state = if cancel.is_cancelled() {
-                    "cancelled"
-                } else {
-                    "failed"
-                }
-                .into();
-                observation.outcome = Some(failure);
-                observation.error = Some(error.to_string());
-            }
-        }
+            .into();
+            observation.outcome = Some(failure);
+            observation.error = Some(message.clone());
+            error.context(message)
+        });
         self.save(s)?;
         Ok(Some(reviewed?))
     }

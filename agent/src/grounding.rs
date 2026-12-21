@@ -1,11 +1,13 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
 pub mod package_forecast;
+mod protocol;
 use crate::{
     provider::{Completion, ToolSpec},
     tools,
     workspace::{Workspace, hash, parse_note},
 };
 use anyhow::{Context, Result, ensure};
+pub(crate) use protocol::{ReviewStep, repairable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1420,7 +1422,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 #[derive(Debug)]
-pub(crate) enum ContractConflict {
+enum ContractConflict {
     PlanningOnly(Vec<usize>),
     EmptySupport(Vec<usize>),
     BlankRows(Vec<(usize, usize, usize, usize)>),
@@ -1585,8 +1587,15 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
-    let mut value: Value = serde_json::from_str(&calls[0].arguments)?;
-    tools::validate_arguments(&packet.spec().parameters, &value)?;
+    let value: Value = serde_json::from_str(&calls[0].arguments)?;
+    let schema = packet.spec().parameters;
+    if let Err(error) = tools::validate_arguments(&schema, &value) {
+        return Err(protocol::diagnose(packet, &schema, value).unwrap_or(error));
+    }
+    check_review(packet, value)
+}
+
+fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     let mut blanks = vec![];
     let bad_roster = decode_sources(packet, &mut value, &mut blanks)?;
     // Only the validated wire format crosses this boundary. Historical observations
@@ -2240,57 +2249,4 @@ pub struct Observation {
     #[serde(default)]
     pub response: Option<Value>,
     pub error: Option<String>,
-}
-
-impl Observation {
-    /// Older sessions may carry a repair marker from before prerequisite
-    /// validation. Only the original wire response can establish eligibility.
-    pub(crate) fn verify_repair(&self, packet: &Packet) -> Result<String> {
-        let calls: Vec<crate::provider::Call> = serde_json::from_value(
-            self.response.as_ref().context("Missing original review")?["calls"].clone(),
-        )?;
-        let error = parse_calls(packet, &calls)
-            .err()
-            .context("Expected a contradictory review")?;
-        ensure!(
-            error.is::<ContractConflict>()
-                && self.contract_repair.as_deref() == Some(error.to_string().as_str()),
-            "Saved review is ineligible for repair: {error}"
-        );
-        let mut feedback = error.to_string();
-        if matches!(
-            error.downcast_ref::<ContractConflict>(),
-            Some(ContractConflict::DecisionLines(_))
-        ) {
-            // Only relay numeric locators from the already schema-checked response.
-            // No model-authored text, rejected decision spans or inferred corrections.
-            let original: Value = serde_json::from_str(&calls[0].arguments)?;
-            let bodies = packet.decision_bodies();
-            let mut rows = Vec::new();
-            for unit in original["assessments"]
-                .as_array()
-                .context("Missing assessments")?
-            {
-                for span in unit["evidence"]
-                    .as_array()
-                    .context("Missing evidence list")?
-                {
-                    let source = span["source_id"].as_u64().context("Missing source ID")?;
-                    if !bodies.iter().any(|b| b.source_id as u64 == source) {
-                        rows.push(json!([
-                            unit["unit_id"],
-                            source,
-                            span["start_line"],
-                            span["end_line"]
-                        ]));
-                    }
-                }
-            }
-            feedback.push_str(" Keep the printed physical line numbers, including blank rows. Never renumber by nonblank text or cite a blank row alone. Recheck all evidence; retain unchanged citations wherever supported.");
-            if !rows.is_empty() && rows.len() <= 128 {
-                feedback.push_str(&format!(" Prior non-decision locators [unit,source,start,end] for comparison only, not proof: {}",Value::Array(rows)));
-            }
-        }
-        Ok(feedback)
-    }
 }

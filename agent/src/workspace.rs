@@ -10,6 +10,11 @@ use std::{
 };
 use walkdir::WalkDir;
 
+/// A draft may omit the workflow field. Open is a distinct workflow state.
+pub(crate) fn draft_workflow(meta: &Value) -> bool {
+    meta["workflow_status"].is_null() || meta["workflow_status"] == "draft"
+}
+
 pub(crate) const SETTINGS: &str = "00_Governance/Settings.md";
 pub const MAX_FILE: u64 = 2 * 1024 * 1024;
 pub(crate) const DRAFT_ROOTS: &[&str] = &[
@@ -472,8 +477,7 @@ impl Workspace {
             "Agent drafts cannot advance delivery status"
         );
         ensure!(
-            m.get("workflow_status")
-                .is_none_or(|v| v.is_null() || v == "draft" || v == "open"),
+            draft_workflow(&m) || m["workflow_status"] == "open",
             "Agent drafts cannot approve workflow outcomes"
         );
         ensure!(
