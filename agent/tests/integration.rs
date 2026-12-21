@@ -5015,6 +5015,61 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
     let review = json!({"decision":"supported","checked_sources":expected.sources.iter().map(|s|&s.path).collect::<Vec<_>>(),
         "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"supported","rationale":"Confirmed decision section.","evidence":[{"path":answer.path,"line":fixture_line(&answer.content,decision)}]}],
         "findings":[],"question":"","body":""});
+    // Hold the original citation fixed. Only one isolated defect may spend
+    // a repair request. A marker alone is never decision evidence.
+    let original = "01_Sources/Assets/measurement.txt";
+    atomic_write(&w.path(original).unwrap(), decision.as_bytes()).unwrap();
+    let mut probe = brd.clone();
+    probe["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":original,"sha256":hash(decision.as_bytes())}));
+    let line = fixture_line(&answer.content, decision);
+    for (extra, lo, hi, attempts) in [
+        (false, line - 1, line + 1, 2), // citation defect alone
+        (true, line - 1, line + 1, 1),  // same defect plus an extra key
+        (true, line - 1, line - 1, 1),  // marker alone alongside a good original
+        (true, line, line, 2),          // exact body, only an extra key
+    ] {
+        let mut mixed = review.clone();
+        mixed["checked_sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(original));
+        mixed["assessments"][1]["evidence"] = json!([
+            {"path":original,"line":1},
+            {"path":answer.path,"start_line":lo,"end_line":hi}
+        ]);
+        if extra {
+            mixed["assessments"][1]["extra"] = json!(true);
+        }
+        let start = requests.lock().unwrap().len();
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "probe", "write_draft", probe.clone())]),
+            chat("", vec![call(0, "mixed", "submit_grounding_review", mixed)]),
+            chat("Invalid second result", vec![]),
+        ]);
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg_path)
+            .args(["chat", "--session", &s.id])
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success());
+        let failed: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(
+            requests.lock().unwrap().len() - start,
+            1 + attempts,
+            "extra={extra} locator={lo}..{hi}: {:?}",
+            failed.error
+        );
+        assert!(!w.path(&expected.path).unwrap().exists());
+        queue.lock().unwrap().clear();
+        rt.save(&resumed).unwrap();
+    }
     let start = requests.lock().unwrap().len();
     queue.lock().unwrap().extend([
         chat("", vec![call(0, "wrong", "read_document", wrong)]),

@@ -20,67 +20,59 @@ pub(crate) fn repairable(error: &anyhow::Error) -> bool {
     error.is::<ContractConflict>() || error.is::<AssessmentFields>()
 }
 
-// Only ordinary, otherwise supported assessments qualify. No sanitized
-// response is produced. A successful diagnosis is still a failed review.
-pub(super) fn diagnose(packet: &Packet, schema: &Value, mut value: Value) -> Option<anyhow::Error> {
+// Only an isolated shape defect qualifies. The temporary view can disqualify
+// a retry, never produce a receipt. The observation keeps the original bytes.
+pub(super) fn diagnose(packet: &Packet, schema: &Value, mut view: Value) -> Option<anyhow::Error> {
     use jsonschema::error::ValidationErrorKind;
-    let validator = jsonschema::validator_for(schema).ok()?;
-    let mut indices = vec![];
-    for error in validator.iter_errors(&value) {
-        if !matches!(error.kind, ValidationErrorKind::AdditionalProperties { .. }) {
-            return None;
-        }
-        indices.push(
-            error
-                .instance_path
-                .to_string()
-                .strip_prefix("/assessments/")?
-                .parse()
-                .ok()?,
-        );
-    }
     let meta = parse_note(&packet.candidate).ok()?.0;
-    if indices.is_empty()
-        || value["decision"] != "supported"
-        || value.get("decision_impact").is_some()
-        || !value["findings"].as_array()?.is_empty()
-        || value["question"] != ""
-        || value["body"] != ""
+    if view["decision"] != "supported"
+        || view.get("decision_impact").is_some()
         || packet.partial_line.is_some()
         || meta.get("pending_decisions").is_some()
         || meta.get("capacity_source").is_some()
         || scoped_packages(&meta).is_some()
         || meta["advisory_only"] == true
-        || packet.units != review_units(&packet.candidate).ok()?
     {
         return None;
     }
-    let mut blanks = vec![];
-    if !decode_sources(packet, &mut value, &mut blanks)
-        .ok()?
-        .is_empty()
-        || !blanks.is_empty()
-    {
-        return None;
-    }
-    let mut remaining: BTreeSet<_> = packet.units.iter().map(|u| u.id).collect();
-    for a in value["assessments"].as_array()? {
-        if !remaining.remove(&(a["unit_id"].as_u64()? as usize))
-            || a["rationale"].as_str()?.trim().is_empty()
-            || a["classification"] == "needs_clarification"
-        {
+    let validator = jsonschema::validator_for(schema).ok()?;
+    let mut defects = Vec::new();
+    for error in validator.iter_errors(&view) {
+        let ValidationErrorKind::AdditionalProperties { unexpected } = error.kind else {
             return None;
-        }
-        if a["classification"] == "supported" {
-            let evidence: Vec<Support> = serde_json::from_value(a["evidence"].clone()).ok()?;
-            if !evidence.iter().any(|e| packet.independent_quote(e, false)) {
-                return None;
-            }
-        }
+        };
+        let index: usize = error
+            .instance_path
+            .to_string()
+            .strip_prefix("/assessments/")?
+            .parse()
+            .ok()?;
+        defects.push((index, unexpected));
     }
-    remaining
-        .is_empty()
-        .then(|| AssessmentFields(indices).into())
+    let mut indices = Vec::new();
+    for (index, fields) in defects {
+        let item = view["assessments"].get_mut(index)?.as_object_mut()?;
+        for field in fields {
+            item.remove(&field)?;
+        }
+        indices.push(index);
+    }
+    if indices.is_empty() || !validator.is_valid(&view) {
+        return None;
+    }
+    // Run every semantic check, including evidence-specific conflicts. A
+    // good original must not mask another locator outside a decision body.
+    let diagnostic = check_review(packet, view).ok()?;
+    if diagnostic
+        .assessments
+        .iter()
+        .flat_map(|a| &a.evidence)
+        .all(|e| packet.independent_quote(e, false))
+    {
+        Some(AssessmentFields(indices).into())
+    } else {
+        None
+    }
 }
 
 impl Review {

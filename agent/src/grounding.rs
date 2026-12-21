@@ -1587,11 +1587,15 @@ fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Revie
         calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
-    let mut value: Value = serde_json::from_str(&calls[0].arguments)?;
+    let value: Value = serde_json::from_str(&calls[0].arguments)?;
     let schema = packet.spec().parameters;
     if let Err(error) = tools::validate_arguments(&schema, &value) {
         return Err(protocol::diagnose(packet, &schema, value).unwrap_or(error));
     }
+    check_review(packet, value)
+}
+
+fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     let mut blanks = vec![];
     let bad_roster = decode_sources(packet, &mut value, &mut blanks)?;
     // Only the validated wire format crosses this boundary. Historical observations
