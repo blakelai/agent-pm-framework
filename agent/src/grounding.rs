@@ -866,9 +866,8 @@ impl Packet {
 
     pub(crate) fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
         let path = tools::string(args, "path")?;
-        let mut pending: VecDeque<(usize, String, String)> = args["citations"]
-            .as_array()
-            .unwrap()
+        let citations = args["citations"].as_array().context("Missing citations")?;
+        let mut pending: VecDeque<(usize, String, String)> = citations
             .iter()
             .enumerate()
             .map(|(index, c)| {
@@ -883,6 +882,7 @@ impl Packet {
         let mut resolved_answers = BTreeMap::new();
         let mut archive_pins = BTreeMap::new();
         let mut extractions = Vec::new();
+        let records = std::cell::LazyCell::new(|| crate::records::Records::for_edit(w));
         let mut bytes = candidate.len();
         while let Some((index, source_path, expected)) = pending.pop_front() {
             ensure!(
@@ -931,6 +931,25 @@ impl Packet {
             if !crate::clarification::is_captured_input(&source_path)
                 && let Ok((meta, _)) = parse_note(&text)
             {
+                // Immutable snapshot bytes can still match after a newer sync.
+                // Recheck managed evidence on every rebuild, including transitive
+                // citations, without adding the latest snapshot to the fingerprint.
+                if meta["type"] == "evidence"
+                    && !meta["repo_id"].is_null()
+                    && crate::records::MANAGED
+                        .iter()
+                        .any(|root| std::path::Path::new(&source_path).starts_with(root))
+                {
+                    let index = records
+                        .as_ref()
+                        .map_err(|_| anyhow::anyhow!("Cannot verify repository evidence scope"))?;
+                    let claim = index.by_id(tools::string(&meta, "id")?)?;
+                    ensure!(
+                        claim.path == source_path && claim.hash == digest,
+                        "Repository evidence changed"
+                    );
+                    crate::source_navigation::evidence_originals(index, claim, citations)?;
+                }
                 if meta.get("clarification_schema").is_some() && meta.get("answer_path").is_some() {
                     let document = crate::records::read(w, &source_path)?;
                     crate::clarification::answer(w, &document)?;

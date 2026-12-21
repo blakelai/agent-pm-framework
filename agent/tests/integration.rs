@@ -14489,6 +14489,15 @@ async fn evd_preflight_docx_review_checks_archive_and_extracted_text() {
 
 #[tokio::test]
 async fn evd_preflight_research_rechecks_secondary_but_not_unrelated_capture() {
+    check_wiki_capture(false).await;
+}
+
+#[tokio::test]
+async fn research_preview_rechecks_secondary_but_not_unrelated_capture() {
+    check_wiki_capture(true).await;
+}
+
+async fn check_wiki_capture(preview: bool) {
     use pm_agent::{records::Records, research, sources};
     for changed in ["secondary", "other"] {
         let (_dir, w) = fixture();
@@ -14531,16 +14540,116 @@ async fn evd_preflight_research_rechecks_secondary_but_not_unrelated_capture() {
             .collect();
         let finding=serde_json::from_value(json!({"packet_sha256":packet["packet_sha256"],"document_language":packet["document_language"],"conclusion":"Keep the booking number.","citations":citations,"limitations":"Static."})).unwrap();
         research::record(&w, &plan, &finding).unwrap();
-        std::fs::write(repo.path().join(format!("wiki/{changed}.md")), "Changed.").unwrap();
-        assert_ne!(sync().await, snap);
+        let resync = async {
+            std::fs::write(repo.path().join(format!("wiki/{changed}.md")), "Changed.").unwrap();
+            assert_ne!(sync().await, snap);
+        };
         let paths: Vec<_> = packet["files"]
             .as_array()
             .unwrap()
             .iter()
             .map(|f| f["path"].as_str().unwrap())
             .collect();
-        check_origin_write(&w, "EVD-WIKI", vec![], &paths, changed == "other", false).await;
+        if preview {
+            check_research_preview(&w, &paths, resync, changed == "other").await;
+        } else {
+            resync.await;
+            check_origin_write(&w, "EVD-WIKI", vec![], &paths, changed == "other", false).await;
+        }
     }
+}
+
+async fn check_research_preview(
+    w: &Workspace,
+    paths: &[&str],
+    resync: impl Future<Output = ()>,
+    valid: bool,
+) {
+    let claim = "01_Sources/Evidence/EVD-WIKI.md";
+    let path = "04_Requirements/PRD-WIKI.md";
+    let content = note(
+        json!({
+            "id":"PRD-WIKI", "type":"prd", "title":"Booking", "doc_status":"draft",
+            "language":w.language().unwrap(), "evidence":["EVD-WIKI"]
+        }),
+        "# Booking\n\nKeep the booking number.",
+    )
+    .unwrap();
+    let args = json!({
+        "path":path, "content":content, "expected_hash":null,
+        "citations":[{"path":claim,"sha256":hash(w.read(claim).unwrap().as_bytes())}]
+    });
+    let review = json!({
+        "decision":"supported", "checked_sources":[claim,paths[0],paths[1]],
+        "assessments":assessment_values(&content,paths[0],&w.read(paths[0]).unwrap()),
+        "findings":[], "question":"", "body":""
+    });
+    let (url, _, requests, server) = server(vec![
+        chat("", vec![call(0, "proposal", "write_draft", args)]),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Confirmed draft saved.", vec![]),
+    ])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let proposed = json_chat(w)
+        .args(["--stage", "prd", "Propose a PRD draft."])
+        .output()
+        .await
+        .unwrap();
+    assert!(proposed.status.success(), "{proposed:?}");
+    let store =
+        pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let (id, _) = store.sessions().unwrap().pop().unwrap();
+    let before: Session = store.load(&id).unwrap();
+    let preview = before.draft_preview.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(!w.path(path).unwrap().exists());
+    resync.await;
+    let applied = json_chat(w)
+        .args(["--session", &id, "--apply-draft", &preview.id])
+        .output()
+        .await
+        .unwrap();
+    let after: Session = store.load(&id).unwrap();
+    assert_eq!(after.draft_reviews.len(), 1);
+    assert_eq!(
+        after.draft_reviews[0].packet_sha256,
+        before.draft_reviews[0].packet_sha256
+    );
+    if valid {
+        assert!(applied.status.success(), "{applied:?}");
+        assert_eq!(after.status, Status::Completed);
+        assert_eq!(
+            w.read(path).unwrap(),
+            before.draft_reviews[0].packet.candidate
+        );
+        assert_eq!(requests.lock().unwrap().len(), 3);
+    } else {
+        assert_eq!(after.status, Status::Failed);
+        assert!(after.error.unwrap().contains("Draft preview is stale"));
+        assert!(!w.path(path).unwrap().exists());
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+    assert_eq!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request["tools"][0]["function"]["name"] == "submit_grounding_review")
+            .count(),
+        1
+    );
+    server.abort();
 }
 
 #[tokio::test]
