@@ -54,6 +54,18 @@ pub(crate) fn visible(path: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.'))
 }
 
+/// An arbitrary note outside the active records can also declare type evidence.
+pub(crate) fn active_evidence<'a>(records: &'a Records, path: &str) -> Option<&'a Document> {
+    records.active.iter().find(|d| {
+        d.path == path
+            && d.kind == "evidence"
+            && visible(path)
+            && d.id
+                .as_deref()
+                .is_some_and(|id| records::identifier(id).is_ok())
+    })
+}
+
 /// Return the exact pins required for the declared claim. Research notes
 /// already carry their own recursive sources, checked by the packet builder.
 pub(crate) fn evidence_originals(
