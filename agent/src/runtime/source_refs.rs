@@ -126,6 +126,7 @@ pub(super) fn evidence_feedback(
     let mut invalid = Vec::new();
     let mut hints = Vec::new();
     let mut unverified = Vec::new();
+    let mut archives = Vec::new();
     let mut originals = std::collections::BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut check_pin = |path: &str, sha: &str| {
@@ -168,9 +169,14 @@ pub(super) fn evidence_feedback(
             continue;
         }
         check_pin(&doc.path, &doc.hash);
-        match source_navigation::evidence_original(&records, doc) {
-            Ok((path, sha)) => {
-                originals.insert(path, sha);
+        match source_navigation::evidence_originals(&records, doc, citations) {
+            Ok(pins) => {
+                if let [(asset, sha), (text, text_sha)] = pins.as_slice()
+                    && crate::sources::document_archive(asset)
+                {
+                    archives.push(json!({"index":index,"original":{"path":asset,"sha256":sha},"extraction":{"path":text,"sha256":text_sha},"locator":doc.metadata["locator"]}));
+                }
+                originals.extend(pins);
             }
             Err(_) => unverified.push(index),
         }
@@ -182,12 +188,9 @@ pub(super) fn evidence_feedback(
     });
     for (path, sha) in originals {
         if !citations.iter().any(|c| c["path"] == path)
-            && indirect.as_ref().is_some_and(|packet| {
-                packet
-                    .sources
-                    .iter()
-                    .any(|s| s.path == path && s.sha256 == sha)
-            })
+            && indirect
+                .as_ref()
+                .is_some_and(|packet| packet.pins().any(|(p, h)| p == &path && h == &sha))
         {
             continue;
         }
@@ -198,8 +201,9 @@ pub(super) fn evidence_feedback(
         return Ok(None);
     }
     Ok(Some(json!({
-        "error":"Pin declared evidence and its original sources. Check missing_citations with read_document (path and expected_sha256). Use the canonical Vault path for invalid links where supplied. Indices are zero-based. Recheck stale pins and restore or recapture unverified originals before resubmitting write_draft.",
+        "error":"Pin declared evidence and its original sources. For archive_evidence, cite the verified binary pin directly from missing_citations. Never use read_document on the binary. Inspect the separate extraction at the locator and other readable missing pins with read_document (path and expected_sha256). Use the canonical Vault path for invalid links where supplied. Indices are zero-based. Recheck stale pins and restore or recapture unverified originals before resubmitting write_draft.",
         "missing_citations":missing,
+        "archive_evidence":archives,
         "stale_citations":stale,
         "invalid_evidence_indices":invalid,
         "canonical_evidence_paths":hints,

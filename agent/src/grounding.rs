@@ -92,6 +92,9 @@ pub struct Packet {
     pub candidate_sha256: String,
     pub candidate: String,
     pub sources: Vec<Source>,
+    /// Integrity-only originals. Only the verified extracted text has line IDs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub archive_pins: BTreeMap<String, String>,
     /// Missing only in historical audit records; new reviews require the complete inventory.
     #[serde(default)]
     pub units: Vec<Unit>,
@@ -495,6 +498,15 @@ pub(crate) fn discussion_pair(meta: &Value, path: &str) -> bool {
 }
 
 impl Packet {
+    /// Version checks cover both the numbered sources and any archived
+    /// originals. Only numbered sources are eligible for reviewer quotes.
+    pub(crate) fn pins(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.sources
+            .iter()
+            .map(|s| (&s.path, &s.sha256))
+            .chain(&self.archive_pins)
+    }
+
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let (meta, _) = parse_note(tools::string(args, "content")?)?;
         ensure!(
@@ -869,6 +881,8 @@ impl Packet {
             .collect::<Result<_>>()?;
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
         let mut resolved_answers = BTreeMap::new();
+        let mut archive_pins = BTreeMap::new();
+        let mut extractions = Vec::new();
         let mut bytes = candidate.len();
         while let Some((index, source_path, expected)) = pending.pop_front() {
             ensure!(
@@ -884,6 +898,23 @@ impl Packet {
                 continue;
             }
             crate::clarification::correction::ensure_current_source(w, &source_path)?;
+            if crate::sources::document_archive(&source_path) {
+                if let Some(previous) = archive_pins.get(&source_path) {
+                    ensure!(previous == &expected, "Conflicting archive versions");
+                    continue;
+                }
+                ensure!(
+                    sources.len() + archive_pins.len() < 64,
+                    "Too many grounding sources"
+                );
+                extractions.push(crate::source_navigation::archive_extraction(
+                    w,
+                    &source_path,
+                    &expected,
+                )?);
+                archive_pins.insert(source_path, expected);
+                continue;
+            }
             let text = w.read(&source_path)?;
             let digest = hash(text.as_bytes());
             ensure!(
@@ -893,7 +924,7 @@ impl Packet {
             );
             bytes += text.len();
             ensure!(
-                sources.len() < 64 && bytes <= 256 * 1024,
+                sources.len() + archive_pins.len() < 64 && bytes <= 256 * 1024,
                 "Grounding packet exceeds 64 sources or 256 KiB; narrow the draft and evidence scope. Nothing was truncated"
             );
             // Follow versioned provenance rather than trusting a generated intermediary.
@@ -953,6 +984,12 @@ impl Packet {
                 },
             );
         }
+        for (text, sha) in extractions {
+            ensure!(
+                sources.get(&text).is_some_and(|s| s.sha256 == sha),
+                "Pin the current extraction {text} alongside its archive"
+            );
+        }
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
         let (meta, body) = parse_note(&candidate)?;
         check_upstream_pins(w, &meta, &sources)?;
@@ -967,6 +1004,7 @@ impl Packet {
             partial_line: None,
             candidate,
             sources: sources.into_values().collect(),
+            archive_pins,
         })
     }
     // Use the same canonical, pinned question/asset pair as independent_quote.

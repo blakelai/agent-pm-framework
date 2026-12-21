@@ -153,7 +153,7 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
             let current = r.active.iter().find(|a| a.path == path);
             let digest = current
                 .map(|a| a.hash.clone())
-                .or_else(|| r.workspace.read(path).ok().map(|s| hash(s.as_bytes())));
+                .or_else(|| crate::sources::citation_digest(&r.workspace, path).ok());
             if digest.as_deref() == Some(pin) {
                 continue;
             }

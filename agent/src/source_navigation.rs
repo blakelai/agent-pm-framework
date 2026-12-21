@@ -54,13 +54,17 @@ pub(crate) fn visible(path: &str) -> bool {
             .all(|part| !part.is_empty() && !part.starts_with('.'))
 }
 
-/// Resolve only the primary file that this claim pins. A material source
-/// note, an extraction or a repository catalogue is not the original.
-pub(crate) fn evidence_original(r: &Records, claim: &Document) -> Result<(String, String)> {
+/// Return the exact pins required for the declared claim. Research notes
+/// already carry their own recursive sources, checked by the packet builder.
+pub(crate) fn evidence_originals(
+    r: &Records,
+    claim: &Document,
+    citations: &[Value],
+) -> Result<Vec<(String, String)>> {
     let m = &claim.metadata;
     let w = &r.workspace;
     let digest = records::string(m, "source_sha256")?;
-    let path = if !m["repo_id"].is_null() {
+    if !m["repo_id"].is_null() {
         ensure!(
             m["source_id"].is_null() && m["source"].is_null(),
             "Conflicting evidence origins"
@@ -74,52 +78,89 @@ pub(crate) fn evidence_original(r: &Records, claim: &Document) -> Result<(String
             "Invalid repository"
         );
         let snapshot = records::string(m, "snapshot_id")?;
-        let file = records::string(m, "source_path")?;
-        ensure!(visible(&file), "Hidden capture");
         let capture = sources::manifest_index(w, &repo, &snapshot)?;
-        ensure!(
-            capture["files"].get(&file) == Some(&m["source_sha256"])
-                && capture["revision"] == m["revision"]
-                && capture["dirty"] == m["dirty"],
-            "Invalid snapshot provenance"
-        );
+        let pins = sources::capture_pins(m, &capture)?;
         let latest = records::string(&registration.metadata, "latest_snapshot")?;
+        let current = if latest == snapshot {
+            &capture
+        } else {
+            &sources::manifest_index(w, &repo, &latest)?
+        };
+        let mut required = Vec::new();
+        for (name, sha) in &pins {
+            ensure!(visible(name), "Hidden capture");
+            let path = sources::captured_path(&snapshot, name);
+            sources::checked_text(w, &path, sha)?;
+            required.push((path, sha.as_str().context("Invalid pin")?.to_owned()));
+        }
         if latest != snapshot {
             ensure!(
-                sources::manifest_index(w, &repo, &latest)?["files"].get(&file)
-                    == Some(&m["source_sha256"]),
+                sources::changed_capture_files(w, &pins, current)?.is_empty(),
                 "Evidence differs from latest capture"
             );
-            sources::checked_text(
-                w,
-                &sources::captured_path(&latest, &file),
-                &m["source_sha256"],
-            )?;
         }
-        sources::captured_path(&snapshot, &file)
-    } else {
-        let id = records::string(m, "source_id")?;
-        records::identifier(&id)?;
-        let source = r.by_id(&id)?;
+        return Ok(required);
+    }
+    let id = records::string(m, "source_id")?;
+    records::identifier(&id)?;
+    let source = r.by_id(&id)?;
+    ensure!(
+        source.kind == "source" && visible(&source.path),
+        "Invalid source"
+    );
+    // Older material claims may have only the ID and digest.
+    if !m["source"].is_null() {
         ensure!(
-            source.kind == "source" && visible(&source.path),
-            "Invalid source"
+            r.resolve_path(&records::string(m, "source")?)? == source.path,
+            "Inconsistent material link"
         );
-        // Older material claims may have only the ID and digest.
-        if !m["source"].is_null() {
-            ensure!(
-                r.resolve_path(&records::string(m, "source")?)? == source.path,
-                "Inconsistent material link"
-            );
-        }
-        let (asset, expected) = material_asset(source)?;
-        ensure!(expected == digest, "Source version differs from evidence");
-        asset.to_owned()
-    };
-    ensure!(visible(&path), "Hidden input");
-    crate::clarification::correction::ensure_current_source(w, &path)?;
-    sources::checked_text(w, &path, &m["source_sha256"])?;
-    Ok((path, digest))
+    }
+    let (asset, expected) = material_asset(source)?;
+    ensure!(expected == digest, "Source version differs from evidence");
+    ensure!(visible(asset), "Hidden input");
+    crate::clarification::correction::ensure_current_source(w, asset)?;
+    let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
+    ensure!(hash(&raw) == digest, "Original source changed");
+    let mut pins = vec![(asset.to_owned(), digest)];
+    if sources::document_archive(asset)
+        || citations
+            .iter()
+            .any(|c| c["path"] == format!("01_Sources/Extracted/{id}.md"))
+    {
+        pins.push(sources::verified_extraction(w, source, &raw)?);
+    } else {
+        ensure!(
+            raw.len() as u64 <= MAX_FILE && std::str::from_utf8(&raw).is_ok(),
+            "Original requires review"
+        );
+    }
+    Ok(pins)
+}
+
+/// The original is an integrity pin only. Require an unambiguous registered
+/// source and the current intake extraction before it can enter a draft.
+pub(crate) fn archive_extraction(
+    w: &Workspace,
+    asset: &str,
+    digest: &str,
+) -> Result<(String, String)> {
+    ensure!(
+        visible(asset) && sources::document_archive(asset),
+        "Invalid archive"
+    );
+    let r = Records::for_edit(w)?;
+    let mut matches = r
+        .active
+        .iter()
+        .filter(|d| d.kind == "source" && d.metadata["asset"] == asset);
+    let source = matches.next().context("Unregistered archive")?;
+    ensure!(
+        matches.next().is_none() && visible(&source.path) && source.metadata["sha256"] == digest,
+        "Ambiguous or stale archive"
+    );
+    let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
+    ensure!(hash(&raw) == digest, "Source hash mismatch: {asset}");
+    sources::verified_extraction(w, source, &raw)
 }
 
 pub fn list(w: &Workspace, args: &Value) -> Result<Value> {

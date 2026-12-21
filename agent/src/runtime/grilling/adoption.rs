@@ -50,10 +50,9 @@ fn project(
             .review
             .as_ref()
             .and_then(|review| r.packet.applied_unit(review, question))
-        && r.packet.sources.iter().all(|source| {
-            clarification::correction::ensure_current_source(w, &source.path).is_ok()
-                && w.read(&source.path)
-                    .is_ok_and(|text| hash(text.as_bytes()) == source.sha256)
+        && r.packet.pins().all(|(path, sha)| {
+            clarification::correction::ensure_current_source(w, path).is_ok()
+                && crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
         })
     {
         row["state"] = json!("reflected");

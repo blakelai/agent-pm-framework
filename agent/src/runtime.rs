@@ -3110,9 +3110,8 @@ impl Runtime {
             packet: packet.clone(),
             candidate_sha256: packet.candidate_sha256.clone(),
             sources: packet
-                .sources
-                .iter()
-                .map(|r| json!({"path":r.path,"sha256":r.sha256}))
+                .pins()
+                .map(|(path, sha)| json!({"path":path,"sha256":sha}))
                 .collect(),
             request_number: ledger.requests.len(),
             execution_scopes: scopes.clone(),

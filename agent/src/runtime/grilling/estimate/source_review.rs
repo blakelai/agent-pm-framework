@@ -139,7 +139,7 @@ impl Session {
         let mut citations = Vec::new();
         for row in rows {
             let p = tools::string(row, "resource")?.to_owned();
-            let current = hash(w.read(&p)?.as_bytes());
+            let current = crate::sources::citation_digest(w, &p)?;
             if row["sha256"] != current {
                 // Only an existing typed parent or a package already renewed
                 // in this exact pair. Never swap an asset, answer or snapshot.

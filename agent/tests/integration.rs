@@ -14245,3 +14245,341 @@ async fn evd_preflight_checks_only_registered_originals_and_verified_transitive_
     );
     server.abort();
 }
+
+// Exercise native Chat, including what the isolated reviewer can actually see.
+async fn check_origin_write(
+    w: &Workspace,
+    evd: &str,
+    pins: Vec<Value>,
+    readable: &[&str],
+    accept: bool,
+    repair: bool,
+) {
+    let path = "04_Requirements/BRD-ORIGIN.md";
+    let claim = format!("01_Sources/Evidence/{evd}.md");
+    let content=note(json!({"type":"brd","id":"BRD-ORIGIN","title":"Origin","language":w.language().unwrap(),"doc_status":"draft","evidence":[evd]}),"# Origin\n\nKeep the booking number.").unwrap();
+    let mut citations =
+        vec![json!({"path":claim,"sha256":hash(w.read(&claim).unwrap().as_bytes())})];
+    citations.extend(pins);
+    let (url, queue, requests, server) = server(vec![]).await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+    let write = |id: &str, pins: &[Value]| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "write_draft",
+                json!({"path":path,"content":content,"expected_hash":null,"citations":pins}),
+            )],
+        )
+    };
+    let mut session = None;
+    if repair {
+        let original = citations.remove(1);
+        queue.lock().unwrap().extend([
+            write("incomplete", &citations),
+            chat("Check missing pins.", vec![]),
+        ]);
+        assert!(run(vec!["Prepare BRD."]).await.status.success());
+        assert!(!w.path(path).unwrap().exists());
+        let feedback: Value = {
+            let mut req = requests.lock().unwrap();
+            assert_eq!(req.len(), 2);
+            let feedback = serde_json::from_str(
+                req[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            req.clear();
+            feedback
+        };
+        assert_eq!(feedback["missing_citations"], json!([original]));
+        assert!(
+            feedback["error"]
+                .as_str()
+                .unwrap()
+                .contains("cite the verified binary pin directly")
+        );
+        assert_eq!(feedback["archive_evidence"][0]["extraction"], citations[1]);
+        assert_eq!(feedback["archive_evidence"][0]["locator"], "document-body");
+        citations.push(feedback["missing_citations"][0].clone());
+        if !accept {
+            atomic_write(
+                &w.path(original["path"].as_str().unwrap()).unwrap(),
+                b"changed after hint",
+            )
+            .unwrap();
+        }
+        session = Some(
+            store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+                .unwrap()
+                .sessions()
+                .unwrap()[0]
+                .0
+                .clone(),
+        );
+    }
+    let mut script = vec![write("write", &citations)];
+    let mut expected = vec![claim.as_str()];
+    expected.extend_from_slice(readable);
+    if accept {
+        let review = json!({"decision":"supported","checked_sources":expected,"assessments":assessment_values(&content,readable[0],&w.read(readable[0]).unwrap()),"findings":[],"question":"","body":""});
+        script.push(chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ));
+    }
+    script.push(chat("Done.", vec![]));
+    queue.lock().unwrap().extend(script);
+    let result = match session.as_deref() {
+        Some(id) => run(vec!["--session", id, "Continue."]).await,
+        None => run(vec!["Prepare BRD."]).await,
+    };
+    let req = requests.lock().unwrap();
+    assert_eq!(
+        req.len(),
+        if accept { 3 } else { 2 },
+        "{:?}",
+        req[1]["messages"].as_array().and_then(|m| m.last())
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(w.path(path).unwrap().exists(), accept);
+    if accept {
+        assert_eq!(
+            req[1]["tools"][0]["function"]["name"],
+            "submit_grounding_review"
+        );
+        let packet: Value =
+            serde_json::from_str(req[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let sources = packet["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), expected.len());
+        for path in expected {
+            assert!(
+                sources.iter().any(|s| s["path"] == path
+                    && s["numbered_lines"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Keep the booking number.")
+                    && s["sha256"] == hash(w.read(path).unwrap().as_bytes())),
+                "{path}"
+            );
+        }
+        let (meta, _) = workspace::parse_note(&w.read(path).unwrap()).unwrap();
+        for pin in citations {
+            assert!(
+                meta["sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["resource"] == pin["path"] && p["sha256"] == pin["sha256"])
+            );
+        }
+    } else {
+        assert_ne!(
+            req[1]["tools"][0]["function"]["name"],
+            "submit_grounding_review"
+        );
+        let feedback: Value = serde_json::from_str(
+            req[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(feedback["error"].is_string(), "{feedback}");
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn evd_preflight_docx_review_checks_archive_and_extracted_text() {
+    use std::io::Write;
+    for case in [
+        "valid",
+        "changed",
+        "missing",
+        "stale",
+        "omit",
+        "repair",
+        "changed-after-hint",
+    ] {
+        let (_dir, w) = fixture();
+        let input = "01_Sources/Assets/input.docx";
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(w.path(input).unwrap()).unwrap());
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"<root><t>Keep the booking number.</t></root>")
+            .unwrap();
+        zip.finish().unwrap();
+        let raw = std::fs::read(w.path(input).unwrap()).unwrap();
+        let sha = hash(&raw);
+        let id = format!("SRC-{}", &sha[..16]);
+        let asset = format!("01_Sources/Assets/{sha}.docx");
+        let extraction = format!("01_Sources/Extracted/{id}.md");
+        let ingest = tools::run_pm(&w, "ingest", &[input.into()]).await.unwrap();
+        assert_eq!(ingest["successful"], true, "{ingest}");
+        let args = [
+            "--id",
+            "EVD-DOC",
+            "--source",
+            &id,
+            "--claim",
+            "Keep the booking number.",
+            "--locator",
+            "document-body",
+        ]
+        .map(String::from);
+        let created = tools::run_pm(&w, "evidence", &args).await.unwrap();
+        assert_eq!(created["successful"], true, "{created}");
+        let mut text = w.read(&extraction).unwrap();
+        match case {
+            "changed" => {
+                text.push_str("Invented");
+                atomic_write(&w.path(&extraction).unwrap(), text.as_bytes()).unwrap();
+            }
+            "missing" => std::fs::remove_file(w.path(&extraction).unwrap()).unwrap(),
+            "stale" => atomic_write(&w.path(&asset).unwrap(), b"changed").unwrap(),
+            _ => {}
+        }
+        let mut pins = vec![json!({"path":asset,"sha256":sha})];
+        if case != "omit" {
+            pins.push(json!({"path":extraction,"sha256":hash(text.as_bytes())}));
+        }
+        check_origin_write(
+            &w,
+            "EVD-DOC",
+            pins,
+            &[&extraction],
+            matches!(case, "valid" | "repair"),
+            matches!(case, "repair" | "changed-after-hint"),
+        )
+        .await;
+        let src = w.read(&format!("01_Sources/Notes/{id}.md")).unwrap();
+        assert_eq!(
+            workspace::parse_note(&src).unwrap().0["extraction_status"],
+            "visual_review_required"
+        );
+    }
+}
+
+#[tokio::test]
+async fn evd_preflight_research_rechecks_secondary_but_not_unrelated_capture() {
+    use pm_agent::{records::Records, research, sources};
+    for changed in ["secondary", "other"] {
+        let (_dir, w) = fixture();
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join("wiki")).unwrap();
+        for name in ["primary", "secondary", "other"] {
+            std::fs::write(
+                repo.path().join(format!("wiki/{name}.md")),
+                "Keep the booking number.",
+            )
+            .unwrap();
+        }
+        sources::add_repo(
+            &w,
+            "BOOKING",
+            repo.path().to_str().unwrap(),
+            "wiki",
+            &["wiki".into()],
+        )
+        .unwrap();
+        let sync = || async {
+            let result = tools::run_pm(&w, "sync", &["--repo".into(), "BOOKING".into()])
+                .await
+                .unwrap();
+            assert_eq!(result["successful"], true, "{result}");
+            Records::load(&w)
+                .unwrap()
+                .by_id("REPO-BOOKING")
+                .unwrap()
+                .metadata["latest_snapshot"]
+                .clone()
+        };
+        let snap = sync().await;
+        let plan:research::Plan=serde_json::from_value(json!({"id":"EVD-WIKI","query":"booking","objective":"Check wiki","gap":"Booking number","steps":["Inspect both"],"repo_id":"BOOKING","snapshot_id":snap,"files":["wiki/primary.md","wiki/secondary.md"]})).unwrap();
+        let packet = research::packet(&w, &plan).unwrap();
+        let citations: Vec<_> = plan
+            .files
+            .iter()
+            .map(|file| json!({"file":file,"start":1,"end":1,"quote":"Keep the booking number."}))
+            .collect();
+        let finding=serde_json::from_value(json!({"packet_sha256":packet["packet_sha256"],"document_language":packet["document_language"],"conclusion":"Keep the booking number.","citations":citations,"limitations":"Static."})).unwrap();
+        research::record(&w, &plan, &finding).unwrap();
+        std::fs::write(repo.path().join(format!("wiki/{changed}.md")), "Changed.").unwrap();
+        assert_ne!(sync().await, snap);
+        let paths: Vec<_> = packet["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        check_origin_write(&w, "EVD-WIKI", vec![], &paths, changed == "other", false).await;
+    }
+}
+
+#[tokio::test]
+async fn evd_preflight_inbox_markdown_checks_only_cited_extraction() {
+    for case in ["original", "both", "altered"] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let raw = b"# Interview\n\nKeep the booking number.\n";
+        atomic_write(&w.path("01_Sources/Inbox/interview.md").unwrap(), raw).unwrap();
+        let imported = tools::run_pm(&w, "intake", &[]).await.unwrap();
+        assert_eq!(imported["successful"], true, "{imported}");
+        let sha = hash(raw);
+        let id = format!("SRC-{}", &sha[..16]);
+        let asset = format!("01_Sources/Assets/{sha}.md");
+        let extraction = format!("01_Sources/Extracted/{id}.md");
+        let args = [
+            "--id",
+            "EVD-TEXT",
+            "--source",
+            &id,
+            "--claim",
+            "Keep the booking number.",
+            "--locator",
+            "text",
+        ]
+        .map(String::from);
+        let result = tools::run_pm(&w, "evidence", &args).await.unwrap();
+        assert_eq!(result["successful"], true, "{result}");
+        let mut pins = vec![json!({"path":asset,"sha256":sha})];
+        let mut readable = vec![asset.as_str()];
+        if case != "original" {
+            if case == "altered" {
+                atomic_write(&w.path(&extraction).unwrap(), b"Changed.").unwrap();
+            }
+            pins.push(
+                json!({"path":extraction,"sha256":hash(w.read(&extraction).unwrap().as_bytes())}),
+            );
+            readable.push(&extraction);
+        }
+        check_origin_write(&w, "EVD-TEXT", pins, &readable, case != "altered", false).await;
+    }
+}
