@@ -2107,9 +2107,23 @@ impl Runtime {
                         continue;
                     }
                     let citations = args["citations"].as_array().context("Missing citations")?;
+                    // Scope and source_ref expansion precede repair hints. Reopening an
+                    // existing preview only revalidates its original packet below.
+                    let parsed = parse_note(content);
+                    if s.draft_preview.is_none()
+                        && let Ok((meta, _)) = &parsed
+                        && let Some(feedback) =
+                            source_refs::evidence_feedback(&self.workspace, path, meta, citations)
+                                .unwrap_or_else(|error| Some(json!({"error":error.to_string()})))
+                    {
+                        record_tool(&mut s.history, &call, &feedback.to_string());
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
+                    }
                     // Test the same persisted provenance as prepare_draft. Leave malformed
                     // input on the original diagnostic path; it cannot pass the writer.
-                    let rendered = parse_note(content)
+                    let rendered = parsed
                         .and_then(|(m, body)| crate::workspace::sourced_note(m, &body, citations));
                     let blocked = clarification::blockers(
                         &self.workspace,

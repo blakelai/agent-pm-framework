@@ -94,3 +94,67 @@ impl Session {
         Ok(())
     }
 }
+
+/// Return repair data for a new draft submission. A typed link is not a
+/// citation. Never alter the author's pins or mint a read receipt here.
+pub(super) fn evidence_feedback(
+    w: &Workspace,
+    target: &str,
+    meta: &Value,
+    citations: &[Value],
+) -> Result<Option<Value>> {
+    let Some(refs) = meta["evidence"].as_array() else {
+        return Ok(None);
+    };
+    // Only these draft types use the schema's typed evidence list. For
+    // example, a test run's evidence is execution data.
+    if refs.is_empty()
+        || !matches!(
+            meta["type"].as_str(),
+            Some("brd" | "prd" | "requirement" | "pbi")
+        )
+    {
+        return Ok(None);
+    }
+    let records = crate::records::Records::for_edit(w)?;
+    let mut missing = Vec::new();
+    let mut stale = Vec::new();
+    let mut invalid = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, reference) in refs.iter().enumerate() {
+        // Use the Vault's normal wiki-link resolution, but never follow a
+        // direct path outside the managed record index to produce a hint.
+        let doc = reference
+            .as_str()
+            .and_then(|r| records.resolve_path(r).ok())
+            .and_then(|path| records.active.iter().find(|d| d.path == path))
+            .filter(|d| d.kind == "evidence" && d.path != target);
+        let Some(doc) = doc else {
+            invalid.push(index);
+            continue;
+        };
+        if !seen.insert(&doc.path) {
+            continue;
+        }
+        let mut supplied = citations
+            .iter()
+            .filter(|c| c["path"] == doc.path)
+            .peekable();
+        let pin = json!({"path":doc.path,"sha256":doc.hash});
+        if supplied.peek().is_none() {
+            missing.push(pin);
+        } else if supplied.any(|c| c["sha256"] != doc.hash) {
+            stale.push(pin);
+        }
+    }
+    // Keep the normal source hash mismatch diagnostic for stale-only submissions.
+    if missing.is_empty() && invalid.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(json!({
+        "error":"Check the declared EVD records with read_document (path and expected_sha256). Fix invalid evidence links at the listed zero-based indices. Recheck stale sources before replacing their pins. Resubmit write_draft with verified missing_citations alongside the original sources.",
+        "missing_citations":missing,
+        "stale_citations":stale,
+        "invalid_evidence_indices":invalid
+    })))
+}

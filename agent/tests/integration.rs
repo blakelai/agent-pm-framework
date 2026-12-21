@@ -13572,3 +13572,211 @@ async fn brownfield_b_q1_tracks_reviewed_adoption() {
     assert_eq!(observe().await[0]["state"], "stale_or_changed");
     server.abort();
 }
+
+#[tokio::test]
+async fn evd_preflight_ordinary_brd() {
+    check_evd_preflight(false).await;
+}
+
+#[tokio::test]
+async fn evd_preflight_provisional_brd() {
+    check_evd_preflight(true).await;
+}
+
+async fn check_evd_preflight(provisional: bool) {
+    let (_dir, w) = fixture();
+    let path = "04_Requirements/BRD-CLASS.md";
+    let src = "01_Sources/Assets/grounding.txt";
+    let facts = "Record the enrollment number.";
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    atomic_write(&w.path(src).unwrap(), facts.as_bytes()).unwrap();
+    let source=note(json!({"type":"source","id":"SRC-CLASS","title":"Class","asset":src,"sha256":pin(src)["sha256"]}),"# Class").unwrap();
+    atomic_write(
+        &w.path("01_Sources/Notes/SRC-CLASS.md").unwrap(),
+        source.as_bytes(),
+    )
+    .unwrap();
+    let mut evidence = vec![];
+    for n in 1..=5 {
+        let id = format!("EVD-CLASS-{n:03}");
+        let args = [
+            "--id",
+            &id,
+            "--source",
+            "SRC-CLASS",
+            "--locator",
+            "line 1",
+            "--claim",
+            facts,
+        ]
+        .map(String::from);
+        let result = tools::run_pm(&w, "evidence", &args).await.unwrap();
+        assert_eq!(result["successful"], true, "{result}");
+        evidence.push(pin(&format!("01_Sources/Evidence/{id}.md")));
+    }
+    let draft = |id: &str, refs: Value, pins: &[Value]| {
+        let content=note(json!({"id":"BRD-CLASS","type":"brd","title":"Class","doc_status":"draft","language":w.language().unwrap(),"evidence":refs}),&format!("# Class\n\n{facts}")).unwrap();
+        let mut citations = vec![pin(src)];
+        citations.extend_from_slice(pins);
+        call(
+            0,
+            id,
+            "write_draft",
+            json!({"path":path,"content":content,"expected_hash":null,"citations":citations}),
+        )
+    };
+    let refs = json!([
+        "[[EVD-CLASS-001]]",
+        "EVD-CLASS-002",
+        "01_Sources/Evidence/EVD-CLASS-003.md",
+        "[[EVD-CLASS-004|four]]"
+    ]);
+    let (url, queue, requests, server) = server(vec![]).await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let cli = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    };
+    if provisional {
+        queue.lock().unwrap().extend([
+            chat("", vec![draft("initial", json!([]), &[])]),
+            rejected_review(2),
+        ]);
+        cli(vec!["Review the BRD."]).await;
+    }
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let resume = |id| {
+        vec![
+            "--session",
+            id,
+            if provisional {
+                "--independent"
+            } else {
+                "Continue the BRD."
+            },
+        ]
+    };
+    let mut stale = evidence[..4].to_vec();
+    stale[0]["sha256"] = json!("0".repeat(64));
+    let outside = "01_Sources/Assets/EVD-OUTSIDE.md";
+    atomic_write(
+        &w.path(outside).unwrap(),
+        w.read(evidence[4]["path"].as_str().unwrap())
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let count = requests.lock().unwrap().len();
+    queue.lock().unwrap().extend([
+        chat("", vec![draft("missing", refs.clone(), &[])]),
+        chat("", vec![draft("partial", refs.clone(), &evidence[..2])]),
+        chat("", vec![draft("mixed", refs.clone(), &stale[..2])]),
+        chat(
+            "",
+            vec![draft(
+                "invalid",
+                json!([
+                    outside,
+                    "SRC-CLASS",
+                    path,
+                    "EVD-CLASS-001",
+                    "[[EVD-CLASS-001]]"
+                ]),
+                &[],
+            )],
+        ),
+        chat("", vec![draft("stale", refs.clone(), &stale)]),
+        chat("Review the source pins.", vec![]),
+    ]);
+    if provisional {
+        let id = store.sessions().unwrap()[0].0.clone();
+        cli(vec!["--session", &id, "--independent"]).await;
+    } else {
+        cli(vec!["Draft the BRD."]).await;
+    }
+    let id = store.sessions().unwrap()[0].0.clone();
+    let load = || store.load::<Session>(&id).unwrap();
+    let before = load();
+    assert_eq!(before.draft_reviews.len(), usize::from(provisional));
+    assert_eq!(requests.lock().unwrap().len(), count + 6);
+    assert!(!w.path(path).unwrap().exists() && before.draft_preview.is_none());
+    let feedback = |key: &str| {
+        let item = before
+            .history
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == key)
+            .unwrap();
+        serde_json::from_str::<Value>(item["content"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        feedback("missing")["missing_citations"],
+        json!(evidence[..4])
+    );
+    assert_eq!(
+        feedback("partial")["missing_citations"],
+        json!(evidence[2..4])
+    );
+    assert_eq!(
+        feedback("mixed")["missing_citations"],
+        json!(evidence[2..4])
+    );
+    assert_eq!(feedback("mixed")["stale_citations"], json!(evidence[..1]));
+    let invalid = feedback("invalid");
+    assert_eq!(invalid["missing_citations"], json!(evidence[..1]));
+    assert_eq!(invalid["invalid_evidence_indices"], json!([0, 1, 2]));
+    assert!(
+        !invalid
+            .to_string()
+            .contains(evidence[4]["sha256"].as_str().unwrap())
+    );
+    assert!(feedback("stale").get("missing_citations").is_none());
+    assert!(
+        feedback("stale")
+            .to_string()
+            .contains("Source hash mismatch")
+    );
+    let pins = feedback("missing")["missing_citations"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let mut checked = vec![json!(src)];
+    checked.extend(pins.iter().map(|p| p["path"].clone()));
+    let fixed = draft("fixed", refs, &pins);
+    let args: Value =
+        serde_json::from_str(fixed["function"]["arguments"].as_str().unwrap()).unwrap();
+    let review = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(args["content"].as_str().unwrap(),src,facts),"findings":[],"question":"","body":""});
+    queue.lock().unwrap().extend([
+        chat("", vec![fixed]),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Corrected.", vec![]),
+    ]);
+    cli(resume(&id)).await;
+    let after = load();
+    assert_eq!(after.draft_reviews.len(), before.draft_reviews.len() + 1);
+    assert_eq!(after.draft_reviews.last().unwrap().packet.sources.len(), 5);
+    assert_eq!(
+        w.read(path).unwrap(),
+        after.draft_reviews.last().unwrap().packet.candidate
+    );
+    assert_eq!(after.questions.len(), usize::from(provisional));
+    server.abort();
+}
