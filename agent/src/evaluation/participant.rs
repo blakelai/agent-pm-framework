@@ -5,7 +5,12 @@ use crate::{records::Records, store::Store, tools::run_pm};
 const MANIFEST: &str = "3d6bb445aa0a040ff605f56716c1ce06adff41d9d8b828e9970d922247e8e52f";
 const REVISION: &str = "5bad6f8dcfdc582e51c8859dfbe43cb7f0352ae6";
 
-fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Value> {
+struct Evidence {
+    session: Value,
+    saved: BTreeMap<String, String>,
+}
+
+fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Evidence> {
     let bytes = read(root, "MANIFEST.json")?;
     ensure!(hash(&bytes) == MANIFEST, "Unexpected participant manifest");
     let manifest: Value = serde_json::from_slice(&bytes)?;
@@ -81,28 +86,46 @@ fn verify(w: &Workspace, case: &str, root: &Path, id: &str) -> Result<Value> {
         "Expected original workflow START"
     );
     let calls = store.calls(id)?;
-    let actions: Vec<_> = calls
-        .iter()
-        .map(|c| json!({"tool":c.name,"status":c.status,"id":c.call_id}))
-        .collect();
-    let reviews:Vec<_>=s.draft_reviews.iter().map(|r|json!({
-        "path":r.packet.path,"candidate_sha256":r.candidate_sha256,"state":r.state,
-        "outcome":r.outcome,"contract_repair":r.contract_repair.is_some(),"error":r.error.is_some()
-    })).collect();
-    let questions: Vec<_> = s
-        .questions
-        .iter()
-        .map(|q| {
-            json!({
-                "path":q.path,"answered":q.answer.is_some(),"resolved":q.resolved
-            })
+    let mut saved = BTreeMap::new();
+    let mut actions = Vec::new();
+    for call in calls {
+        let result = call
+            .result
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .unwrap_or_default();
+        let mut action = json!({"tool":call.name,"status":call.status,"id":call.call_id,
+            "exit_code":result["exit_code"],"outcome":result["status"],"error":result.get("error").is_some()});
+        if call.name == "write_draft"
+            && call.status == "completed"
+            && result["status"] == "draft_saved"
+        {
+            let args: Value = serde_json::from_str(&call.arguments)?;
+            let path = args["path"].as_str().context("Missing draft path")?;
+            let digest = result["sha256"].as_str().context("Missing draft hash")?;
+            saved.insert(path.to_owned(), digest.to_owned());
+            action["saved"] = json!({"path":path,"sha256":digest,"reviewed":result["applied_preview"].is_object()});
+        }
+        actions.push(action);
+    }
+    let reviews:Vec<_>=s.draft_reviews.iter().map(|r| {
+        json!({
+            "path":r.packet.path,"candidate_sha256":r.candidate_sha256,"state":r.state,
+            "outcome":r.outcome,"contract_repair":r.contract_repair.is_some(),"error":r.error.is_some()
         })
-        .collect();
-    Ok(json!({
+    }).collect();
+    // Published decisions clear the pending answer. Read the same durable
+    // receipt as Chat without exporting its resolution or question text.
+    let questions:Vec<_>=s.clarification_receipts(w)?.into_iter().map(|receipt| {
+        let row=serde_json::to_value(receipt)?;
+        Ok(json!({"path":row["question"],"state":row["state"],"answer_sha256":row["answer_sha256"]}))
+    }).collect::<Result<_>>()?;
+    let session = json!({
         "revision":REVISION,"manifest_sha256":MANIFEST,"start_sha256":files[start],
         "session_id":id,"status":s.status,"provider_fingerprint":s.provider_fingerprint,
         "actions":actions,"questions":questions,"reviews":reviews
-    }))
+    });
+    Ok(Evidence { session, saved })
 }
 
 pub async fn observe(
@@ -115,9 +138,15 @@ pub async fn observe(
         "Unknown participant case"
     );
     let _lock = WorkspaceLock::acquire(w)?;
-    let session = participant
+    let evidence = participant
         .map(|(root, id)| verify(w, case, root, id))
         .transpose()?;
+    let session = evidence.as_ref().map(|e| &e.session);
+    let credited = |d: &crate::workspace::Document| {
+        evidence
+            .as_ref()
+            .is_none_or(|e| e.saved.get(&d.path) == Some(&d.hash))
+    };
     let records = Records::load(w)?;
     let mut native = json!({});
     for command in ["validate", "coverage", "plan"] {
@@ -137,15 +166,23 @@ pub async fn observe(
             continue;
         }
         let mut paths = vec![];
+        let mut mismatch = false;
         for d in records
             .active
             .iter()
             .filter(|d| d.kind == kind && !d.body.trim().is_empty())
         {
-            paths.push(d.path.clone());
+            if !credited(d) {
+                paths.push(format!("{} (no matching session save)", d.path));
+                mismatch = true;
+            } else {
+                paths.push(d.path.clone());
+            }
             artifacts.push(json!({"kind":kind,"path":d.path,"id":d.id,"version":d.metadata["version"],"sha256":d.hash}));
         }
-        let outcome = if !paths.is_empty() {
+        let outcome = if mismatch {
+            Outcome::Fail
+        } else if !paths.is_empty() {
             Outcome::Pass
         } else if session.as_ref().is_some_and(|s| s["status"] != "completed") {
             Outcome::NotRun
@@ -182,7 +219,8 @@ pub async fn observe(
             "capacity_figures",
             !plans.is_empty(),
             plans.iter().any(|d| {
-                d.metadata["doc_status"] == "draft"
+                credited(d)
+                    && d.metadata["doc_status"] == "draft"
                     && d.metadata["sprint"].is_null()
                     && ["56", "89", "80.58", "8.42"]
                         .iter()
@@ -196,6 +234,7 @@ pub async fn observe(
             !plans.is_empty(),
             plans.iter().any(|d| {
                 d.metadata["version"].as_u64().is_some_and(|v| v > 1)
+                    && credited(d)
                     && d.metadata["doc_status"] == "draft"
             }),
             "Review the revised draft against the confirmed scope and pending QA estimate.",

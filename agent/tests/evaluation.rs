@@ -955,6 +955,20 @@ fn fixed_observation_does_not_credit_an_empty_vault_or_a_generated_forecast() {
             .unwrap()
     };
     assert!(run(&["vault", "init"]).status.success());
+    std::fs::write(dir.path().join("MANIFEST.json"), b"{}").unwrap();
+    let changed = run(&[
+        "eval",
+        "observe",
+        "--case",
+        "brownfield",
+        "--participant",
+        dir.path().to_str().unwrap(),
+        "--session",
+        "synthetic",
+    ]);
+    assert!(!changed.status.success());
+    assert!(String::from_utf8_lossy(&changed.stderr).contains("Unexpected participant manifest"));
+    assert!(!vault.join("06_Delivery/Plan-Report.md").exists());
     for case in ["brownfield", "greenfield"] {
         let output = run(&["eval", "observe", "--case", case, "--fixed"]);
         assert!(
