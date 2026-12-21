@@ -9792,14 +9792,27 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
-    for (split, days, handoff) in [
-        (false, 2., false),
-        (true, 2., false),
-        (true, 2.25, false),
-        (true, 2.5, false),
-        (true, 1.75, false),
-        (true, 2., true),
-    ] {
+    let invalid = [
+        ("workflow_status", json!("open")),
+        ("workflow_status", json!("approved")),
+        ("owner", json!("Test A")),
+        ("sprint", json!(2)),
+        ("baseline_id", json!("BL-1")),
+    ];
+    for (split, days, handoff, rejected_plan) in [
+        (false, 2., false, None),
+        (true, 2., false, None),
+        (true, 2.25, false, None),
+        (true, 2.5, false, None),
+        (true, 1.75, false, None),
+        (true, 2., true, None),
+    ]
+    .into_iter()
+    .chain(
+        invalid
+            .into_iter()
+            .map(|field| (true, 2., false, Some(field))),
+    ) {
         let input = "04_Requirements/REQ-CURRENT.md";
         let case = "08_Verification/Cases/TC-CURRENT.md";
         let requirement = |body: &str| {
@@ -9852,7 +9865,11 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         }
         for (path, id) in [(dev, "PBI-DEV"), (qa, "PBI-QA")] {
             let (role, values, dependencies) = if path == dev {
-                ("Dev", "1 | 2 | 3", json!([]))
+                (
+                    "Dev",
+                    if handoff { "2 | 3 | 4" } else { "1 | 2 | 3" },
+                    json!([]),
+                )
             } else {
                 ("QA", "0.5 | 1 | 1.5", json!(["PBI-DEV"]))
             };
@@ -9901,7 +9918,29 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         } else {
             original
         };
-        save(plan, &original);
+        let original = if handoff || days == 1.75 || rejected_plan.is_some() {
+            let (mut meta, body) = workspace::parse_note(&original).unwrap();
+            if let Some((field, value)) = &rejected_plan {
+                meta[*field] = value.clone();
+            } else {
+                meta["workflow_status"] = if handoff { json!("draft") } else { Value::Null };
+            }
+            if handoff {
+                w.save_draft(
+                    plan,
+                    &note(meta, &body).unwrap(),
+                    None,
+                    &[pin(src), pin("04_Requirements/BRD-1.md")],
+                )
+                .unwrap();
+            } else {
+                save(plan, &note(meta, &body).unwrap());
+            }
+            w.read(plan).unwrap()
+        } else {
+            save(plan, &original);
+            original
+        };
         let reverse = days == 1.75;
         let (dev, qa) = if reverse { (qa, dev) } else { (dev, qa) };
         let (first_index, second_index) = if reverse { (1, 0) } else { (0, 1) };
@@ -10032,6 +10071,22 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             chat("Staged.", vec![]),
         ]);
         run(vec!["--session", &id, "--answer", rule, answer]).await;
+        if let Some((field, _)) = rejected_plan {
+            let expected = if field == "workflow_status" {
+                "Expected a single unassigned delivery draft"
+            } else {
+                "Require distinct unassigned draft inputs"
+            };
+            assert!(
+                load().history.iter().any(|e| e["role"] == "tool"
+                    && e["content"].as_str().is_some_and(|v| v.contains(expected))),
+                "{field}"
+            );
+            assert!(load().questions.iter().all(|q| q.is_pending()));
+            assert_eq!(w.read(plan).unwrap(), original);
+            server.abort();
+            continue;
+        }
         if days == 2.5 {
             assert!(load().history.iter().any(|e| {
                 e["role"] == "tool"
@@ -10209,7 +10264,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 .push(json!("04_Requirements/BRD-1.md"));
             let before = w.read(dev).unwrap();
             let current = &requirement(
-                "# Paper\n\nAC-01: Verify. Dev 1 / 2 / 3, QA 0.5 / 1 / 1.5 historical comparison.",
+                "# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
             );
             let ps = [input, dev, qa];
             let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),"# Test\n\nVerify.").unwrap();
@@ -10859,6 +10914,19 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             assert!(pm_agent::grounding::Packet::prepare(&w, &dropped).is_err());
         }
         let f = calculate();
+        if handoff {
+            let dev = &f["forecast"]["items"][0];
+            assert_eq!(dev["historical_comparison"], 3.0);
+            assert_eq!(dev["remaining"], 2.0);
+            assert!(dev["original"].is_null());
+            let caps = f["forecast"]["caps"].as_array().unwrap();
+            assert!(
+                !caps.is_empty()
+                    && caps
+                        .iter()
+                        .all(|c| c["effort"] == 0.0 && c["items"] == json!([]))
+            );
+        }
         if split {
             assert_eq!(
                 f["totals"],

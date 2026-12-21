@@ -426,7 +426,7 @@ impl Estimate {
                     path.starts_with("09_Operations/")
                         && d.kind == "delivery_plan"
                         && plan.is_none()
-                        && d.metadata["workflow_status"].is_null()
+                        && crate::workspace::draft_workflow(&d.metadata)
                         && d.metadata["delivery_status"].is_null()
                         && d.metadata.get("forecast_version").is_none()
                         && d.metadata.get("pending_decisions").is_none()
