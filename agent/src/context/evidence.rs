@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) struct Captures<'a> {
     records: &'a Documents<'a>,
@@ -106,43 +106,10 @@ impl<'a> Captures<'a> {
         let snap = records::string(m, "snapshot_id")?;
         let file = records::string(m, "source_path")?;
         let w = self.records.workspace;
-        let prefix = format!("03_Systems/Snapshots/{snap}/files/");
-        let mut pins = BTreeMap::from([(file.clone(), m["source_sha256"].clone())]);
-        if m.get("x-pm-research-plan").is_some() {
-            let plan: crate::research::Plan =
-                serde_json::from_value(m["x-pm-research-plan"].clone())?;
-            ensure!(
-                plan.repo_id == repo && plan.snapshot_id == snap && !plan.files.is_empty(),
-                "Inconsistent research scope"
-            );
-            for link in m["sources"].as_array().context("Missing research pins")? {
-                let file = link["resource"]
-                    .as_str()
-                    .and_then(|p| p.strip_prefix(&prefix))
-                    .context("Research pin outside snapshot")?;
-                pins.insert(file.to_owned(), link["sha256"].clone());
-            }
-            ensure!(
-                plan.files.iter().cloned().collect::<BTreeSet<_>>()
-                    == pins.keys().cloned().collect(),
-                "Research scope and pins differ"
-            );
-        }
         let pinned = self.manifest(&repo, &snap)?;
-        ensure!(
-            pinned["revision"] == m["revision"] && pinned["dirty"] == m["dirty"],
-            "Evidence revision differs from its manifest"
-        );
-        ensure!(
-            pins.get(&file) == Some(&m["source_sha256"]),
-            "Conflicting primary file hashes"
-        );
+        let pins = sources::capture_pins(m, pinned)?;
         let mut located = Value::Null;
         for (name, sha) in &pins {
-            ensure!(
-                sha.is_string() && pinned["files"].get(name) == Some(sha),
-                "Invalid evidence pin: {name}"
-            );
             let text = checked_text(w, &captured_path(&snap, name), sha)?;
             if name == &file {
                 located =
@@ -150,18 +117,7 @@ impl<'a> Captures<'a> {
             }
         }
         let current = self.manifest(&repo, &latest)?;
-        if latest != snap {
-            for (file, sha) in &pins {
-                if current["files"].get(file) == Some(sha) {
-                    checked_text(w, &captured_path(&latest, file), sha)?;
-                }
-            }
-        }
-        let changed: Vec<_> = pins
-            .iter()
-            .filter(|(file, sha)| current["files"].get(file.as_str()) != Some(sha))
-            .map(|(f, _)| f)
-            .collect();
+        let changed = sources::changed_capture_files(w, &pins, current)?;
         Ok(
             json!({"state":if changed.is_empty() {"matches_latest_capture"}else{"changed_or_missing"},
             "pinned_snapshot":snap,"latest_snapshot":latest,"changed_files":changed,"locator":m["locator"],"path":captured_path(&snap,&file),"source_path":m["source_path"],"source_sha256":m["source_sha256"],"excerpt":located,"assertion_type":m["assertion_type"]}),

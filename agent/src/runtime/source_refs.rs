@@ -94,3 +94,119 @@ impl Session {
         Ok(())
     }
 }
+
+/// Return repair data for a new draft submission. A typed link is not a
+/// citation. Never alter the author's pins or mint a read receipt here.
+pub(super) fn evidence_feedback(
+    w: &Workspace,
+    args: &Value,
+    meta: &Value,
+) -> Result<Option<Value>> {
+    let Some(refs) = meta["evidence"].as_array() else {
+        return Ok(None);
+    };
+    // Only these draft types use the schema's typed evidence list. For
+    // example, a test run's evidence is execution data.
+    if refs.is_empty()
+        || !matches!(
+            meta["type"].as_str(),
+            Some("brd" | "prd" | "requirement" | "pbi")
+        )
+    {
+        return Ok(None);
+    }
+    use crate::{records, source_navigation};
+    let target = tools::string(args, "path")?;
+    let citations = args["citations"].as_array().context("Missing citations")?;
+    let records = records::Records::for_edit(w).context(
+        "Cannot establish project evidence scope. Check pm validate before resubmitting.",
+    )?;
+    let mut missing = Vec::new();
+    let mut stale = Vec::new();
+    let mut invalid = Vec::new();
+    let mut hints = Vec::new();
+    let mut unverified = Vec::new();
+    let mut archives = Vec::new();
+    let mut originals = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut check_pin = |path: &str, sha: &str| {
+        let pin = json!({"path":path,"sha256":sha});
+        let mut supplied = citations.iter().filter(|c| c["path"] == path).peekable();
+        if supplied.peek().is_none() {
+            missing.push(pin);
+        } else if supplied.any(|c| c["sha256"] != sha) {
+            stale.push(pin);
+        }
+    };
+    let allowed = |d: &crate::workspace::Document| {
+        d.kind == "evidence"
+            && d.path != target
+            && source_navigation::visible(&d.path)
+            && d.id
+                .as_deref()
+                .is_some_and(|id| records::identifier(id).is_ok())
+    };
+    for (index, reference) in refs.iter().enumerate() {
+        let Some(link) = reference.as_str() else {
+            invalid.push(index);
+            continue;
+        };
+        let Ok(path) = records.resolve_path(link) else {
+            invalid.push(index);
+            if let Some(doc) = records
+                .target_hint(link, &["evidence"])
+                .filter(|d| allowed(d))
+            {
+                hints.push(json!({"index":index,"path":doc.path}));
+            }
+            continue;
+        };
+        let Some(doc) = records.active.iter().find(|d| d.path == path && allowed(d)) else {
+            invalid.push(index);
+            continue;
+        };
+        if !seen.insert(&doc.path) {
+            continue;
+        }
+        check_pin(&doc.path, &doc.hash);
+        match source_navigation::evidence_originals(&records, doc, citations) {
+            Ok(pins) => {
+                if let [(asset, sha), (text, text_sha)] = pins.as_slice()
+                    && crate::sources::document_archive(asset)
+                {
+                    archives.push(json!({"index":index,"original":{"path":asset,"sha256":sha},"extraction":{"path":text,"sha256":text_sha},"locator":doc.metadata["locator"]}));
+                }
+                originals.extend(pins);
+            }
+            Err(_) => unverified.push(index),
+        }
+    }
+    // Only originals can be indirect. Use the actual packet traversal once,
+    // and only when an original is absent from the explicit citations.
+    let indirect = std::cell::LazyCell::new(|| {
+        grounding::Packet::from_candidate(w, args, args["content"].as_str()?.to_owned()).ok()
+    });
+    for (path, sha) in originals {
+        if !citations.iter().any(|c| c["path"] == path)
+            && indirect
+                .as_ref()
+                .is_some_and(|packet| packet.pins().any(|(p, h)| p == &path && h == &sha))
+        {
+            continue;
+        }
+        check_pin(&path, &sha);
+    }
+    // Keep the normal source hash mismatch diagnostic for stale-only submissions.
+    if missing.is_empty() && invalid.is_empty() && unverified.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(json!({
+        "error":"Pin declared evidence and its original sources. For archive_evidence, cite the verified binary pin directly from missing_citations. Never use read_document on the binary. Inspect the separate extraction at the locator and other readable missing pins with read_document (path and expected_sha256). Use the canonical Vault path for invalid links where supplied. Indices are zero-based. Recheck stale pins and restore or recapture unverified originals before resubmitting write_draft.",
+        "missing_citations":missing,
+        "archive_evidence":archives,
+        "stale_citations":stale,
+        "invalid_evidence_indices":invalid,
+        "canonical_evidence_paths":hints,
+        "unverified_original_indices":unverified
+    })))
+}

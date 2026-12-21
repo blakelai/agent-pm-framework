@@ -30,28 +30,28 @@ impl Session {
     pub(crate) fn committed_source_changes<'a>(
         &'a self,
         w: &'a Workspace,
-    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
-        self.phase
-            .source_acceptances
-            .iter()
-            .filter(move |a| {
-                a.review.starts_with("source-review-")
-                    && !a.confirmation.is_empty()
-                    && a.before != a.after
-                    && records::read(w, &a.question)
-                        .is_ok_and(|q| q.metadata["session_id"] == self.id)
-                    && self.draft_reviews.iter().any(|r| {
-                        r.call_id == a.review
-                            && r.state == "completed"
-                            && r.outcome == Some(grounding::ReviewOutcome::Supported)
-                            && r.packet.path == a.path
-                            && r.candidate_sha256 == a.after
-                            && r.packet.candidate_sha256 == a.after
-                            && hash(r.packet.candidate.as_bytes()) == a.after
-                            && r.packet.fingerprint().is_ok_and(|h| h == r.packet_sha256)
-                    })
-            })
-            .map(|a| (a.path.as_str(), a.before.as_str(), a.after.as_str()))
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a grounding::Observation)> {
+        self.phase.source_acceptances.iter().filter_map(move |a| {
+            if !a.review.starts_with("source-review-")
+                || a.confirmation.is_empty()
+                || a.before.is_empty()
+                || a.before == a.after
+                || records::read(w, &a.question).ok()?.metadata["session_id"] != self.id
+            {
+                return None;
+            }
+            let review = self.draft_reviews.iter().find(|r| {
+                r.call_id == a.review
+                    && r.state == "completed"
+                    && r.outcome == Some(grounding::ReviewOutcome::Supported)
+                    && r.packet.path == a.path
+                    && r.candidate_sha256 == a.after
+                    && r.packet.candidate_sha256 == a.after
+                    && hash(r.packet.candidate.as_bytes()) == a.after
+                    && r.packet.fingerprint().is_ok_and(|h| h == r.packet_sha256)
+            })?;
+            Some((a.path.as_str(), a.before.as_str(), review))
+        })
     }
 
     pub(super) fn needs_source_review(&self, key: &str) -> bool {
@@ -139,7 +139,7 @@ impl Session {
         let mut citations = Vec::new();
         for row in rows {
             let p = tools::string(row, "resource")?.to_owned();
-            let current = hash(w.read(&p)?.as_bytes());
+            let current = crate::sources::citation_digest(w, &p)?;
             if row["sha256"] != current {
                 // Only an existing typed parent or a package already renewed
                 // in this exact pair. Never swap an asset, answer or snapshot.

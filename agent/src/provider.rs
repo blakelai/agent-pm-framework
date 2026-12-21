@@ -117,6 +117,14 @@ pub(crate) struct HttpRejection {
     status: StatusCode,
     reasoning_effort_configured: bool,
 }
+impl HttpRejection {
+    pub(crate) fn invalid_request(&self) -> bool {
+        matches!(
+            self.status,
+            StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+        )
+    }
+}
 impl fmt::Display for HttpRejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -124,12 +132,7 @@ impl fmt::Display for HttpRejection {
             "Provider HTTP {}. Check the endpoint, model, API key and provider logs.",
             self.status
         )?;
-        if self.reasoning_effort_configured
-            && matches!(
-                self.status,
-                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
-            )
-        {
+        if self.reasoning_effort_configured && self.invalid_request() {
             f.write_str(
                 " Check whether the model and endpoint support the profile's reasoning_effort.",
             )?;
@@ -212,6 +215,16 @@ impl Provider {
         events: &UnboundedSender<Event>,
         cancel: &CancellationToken,
     ) -> Result<Completion> {
+        self.send(self.request_body(system, history, tools), events, cancel)
+            .await
+    }
+
+    pub(crate) async fn send(
+        &self,
+        body: Value,
+        events: &UnboundedSender<Event>,
+        cancel: &CancellationToken,
+    ) -> Result<Completion> {
         let _ = events.send(Event::Usage(None));
         let endpoint = match self.config.protocol {
             Protocol::Responses => "responses",
@@ -223,7 +236,7 @@ impl Provider {
                 "{}/{endpoint}",
                 self.config.base_url.trim_end_matches('/')
             ))
-            .json(&self.request_body(system, history, tools));
+            .json(&body);
         if let Some(name) = &self.config.api_key_env {
             let key = std::env::var(name).with_context(|| {
                 format!("Set {name} in the process environment; do not paste keys into chat")

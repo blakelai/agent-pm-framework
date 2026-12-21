@@ -156,7 +156,7 @@ impl Session {
         let pins = paths
             .into_iter()
             .map(|p| {
-                let digest = hash(w.read(&p)?.as_bytes());
+                let digest = crate::sources::citation_digest(w, &p)?;
                 Ok((p, digest))
             })
             .collect::<Result<_>>()?;

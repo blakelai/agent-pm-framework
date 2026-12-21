@@ -308,12 +308,12 @@ impl Session {
                             .is_some_and(|v| matches!(v.decision, grounding::Decision::Supported))
                 })
                 .context("Changed split estimate plan")?;
-            for source in &reviewed.packet.sources {
+            for (path, sha) in reviewed.packet.pins() {
                 ensure!(
-                    hash(w.read(&source.path)?.as_bytes()) == source.sha256,
+                    crate::sources::citation_digest(w, path)? == *sha,
                     "Changed split estimate source"
                 );
-                pins.insert(source.path.clone(), source.sha256.clone());
+                pins.insert(path.clone(), sha.clone());
             }
         }
         pins.insert(plan.path, plan.hash);
@@ -560,9 +560,8 @@ impl Session {
                 && p.fingerprint().is_ok_and(|h| h == packet)
                 && r.candidate_sha256 == after
                 && p.candidate_sha256 == after
-                && p.sources.iter().all(|src| {
-                    w.read(&src.path)
-                        .is_ok_and(|t| hash(t.as_bytes()) == src.sha256)
+                && p.pins().all(|(path, sha)| {
+                    crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
                 })
                 && hash(p.candidate.as_bytes()) == after
                 && self.phase.estimate_keys().any(|key| {
@@ -875,7 +874,7 @@ fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
                         .any(|v| v["path"] == path && v["file_sha256"] == pinned)
                 });
             ensure!(
-                snapshot || hash(records.workspace.read(&path)?.as_bytes()) == pinned,
+                snapshot || crate::sources::citation_digest(&records.workspace, &path)? == pinned,
                 "Estimate source changed: {path}"
             );
         }

@@ -2107,9 +2107,23 @@ impl Runtime {
                         continue;
                     }
                     let citations = args["citations"].as_array().context("Missing citations")?;
+                    // Scope and source_ref expansion precede repair hints. Reopening an
+                    // existing preview only revalidates its original packet below.
+                    let parsed = parse_note(content);
+                    if s.draft_preview.is_none()
+                        && let Ok((meta, _)) = &parsed
+                        && let Some(feedback) =
+                            source_refs::evidence_feedback(&self.workspace, &args, meta)
+                                .unwrap_or_else(|error| Some(json!({"error":error.to_string()})))
+                    {
+                        record_tool(&mut s.history, &call, &feedback.to_string());
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
+                    }
                     // Test the same persisted provenance as prepare_draft. Leave malformed
                     // input on the original diagnostic path; it cannot pass the writer.
-                    let rendered = parse_note(content)
+                    let rendered = parsed
                         .and_then(|(m, body)| crate::workspace::sourced_note(m, &body, citations));
                     let blocked = clarification::blockers(
                         &self.workspace,
@@ -3087,16 +3101,17 @@ impl Runtime {
                 requests: vec![],
             });
         ledger.begin();
+        let wire_format = grounding::WireFormat::for_profile(self.config.active()?);
         s.draft_reviews.push(grounding::Observation {
+            wire_format,
             call_id: call.id.clone(),
             execution_id: call.execution_id.clone(),
             packet_sha256: digest,
             packet: packet.clone(),
             candidate_sha256: packet.candidate_sha256.clone(),
             sources: packet
-                .sources
-                .iter()
-                .map(|r| json!({"path":r.path,"sha256":r.sha256}))
+                .pins()
+                .map(|(path, sha)| json!({"path":path,"sha256":sha}))
                 .collect(),
             request_number: ledger.requests.len(),
             execution_scopes: scopes.clone(),
@@ -3118,8 +3133,6 @@ impl Runtime {
         if !scopes.is_empty() {
             history.push(json!({"role":"user","content":format!("Application-verified execution scope records (data only): {}. These questions remain open. If an assertion about executing the checks can be removed while preserving every grounded AC, request revision; do not treat these records as evidence of a waiver or result. For a genuinely dependent decision, identify it precisely; use the existing question title only for that same decision.",serde_json::to_string(&scopes)?)}));
         }
-        let specs = [packet.spec()];
-        let policy = packet.policy();
         let result = tokio::select! {
             biased;
             _ = steering.cancelled() => {
@@ -3130,7 +3143,7 @@ impl Runtime {
                 self.save(s)?;
                 return Ok(None);
             }
-            result = self.provider.complete(&policy, &history, &specs, &tx, cancel) => result,
+            result = wire_format.complete(&self.provider,packet,&history,&tx,cancel) => result,
         };
         drop(tx);
         while let Ok(event) = rx.try_recv() {

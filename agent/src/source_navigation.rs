@@ -2,7 +2,7 @@
 use crate::{
     records::{self, Records},
     sources,
-    workspace::{MAX_FILE, Workspace, hash},
+    workspace::{Document, MAX_FILE, Workspace, hash},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -31,6 +31,136 @@ fn file(w: &Workspace, path: &str, kind: &str, expected: Option<&str>) -> Result
         json!({"path":path,"kind":kind,"sha256":sha,"bytes":bytes.len(),
         "can_read_document":bytes.len() as u64 <= MAX_FILE && std::str::from_utf8(&bytes).is_ok()}),
     )
+}
+
+fn material_asset(d: &Document) -> Result<(&str, &str)> {
+    let asset = d.metadata["asset"]
+        .as_str()
+        .context("Source has no asset path")?;
+    ensure!(
+        asset.starts_with("01_Sources/Assets/"),
+        "Original must be under 01_Sources/Assets"
+    );
+    let expected = d.metadata["sha256"]
+        .as_str()
+        .context("Source has no pinned hash")?;
+    Ok((asset, expected))
+}
+
+pub(crate) fn visible(path: &str) -> bool {
+    !path.contains('\\')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
+/// Return the exact pins required for the declared claim. Research notes
+/// already carry their own recursive sources, checked by the packet builder.
+pub(crate) fn evidence_originals(
+    r: &Records,
+    claim: &Document,
+    citations: &[Value],
+) -> Result<Vec<(String, String)>> {
+    let m = &claim.metadata;
+    let w = &r.workspace;
+    let digest = records::string(m, "source_sha256")?;
+    if !m["repo_id"].is_null() {
+        ensure!(
+            m["source_id"].is_null() && m["source"].is_null(),
+            "Conflicting evidence origins"
+        );
+        let repo = records::string(m, "repo_id")?;
+        let registration = r.by_id(&format!("REPO-{repo}"))?;
+        ensure!(
+            registration.kind == "repository"
+                && registration.metadata["repo_id"] == repo
+                && visible(&registration.path),
+            "Invalid repository"
+        );
+        let snapshot = records::string(m, "snapshot_id")?;
+        let capture = sources::manifest_index(w, &repo, &snapshot)?;
+        let pins = sources::capture_pins(m, &capture)?;
+        let latest = records::string(&registration.metadata, "latest_snapshot")?;
+        let current = if latest == snapshot {
+            &capture
+        } else {
+            &sources::manifest_index(w, &repo, &latest)?
+        };
+        let mut required = Vec::new();
+        for (name, sha) in &pins {
+            ensure!(visible(name), "Hidden capture");
+            let path = sources::captured_path(&snapshot, name);
+            sources::checked_text(w, &path, sha)?;
+            required.push((path, sha.as_str().context("Invalid pin")?.to_owned()));
+        }
+        if latest != snapshot {
+            ensure!(
+                sources::changed_capture_files(w, &pins, current)?.is_empty(),
+                "Evidence differs from latest capture"
+            );
+        }
+        return Ok(required);
+    }
+    let id = records::string(m, "source_id")?;
+    records::identifier(&id)?;
+    let source = r.by_id(&id)?;
+    ensure!(
+        source.kind == "source" && visible(&source.path),
+        "Invalid source"
+    );
+    // Older material claims may have only the ID and digest.
+    if !m["source"].is_null() {
+        ensure!(
+            r.resolve_path(&records::string(m, "source")?)? == source.path,
+            "Inconsistent material link"
+        );
+    }
+    let (asset, expected) = material_asset(source)?;
+    ensure!(expected == digest, "Source version differs from evidence");
+    ensure!(visible(asset), "Hidden input");
+    crate::clarification::correction::ensure_current_source(w, asset)?;
+    let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
+    ensure!(hash(&raw) == digest, "Original source changed");
+    let mut pins = vec![(asset.to_owned(), digest)];
+    if sources::document_archive(asset)
+        || citations
+            .iter()
+            .any(|c| c["path"] == format!("01_Sources/Extracted/{id}.md"))
+    {
+        pins.push(sources::verified_extraction(w, source, &raw)?);
+    } else {
+        ensure!(
+            raw.len() as u64 <= MAX_FILE && std::str::from_utf8(&raw).is_ok(),
+            "Original requires review"
+        );
+    }
+    Ok(pins)
+}
+
+/// The original is an integrity pin only. Require an unambiguous registered
+/// source and the current intake extraction before it can enter a draft.
+pub(crate) fn archive_extraction(
+    w: &Workspace,
+    asset: &str,
+    digest: &str,
+) -> Result<(String, String)> {
+    ensure!(
+        visible(asset) && sources::document_archive(asset),
+        "Invalid archive"
+    );
+    let r = Records::for_edit(w)?;
+    let mut matches = r
+        .active
+        .iter()
+        .filter(|d| d.kind == "source" && d.metadata["asset"] == asset);
+    let source = matches.next().context("Unregistered archive")?;
+    ensure!(
+        matches.next().is_none() && visible(&source.path) && source.metadata["sha256"] == digest,
+        "Ambiguous or stale archive"
+    );
+    let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
+    ensure!(hash(&raw) == digest, "Source hash mismatch: {asset}");
+    sources::verified_extraction(w, source, &raw)
 }
 
 pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
@@ -85,16 +215,7 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
                 snapshot.is_none(),
                 "snapshot_id applies only to repository records"
             );
-            let asset = d.metadata["asset"]
-                .as_str()
-                .context("Source has no asset path")?;
-            ensure!(
-                asset.starts_with("01_Sources/Assets/"),
-                "Original must be under 01_Sources/Assets"
-            );
-            let expected = d.metadata["sha256"]
-                .as_str()
-                .context("Source has no pinned hash")?;
+            let (asset, expected) = material_asset(d)?;
             files.push(file(w, asset, "original", Some(expected))?);
             let extracted = format!("01_Sources/Extracted/{id}.md");
             // A missing extraction is an explicit gap, not permission to hide

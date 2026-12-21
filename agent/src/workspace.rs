@@ -486,11 +486,21 @@ impl Workspace {
         for citation in citations {
             let path = citation["path"].as_str().context("Citation needs path")?;
             crate::clarification::correction::ensure_current_source(self, path)?;
-            let current = self.read(path)?;
+            let current = crate::sources::citation_digest(self, path)?;
             ensure!(
-                citation["sha256"] == hash(current.as_bytes()),
+                citation["sha256"] == current,
                 "Source hash mismatch: {path}. Reread this source and review the draft against its current bytes."
             );
+            if crate::sources::document_archive(path) {
+                let (text, sha) =
+                    crate::source_navigation::archive_extraction(self, path, &current)?;
+                ensure!(
+                    citations
+                        .iter()
+                        .any(|c| c["path"] == text && c["sha256"] == sha),
+                    "Pin the matching extraction {text} alongside the original"
+                );
+            }
         }
         let dest = self.path(relative)?;
         if dest.exists() {

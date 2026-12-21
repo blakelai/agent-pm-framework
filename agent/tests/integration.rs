@@ -4835,6 +4835,10 @@ async fn cancellation_interrupts_a_pending_network_request() {
 #[tokio::test]
 async fn rust_tools_capture_repository_and_openwiki_evidence() {
     let (_dir, w) = fixture();
+    let _repo = capture_handler_evidence(&w).await;
+}
+
+async fn capture_handler_evidence(w: &Workspace) -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
     std::fs::create_dir(repo.path().join("src")).unwrap();
     std::fs::create_dir(repo.path().join("openwiki")).unwrap();
@@ -4859,11 +4863,11 @@ async fn rust_tools_capture_repository_and_openwiki_evidence() {
         "src".into(),
     ];
     assert_eq!(
-        tools::run_pm(&w, "repo-add", &args).await.unwrap()["successful"],
+        tools::run_pm(w, "repo-add", &args).await.unwrap()["successful"],
         true
     );
     assert_eq!(
-        tools::run_pm(&w, "sync", &["--repo".into(), "fixture-service".into()])
+        tools::run_pm(w, "sync", &["--repo".into(), "fixture-service".into()])
             .await
             .unwrap()["successful"],
         true
@@ -4883,7 +4887,7 @@ async fn rust_tools_capture_repository_and_openwiki_evidence() {
         "1",
     ]
     .map(String::from);
-    let result = tools::run_pm(&w, "evidence", &args).await.unwrap();
+    let result = tools::run_pm(w, "evidence", &args).await.unwrap();
     assert_eq!(result["successful"], true, "{result}");
     let evidence = w.read("01_Sources/Evidence/EVD-TEST.md").unwrap();
     assert!(evidence.contains("handler.rs"));
@@ -4892,6 +4896,7 @@ async fn rust_tools_capture_repository_and_openwiki_evidence() {
         std::fs::read_to_string(repo.path().join("src/handler.rs")).unwrap(),
         "pub fn process() -> bool { true }\n"
     );
+    repo
 }
 
 #[tokio::test]
@@ -5146,43 +5151,69 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
 }
 #[tokio::test]
 async fn responses_protocol_executes_the_same_grounding_gate() {
-    let (_dir, w) = fixture();
-    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
-    let response = response_items;
-    let (url,_,requests,task)=server(vec![
+    for strict in [true, false] {
+        let (_dir, w) = fixture();
+        let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let response = response_items;
+        let (url,_,requests,task)=server(vec![
         response(json!([{"type":"function_call","call_id":"draft","name":"write_draft","arguments":args.to_string()}])),
         response(json!([{"type":"function_call","call_id":"review","name":"submit_grounding_review","arguments":review_wire(json!({"decision":"supported","checked_sources":["01_Sources/Assets/grounding.txt"],"assessments":assessment_values(args["content"].as_str().unwrap(), "01_Sources/Assets/grounding.txt", &w.read("01_Sources/Assets/grounding.txt").unwrap()),"findings":[],"question":"","body":""})).to_string()}])),
         response(json!([response_message("")])),
         response(json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Saved draft."}]}])),
     ]).await;
-    let cfg = config(url, Protocol::Responses);
-    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
-    let mut s = Session::new(&cfg, "prd").unwrap();
-    rt.input(&mut s, "Create draft.").unwrap();
-    rt.run(&mut s, None, &events().0, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(s.status, Status::Failed);
-    assert!(s.error.as_deref().unwrap().contains("No output"));
-    let saved = w.read("04_Requirements/PRD-GROUND.md").unwrap();
-    assert_eq!(requests.lock().unwrap().len(), 3);
-    let mut s: Session = rt.store.load(&s.id).unwrap();
-    s.request_continue();
-    rt.run(&mut s, None, &events().0, &CancellationToken::new())
-        .await
-        .unwrap();
-    assert_eq!(w.read("04_Requirements/PRD-GROUND.md").unwrap(), saved);
-    assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
-    assert_eq!(s.last_output, "Saved draft.");
-    assert_eq!(s.status, Status::Completed, "{:?}", s.error);
-    assert!(w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
-    let req = requests.lock().unwrap();
-    assert_eq!(req[1]["tools"][0]["name"], "submit_grounding_review");
-    assert_eq!(req[1]["input"].as_array().unwrap().len(), 1);
-    assert_eq!(s.draft_reviews.len(), 1);
-    task.abort();
+        let mut cfg = config(url, Protocol::Responses);
+        if !strict {
+            cfg.providers
+                .get_mut(&cfg.provider)
+                .unwrap()
+                .strict_grounding_review = false;
+        }
+        let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "prd").unwrap();
+        rt.input(&mut s, "Create draft.").unwrap();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(s.status, Status::Failed);
+        assert!(s.error.as_deref().unwrap().contains("No output"));
+        let saved = w.read("04_Requirements/PRD-GROUND.md").unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        let mut s: Session = rt.store.load(&s.id).unwrap();
+        s.request_continue();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(w.read("04_Requirements/PRD-GROUND.md").unwrap(), saved);
+        assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
+        assert_eq!(s.last_output, "Saved draft.");
+        assert_eq!(s.status, Status::Completed, "{:?}", s.error);
+        assert!(w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
+        let req = requests.lock().unwrap();
+        assert_eq!(req[1]["tools"][0]["name"], "submit_grounding_review");
+        assert_eq!(req[1]["tools"][0]["strict"], strict);
+        assert!(
+            req[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["strict"] == false)
+        );
+        let observation = serde_json::to_value(&s.draft_reviews[0]).unwrap();
+        if strict {
+            assert_eq!(observation["wire_format"], "responses_strict_v1");
+            check_strict_schema(&req[1]["tools"][0]["parameters"]);
+        } else {
+            assert!(observation.get("wire_format").is_none());
+            assert_eq!(
+                req[1]["tools"][0]["parameters"],
+                s.draft_reviews[0].packet.spec().parameters
+            );
+        }
+        assert_eq!(req[1]["input"].as_array().unwrap().len(), 1);
+        assert_eq!(s.draft_reviews.len(), 1);
+        task.abort();
+    }
 }
-
 fn assessment_values(content: &str, path: &str, source: &str) -> Value {
     // Scripted judgments test the protocol contract, never semantic accuracy.
     json!(pm_agent::grounding::review_units(content).unwrap().iter().map(|unit| {
@@ -7534,34 +7565,53 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
 
 #[tokio::test]
 async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
+    check_repair_replay(Protocol::ChatCompletions).await;
+}
+
+#[tokio::test]
+async fn strict_responses_repair_replay_after_opt_out() {
+    check_repair_replay(Protocol::Responses).await;
+}
+
+async fn check_repair_replay(protocol: Protocol) {
     let (_dir, w) = fixture();
-    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let strict = protocol == Protocol::Responses;
+    if strict {
+        delivery_focus(&w);
+    }
+    let args = grounding_args(
+        &w,
+        "Integer durations from 1 through 7 are valid.\nOne.\nTwo.\nThree.",
+    );
     let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
     let src = "01_Sources/Assets/grounding.txt";
-    let valid = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+    let mut valid = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&packet.candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+    if strict {
+        valid["decision_impact"] = Value::Null;
+    }
     let mut invalid = valid.clone();
-    invalid["assessments"][1]["unexpected"] = json!(true);
-    let usage = json!({"total_tokens":10});
+    invalid["assessments"][4]["unit_id_extra"] = json!(true);
+    let answer = |text: &str, calls| {
+        if strict {
+            fixture_reply(&protocol, text, calls)
+        } else {
+            budget_chat(text, calls, json!({"total_tokens":10}))
+        }
+    };
     let (url, _, requests, task) = server(vec![
-        budget_chat(
-            "",
-            vec![call(0, "write", "write_draft", args)],
-            usage.clone(),
-        ),
-        budget_chat(
+        answer("", vec![call(0, "write", "write_draft", args)]),
+        answer(
             "",
             vec![call(0, "first", "submit_grounding_review", invalid)],
-            usage.clone(),
         ),
-        budget_chat(
+        answer(
             "",
             vec![call(0, "second", "submit_grounding_review", valid)],
-            usage.clone(),
         ),
-        budget_chat("Done.", vec![], usage),
+        answer("Done.", vec![]),
     ])
     .await;
-    let mut cfg = config(url, Protocol::ChatCompletions);
+    let mut cfg = config(url, protocol);
     cfg.session_limits.max_total_tokens = Some(15);
     let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
     let mut s = Session::new(&cfg, "prd").unwrap();
@@ -7589,7 +7639,7 @@ async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
                     original
                         .as_str()
                         .unwrap()
-                        .replace("unexpected", "different")
+                        .replace("unit_id_extra", "different")
                 );
             }
             _ => {
@@ -7621,6 +7671,19 @@ async fn grounding_repair_reopens_only_with_the_exact_completed_response() {
     assert_eq!(requests.lock().unwrap().len(), 3);
     assert!(!w.path(&packet.path).unwrap().exists());
     drop(rt);
+    if strict {
+        cfg.providers
+            .get_mut(&cfg.provider)
+            .unwrap()
+            .strict_grounding_review = false;
+        assert!(
+            s.draft_reviews[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("indices [4]")
+        );
+    }
     cfg.session_limits.max_total_tokens = Some(60);
     let rt = Runtime::open(w.clone(), cfg).await.unwrap();
     let checkpoint: Session = rt.store.load(&s.id).unwrap();
@@ -10359,6 +10422,34 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
+    estimate_rounds(false).await;
+}
+
+#[tokio::test]
+async fn source_review_recovers_published_decision_and_tracks_adoption() {
+    estimate_rounds(true).await;
+}
+
+// Reconstruct the 0.1.10 wire contract independently of Packet::fingerprint.
+fn legacy_source_digest(request: &Value, packet: &pm_agent::grounding::Packet) -> String {
+    let wire: Value =
+        serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert!(
+        wire["decision_bodies"]
+            .as_array()
+            .is_some_and(|b| !b.is_empty())
+    );
+    let mut schema = request["tools"][0]["function"]["parameters"].clone();
+    schema["properties"]["assessments"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("applies_decisions")
+        .unwrap();
+    let contract = json!({"packet":wire,"schema":schema,"policy":packet.policy()});
+    hash(&serde_json::to_vec(&contract).unwrap())
+}
+
+async fn estimate_rounds(decision_case: bool) {
     let invalid = [
         ("workflow_status", json!("open")),
         ("workflow_status", json!("approved")),
@@ -10380,6 +10471,9 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             .into_iter()
             .map(|field| (true, 2., false, Some(field))),
     ) {
+        if decision_case && !handoff {
+            continue;
+        }
         let input = "04_Requirements/REQ-CURRENT.md";
         let case = "08_Verification/Cases/TC-CURRENT.md";
         let requirement = |body: &str| {
@@ -10559,6 +10653,13 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 },
                 json!([qa, qa_plan])
             )]);
+            if decision_case {
+                a["related"].as_array_mut().unwrap().push(json!({
+                    "question":"Which identifier should the receipt retain?",
+                    "body":"Affects the test's expected result.",
+                    "decision_impact":"decision","blocking_scope":"records","affected_paths":[case]
+                }));
+            }
             a
         } else {
             ask("Expected effort for both packages?", json!([dev, qa, plan]))
@@ -10641,7 +10742,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
         let rule = &start.questions[0].path;
 
         let prior = w.read(rule).unwrap();
-        let sibling = &start.questions.last().unwrap().path;
+        let sibling = &start.questions[usize::from(split)].path;
         let unchanged = w.read(sibling).unwrap();
         let answer = if reverse {
             "QA whole package expected effort 1.75 days."
@@ -10708,6 +10809,23 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             server.abort();
             continue;
         }
+        let decision = "Keep the original receipt identifier.";
+        if decision_case {
+            let q = &start.questions[2].path;
+            queue.lock().unwrap().extend([
+                chat(
+                    "",
+                    vec![call(
+                        0,
+                        "decision",
+                        "resolve_clarification",
+                        json!({"path":q,"resolution":decision,"disposition":"decision"}),
+                    )],
+                ),
+                chat("Staged.", vec![]),
+            ]);
+            run(vec!["--session", &id, "--answer", q, decision]).await;
+        }
         let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
         let token = preview.split_whitespace().last().unwrap();
         let asset = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
@@ -10749,7 +10867,7 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             1
         );
         if split {
-            assert_eq!(start.questions.len(), 2);
+            assert_eq!(start.questions.len(), 2 + usize::from(decision_case));
             for (q, item) in start.questions.iter().zip([dev, qa]) {
                 let m = workspace::parse_note(&w.read(&q.path).unwrap()).unwrap().0;
                 let expected = ask("scope", json!([item, plan]));
@@ -10875,8 +10993,16 @@ async fn partial_estimate_review_whole_history_and_split_round() {
             let current = &requirement(
                 "# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
             );
-            let ps = [input, dev, qa];
-            let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),"# Test\n\nVerify.").unwrap();
+            let mut ps = vec![input, dev, qa];
+            if decision_case {
+                ps.push(&start.questions[2].path);
+            }
+            let body = if decision_case {
+                "# Test\n\nKeep the original receipt identifier."
+            } else {
+                "# Test\n\nVerify."
+            };
+            let case_doc=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","doc_status":"draft","language":"en","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"],"evidence_paths":ps,"sources":ps.iter().map(|p|json!({"resource":p,"sha256":pin(p)["sha256"]})).collect::<Vec<_>>()}),body).unwrap();
             save(case, &case_doc);
             for target in [dev, qa, case] {
                 seed_save(target);
@@ -10921,6 +11047,170 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                     if p == case {
                         checked.push(qa);
                     }
+                }
+                if p == case && decision_case {
+                    let q = &start.questions[2].path;
+                    let meta = workspace::parse_note(&w.read(q).unwrap()).unwrap().0;
+                    checked.extend([q.as_str(), asset.as_str()]);
+                    let mut review = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&old,input,current),"findings":[],"question":"","body":""});
+                    review["assessments"][1]["evidence"] =
+                        json!([{"path":asset,"line":fixture_line(&text,decision)}]);
+                    let status = || {
+                        let rows = serde_json::to_value(load().clarification_receipts(&w).unwrap())
+                            .unwrap();
+                        let row = rows
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|r| r["question"] == *q)
+                            .unwrap();
+                        assert_eq!(row["state"], "published");
+                        let target = &row["adoption"][0];
+                        assert_eq!(target["path"], case);
+                        assert_eq!(target["sha256"], pin(case)["sha256"]);
+                        target["state"].clone()
+                    };
+                    // Fork the same synthetic handoff with and without explicit adoption.
+                    let checkpoint = load();
+                    for annotated in [false, true] {
+                        if annotated {
+                            store.save(&id, &checkpoint).unwrap();
+                            save(case, &old);
+                            review["assessments"][1]["applies_decisions"] = json!([meta["id"]]);
+                            queue.lock().unwrap().push_back(chat(
+                                "",
+                                vec![call(
+                                    0,
+                                    "cancelled",
+                                    "submit_grounding_review",
+                                    review.clone(),
+                                )],
+                            ));
+                            run(vec!["--session", &id, "--review-source", case]).await;
+                            run(vec![
+                                "--session",
+                                &id,
+                                "--review-source",
+                                case,
+                                "--accept-source",
+                                "cancel",
+                            ])
+                            .await;
+                            assert_eq!(w.read(case).unwrap(), old);
+                            // Even manually copying the cancelled preview cannot commit it.
+                            save(case, &load().draft_reviews.last().unwrap().packet.candidate);
+                            assert_eq!(status(), "pending");
+                            save(case, &old);
+                        }
+                        queue.lock().unwrap().push_back(chat(
+                            "",
+                            vec![call(
+                                0,
+                                "support",
+                                "submit_grounding_review",
+                                review.clone(),
+                            )],
+                        ));
+                        let preview = run(vec!["--session", &id, "--review-source", case]).await;
+                        let token = preview.split("--accept-source ").last().unwrap().trim();
+                        let saved = load();
+                        let last = saved.draft_reviews.last().unwrap();
+                        let old_digest = legacy_source_digest(
+                            requests.lock().unwrap().last().unwrap(),
+                            &last.packet,
+                        );
+                        assert_eq!(last.packet_sha256, old_digest);
+                        assert_eq!(status(), "pending");
+                        let db = rusqlite::Connection::open(
+                            w.path(".pm-agent/runtime.sqlite3").unwrap(),
+                        )
+                        .unwrap();
+                        let rt = Runtime::open_chat(w.clone(), Config::load(&cfg).unwrap())
+                            .await
+                            .unwrap();
+                        let mut active = load();
+                        db.execute_batch(r#"CREATE TRIGGER fail_commit BEFORE UPDATE ON sessions
+                    WHEN instr(OLD.payload,'"source_journal":{')>0 AND instr(NEW.payload,'"source_journal":{')=0
+                    BEGIN SELECT RAISE(ABORT,'commit interrupted'); END;"#).unwrap();
+                        let err = rt
+                            .review_source(&mut active, case, Some(token))
+                            .await
+                            .unwrap_err();
+                        assert!(format!("{err:#}").contains("commit interrupted"), "{err:#}");
+                        db.execute_batch("DROP TRIGGER fail_commit").unwrap();
+                        let pending = serde_json::to_value(load()).unwrap();
+                        assert_eq!(pending["phase"]["source_journal"]["packet"], old_digest);
+                        assert_eq!(w.read(case).unwrap(), last.packet.candidate);
+                        assert_eq!(status(), "pending");
+                        let apply = vec!["--review-source", case, "--accept-source", token];
+                        let count = requests.lock().unwrap().len();
+                        save(input, &format!("{current}\nChanged."));
+                        rejected(apply.clone()).await;
+                        assert_eq!(serde_json::to_value(load()).unwrap(), pending);
+                        save(input, current);
+                        let modified = || {
+                            w.path(case)
+                                .unwrap()
+                                .metadata()
+                                .unwrap()
+                                .modified()
+                                .unwrap()
+                        };
+                        let written = modified();
+                        run(vec![
+                            "--session",
+                            &id,
+                            "--review-source",
+                            case,
+                            "--accept-source",
+                            token,
+                        ])
+                        .await;
+                        rejected(apply).await;
+                        assert_eq!(requests.lock().unwrap().len(), count);
+                        assert_eq!(modified(), written);
+                        let done = serde_json::to_value(load()).unwrap();
+                        assert!(done["phase"]["source_journal"].is_null());
+                        assert_eq!(
+                            done["phase"]["source_acceptances"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter(|a| a["path"] == case)
+                                .count(),
+                            1
+                        );
+                        if !annotated {
+                            assert_eq!(status(), "pending");
+                            continue;
+                        }
+                        assert_eq!(status(), "reflected");
+                        let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
+                            .await
+                            .unwrap();
+                        assert_eq!(
+                            observed["questions"][2]["adoption"][0]["state"],
+                            "reflected"
+                        );
+                        for changed in [input, dev, case] {
+                            let bytes = w.read(changed).unwrap();
+                            save(changed, &format!("{bytes}\nChanged."));
+                            assert_eq!(status(), "pending");
+                            save(changed, &bytes);
+                        }
+                        for changed in [q.as_str(), asset.as_str()] {
+                            let bytes = w.read(changed).unwrap();
+                            save(changed, &format!("{bytes}\nChanged."));
+                            let rows =
+                                serde_json::to_value(load().clarification_receipts(&w).unwrap())
+                                    .unwrap();
+                            assert_eq!(rows[2]["state"], "stale_or_changed");
+                            assert!(rows[2].get("adoption").is_none());
+                            save(changed, &bytes);
+                        }
+                        assert_eq!(status(), "reflected");
+                    }
+                    continue;
                 }
                 let v = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&old,input,current),"findings":[],"question":"","body":""});
                 if p == dev {
@@ -11385,6 +11675,10 @@ async fn partial_estimate_review_whole_history_and_split_round() {
                 }
                 assert_eq!(w.read(plan).unwrap(), original);
                 assert_eq!(w.read(sibling).unwrap(), unchanged);
+            }
+            if decision_case {
+                server.abort();
+                return;
             }
             assert_ne!(before, w.read(dev).unwrap());
             assert_eq!(
@@ -13148,4 +13442,1253 @@ async fn responses_reconcile_commentary_is_not_an_answer() {
     intro["phase"] = json!("commentary");
     let delta = json!({"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"Checking."});
     check_response_text(delta, json!([intro, response_message("")]), "Checking.", "").await;
+}
+
+#[tokio::test]
+async fn brownfield_b_q1_tracks_reviewed_adoption() {
+    check_brownfield(Protocol::ChatCompletions).await;
+}
+
+#[tokio::test]
+async fn strict_responses_published_decision() {
+    check_brownfield(Protocol::Responses).await;
+}
+
+async fn check_brownfield(protocol: Protocol) {
+    let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let brd = "04_Requirements/BRD-PRINT.md";
+    let draft = |body: &str| {
+        note(json!({"id":"BRD-PRINT","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Receipt printing"}), &format!("# Receipt printing\n\n{body}")).unwrap()
+    };
+    let original = draft("Legacy receipt policy undecided.");
+    atomic_write(&w.path(brd).unwrap(), original.as_bytes()).unwrap();
+    let ask = |title: &str, path: &str| json!({"question":title,"body":"Affects receipt delivery.","blocking_scope":"records","decision_impact":"decision","affected_paths":[path]});
+    let mut first = ask("B-Q1: How should legacy receipts print?", brd);
+    first["related"] = json!([
+        ask("Which QA environment?", "09_Operations/PLAN-QA.md"),
+        ask("Which release window?", "09_Operations/PLAN-RELEASE.md")
+    ]);
+    let (url, queue, observed, server) = server(vec![reply(
+        "",
+        vec![call(0, "both", "ask_clarification", first)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, protocol.clone()))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        }
+    };
+    run(vec!["Review receipt printing."]).await;
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let start = store.load::<Session>(&id).unwrap();
+    let decided = &start.questions[0].path;
+    let held = &start.questions[1].path;
+    let before = w.read(held).unwrap();
+    let release = &start.questions[2].path;
+    let release_before = w.read(release).unwrap();
+
+    let decision =
+        "Print 未編號 for missing numbers without backfill. Leave numbered receipts unchanged.";
+    for (q, answer, category, summary) in [
+        (decided, decision, "decision", decision),
+        (held, "QA pending", "deferred", "Pending"),
+        (release, "Release pending", "deferred", "Pending"),
+    ] {
+        queue.lock().unwrap().extend([
+            reply(
+                "",
+                vec![call(
+                    0,
+                    category,
+                    "resolve_clarification",
+                    json!({"path":q,"disposition":category,"resolution":summary}),
+                )],
+            ),
+            reply("Recorded.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--answer", q, answer]).await;
+    }
+    let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+    assert!(
+        preview.contains(decision) && preview.contains("Deferred"),
+        "{preview}"
+    );
+    run(vec![
+        "--session",
+        &id,
+        "--finish-grilling",
+        preview.split_whitespace().last().unwrap(),
+    ])
+    .await;
+    let asset = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["answer_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
+    assert_eq!(w.read(held).unwrap(), before);
+
+    let observe = || async {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["eval", "observe", "--case", "brownfield", "--fixed"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["semantic_review"], "not_run");
+        report["questions"].clone()
+    };
+    let initial = observe().await;
+    assert_eq!(initial[0]["state"], "published", "{initial}");
+    assert_eq!(initial[0]["adoption"][0]["path"], brd);
+    assert_eq!(initial[0]["adoption"][0]["state"], "pending");
+    assert_eq!(w.read(brd).unwrap(), original);
+    assert_eq!(initial[0]["adoption"][0]["cited"], false);
+    let src = "01_Sources/Assets/receipt-brief.md";
+    let fact = "Print booking receipts.";
+    atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+    let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
+    let question_id = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["id"].clone();
+    // A grounded quotation without a whole-decision judgment also stays pending.
+    for (quotes, applied) in [(false, false), (true, false), (true, true)] {
+        let body = if applied {
+            decision
+        } else if quotes {
+            "For missing numbers print 未編號."
+        } else {
+            "Print booking receipts.\n\nPolicy for old receipts remains undecided."
+        };
+        let candidate = draft(body);
+        let args = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":candidate,"citations":[pin(src),pin(decided)]});
+        let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
+        if quotes {
+            review["assessments"][1]["evidence"] =
+                json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}]);
+            if applied {
+                review["assessments"][1]["applies_decisions"] = json!([question_id]);
+            }
+        } else {
+            review["assessments"][2] = json!({"unit_id":3,"classification":"unknown","rationale":"Legacy policy is still open in this draft.","evidence":[]});
+        }
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            for assessment in review["assessments"].as_array_mut().unwrap() {
+                assessment
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("applies_decisions")
+                    .or_insert(Value::Null);
+            }
+        }
+        queue.lock().unwrap().extend([
+            reply("", vec![call(0, "edit", "write_draft", args)]),
+            reply(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ),
+            reply("Draft saved.", vec![]),
+        ]);
+        let output = run(vec!["--session", &id, "--independent", "--json"]).await;
+        let last: Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+        let rows = observe().await;
+        eprintln!("B-Q1 {}", last["clarification_receipts"][0]["adoption"][0]);
+        let row = &rows[0]["adoption"][0];
+        assert_eq!(last["clarification_receipts"][0]["adoption"][0], *row);
+        assert_eq!(row["sha256"], pin(brd)["sha256"]);
+        assert_eq!(row["cited"], true);
+        assert_eq!(row["state"], if applied { "reflected" } else { "pending" });
+        assert_eq!(row["review"].is_object(), applied);
+        if applied {
+            assert_eq!(row["review"]["kind"], "automated_model_review");
+            assert_eq!(row["review"]["unit_id"], 2);
+        }
+        assert_eq!(rows[1]["state"], "held");
+        assert_eq!(rows[2]["state"], "held");
+        assert_eq!(w.read(release).unwrap(), release_before);
+        assert_eq!(w.read(held).unwrap(), before);
+        assert!(w.read(brd).unwrap().contains(body));
+    }
+    if protocol == Protocol::Responses {
+        let requests = observed.lock().unwrap();
+        let tool = &requests
+            .iter()
+            .rev()
+            .find(|r| r["tools"][0]["name"] == "submit_grounding_review")
+            .unwrap()["tools"][0];
+        assert_eq!(tool["strict"], true);
+        check_strict_schema(&tool["parameters"]);
+        let ids = &tool["parameters"]["properties"]["assessments"]["items"]["properties"]["applies_decisions"]
+            ["anyOf"][0]["items"]["enum"];
+        assert_eq!(ids, &json!([question_id]));
+        let session = store.load::<Session>(&id).unwrap();
+        let observation = session.draft_reviews.last().unwrap();
+        assert_eq!(
+            observation.packet.fingerprint().unwrap(),
+            observation.packet_sha256
+        );
+        assert!(
+            observation.response.as_ref().unwrap()["calls"][0]["arguments"]
+                .as_str()
+                .unwrap()
+                .contains("\"applies_decisions\":null")
+        );
+    }
+    let saved = w.read(brd).unwrap();
+    assert_eq!(
+        workspace::parse_note(&saved).unwrap().0["doc_status"],
+        "draft"
+    );
+    atomic_write(
+        &w.path(brd).unwrap(),
+        format!("{saved}\nChanged.").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(observe().await[0]["adoption"][0]["state"], "pending");
+    atomic_write(&w.path(brd).unwrap(), saved.as_bytes()).unwrap();
+    atomic_write(&w.path(src).unwrap(), b"Changed source.").unwrap();
+    let stale = observe().await;
+    assert_eq!(stale[0]["state"], "published");
+    assert_eq!(stale[0]["adoption"][0]["state"], "pending");
+    atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+    atomic_write(&w.path(&asset).unwrap(), b"Changed decision.").unwrap();
+    assert_eq!(observe().await[0]["state"], "stale_or_changed");
+    server.abort();
+}
+
+#[tokio::test]
+async fn evd_preflight_ordinary_brd() {
+    check_evd_preflight(false).await;
+}
+
+#[tokio::test]
+async fn evd_preflight_provisional_brd() {
+    check_evd_preflight(true).await;
+}
+
+async fn check_evd_preflight(provisional: bool) {
+    let (_dir, w) = fixture();
+    let path = "04_Requirements/BRD-CLASS.md";
+    let src = "01_Sources/Assets/grounding.txt";
+    let facts = "Record the enrollment number.";
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    atomic_write(&w.path(src).unwrap(), facts.as_bytes()).unwrap();
+    let source=note(json!({"type":"source","id":"SRC-CLASS","title":"Class","asset":src,"sha256":pin(src)["sha256"]}),"# Class").unwrap();
+    atomic_write(
+        &w.path("01_Sources/Notes/SRC-CLASS.md").unwrap(),
+        source.as_bytes(),
+    )
+    .unwrap();
+    let mut evidence = vec![];
+    for n in 1..=5 {
+        let id = format!("EVD-CLASS-{n:03}");
+        let args = [
+            "--id",
+            &id,
+            "--source",
+            "SRC-CLASS",
+            "--locator",
+            "line 1",
+            "--claim",
+            facts,
+        ]
+        .map(String::from);
+        let result = tools::run_pm(&w, "evidence", &args).await.unwrap();
+        assert_eq!(result["successful"], true, "{result}");
+        evidence.push(pin(&format!("01_Sources/Evidence/{id}.md")));
+    }
+    let renamed = "01_Sources/Evidence/Enrollment note.md";
+    std::fs::rename(
+        w.path(evidence[4]["path"].as_str().unwrap()).unwrap(),
+        w.path(renamed).unwrap(),
+    )
+    .unwrap();
+    evidence[4] = pin(renamed);
+    let with_pins = |id: &str, refs: Value, citations: Value| {
+        let content=note(json!({"id":"BRD-CLASS","type":"brd","title":"Class","doc_status":"draft","language":w.language().unwrap(),"evidence":refs}),&format!("# Class\n\n{facts}")).unwrap();
+
+        call(
+            0,
+            id,
+            "write_draft",
+            json!({"path":path,"content":content,"expected_hash":null,"citations":citations}),
+        )
+    };
+    let draft = |id: &str, refs: Value, pins: &[Value]| {
+        let mut citations = vec![pin(src)];
+        citations.extend_from_slice(pins);
+        with_pins(id, refs, Value::Array(citations))
+    };
+    let refs = json!([
+        "[[EVD-CLASS-001]]",
+        "EVD-CLASS-002",
+        "01_Sources/Evidence/EVD-CLASS-003.md",
+        "[[EVD-CLASS-004|four]]"
+    ]);
+    let (url, queue, requests, server) = server(vec![]).await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let cli = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        }
+    };
+    if provisional {
+        queue.lock().unwrap().extend([
+            chat("", vec![draft("initial", json!([]), &[])]),
+            rejected_review(2),
+        ]);
+        cli(vec!["Review the BRD."]).await;
+    }
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let resume = |id| {
+        vec![
+            "--session",
+            id,
+            if provisional {
+                "--independent"
+            } else {
+                "Continue the BRD."
+            },
+        ]
+    };
+    let mut stale = evidence[..4].to_vec();
+    stale[0]["sha256"] = json!("0".repeat(64));
+    let outside = "01_Sources/Assets/EVD-OUTSIDE.md";
+    atomic_write(
+        &w.path(outside).unwrap(),
+        w.read(evidence[4]["path"].as_str().unwrap())
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let hidden = "01_Sources/Assets/.private.txt";
+    atomic_write(&w.path(hidden).unwrap(), b"Hidden fixture").unwrap();
+    let hidden_source=note(json!({"type":"source","id":"SRC-HIDDEN","title":"Private","asset":hidden,"sha256":pin(hidden)["sha256"]}),"# Private").unwrap();
+    atomic_write(
+        &w.path("01_Sources/Notes/SRC-HIDDEN.md").unwrap(),
+        hidden_source.as_bytes(),
+    )
+    .unwrap();
+    let mut bad_pins = vec![pin(src)];
+    for (id, source, digest) in [
+        ("EVD-HIDDEN", "SRC-HIDDEN", pin(hidden)["sha256"].clone()),
+        ("EVD-OLD", "SRC-CLASS", json!("a".repeat(64))),
+    ] {
+        let claim=note(json!({"type":"evidence","id":id,"title":"Claim","source_id":source,"source_sha256":digest}),"# Claim").unwrap();
+        let file = format!("01_Sources/Evidence/{id}.md");
+        atomic_write(&w.path(&file).unwrap(), claim.as_bytes()).unwrap();
+        bad_pins.push(pin(&file));
+    }
+    let mut stale_asset = evidence[..4].to_vec();
+    stale_asset.push(json!({"path":src,"sha256":"0".repeat(64)}));
+    let count = requests.lock().unwrap().len();
+    queue.lock().unwrap().extend([
+        chat("", vec![draft("missing", refs.clone(), &[])]),
+        chat("", vec![draft("partial", refs.clone(), &evidence[..2])]),
+        chat("", vec![draft("mixed", refs.clone(), &stale[..2])]),
+        chat(
+            "",
+            vec![draft(
+                "invalid",
+                json!([
+                    outside,
+                    "SRC-CLASS",
+                    path,
+                    "EVD-CLASS-001",
+                    "[[EVD-CLASS-001]]"
+                ]),
+                &[],
+            )],
+        ),
+        chat("", vec![draft("stale", refs.clone(), &stale)]),
+        chat(
+            "",
+            vec![with_pins("no-original", refs.clone(), json!(evidence[..4]))],
+        ),
+        chat(
+            "",
+            vec![with_pins(
+                "stale-original",
+                refs.clone(),
+                json!(stale_asset),
+            )],
+        ),
+        chat(
+            "",
+            vec![with_pins("both", refs.clone(), json!(evidence[..1]))],
+        ),
+        chat(
+            "",
+            vec![draft(
+                "renamed",
+                json!(["EVD-CLASS-005"]),
+                &[evidence[4].clone()],
+            )],
+        ),
+        chat(
+            "",
+            vec![with_pins(
+                "unverified",
+                json!(["EVD-HIDDEN", "EVD-OLD"]),
+                json!(bad_pins),
+            )],
+        ),
+        chat("Review the source pins.", vec![]),
+    ]);
+    if provisional {
+        let id = store.sessions().unwrap()[0].0.clone();
+        cli(vec!["--session", &id, "--independent"]).await;
+    } else {
+        cli(vec!["Draft the BRD."]).await;
+    }
+    let id = store.sessions().unwrap()[0].0.clone();
+    let load = || store.load::<Session>(&id).unwrap();
+    let before = load();
+    assert_eq!(before.draft_reviews.len(), usize::from(provisional));
+    assert_eq!(requests.lock().unwrap().len(), count + 11);
+    assert!(!w.path(path).unwrap().exists() && before.draft_preview.is_none());
+    let feedback = |key: &str| {
+        let item = before
+            .history
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == key)
+            .unwrap();
+        serde_json::from_str::<Value>(item["content"].as_str().unwrap()).unwrap()
+    };
+    assert_eq!(
+        feedback("missing")["missing_citations"],
+        json!(evidence[..4])
+    );
+    assert_eq!(
+        feedback("partial")["missing_citations"],
+        json!(evidence[2..4])
+    );
+    assert_eq!(
+        feedback("mixed")["missing_citations"],
+        json!(evidence[2..4])
+    );
+    assert_eq!(feedback("mixed")["stale_citations"], json!(evidence[..1]));
+    let invalid = feedback("invalid");
+    assert_eq!(invalid["missing_citations"], json!(evidence[..1]));
+    assert_eq!(invalid["invalid_evidence_indices"], json!([0, 1, 2]));
+    assert!(
+        !invalid
+            .to_string()
+            .contains(evidence[4]["sha256"].as_str().unwrap())
+    );
+    assert!(feedback("stale").get("missing_citations").is_none());
+    assert!(
+        feedback("stale")
+            .to_string()
+            .contains("Source hash mismatch")
+    );
+    assert_eq!(
+        feedback("no-original")["missing_citations"],
+        json!([pin(src)])
+    );
+    assert!(
+        feedback("stale-original")
+            .to_string()
+            .contains("Source hash mismatch")
+    );
+    assert_eq!(
+        feedback("both")["missing_citations"],
+        json!([evidence[1], evidence[2], evidence[3], pin(src)])
+    );
+    assert_eq!(feedback("renamed")["invalid_evidence_indices"], json!([0]));
+    assert_eq!(
+        feedback("renamed")["canonical_evidence_paths"],
+        json!([{"index":0,"path":renamed}])
+    );
+    let unverified = feedback("unverified");
+    assert_eq!(unverified["unverified_original_indices"], json!([0, 1]));
+    assert_eq!(unverified["missing_citations"], json!([]));
+    assert!(!unverified.to_string().contains(hidden));
+    assert!(
+        !unverified
+            .to_string()
+            .contains(pin(hidden)["sha256"].as_str().unwrap())
+    );
+    let pins = feedback("missing")["missing_citations"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let mut checked = vec![json!(src)];
+    checked.extend(pins.iter().map(|p| p["path"].clone()));
+    let fixed = draft("fixed", refs, &pins);
+    let args: Value =
+        serde_json::from_str(fixed["function"]["arguments"].as_str().unwrap()).unwrap();
+    let review = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(args["content"].as_str().unwrap(),src,facts),"findings":[],"question":"","body":""});
+    queue.lock().unwrap().extend([
+        chat("", vec![fixed]),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Corrected.", vec![]),
+    ]);
+    cli(resume(&id)).await;
+    let after = load();
+    assert_eq!(after.draft_reviews.len(), before.draft_reviews.len() + 1);
+    assert_eq!(after.draft_reviews.last().unwrap().packet.sources.len(), 5);
+    assert_eq!(
+        w.read(path).unwrap(),
+        after.draft_reviews.last().unwrap().packet.candidate
+    );
+    assert_eq!(after.questions.len(), usize::from(provisional));
+    server.abort();
+}
+
+// Allowlist the Responses Structured Outputs subset used by the reviewer.
+// The canonical validator still enforces uniqueItems and string lengths.
+fn check_strict_schema(node: &Value) {
+    for key in node.as_object().unwrap().keys() {
+        assert!(
+            matches!(
+                key.as_str(),
+                "type"
+                    | "properties"
+                    | "required"
+                    | "additionalProperties"
+                    | "items"
+                    | "minItems"
+                    | "maxItems"
+                    | "minimum"
+                    | "maximum"
+                    | "description"
+                    | "enum"
+                    | "anyOf"
+            ),
+            "{key}"
+        );
+    }
+    if let Some(properties) = node["properties"].as_object() {
+        assert_eq!(node["additionalProperties"], false);
+        assert_eq!(
+            node["required"],
+            json!(properties.keys().collect::<Vec<_>>())
+        );
+        for child in properties.values() {
+            check_strict_schema(child);
+        }
+    }
+    if let Some(items) = node.get("items") {
+        check_strict_schema(items);
+    }
+    if let Some(options) = node["anyOf"].as_array() {
+        for child in options {
+            check_strict_schema(child);
+        }
+    }
+}
+
+fn fixture_reply(protocol: &Protocol, text: &str, calls: Vec<Value>) -> String {
+    if *protocol == Protocol::ChatCompletions {
+        return chat(text, calls);
+    }
+    if calls.is_empty() {
+        return response_items(json!([response_message(text)]));
+    }
+    response_items(Value::Array(calls.into_iter().map(|c|json!({"type":"function_call","call_id":c["id"],"name":c["function"]["name"],"arguments":c["function"]["arguments"]})).collect()))
+}
+
+#[tokio::test]
+async fn strict_responses_clarification_and_provisional_revision() {
+    for defect in [
+        "none",
+        "absent",
+        "required_null",
+        "unknown",
+        "undeclared",
+        "sources",
+        "units",
+        "empty",
+    ] {
+        let (_dir, w) = fixture();
+        let mut args = grounding_args(&w, "Timeout is ten seconds.");
+        args["path"] = json!("04_Requirements/BRD-GROUND.md");
+        args["content"]=json!(note(json!({"type":"brd","id":"BRD-GROUND","title":"Timing","doc_status":"draft","language":w.language().unwrap()}),"# Timing\n\nTimeout is ten seconds.").unwrap());
+        let mut review = json!({
+            "decision":"needs_clarification","checked_sources":[1],
+            "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"Unknown.","evidence":[]}],
+            "findings":[{"unit_id":2,"reason":"No timeout specified.","decision_impact":null,"question":null,"suggestion":null,"deferred_until":null}],
+            "question":"Which timeout should be used?", "body":"The source does not specify the required timeout."
+        });
+        match defect {
+            "absent" => {
+                review["findings"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("suggestion");
+            }
+            "required_null" => review["question"] = Value::Null,
+            "unknown" => review["findings"][0]["extra"] = Value::Null,
+            "undeclared" => review["assessments"][0]["applies_decisions"] = Value::Null,
+            "sources" => review["checked_sources"] = json!([1, 1]),
+            "units" => review["assessments"][0]["unit_id"] = json!(2),
+            "empty" => review["findings"][0]["reason"] = json!(""),
+            _ => {}
+        }
+        let turn = |id: &str, name: &str, value: Value| {
+            fixture_reply(&Protocol::Responses, "", vec![call(0, id, name, value)])
+        };
+        let (url, queue, requests, server) = server(vec![
+            turn("first", "write_draft", args.clone()),
+            turn("review", "submit_grounding_review", review.clone()),
+        ])
+        .await;
+        let cfg = config(url, Protocol::Responses);
+        let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "brd").unwrap();
+        rt.input(&mut s, "Write the BRD.").unwrap();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 2, "{defect}");
+        let saved: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(
+            saved.draft_reviews[0].response.as_ref().unwrap()["calls"][0]["arguments"],
+            review.to_string()
+        );
+        if defect == "none" {
+            assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.error);
+            assert_eq!(s.questions.len(), 1);
+            let question = &s.questions[0].path.clone();
+            let before = w.read(question).unwrap();
+            rt.continue_independent(&mut s).unwrap();
+            queue.lock().unwrap().extend([
+                turn("next", "write_draft", args.clone()),
+                turn("again", "submit_grounding_review", review),
+                response_items(json!([response_message("Pending.")])),
+            ]);
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(s.draft_reviews.len(), 2, "{:?}", s.error);
+            assert_eq!(s.draft_reviews[1].state, "completed");
+            assert!(s.history.iter().any(|m| m["type"] == "function_call_output"
+                && m["output"].as_str().unwrap().contains("revision_required")));
+            assert_eq!(s.questions.len(), 1);
+            assert_eq!(w.read(question).unwrap(), before);
+        } else {
+            assert_eq!(s.status, Status::Failed, "{defect}");
+            assert!(s.questions.is_empty() && saved.draft_reviews[0].review.is_none());
+        }
+        assert!(
+            s.draft_preview.is_none() && !w.path(args["path"].as_str().unwrap()).unwrap().exists()
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn strict_responses_schema_rejection_stops_without_fallback() {
+    let (_dir, w) = fixture();
+    let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let author = fixture_reply(
+        &Protocol::Responses,
+        "",
+        vec![call(0, "draft", "write_draft", args.clone())],
+    );
+    let requests = Arc::new(Mutex::new(vec![]));
+    let capture = requests.clone();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |Json(request): Json<Value>| {
+            let mut seen = capture.lock().unwrap();
+            seen.push(request);
+            let first = seen.len() == 1;
+            let author = author.clone();
+            async move {
+                if first {
+                    ([("content-type", "text/event-stream")], author).into_response()
+                } else {
+                    (StatusCode::BAD_REQUEST, "sensitive-schema-body").into_response()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = config(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        Protocol::Responses,
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "prd").unwrap();
+    rt.input(&mut s, "Write a draft.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::Failed);
+    let message = s.error.unwrap();
+    assert!(
+        message.contains("400") && message.contains("strict_grounding_review = false"),
+        "{message}"
+    );
+    assert!(!message.contains("sensitive-schema-body"));
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(!w.path(args["path"].as_str().unwrap()).unwrap().exists());
+    server.abort();
+}
+
+#[tokio::test]
+async fn evd_preflight_checks_only_registered_originals_and_verified_transitive_pins() {
+    let (_dir, w) = fixture();
+    let _repo = capture_handler_evidence(&w).await;
+    let claim = "01_Sources/Evidence/EVD-TEST.md";
+    let (m, _) = workspace::parse_note(&w.read(claim).unwrap()).unwrap();
+    let code = format!(
+        "03_Systems/Snapshots/{}/files/src/handler.rs",
+        m["snapshot_id"].as_str().unwrap()
+    );
+    let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
+    let facts = "The handler returns true.";
+    let input = "01_Sources/Assets/interview.txt";
+    atomic_write(&w.path(input).unwrap(), facts.as_bytes()).unwrap();
+    let imported = pm_agent::sources::ingest(&w, input).unwrap();
+    let (source, _) =
+        workspace::parse_note(imported["report"]["content"].as_str().unwrap()).unwrap();
+    let asset = source["asset"].as_str().unwrap();
+    // Older claims can name the registered source by ID alone.
+    let legacy = "01_Sources/Evidence/EVD-LEGACY.md";
+    atomic_write(&w.path(legacy).unwrap(),note(json!({"type":"evidence","id":"EVD-LEGACY","title":"Legacy","source_id":source["id"],"source_sha256":source["sha256"],"locator":"L1","assertion_type":"reported_need"}),facts).unwrap().as_bytes()).unwrap();
+    let upstream = "03_Systems/Analysis/SYS-HANDLER.md";
+    let upstream_text=note(json!({"id":"SYS-HANDLER","type":"system_analysis","title":"Handler","sources":[{"resource":code,"sha256":pin(&code)["sha256"]},{"resource":asset,"sha256":pin(asset)["sha256"]}]}),facts).unwrap();
+    atomic_write(&w.path(upstream).unwrap(), upstream_text.as_bytes()).unwrap();
+    let path = "04_Requirements/BRD-HANDLER.md";
+    let content=note(json!({"id":"BRD-HANDLER","type":"brd","title":"Handler","doc_status":"draft","language":w.language().unwrap(),"evidence":["EVD-TEST","EVD-LEGACY"]}),&format!("# Handler\n\n{facts}")).unwrap();
+    let draft = |id: &str, citations: Value| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "write_draft",
+                json!({"path":path,"content":content,"expected_hash":null,"citations":citations}),
+            )],
+        )
+    };
+    let review = json!({"decision":"supported","checked_sources":[claim,legacy,upstream,asset,code],"assessments":assessment_values(&content,asset,facts),"findings":[],"question":"","body":""});
+    let (url, _, requests, server) = server(vec![
+        draft("missing", json!([pin(claim), pin(legacy)])),
+        draft("linked", json!([pin(claim), pin(legacy), pin(upstream)])),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Saved.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "brd").unwrap();
+    rt.input(&mut s, "Write the BRD.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::Completed, "{:?}", s.error);
+    assert_eq!(s.draft_reviews.len(), 1);
+    assert_eq!(s.draft_reviews[0].call_id, "linked");
+    assert_eq!(s.draft_reviews[0].packet.candidate, w.read(path).unwrap());
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let feedback: Value = serde_json::from_str(
+        requests[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        feedback["missing_citations"],
+        json!([pin(asset), pin(&code)])
+    );
+    server.abort();
+}
+
+// Exercise native Chat, including what the isolated reviewer can actually see.
+async fn check_origin_write(
+    w: &Workspace,
+    evd: &str,
+    pins: Vec<Value>,
+    readable: &[&str],
+    accept: bool,
+    repair: bool,
+) {
+    let path = "04_Requirements/BRD-ORIGIN.md";
+    let claim = format!("01_Sources/Evidence/{evd}.md");
+    let content=note(json!({"type":"brd","id":"BRD-ORIGIN","title":"Origin","language":w.language().unwrap(),"doc_status":"draft","evidence":[evd]}),"# Origin\n\nKeep the booking number.").unwrap();
+    let mut citations =
+        vec![json!({"path":claim,"sha256":hash(w.read(&claim).unwrap().as_bytes())})];
+    citations.extend(pins);
+    let (url, queue, requests, server) = server(vec![]).await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+    let write = |id: &str, pins: &[Value]| {
+        chat(
+            "",
+            vec![call(
+                0,
+                id,
+                "write_draft",
+                json!({"path":path,"content":content,"expected_hash":null,"citations":pins}),
+            )],
+        )
+    };
+    let mut session = None;
+    if repair {
+        let original = citations.remove(1);
+        queue.lock().unwrap().extend([
+            write("incomplete", &citations),
+            chat("Check missing pins.", vec![]),
+        ]);
+        assert!(run(vec!["Prepare BRD."]).await.status.success());
+        assert!(!w.path(path).unwrap().exists());
+        let feedback: Value = {
+            let mut req = requests.lock().unwrap();
+            assert_eq!(req.len(), 2);
+            let feedback = serde_json::from_str(
+                req[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            req.clear();
+            feedback
+        };
+        assert_eq!(feedback["missing_citations"], json!([original]));
+        assert!(
+            feedback["error"]
+                .as_str()
+                .unwrap()
+                .contains("cite the verified binary pin directly")
+        );
+        assert_eq!(feedback["archive_evidence"][0]["extraction"], citations[1]);
+        assert_eq!(feedback["archive_evidence"][0]["locator"], "document-body");
+        citations.push(feedback["missing_citations"][0].clone());
+        if !accept {
+            atomic_write(
+                &w.path(original["path"].as_str().unwrap()).unwrap(),
+                b"changed after hint",
+            )
+            .unwrap();
+        }
+        session = Some(
+            store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+                .unwrap()
+                .sessions()
+                .unwrap()[0]
+                .0
+                .clone(),
+        );
+    }
+    let mut script = vec![write("write", &citations)];
+    let mut expected = vec![claim.as_str()];
+    expected.extend_from_slice(readable);
+    if accept {
+        let review = json!({"decision":"supported","checked_sources":expected,"assessments":assessment_values(&content,readable[0],&w.read(readable[0]).unwrap()),"findings":[],"question":"","body":""});
+        script.push(chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ));
+    }
+    script.push(chat("Done.", vec![]));
+    queue.lock().unwrap().extend(script);
+    let result = match session.as_deref() {
+        Some(id) => run(vec!["--session", id, "Continue."]).await,
+        None => run(vec!["Prepare BRD."]).await,
+    };
+    let req = requests.lock().unwrap();
+    assert_eq!(
+        req.len(),
+        if accept { 3 } else { 2 },
+        "{:?}",
+        req[1]["messages"].as_array().and_then(|m| m.last())
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(w.path(path).unwrap().exists(), accept);
+    if accept {
+        assert_eq!(
+            req[1]["tools"][0]["function"]["name"],
+            "submit_grounding_review"
+        );
+        let packet: Value =
+            serde_json::from_str(req[1]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let sources = packet["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), expected.len());
+        for path in expected {
+            assert!(
+                sources.iter().any(|s| s["path"] == path
+                    && s["numbered_lines"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Keep the booking number.")
+                    && s["sha256"] == hash(w.read(path).unwrap().as_bytes())),
+                "{path}"
+            );
+        }
+        let (meta, _) = workspace::parse_note(&w.read(path).unwrap()).unwrap();
+        for pin in citations {
+            assert!(
+                meta["sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["resource"] == pin["path"] && p["sha256"] == pin["sha256"])
+            );
+        }
+    } else {
+        assert_ne!(
+            req[1]["tools"][0]["function"]["name"],
+            "submit_grounding_review"
+        );
+        let feedback: Value = serde_json::from_str(
+            req[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(feedback["error"].is_string(), "{feedback}");
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn evd_preflight_docx_review_checks_archive_and_extracted_text() {
+    use std::io::Write;
+    for case in [
+        "valid",
+        "changed",
+        "missing",
+        "stale",
+        "omit",
+        "repair",
+        "changed-after-hint",
+    ] {
+        let (_dir, w) = fixture();
+        let input = "01_Sources/Assets/input.docx";
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(w.path(input).unwrap()).unwrap());
+        zip.start_file(
+            "word/document.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(b"<root><t>Keep the booking number.</t></root>")
+            .unwrap();
+        zip.finish().unwrap();
+        let raw = std::fs::read(w.path(input).unwrap()).unwrap();
+        let sha = hash(&raw);
+        let id = format!("SRC-{}", &sha[..16]);
+        let asset = format!("01_Sources/Assets/{sha}.docx");
+        let extraction = format!("01_Sources/Extracted/{id}.md");
+        let ingest = tools::run_pm(&w, "ingest", &[input.into()]).await.unwrap();
+        assert_eq!(ingest["successful"], true, "{ingest}");
+        let args = [
+            "--id",
+            "EVD-DOC",
+            "--source",
+            &id,
+            "--claim",
+            "Keep the booking number.",
+            "--locator",
+            "document-body",
+        ]
+        .map(String::from);
+        let created = tools::run_pm(&w, "evidence", &args).await.unwrap();
+        assert_eq!(created["successful"], true, "{created}");
+        let mut text = w.read(&extraction).unwrap();
+        match case {
+            "changed" => {
+                text.push_str("Invented");
+                atomic_write(&w.path(&extraction).unwrap(), text.as_bytes()).unwrap();
+            }
+            "missing" => std::fs::remove_file(w.path(&extraction).unwrap()).unwrap(),
+            "stale" => atomic_write(&w.path(&asset).unwrap(), b"changed").unwrap(),
+            _ => {}
+        }
+        let mut pins = vec![json!({"path":asset,"sha256":sha})];
+        if case != "omit" {
+            pins.push(json!({"path":extraction,"sha256":hash(text.as_bytes())}));
+        }
+        check_origin_write(
+            &w,
+            "EVD-DOC",
+            pins,
+            &[&extraction],
+            matches!(case, "valid" | "repair"),
+            matches!(case, "repair" | "changed-after-hint"),
+        )
+        .await;
+        let src = w.read(&format!("01_Sources/Notes/{id}.md")).unwrap();
+        assert_eq!(
+            workspace::parse_note(&src).unwrap().0["extraction_status"],
+            "visual_review_required"
+        );
+    }
+}
+
+#[tokio::test]
+async fn evd_preflight_research_rechecks_secondary_but_not_unrelated_capture() {
+    check_wiki_capture(false).await;
+}
+
+#[tokio::test]
+async fn research_preview_rechecks_secondary_but_not_unrelated_capture() {
+    check_wiki_capture(true).await;
+}
+
+async fn check_wiki_capture(preview: bool) {
+    use pm_agent::{records::Records, research, sources};
+    for changed in ["secondary", "other"] {
+        let (_dir, w) = fixture();
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo.path().join("wiki")).unwrap();
+        for name in ["primary", "secondary", "other"] {
+            std::fs::write(
+                repo.path().join(format!("wiki/{name}.md")),
+                "Keep the booking number.",
+            )
+            .unwrap();
+        }
+        sources::add_repo(
+            &w,
+            "BOOKING",
+            repo.path().to_str().unwrap(),
+            "wiki",
+            &["wiki".into()],
+        )
+        .unwrap();
+        let sync = || async {
+            let result = tools::run_pm(&w, "sync", &["--repo".into(), "BOOKING".into()])
+                .await
+                .unwrap();
+            assert_eq!(result["successful"], true, "{result}");
+            Records::load(&w)
+                .unwrap()
+                .by_id("REPO-BOOKING")
+                .unwrap()
+                .metadata["latest_snapshot"]
+                .clone()
+        };
+        let snap = sync().await;
+        let plan:research::Plan=serde_json::from_value(json!({"id":"EVD-WIKI","query":"booking","objective":"Check wiki","gap":"Booking number","steps":["Inspect both"],"repo_id":"BOOKING","snapshot_id":snap,"files":["wiki/primary.md","wiki/secondary.md"]})).unwrap();
+        let packet = research::packet(&w, &plan).unwrap();
+        let citations: Vec<_> = plan
+            .files
+            .iter()
+            .map(|file| json!({"file":file,"start":1,"end":1,"quote":"Keep the booking number."}))
+            .collect();
+        let finding=serde_json::from_value(json!({"packet_sha256":packet["packet_sha256"],"document_language":packet["document_language"],"conclusion":"Keep the booking number.","citations":citations,"limitations":"Static."})).unwrap();
+        research::record(&w, &plan, &finding).unwrap();
+        let resync = async {
+            std::fs::write(repo.path().join(format!("wiki/{changed}.md")), "Changed.").unwrap();
+            assert_ne!(sync().await, snap);
+        };
+        let paths: Vec<_> = packet["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        if preview {
+            check_research_preview(&w, &paths, resync, changed == "other").await;
+        } else {
+            resync.await;
+            check_origin_write(&w, "EVD-WIKI", vec![], &paths, changed == "other", false).await;
+        }
+    }
+}
+
+async fn check_research_preview(
+    w: &Workspace,
+    paths: &[&str],
+    resync: impl Future<Output = ()>,
+    valid: bool,
+) {
+    let claim = "01_Sources/Evidence/EVD-WIKI.md";
+    let path = "04_Requirements/PRD-WIKI.md";
+    let content = note(
+        json!({
+            "id":"PRD-WIKI", "type":"prd", "title":"Booking", "doc_status":"draft",
+            "language":w.language().unwrap(), "evidence":["EVD-WIKI"]
+        }),
+        "# Booking\n\nKeep the booking number.",
+    )
+    .unwrap();
+    let args = json!({
+        "path":path, "content":content, "expected_hash":null,
+        "citations":[{"path":claim,"sha256":hash(w.read(claim).unwrap().as_bytes())}]
+    });
+    let review = json!({
+        "decision":"supported", "checked_sources":[claim,paths[0],paths[1]],
+        "assessments":assessment_values(&content,paths[0],&w.read(paths[0]).unwrap()),
+        "findings":[], "question":"", "body":""
+    });
+    let (url, _, requests, server) = server(vec![
+        chat("", vec![call(0, "proposal", "write_draft", args)]),
+        chat(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+        chat("Confirmed draft saved.", vec![]),
+    ])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, Protocol::ChatCompletions))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let proposed = json_chat(w)
+        .args(["--stage", "prd", "Propose a PRD draft."])
+        .output()
+        .await
+        .unwrap();
+    assert!(proposed.status.success(), "{proposed:?}");
+    let store =
+        pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let (id, _) = store.sessions().unwrap().pop().unwrap();
+    let before: Session = store.load(&id).unwrap();
+    let preview = before.draft_preview.unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(!w.path(path).unwrap().exists());
+    resync.await;
+    let applied = json_chat(w)
+        .args(["--session", &id, "--apply-draft", &preview.id])
+        .output()
+        .await
+        .unwrap();
+    let after: Session = store.load(&id).unwrap();
+    assert_eq!(after.draft_reviews.len(), 1);
+    assert_eq!(
+        after.draft_reviews[0].packet_sha256,
+        before.draft_reviews[0].packet_sha256
+    );
+    if valid {
+        assert!(applied.status.success(), "{applied:?}");
+        assert_eq!(after.status, Status::Completed);
+        assert_eq!(
+            w.read(path).unwrap(),
+            before.draft_reviews[0].packet.candidate
+        );
+        assert_eq!(requests.lock().unwrap().len(), 3);
+    } else {
+        assert_eq!(after.status, Status::Failed);
+        assert!(after.error.unwrap().contains("Draft preview is stale"));
+        assert!(!w.path(path).unwrap().exists());
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+    assert_eq!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request["tools"][0]["function"]["name"] == "submit_grounding_review")
+            .count(),
+        1
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn evd_preflight_inbox_markdown_checks_only_cited_extraction() {
+    for case in ["original", "both", "altered"] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let raw = b"# Interview\n\nKeep the booking number.\n";
+        atomic_write(&w.path("01_Sources/Inbox/interview.md").unwrap(), raw).unwrap();
+        let imported = tools::run_pm(&w, "intake", &[]).await.unwrap();
+        assert_eq!(imported["successful"], true, "{imported}");
+        let sha = hash(raw);
+        let id = format!("SRC-{}", &sha[..16]);
+        let asset = format!("01_Sources/Assets/{sha}.md");
+        let extraction = format!("01_Sources/Extracted/{id}.md");
+        let args = [
+            "--id",
+            "EVD-TEXT",
+            "--source",
+            &id,
+            "--claim",
+            "Keep the booking number.",
+            "--locator",
+            "text",
+        ]
+        .map(String::from);
+        let result = tools::run_pm(&w, "evidence", &args).await.unwrap();
+        assert_eq!(result["successful"], true, "{result}");
+        let mut pins = vec![json!({"path":asset,"sha256":sha})];
+        let mut readable = vec![asset.as_str()];
+        if case != "original" {
+            if case == "altered" {
+                atomic_write(&w.path(&extraction).unwrap(), b"Changed.").unwrap();
+            }
+            pins.push(
+                json!({"path":extraction,"sha256":hash(w.read(&extraction).unwrap().as_bytes())}),
+            );
+            readable.push(&extraction);
+        }
+        check_origin_write(&w, "EVD-TEXT", pins, &readable, case != "altered", false).await;
+    }
 }

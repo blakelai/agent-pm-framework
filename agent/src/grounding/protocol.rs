@@ -22,11 +22,15 @@ pub(crate) fn repairable(error: &anyhow::Error) -> bool {
 
 // Only an isolated shape defect qualifies. The temporary view can disqualify
 // a retry, never produce a receipt. The observation keeps the original bytes.
-pub(super) fn diagnose(packet: &Packet, schema: &Value, mut view: Value) -> Option<anyhow::Error> {
+pub(super) fn diagnose(
+    packet: &Packet,
+    schema: &Value,
+    mut view: Value,
+    format: WireFormat,
+) -> Option<anyhow::Error> {
     use jsonschema::error::ValidationErrorKind;
     let meta = parse_note(&packet.candidate).ok()?.0;
     if view["decision"] != "supported"
-        || view.get("decision_impact").is_some()
         || packet.partial_line.is_some()
         || meta.get("pending_decisions").is_some()
         || meta.get("capacity_source").is_some()
@@ -62,6 +66,10 @@ pub(super) fn diagnose(packet: &Packet, schema: &Value, mut view: Value) -> Opti
     }
     // Run every semantic check, including evidence-specific conflicts. A
     // good original must not mask another locator outside a decision body.
+    format.canonicalize(packet, &mut view).ok()?;
+    if view.get("decision_impact").is_some() {
+        return None;
+    }
     let diagnostic = check_review(packet, view).ok()?;
     if diagnostic
         .assessments
@@ -197,7 +205,7 @@ impl Packet {
 impl Observation {
     fn replay(&self, packet: &Packet) -> Result<&Review> {
         let review = self.review.as_ref().context("Missing completed review")?;
-        let replay = parse_calls(packet, &self.saved_calls()?).map_err(|_| {
+        let replay = parse_calls(packet, &self.saved_calls()?, self.wire_format).map_err(|_| {
             anyhow::anyhow!(
                 "Saved review response is invalid; discard the pending draft and re-plan"
             )
@@ -226,7 +234,7 @@ impl Observation {
 
     pub(crate) fn assess(&mut self, completion: &Completion) -> Result<Review> {
         self.response = Some(json!({"text":completion.text,"calls":completion.calls}));
-        match parse(&self.packet, completion) {
+        match parse_calls(&self.packet, &completion.calls, self.wire_format) {
             Ok(review) => {
                 self.state = "completed".into();
                 self.outcome = Some(review.outcome());
@@ -250,7 +258,7 @@ impl Observation {
     /// validation. Only the original wire response can establish eligibility.
     fn verify_repair(&self, packet: &Packet) -> Result<String> {
         let calls = self.saved_calls()?;
-        let error = parse_calls(packet, &calls)
+        let error = parse_calls(packet, &calls, self.wire_format)
             .err()
             .context("Expected a contradictory review")?;
         ensure!(

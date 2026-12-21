@@ -321,11 +321,10 @@ impl Session {
                 pins.insert(d.path.clone(), d.hash.clone());
             }
         }
-        for src in &latest.packet.sources {
+        for (path, sha) in latest.packet.pins() {
             ensure!(
-                hash(w.read(&src.path)?.as_bytes()) == src.sha256,
-                "Reviewed input changed: {}",
-                src.path
+                crate::sources::citation_digest(w, path)? == *sha,
+                "Reviewed input changed: {path}"
             );
         }
         let baseline = crate::draft_preview::baseline_digest(&r, &latest.packet)?;

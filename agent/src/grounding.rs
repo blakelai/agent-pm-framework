@@ -1,6 +1,7 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
 pub mod package_forecast;
 mod protocol;
+mod wire;
 use crate::{
     provider::{Completion, ToolSpec},
     tools,
@@ -11,6 +12,7 @@ pub(crate) use protocol::{ReviewStep, repairable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+pub(crate) use wire::WireFormat;
 
 pub(crate) fn risk_heading(language: &str) -> &'static str {
     if language == "zh-TW" {
@@ -90,6 +92,9 @@ pub struct Packet {
     pub candidate_sha256: String,
     pub candidate: String,
     pub sources: Vec<Source>,
+    /// Integrity-only originals. Only the verified extracted text has line IDs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub archive_pins: BTreeMap<String, String>,
     /// Missing only in historical audit records; new reviews require the complete inventory.
     #[serde(default)]
     pub units: Vec<Unit>,
@@ -493,6 +498,15 @@ pub(crate) fn discussion_pair(meta: &Value, path: &str) -> bool {
 }
 
 impl Packet {
+    /// Version checks cover both the numbered sources and any archived
+    /// originals. Only numbered sources are eligible for reviewer quotes.
+    pub(crate) fn pins(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.sources
+            .iter()
+            .map(|s| (&s.path, &s.sha256))
+            .chain(&self.archive_pins)
+    }
+
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let (meta, _) = parse_note(tools::string(args, "content")?)?;
         ensure!(
@@ -852,9 +866,8 @@ impl Packet {
 
     pub(crate) fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
         let path = tools::string(args, "path")?;
-        let mut pending: VecDeque<(usize, String, String)> = args["citations"]
-            .as_array()
-            .unwrap()
+        let citations = args["citations"].as_array().context("Missing citations")?;
+        let mut pending: VecDeque<(usize, String, String)> = citations
             .iter()
             .enumerate()
             .map(|(index, c)| {
@@ -867,6 +880,9 @@ impl Packet {
             .collect::<Result<_>>()?;
         let mut sources: BTreeMap<String, Source> = BTreeMap::new();
         let mut resolved_answers = BTreeMap::new();
+        let mut archive_pins = BTreeMap::new();
+        let mut extractions = Vec::new();
+        let records = std::cell::LazyCell::new(|| crate::records::Records::for_edit(w));
         let mut bytes = candidate.len();
         while let Some((index, source_path, expected)) = pending.pop_front() {
             ensure!(
@@ -882,6 +898,23 @@ impl Packet {
                 continue;
             }
             crate::clarification::correction::ensure_current_source(w, &source_path)?;
+            if crate::sources::document_archive(&source_path) {
+                if let Some(previous) = archive_pins.get(&source_path) {
+                    ensure!(previous == &expected, "Conflicting archive versions");
+                    continue;
+                }
+                ensure!(
+                    sources.len() + archive_pins.len() < 64,
+                    "Too many grounding sources"
+                );
+                extractions.push(crate::source_navigation::archive_extraction(
+                    w,
+                    &source_path,
+                    &expected,
+                )?);
+                archive_pins.insert(source_path, expected);
+                continue;
+            }
             let text = w.read(&source_path)?;
             let digest = hash(text.as_bytes());
             ensure!(
@@ -891,13 +924,32 @@ impl Packet {
             );
             bytes += text.len();
             ensure!(
-                sources.len() < 64 && bytes <= 256 * 1024,
+                sources.len() + archive_pins.len() < 64 && bytes <= 256 * 1024,
                 "Grounding packet exceeds 64 sources or 256 KiB; narrow the draft and evidence scope. Nothing was truncated"
             );
             // Follow versioned provenance rather than trusting a generated intermediary.
             if !crate::clarification::is_captured_input(&source_path)
                 && let Ok((meta, _)) = parse_note(&text)
             {
+                // Immutable snapshot bytes can still match after a newer sync.
+                // Recheck managed evidence on every rebuild, including transitive
+                // citations, without adding the latest snapshot to the fingerprint.
+                if meta["type"] == "evidence"
+                    && !meta["repo_id"].is_null()
+                    && crate::records::MANAGED
+                        .iter()
+                        .any(|root| std::path::Path::new(&source_path).starts_with(root))
+                {
+                    let index = records
+                        .as_ref()
+                        .map_err(|_| anyhow::anyhow!("Cannot verify repository evidence scope"))?;
+                    let claim = index.by_id(tools::string(&meta, "id")?)?;
+                    ensure!(
+                        claim.path == source_path && claim.hash == digest,
+                        "Repository evidence changed"
+                    );
+                    crate::source_navigation::evidence_originals(index, claim, citations)?;
+                }
                 if meta.get("clarification_schema").is_some() && meta.get("answer_path").is_some() {
                     let document = crate::records::read(w, &source_path)?;
                     crate::clarification::answer(w, &document)?;
@@ -951,6 +1003,12 @@ impl Packet {
                 },
             );
         }
+        for (text, sha) in extractions {
+            ensure!(
+                sources.get(&text).is_some_and(|s| s.sha256 == sha),
+                "Pin the current extraction {text} alongside its archive"
+            );
+        }
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
         let (meta, body) = parse_note(&candidate)?;
         check_upstream_pins(w, &meta, &sources)?;
@@ -965,6 +1023,7 @@ impl Packet {
             partial_line: None,
             candidate,
             sources: sources.into_values().collect(),
+            archive_pins,
         })
     }
     // Use the same canonical, pinned question/asset pair as independent_quote.
@@ -996,6 +1055,39 @@ impl Packet {
                 })
             })
             .collect()
+    }
+
+    // The reviewer judges meaning. We verify that the named unit actually
+    // has support inside this Question's decision, even on shared assets.
+    pub(crate) fn applied_unit(
+        &self,
+        review: &Review,
+        question: &crate::workspace::Document,
+    ) -> Option<usize> {
+        let answer = self.resolved_answers.get(&question.path)?;
+        if answer.question_sha256 != question.hash
+            || !matches!(review.decision, Decision::Supported)
+        {
+            return None;
+        }
+        let body = self
+            .decision_bodies()
+            .into_iter()
+            .find(|b| b.question_id == answer.question_id)?;
+        review
+            .assessments
+            .iter()
+            .find(|a| {
+                a.classification == Classification::Supported
+                    && a.applies_decisions.contains(&answer.question_id)
+                    && a.evidence.iter().any(|e| {
+                        e.path == answer.answer_path
+                            && e.sha256.as_ref() == Some(&answer.answer_sha256)
+                            && e.start_line.is_some_and(|n| n >= body.start_line)
+                            && e.end_line.is_some_and(|n| n <= body.end_line)
+                    })
+            })
+            .map(|a| a.unit_id)
     }
 
     fn independent_quote(&self, e: &Support, require_advisory_basis: bool) -> bool {
@@ -1226,6 +1318,25 @@ impl Packet {
         }
     }
     pub fn spec(&self) -> ToolSpec {
+        let mut schema = self.authorization_spec();
+        let decisions: Vec<_> = self
+            .decision_bodies()
+            .into_iter()
+            .map(|b| b.question_id)
+            .collect();
+        if !decisions.is_empty() {
+            schema.parameters["properties"]["assessments"]["items"]["properties"]["applies_decisions"] = json!({
+                "description":"Optional reviewer judgment. Only for a supported unit citing the matching decision body, list question IDs whose entire applicable behavior the draft implements here. Check the whole draft for contradictions. Omit for citations alone, historical mentions, partial application, uncertainty or decisions still described as pending.",
+                "type":"array","uniqueItems":true,"maxItems":64,"items":{"type":"string","enum":decisions}
+            });
+        }
+        schema
+    }
+
+    // The optional adoption annotation reports a judgment after a save. It
+    // cannot authorize one. Preserve the 0.1.10 evidence contract for all
+    // persisted packet identities, including interrupted confirmations.
+    fn authorization_spec(&self) -> ToolSpec {
         let mut schema = spec();
         if self.delivery_focused {
             schema.parameters["properties"]["decision_impact"] =
@@ -1303,7 +1414,7 @@ impl Packet {
     pub fn fingerprint(&self) -> Result<String> {
         Ok(hash(
             serde_json::to_vec(
-                &json!({"policy":self.policy(),"packet":self.wire()?,"schema":self.spec().parameters}),
+                &json!({"policy":self.policy(),"packet":self.wire()?,"schema":self.authorization_spec().parameters}),
             )?
             .as_slice(),
         ))
@@ -1364,6 +1475,8 @@ pub enum Classification {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assessment {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applies_decisions: Vec<String>,
     pub unit_id: usize,
     pub classification: Classification,
     pub rationale: String,
@@ -1623,20 +1736,20 @@ fn decode_sources(
 }
 
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
-    parse_calls(packet, &completion.calls)
+    parse_calls(packet, &completion.calls, WireFormat::Legacy)
 }
 
-fn parse_calls(packet: &Packet, calls: &[crate::provider::Call]) -> Result<Review> {
+fn parse_calls(
+    packet: &Packet,
+    calls: &[crate::provider::Call],
+    format: WireFormat,
+) -> Result<Review> {
     ensure!(
         calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
     let value: Value = serde_json::from_str(&calls[0].arguments)?;
-    let schema = packet.spec().parameters;
-    if let Err(error) = tools::validate_arguments(&schema, &value) {
-        return Err(protocol::diagnose(packet, &schema, value).unwrap_or(error));
-    }
-    check_review(packet, value)
+    format.decode(packet, value)
 }
 
 fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
@@ -2287,6 +2400,8 @@ impl ReviewOutcome {
 /// Persisted with the session, before dispatch. No review receipt is a capability.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "WireFormat::legacy")]
+    pub(crate) wire_format: WireFormat,
     pub call_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution_id: Option<String>,

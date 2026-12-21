@@ -66,8 +66,8 @@ impl Preview {
             )?;
         }
         text.push_str("\nCited evidence (including traced sources)\n");
-        for source in &packet.sources {
-            writeln!(text, "- {} · SHA256 {}", source.path, source.sha256)?;
+        for (path, sha) in packet.pins() {
+            writeln!(text, "- {path} · SHA256 {sha}")?;
         }
         let meta = parse_note(&packet.candidate)?.0;
         if let Some(obs) = meta.get("capacity_observation") {
