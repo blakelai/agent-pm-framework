@@ -94,6 +94,20 @@ pub struct Completion {
     pub usage: Option<Usage>,
 }
 
+fn assistant_parts(items: &[Value]) -> impl Iterator<Item = &Value> {
+    items
+        .iter()
+        .filter(|item| item["type"] == "message" && item["role"] == "assistant")
+        .filter_map(|item| item["content"].as_array())
+        .flatten()
+}
+
+impl Completion {
+    pub(crate) fn refused(&self) -> bool {
+        assistant_parts(&self.items).any(|part| part["type"] == "refusal")
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct HttpRejection {
     status: StatusCode,
@@ -314,6 +328,7 @@ pub struct Decoder {
     summary_part: Option<(u64, u64)>,
     calls: BTreeMap<usize, Call>,
     items: Vec<Value>,
+    refusal_seen: bool,
     finished: bool,
     finish_reason: Option<String>,
     usage: Option<Usage>,
@@ -328,6 +343,7 @@ impl Decoder {
             summary_part: None,
             calls: BTreeMap::new(),
             items: vec![],
+            refusal_seen: false,
             finished: false,
             finish_reason: None,
             usage: None,
@@ -366,6 +382,7 @@ impl Decoder {
                 "response.output_text.delta" => {
                     delta = event["delta"].as_str().unwrap_or("").into();
                 }
+                "response.refusal.delta" | "response.refusal.done" => self.refusal_seen = true,
                 "response.completed" => {
                     self.usage = Usage::reported(&event["response"]["usage"]);
                     ensure!(
@@ -393,6 +410,27 @@ impl Decoder {
                                         .into(),
                                 },
                             );
+                        }
+                    }
+                    let refused =
+                        assistant_parts(&self.items).any(|part| part["type"] == "refusal");
+                    ensure!(
+                        !self.refusal_seen || refused,
+                        "Provider refused the request but omitted the terminal refusal"
+                    );
+                    ensure!(
+                        !refused || self.calls.is_empty(),
+                        "Provider refused the request alongside tool calls. No tools were executed."
+                    );
+                    // Some Responses endpoints send the answer only in the
+                    // terminal message. Preserve the original items for replay.
+                    if !refused && self.text.trim().is_empty() {
+                        let terminal = assistant_parts(&self.items)
+                            .filter(|part| part["type"] == "output_text")
+                            .filter_map(|part| part["text"].as_str())
+                            .collect::<String>();
+                        if !terminal.trim().is_empty() {
+                            delta = terminal;
                         }
                     }
                     if self.reasoning.is_empty() {

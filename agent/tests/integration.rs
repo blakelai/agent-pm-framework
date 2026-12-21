@@ -5148,15 +5148,11 @@ async fn captured_user_answer_enters_grounding_packet_after_actual_resolution() 
 async fn responses_protocol_executes_the_same_grounding_gate() {
     let (_dir, w) = fixture();
     let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
-    let response = |output: Value| {
-        format!(
-            "data: {}\n\n",
-            json!({"type":"response.completed","response":{"status":"completed","output":output}})
-        )
-    };
+    let response = response_items;
     let (url,_,requests,task)=server(vec![
         response(json!([{"type":"function_call","call_id":"draft","name":"write_draft","arguments":args.to_string()}])),
         response(json!([{"type":"function_call","call_id":"review","name":"submit_grounding_review","arguments":review_wire(json!({"decision":"supported","checked_sources":["01_Sources/Assets/grounding.txt"],"assessments":assessment_values(args["content"].as_str().unwrap(), "01_Sources/Assets/grounding.txt", &w.read("01_Sources/Assets/grounding.txt").unwrap()),"findings":[],"question":"","body":""})).to_string()}])),
+        response(json!([response_message("")])),
         response(json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Saved draft."}]}])),
     ]).await;
     let cfg = config(url, Protocol::Responses);
@@ -5166,6 +5162,18 @@ async fn responses_protocol_executes_the_same_grounding_gate() {
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
+    assert_eq!(s.status, Status::Failed);
+    assert!(s.error.as_deref().unwrap().contains("No output"));
+    let saved = w.read("04_Requirements/PRD-GROUND.md").unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    let mut s: Session = rt.store.load(&s.id).unwrap();
+    s.request_continue();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(w.read("04_Requirements/PRD-GROUND.md").unwrap(), saved);
+    assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
+    assert_eq!(s.last_output, "Saved draft.");
     assert_eq!(s.status, Status::Completed, "{:?}", s.error);
     assert!(w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
     let req = requests.lock().unwrap();
@@ -12638,4 +12646,159 @@ async fn blank_locator_does_not_turn_editorial_rejection_into_evidence() {
         }
         task.abort();
     }
+}
+
+fn response_items(items: Value) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"type":"response.completed","response":{"status":"completed","output":items,"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}})
+    )
+}
+
+fn response_message(text: &str) -> Value {
+    json!({"type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":text}]})
+}
+
+#[tokio::test]
+async fn responses_empty_after_publication_requires_manual_continue() {
+    let (_dir, w) = fixture();
+    let tool = |name: &str, args: Value| {
+        response_items(
+            json!([{"type":"function_call","call_id":name,"name":name,"arguments":args.to_string()}]),
+        )
+    };
+    let (url,queue,requests,task)=server(vec![tool("ask_clarification",json!({"question":"Which room is in scope?","body":"Room choice affects the booking scope.","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/REQ-ROOM.md"]}))]).await;
+    let cfg = config(url, Protocol::Responses);
+    let path = w.path(".pm-agent/response.toml").unwrap();
+    atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "workflow").unwrap();
+    rt.input(&mut s, "Confirm room scope.").unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.error);
+    let question = s.questions[0].path.clone();
+    rt.answer(&mut s, &question, "Room A only.").unwrap();
+    queue.lock().unwrap().extend([
+        tool(
+            "resolve_clarification",
+            json!({"path":question,"disposition":"decision","resolution":"Room A only."}),
+        ),
+        format!(
+            "data: {}\n\n{}",
+            json!({"type":"response.output_text.delta","delta":"Staged."}),
+            response_items(json!([response_message("Staged.")]))
+        ),
+        response_items(json!([{"type":"reasoning","summary":[]},response_message("   ")])),
+        response_items(json!([response_message("Recovered.")])),
+    ]);
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    confirm_phase(&w, &rt.store, &mut s);
+    let published = w.read(&question).unwrap();
+    let prior = rt.store.calls(&s.id).unwrap().len();
+    let resume = || {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&path)
+            .args(["chat", "--session", &s.id, "--json"]);
+        cmd
+    };
+    let events = chat_json_output(resume().output().await.unwrap(), 2, "failed");
+    let last = events.last().unwrap();
+    let message = last["diagnostic"].as_str().unwrap();
+    assert!(
+        message.contains("No output") && message.contains("/continue") && message.contains(&s.id)
+    );
+    let receipt = &last["clarification_receipts"];
+    assert_eq!(receipt[0]["state"], "published");
+    let saved: Session = rt.store.load(&s.id).unwrap();
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    assert_eq!(saved.status, Status::Failed);
+    assert_eq!(saved.history.last(), Some(&response_message("   ")));
+    assert_eq!(saved.usage.unwrap().total_tokens, Some(12));
+    let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+    assert_eq!(events.last().unwrap()["clarification_receipts"], *receipt);
+    assert_eq!(events.last().unwrap()["status"], "completed");
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|e| e["text"].as_str())
+            .collect::<String>(),
+        "Recovered."
+    );
+    let end: Session = rt.store.load(&s.id).unwrap();
+    assert_eq!(end.last_output, "Recovered.");
+    assert_eq!(
+        end.history
+            .iter()
+            .filter(|v| **v == response_message("Recovered."))
+            .count(),
+        1
+    );
+    assert_eq!(end.request_ledger.unwrap().requests.len(), 5);
+    assert_eq!(w.read(&question).unwrap(), published);
+    assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
+    assert_eq!(requests.lock().unwrap().len(), 5);
+    task.abort();
+}
+
+#[tokio::test]
+async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
+    let (_dir, w) = fixture();
+    let done = response_items(json!([response_message("Visible.")]));
+    let (url,_,requests,task)=server(vec![
+        response_items(json!([response_message("")])),
+        response_items(json!([{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Declined."}]}])),
+        done.clone(),
+        format!("data: {}\n\n{done}",json!({"type":"response.output_text.delta","delta":"Visible."})),
+    ]).await;
+    let path = w.path(".pm-agent/response.toml").unwrap();
+    atomic_write(
+        &path,
+        toml::to_string(&config(url, Protocol::Responses))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = || {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&path)
+            .args(["chat", "Synthetic request."]);
+        cmd
+    };
+    let empty = run().output().await.unwrap();
+    let diagnostic = String::from_utf8(empty.stderr).unwrap();
+    assert_eq!(empty.status.code(), Some(2));
+    assert!(
+        diagnostic.contains("No output") && diagnostic.contains("/continue"),
+        "{diagnostic}"
+    );
+    let refusal = run().output().await.unwrap();
+    let diagnostic = String::from_utf8(refusal.stderr).unwrap();
+    assert_eq!(refusal.status.code(), Some(2));
+    assert!(
+        diagnostic.contains("refused") && !diagnostic.contains("/continue"),
+        "{diagnostic}"
+    );
+    for _ in 0..2 {
+        let visible = run().output().await.unwrap();
+        assert!(visible.status.success());
+        assert_eq!(
+            String::from_utf8(visible.stdout)
+                .unwrap()
+                .matches("Visible.")
+                .count(),
+            1
+        );
+    }
+    assert_eq!(requests.lock().unwrap().len(), 4);
+    task.abort();
 }

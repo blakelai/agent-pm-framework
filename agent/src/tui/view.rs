@@ -3775,6 +3775,29 @@ mod tests {
         assert!(app.input.text.is_empty());
     }
     #[test]
+    fn no_output_recovery_is_visible_when_reopening_chat() {
+        let cfg = crate::session_contract::config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::Responses,
+        );
+        let mut session = Session::new(&cfg, "workflow").unwrap();
+        session.status = crate::runtime::Status::Failed;
+        session.error = Some(format!(
+            "No output from the provider. Review saved work, then use /continue or pm-agent chat --session {}",
+            session.id
+        ));
+        let mut app = App::new(vec![]);
+        app.switch(Mode::Chat);
+        app.resume_chat(&session);
+        app.session = Some(session);
+        let visible = buffer_text(&draw(&mut app, 100, 25));
+        assert!(
+            visible.contains("No output") && visible.contains("/continue"),
+            "{visible}"
+        );
+    }
+
+    #[test]
     fn expanded_failures_preserve_literal_file_paths_and_multiline_causes() {
         let mut a = App::new(vec![]);
         a.switch(Mode::Chat);
