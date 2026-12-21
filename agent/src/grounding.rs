@@ -105,6 +105,8 @@ pub struct ResolvedAnswer {
     locator: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     advisory_basis: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    discussion_basis: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -512,6 +514,7 @@ impl Packet {
         w: &Workspace,
         args: &Value,
         identity: &(String, String),
+        first: Option<&crate::runtime::FirstDiscussion>,
     ) -> Result<Self> {
         let path = tools::string(args, "path")?;
         let citations = args["citations"].as_array().context("Missing citations")?;
@@ -588,10 +591,31 @@ impl Packet {
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
         let package_plan = identity.1 == "plan" && meta.get("forecast_version").is_some();
         let mut pair = None;
+        if let Some(pair) = first {
+            let expected_kind = if path == pair.brd {
+                "brd"
+            } else {
+                "delivery_plan"
+            };
+            ensure!(
+                meta["type"] == expected_kind
+                    && (expected_kind == "brd" || standalone)
+                    && meta["id"].as_str()
+                        == std::path::Path::new(path)
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                    && meta["version"] == 1
+                    && meta["workflow_status"].is_null()
+                    && !discussion
+                    && !w.path(path)?.exists(),
+                "Use the exact first BRD or advisory delivery plan ID and version 1 without operational metadata"
+            );
+        }
         let lineage = if standalone {
             let parents = records.targets(meta.get("parents"), &["brd"])?;
             ensure!(
                 parents.len() == 1
+                    && first.is_none_or(|pair| parents[0].path == pair.brd)
                     && parents[0].path.starts_with("04_Requirements/")
                     && parents[0].metadata["doc_status"] == "draft"
                     && parents[0].metadata["baseline_id"].is_null()
@@ -700,7 +724,12 @@ impl Packet {
             path,
             affected_path,
             &lineage_paths,
-            pair.as_ref().map(|(b, p)| (b.as_str(), p.as_str())),
+            first
+                .map(crate::clarification::Discussion::First)
+                .or_else(|| {
+                    pair.as_ref()
+                        .map(|(b, p)| crate::clarification::Discussion::Existing(b, p))
+                }),
             &candidate,
             citations,
         )?;
@@ -801,17 +830,18 @@ impl Packet {
         let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
         let mut packet = Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)?;
-        if advisory || standalone {
+        if advisory || standalone || first.is_some() {
             for (path, digest) in advisory_pins {
                 let answer = packet
                     .resolved_answers
                     .get_mut(&path)
                     .filter(|a| a.question_sha256 == digest)
                     .context("Matching advisory decision changed or missing")?;
-                answer.advisory_basis = true;
+                answer.advisory_basis = advisory || standalone;
+                answer.discussion_basis = first.is_some();
             }
         }
-        if discussion || advisory || standalone {
+        if first.is_some() || discussion || advisory || standalone {
             ensure!(
                 !packet.resolved_answers.is_empty(),
                 "A verified conclusion section is required"
@@ -885,6 +915,7 @@ impl Packet {
                             source_path.clone(),
                             ResolvedAnswer {
                                 advisory_basis: false,
+                                discussion_basis: false,
                                 question_sha256: digest.clone(),
                                 answer_path: answer_path.into(),
                                 answer_sha256: tools::string(&meta, "answer_sha256")?.into(),
@@ -1099,6 +1130,12 @@ impl Packet {
         Ok((heading, expected, pending, index + 1, *line))
     }
 
+    pub(crate) fn first_discussion(&self) -> bool {
+        self.resolved_answers
+            .values()
+            .any(|answer| answer.discussion_basis)
+    }
+
     pub fn policy(&self) -> String {
         let provisional =
             parse_note(&self.candidate).is_ok_and(|(m, _)| m.get("pending_decisions").is_some());
@@ -1108,6 +1145,13 @@ impl Packet {
             )
         } else {
             POLICY.to_owned()
+        };
+        let policy = if self.first_discussion() {
+            format!(
+                "{policy} Require an independently supported premise from the original evidence and an explicit unknown unit for the deferred decision. Reject any claim that relies on the missing decision, including in the title or headings. A rehearsal does not authorize production use."
+            )
+        } else {
+            policy
         };
         let policy = if provisional
             && self.partial_line.is_some()
@@ -1124,7 +1168,7 @@ impl Packet {
             && parse_note(&self.candidate).is_ok_and(|(m, _)| standalone_discussion(&m, &self.path))
         {
             format!(
-                "{policy} Review discussion windows only. Require a supported premise citing the exact published decision section, and an explicit unknown unit for pending order. Reject settled sequence, assignments, approval or commitments. Cite independent original evidence for each supported unit."
+                "{policy} Review discussion windows only. Require a supported premise citing the exact published decision section, and an explicit unknown unit for the deferred decision. Reject settled sequence, assignments, approval or commitments. Cite independent original evidence for each supported unit."
             )
         } else if self.partial_line.is_some() {
             format!(
@@ -1768,6 +1812,22 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     let standalone = provisional
         && standalone_discussion(&metadata, &packet.path)
         && matches!(review.decision, Decision::Supported);
+    let first = packet.first_discussion() && matches!(review.decision, Decision::Supported);
+    if first {
+        ensure!(
+            review
+                .assessments
+                .iter()
+                .any(|a| a.classification == Classification::Supported
+                    && a.evidence
+                        .iter()
+                        .any(|e| (e.path.starts_with("01_Sources/Assets/")
+                            && !e.path.starts_with("01_Sources/Assets/CLARIFICATION-")
+                            || e.path.starts_with("03_Systems/Snapshots/"))
+                            && packet.independent_quote(e, false))),
+            "A first draft needs a supported premise from original evidence"
+        );
+    }
     let mut cites_decision = false;
     let bodies = packet.decision_bodies();
     let mut planning_only = Vec::new();
@@ -1902,7 +1962,8 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                         })
                     })) && (marker_only
                         || assessment.evidence.iter().any(|e| (!provisional
-                            || !standalone
+                            || !first
+                                && !standalone
                                 && !discussion_pair(&metadata, &packet.path)
                                 && metadata["type"].as_str().and_then(design_parent).is_none()
                             || [
@@ -1935,7 +1996,7 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
         "Ground a conditional premise in the verified published decision section for the affected work"
     );
     ensure!(
-        !standalone
+        !(standalone || first)
             || review
                 .assessments
                 .iter()

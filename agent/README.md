@@ -259,6 +259,12 @@ Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `lim
 
 `run` is the path of the available session Run. Artifact entries carry `kind`, a Vault-relative `path`, and the SHA-256 reported by the tool when available. They include saved drafts, question records, reports, work packets, and baseline manifests. A `result_recorded` tool event can carry a failing command exit code. The CLI exits `1` for invocation errors and `2` for a failed, interrupted, limited, or unreconciled execution. Completed runs and ordinary pauses exit `0`. Explicit denial and completed discard actions also exit `0` with status `cancelled`.
 
+### First drafts with a deferred question
+
+In delivery-focused Chat, use `--independent` or `/continue-independent` after reviewing a clarification round. A published decision and an explicitly deferred question can cover the same two future record paths, `04_Requirements/BRD-*.md` and `09_Operations/PLAN-*.md`. Pin both questions at their current hashes and the original evidence. Use version 1 and the filename stem as the record ID. Review and confirm the BRD preview first. The conditional `delivery_plan` with `advisory_only: true` must pin that exact confirmed BRD as its only parent and requires its own preview.
+
+Keep the deferred premise explicit and unknown. A supported rehearsal does not authorize live data, production access, staffing or delivery. The question stays open. A bare JSON session read only reports the pause.
+
 ## Correct a running Chat turn
 
 In the TUI, send `/steer TEXT` while Chat is working. In a CLI integration, start `chat --json --steer-stdin`, read the `turn_id` from `turn.started`, and send one newline-terminated JSON object on that process's stdin:

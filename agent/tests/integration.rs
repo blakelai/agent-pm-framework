@@ -9250,29 +9250,48 @@ fn prd_first_then_typed_requirement_without_reverse_edge() {
 
 #[tokio::test]
 async fn joint_scope_only_publishes_manual_decision_and_reviews_conditional_work() {
-    review_discussion(false, false, false, false).await;
+    review_discussion(Discussion::Existing, false, false, false).await;
 }
 #[tokio::test]
 async fn standalone_delivery_discussion_with_deferred_brd_order() {
-    review_discussion(true, false, false, false).await;
+    review_discussion(Discussion::Standalone, false, false, false).await;
 }
 #[tokio::test]
 async fn conditional_capacity_discussion_saved_with_pending_order() {
-    review_discussion(true, true, false, false).await;
+    review_discussion(Discussion::Standalone, true, false, false).await;
 }
 #[tokio::test]
 async fn conditional_capacity_discussion_ordinary_preview() {
-    review_discussion(true, true, true, false).await;
+    review_discussion(Discussion::Standalone, true, true, false).await;
 }
 #[tokio::test]
 async fn narrative_development_capacity_requires_operator_review() {
-    review_discussion(true, true, false, true).await;
+    review_discussion(Discussion::Standalone, true, false, true).await;
 }
-async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative: bool) {
+#[tokio::test]
+async fn first_provisional_pair_keeps_login_open_through_both_confirmations() {
+    review_discussion(Discussion::FirstPair, false, false, false).await;
+}
+
+#[tokio::test]
+async fn first_provisional_pair_rejects_dependent_claims_and_stale_inputs() {
+    review_discussion(Discussion::ChallengePair, false, false, false).await;
+}
+
+enum Discussion {
+    Existing,
+    Standalone,
+    FirstPair,
+    ChallengePair,
+}
+
+async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, narrative: bool) {
+    let new = matches!(mode, Discussion::Standalone);
+    let first_pair = matches!(mode, Discussion::FirstPair | Discussion::ChallengePair);
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let brd = "04_Requirements/BRD-CLASS.md";
-    let plan = if new {
+    let plan = if new || first_pair {
         "09_Operations/PLAN-CLASS.md"
     } else {
         "04_Requirements/PLAN-CLASS.md"
@@ -9281,20 +9300,24 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
         note(json!({"id":id,"type":kind,"doc_status":"draft","language":w.language().unwrap(),"title":"Discussion","version":1}),"# Discussion\n\nEligibility pending.").unwrap()
     };
     for (p, k, i) in [(brd, "brd", "BRD-CLASS"), (plan, "plan", "PLAN-CLASS")] {
-        if new && p == plan {
+        if first_pair || new && p == plan {
             continue;
         }
         atomic_write(&w.path(p).unwrap(), original(k, i).as_bytes()).unwrap();
     }
     let ask = |title: &str| {
-        if new {
+        if first_pair {
+            json!({"question":title,"body":"Affects enrollment.","blocking_scope":"records","decision_impact":"decision","affected_paths":[brd,plan]})
+        } else if new {
             json!({"question":title,"body":"Affects delivery order.","blocking_scope":"records","decision_impact":"decision","affected_paths":[brd]})
         } else {
             json!({"question":title,"body":"Affects enrollment.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-CLASS","PLAN-CLASS"]})
         }
     };
     let mut first = ask("Automatic waitlist?");
-    first["related"] = json!([ask(if new {
+    first["related"] = json!([ask(if first_pair {
+        "Production login required?"
+    } else if new {
         "Delivery order?"
     } else {
         "Eligibility?"
@@ -9350,7 +9373,16 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
     };
     for (q, reply, category, summary) in [
         (decided, "不，首波人工補位", "decision", decision),
-        (held, "錄取資格尚未定案", "deferred", "未決"),
+        (
+            held,
+            if first_pair {
+                "正式登入尚未定案"
+            } else {
+                "錄取資格尚未定案"
+            },
+            "deferred",
+            "未決",
+        ),
     ] {
         queue.lock().unwrap().extend([
             chat(
@@ -9365,6 +9397,24 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
             chat("Recorded.", vec![]),
         ]);
         run(vec!["--session", &id, "--answer", q, reply]).await;
+    }
+    if matches!(mode, Discussion::ChallengePair) {
+        // A staged answer is not publication, even with both Questions pinned.
+        let staged = json!({"path":brd,"content":original("brd","BRD-CLASS"),"expected_hash":null,
+            "citations":([decided,held].map(|p|json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())})))});
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "staged", "write_draft", staged)]),
+            chat("Pending.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let s = load();
+        assert!(s.draft_reviews.is_empty() && !w.path(brd).unwrap().exists());
+        assert!(s.history.iter().any(|m| {
+            m["role"] == "tool"
+                && m["content"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("blocked_by_clarification"))
+        }));
     }
     let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
     assert!(
@@ -9386,6 +9436,185 @@ async fn review_discussion(new: bool, capacity: bool, ordinary: bool, narrative:
         .to_owned();
     assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
     assert_eq!(w.read(held).unwrap(), before);
+    if first_pair {
+        let source = "Use synthetic data to rehearse registration and status checks.";
+        let src = format!("01_Sources/Assets/{}.md", hash(source.as_bytes()));
+        atomic_write(&w.path(&src).unwrap(), source.as_bytes()).unwrap();
+        let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+        for (path, kind, key) in [
+            (brd, "brd", "BRD-CLASS"),
+            (plan, "delivery_plan", "PLAN-CLASS"),
+        ] {
+            let mut meta = workspace::parse_note(&original(kind, key)).unwrap().0;
+            let mut citations = vec![pin(&src), pin(held), pin(decided)];
+            let mut checked = vec![src.as_str(), held, decided, &asset];
+            if path == plan {
+                meta["parents"] = json!([brd]);
+                meta["advisory_only"] = json!(true);
+                citations.push(pin(brd));
+                checked.push(brd);
+            }
+            let body = if path == brd {
+                "Rehearse registration with synthetic data."
+            } else {
+                "Conditional milestone: rehearse status checks with synthetic data."
+            };
+            let prose = format!(
+                "# Discussion\n\n{body}\n\nProduction login and live data authorization pending."
+            );
+            let candidate = note(meta.clone(), &prose).unwrap();
+            let args =
+                json!({"path":path,"content":candidate,"expected_hash":null,"citations":citations});
+            let mut review = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&candidate,&src,source),"findings":[],"question":"","body":""});
+            review["assessments"][2] = json!({"unit_id":3,"classification":"unknown","rationale":"Production gates remain open.","evidence":[]});
+            review["assessments"][1]["evidence"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}));
+            if matches!(mode, Discussion::ChallengePair) {
+                for index in 0..citations.len() {
+                    let mut unpinned = args.clone();
+                    if index == 0 {
+                        unpinned["citations"][index]["sha256"] = json!("0".repeat(64));
+                    } else {
+                        unpinned["citations"].as_array_mut().unwrap().remove(index);
+                    }
+                    let count = load().draft_reviews.len();
+                    queue.lock().unwrap().extend([
+                        chat("", vec![call(0, "stale", "write_draft", unpinned)]),
+                        chat("No write.", vec![]),
+                    ]);
+                    run(vec!["--session", &id, "--independent"]).await;
+                    assert_eq!(load().draft_reviews.len(), count);
+                    assert!(!w.path(path).unwrap().exists());
+                }
+                for (field, value) in [
+                    ("id", json!("OTHER")),
+                    ("sprint", json!(1)),
+                    ("workflow_status", json!("approved")),
+                ] {
+                    let mut invalid = args.clone();
+                    let mut m = meta.clone();
+                    m[field] = value;
+                    invalid["content"] = json!(note(m, &prose).unwrap());
+                    let count = load().draft_reviews.len();
+                    queue.lock().unwrap().extend([
+                        chat("", vec![call(0, field, "write_draft", invalid)]),
+                        chat("No write.", vec![]),
+                    ]);
+                    run(vec!["--session", &id, "--independent"]).await;
+                    assert_eq!(load().draft_reviews.len(), count);
+                    assert!(!w.path(path).unwrap().exists());
+                }
+                let mut unsupported = args.clone();
+                unsupported["content"] = json!(candidate.replace(
+                    body,
+                    if path == brd {
+                        "Production login is mandatory."
+                    } else {
+                        "Launch using live resident data without further permission."
+                    }
+                ));
+                let mut rejected = review.clone();
+                rejected["decision"] = json!("needs_clarification");
+                rejected["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Consumes unresolved authority.","evidence":[]});
+                rejected["findings"] = json!([{"unit_id":2,"reason":"Depends on pending permission.","decision_impact":"decision","question":"Is production use authorized?"}]);
+                rejected["question"] = json!("Is production use authorized?");
+                rejected["body"] = json!("Requires a decision.");
+                queue.lock().unwrap().extend([
+                    chat("", vec![call(0, "dependent", "write_draft", unsupported)]),
+                    chat(
+                        "",
+                        vec![call(0, "denied", "submit_grounding_review", rejected)],
+                    ),
+                    chat("Still pending.", vec![]),
+                ]);
+                run(vec!["--session", &id, "--independent"]).await;
+                let denied = load();
+                assert_eq!(
+                    denied.draft_reviews.last().unwrap().outcome,
+                    Some(pm_agent::grounding::ReviewOutcome::HumanDecision)
+                );
+                assert!(denied.draft_preview.is_none() && !w.path(path).unwrap().exists());
+                assert_eq!(denied.questions.len(), 2);
+                assert_eq!(w.read(held).unwrap(), before);
+            }
+            let mut no_premise = review.clone();
+            no_premise["assessments"][1] = no_premise["assessments"][2].clone();
+            no_premise["assessments"][1]["unit_id"] = json!(2);
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, key, "write_draft", args)]),
+                chat(
+                    "",
+                    vec![call(0, "review", "submit_grounding_review", review)],
+                ),
+                chat("Still pending.", vec![]),
+            ]);
+            run(vec!["--session", &id, "--independent"]).await;
+            let session = load();
+            assert_eq!(session.status, Status::WaitingDraftReview, "{path}");
+            assert!(!w.path(path).unwrap().exists());
+            let observation = session.draft_reviews.last().unwrap();
+            let mut wrong = pm_agent::provider::Completion {
+                text: String::new(),
+                reasoning: String::new(),
+                items: vec![],
+                usage: None,
+                calls: serde_json::from_value(
+                    observation.response.as_ref().unwrap()["calls"].clone(),
+                )
+                .unwrap(),
+            };
+            wrong.calls[0].arguments = review_wire(no_premise).to_string();
+            let error = pm_agent::grounding::parse(&observation.packet, &wrong)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("supported premise from original evidence"),
+                "{error}"
+            );
+            let preview = session.draft_preview.unwrap();
+            assert!(preview.text.contains(held));
+            assert!(observed.lock().unwrap().iter().any(|request| {
+                request
+                    .to_string()
+                    .contains(&format!("first independent draft at {path}"))
+            }));
+            if matches!(mode, Discussion::ChallengePair) {
+                let changed = if path == brd { held.as_str() } else { brd };
+                let old = w.read(changed).unwrap();
+                atomic_write(
+                    &w.path(changed).unwrap(),
+                    format!("{old}\nChanged").as_bytes(),
+                )
+                .unwrap();
+                let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                    .arg("--vault")
+                    .arg(&w.root)
+                    .arg("--config")
+                    .arg(&cfg)
+                    .args(["chat", "--session", &id, "--apply-draft", &preview.id])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(!out.status.success() && !w.path(path).unwrap().exists());
+                atomic_write(&w.path(changed).unwrap(), old.as_bytes()).unwrap();
+            }
+            run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
+            let saved = w.read(path).unwrap();
+            let m = workspace::parse_note(&saved).unwrap().0;
+            assert_eq!(m["doc_status"], "draft");
+            assert_eq!(
+                m["pending_decisions"][0]["question_sha256"],
+                pin(held)["sha256"]
+            );
+            assert_eq!(m["pending_decisions"][0]["affected_path"], brd);
+            assert_eq!(load().status, Status::WaitingClarification);
+            assert_eq!(w.read(held).unwrap(), before);
+        }
+        server.abort();
+        return;
+    }
     let mut again = ask("Who can enroll?");
     if ordinary {
         again["affected_paths"] = json!(["04_Requirements/BRD-OTHER.md"]);
