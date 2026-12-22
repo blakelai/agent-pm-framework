@@ -1742,7 +1742,7 @@ impl Runtime {
         if !std::mem::take(&mut s.decision_dispatch) {
             ensure!(
                 s.selection().is_none() || s.pending.is_empty(),
-                "Interrupted decision draft. Discard pending work before selecting again"
+                "Interrupted decision draft. Discard pending work with /discard-pending (CLI --discard-pending) before selecting again"
             );
             if s.selection().is_some() && s.status == Status::Running {
                 s.status = Status::Ready;

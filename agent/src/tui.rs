@@ -1304,8 +1304,7 @@ fn dispatch(
     if input == "/discard-pending" {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let id = &app.session.as_ref().context("No saved session")?.id;
-        let mut session: Session = store.load(id)?;
-        crate::approval::discard_pending(workspace, store, &mut session)?;
+        let session = crate::approval::discard_idle_session(workspace, store, id)?;
         let message = if session.status == Status::NeedsReconciliation {
             "Record the interrupted tool's actual outcome with /reconcile before continuing."
         } else {

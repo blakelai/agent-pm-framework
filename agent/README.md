@@ -349,7 +349,9 @@ pm-agent chat --session SESSION-ID --decision-draft revise QUESTION-ID 04_Requir
 pm-agent chat --session SESSION-ID --apply-draft PREVIEW-ID --json
 ```
 
-Review the diff and citations before confirming once. Use `/deny` or `--deny` to decline. A changed Question, publication, source or draft invalidates the preview. Use `--discard-pending` to close an interrupted proposal and inspect the saved results before selecting again. Reconcile unknown tool outcomes first.
+Review the diff and citations before confirming once. Use `/deny` or `--deny` to decline. A changed Question, publication, source or draft invalidates the preview. Revisions preserve the file mode and Unix ownership. If extended access rules cannot be preserved, the original file stays in place.
+
+After an interruption, use `/discard-pending` or `--discard-pending` in the originating session. This closes undispatched tools and keeps completed results. If a tool started without recording its outcome, inspect the actual file and supply the observation with `/reconcile TEXT` or `--reconcile TEXT`. Neither recovery step retries the write or calls the model.
 
 The operation uses the BRD Skill and Playbook for this turn. The session stage and selected Skills stay unchanged. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and propose a single BRD. Saving ends the operation without another model call.
 

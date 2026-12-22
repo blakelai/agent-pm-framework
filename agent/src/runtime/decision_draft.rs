@@ -72,6 +72,10 @@ impl Runtime {
 }
 
 impl Session {
+    pub(crate) fn interrupted_decision_draft(&self) -> bool {
+        self.status == Status::Running && self.selection().is_some() && !self.pending.is_empty()
+    }
+
     pub(super) fn selection(&self) -> Option<&Selection> {
         self.operation.as_ref()?.selection.as_ref()
     }
@@ -231,7 +235,10 @@ impl Selection {
                 workspace::atomic_create_with(&path, packet.candidate.as_bytes(), check)?
             }
             Action::Revise => {
-                workspace::atomic_write_with(&path, packet.candidate.as_bytes(), check)?
+                workspace::atomic_write_with(&path, packet.candidate.as_bytes(), |staged| {
+                    crate::vault::preserve_replacement_access(&path, staged)?;
+                    check(staged)
+                })?
             }
         }
         Ok(

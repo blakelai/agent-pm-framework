@@ -102,7 +102,7 @@ async fn run_chat(
     let workspace = Workspace::open(vault)?;
     let default_config = workspace.path(".pm-agent")?.join("config.toml");
     let config = config.unwrap_or(&default_config);
-    let _lock = WorkspaceLock::acquire(&workspace)?;
+    let lock = WorkspaceLock::acquire(&workspace)?;
 
     if let Some(id) = &args.exclude_question {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
@@ -162,7 +162,7 @@ async fn run_chat(
                 .as_deref()
                 .unwrap_or("Question round recovered. Resume this Chat and open F12.")
         } else if args.discard_pending {
-            pm_agent::approval::discard_pending(&workspace, &store, &mut session)?;
+            session = pm_agent::approval::discard_reopened(&workspace, &lock, &store, id)?;
             if session.status == Status::NeedsReconciliation {
                 "Record the interrupted tool's actual outcome with --reconcile before continuing."
             } else {

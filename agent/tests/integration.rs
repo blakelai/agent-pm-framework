@@ -14013,6 +14013,60 @@ impl DecisionFixture<'_> {
         serde_json::from_str(lines.lines().last().unwrap()).unwrap()
     }
 
+    // Restore the last session snapshot before a crash. Keep the independently
+    // persisted ledger and the actual target on disk at the interruption point.
+    async fn restart_discard(
+        &self,
+        store: &store::Store,
+        mut snapshot: Session,
+        unknown: bool,
+    ) -> Session {
+        let requests = self.observed.lock().unwrap().len();
+        let call = snapshot.pending[0].clone();
+        let count = store.calls(self.session).unwrap().len();
+        snapshot.status = Status::Running;
+        store.save(self.session, &snapshot).unwrap();
+        let stopped = self.chat(&[], false).await;
+        assert!(
+            stopped.to_string().contains("Discard pending work"),
+            "{stopped}"
+        );
+        {
+            let _writer = workspace::WorkspaceLock::acquire(self.w).unwrap();
+            let busy = self.chat(&["--discard-pending"], false).await;
+            assert!(
+                busy.to_string().contains("Close other PM Agent processes"),
+                "{busy}"
+            );
+            assert_eq!(
+                store.load::<Session>(self.session).unwrap().status,
+                Status::Running
+            );
+        }
+        let discard = self.chat(&["--discard-pending"], !unknown).await;
+        if unknown {
+            assert_eq!(discard["status"], "needs_reconciliation", "{discard}");
+            let observation = "Checked disk, no new draft.";
+            let end = self.chat(&["--reconcile", observation], true).await;
+            assert_eq!(end["status"], "cancelled");
+            let ledger = store.calls(self.session).unwrap();
+            let entry = ledger
+                .iter()
+                .find(|e| e.call_id == call.local_id())
+                .unwrap();
+            assert_eq!(entry.status, "reconciled");
+            assert!(entry.result.as_ref().unwrap().contains(observation));
+        } else {
+            assert_eq!(discard["status"], "cancelled");
+        }
+        let closed: Session = store.load(self.session).unwrap();
+        assert!(closed.pending.is_empty() && closed.draft_preview.is_none());
+        assert_eq!(closed.history.len(), snapshot.history.len() + 1);
+        assert_eq!(store.calls(self.session).unwrap().len(), count);
+        assert_eq!(self.observed.lock().unwrap().len(), requests);
+        closed
+    }
+
     async fn attempt(&self, args: Value, review: Value, applied: bool) {
         let w = self.w;
         let target = args["path"].as_str().unwrap();
@@ -14109,8 +14163,31 @@ impl DecisionFixture<'_> {
         assert!(!w.path("04_Requirements/BRD-WRONG.md").unwrap().exists());
         let stopped = self.chat(&[], false).await;
         assert!(stopped.to_string().contains("Discard pending work"));
-        self.chat(&["--discard-pending"], true).await;
+        if before.is_none() && applied {
+            let interrupted = store.load::<Session>(self.session).unwrap();
+            let closed = self.restart_discard(&store, interrupted, false).await;
+            assert!(
+                closed
+                    .history
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("discarded_before_dispatch")
+            );
+        } else {
+            self.chat(&["--discard-pending"], true).await;
+        }
         for cancel in [true, false] {
+            #[cfg(unix)]
+            let access = if before.is_some() {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                let path = w.path(target).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+                let m = std::fs::metadata(path).unwrap();
+                Some((m.mode() & 0o7777, m.uid(), m.gid()))
+            } else {
+                None
+            };
             let n = self.observed.lock().unwrap().len();
             self.queue.lock().unwrap().extend([
                 chat("", vec![call(0, "edit", "write_draft", args.clone())]),
@@ -14182,11 +14259,45 @@ impl DecisionFixture<'_> {
                         std::fs::remove_file(path).unwrap()
                     }
                 }
-                self.chat(&["--deny"], true).await;
+                #[cfg(target_os = "macos")]
+                if before.is_some() {
+                    // A named ACL appeared after review. Preserve the original file.
+                    let file = w.path(target).unwrap();
+                    let chmod = |flag: &str| {
+                        std::process::Command::new("/bin/chmod")
+                            .args([flag, "user:_www allow read"])
+                            .arg(&file)
+                            .status()
+                            .unwrap()
+                    };
+                    assert!(chmod("+a").success());
+                    let rejected = self.chat(&apply, false).await;
+                    assert!(rejected.to_string().contains("Extended ACL"), "{rejected}");
+                    assert_eq!(w.read(target).ok(), before);
+                    assert!(chmod("-a").success());
+                    self.chat(&apply, false).await;
+                    continue;
+                }
+                if before.is_none() && applied {
+                    let call = &saved.pending[0];
+                    store
+                        .begin_call(self.session, call.local_id(), &call.name, &call.arguments)
+                        .unwrap();
+                    self.restart_discard(&store, saved, true).await;
+                } else {
+                    self.chat(&["--deny"], true).await;
+                }
                 self.chat(&apply, false).await;
                 assert_eq!(w.read(target).ok(), before);
             } else {
+                let interrupted = saved;
                 let end = self.chat(&apply, true).await;
+                #[cfg(unix)]
+                if let Some(expected) = access {
+                    use std::os::unix::fs::MetadataExt;
+                    let m = std::fs::metadata(w.path(target).unwrap()).unwrap();
+                    assert_eq!((m.mode() & 0o7777, m.uid(), m.gid()), expected);
+                }
                 let result = &end["continuation"];
                 assert_eq!(
                     result["saved_drafts"][0]["sha256"],
@@ -14207,6 +14318,22 @@ impl DecisionFixture<'_> {
                     *result
                 );
                 let original = w.read(target).unwrap();
+                if before.is_none() && applied {
+                    let call = store.calls(self.session).unwrap().pop().unwrap();
+                    assert_eq!(call.status, "completed");
+                    assert_eq!(call.call_id, interrupted.pending[0].local_id());
+                    let closed = self.restart_discard(&store, interrupted, false).await;
+                    assert_eq!(
+                        closed.history.last().unwrap()["content"],
+                        call.result.unwrap()
+                    );
+                    assert_eq!(w.read(target).unwrap(), original);
+                    assert_eq!(
+                        serde_json::to_value(closed.continuation(w).unwrap()).unwrap()["decision_draft"]
+                            ["state"],
+                        "adopted"
+                    );
+                }
                 atomic_write(
                     &w.path(target).unwrap(),
                     format!("{original}\nExternal edit.").as_bytes(),
