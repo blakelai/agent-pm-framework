@@ -12,6 +12,7 @@ pub use grilling::ClarificationReceipt;
 pub(crate) use grilling::{applicability, applicability_for_edit, estimate_command};
 mod round;
 mod source_refs;
+pub mod task;
 use crate::{
     approval::{Decision, GlobalApprovals, Grant},
     clarification,
@@ -31,6 +32,7 @@ use anyhow::{Context, Result, bail, ensure};
 pub use round::{RoundRecoveryAction, RoundRecoveryReview};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub use task::{Progress, Task, TurnResult};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
@@ -183,6 +185,9 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     rewind_contexts: std::collections::BTreeMap<usize, RewindContext>,
     pub history: Vec<Value>,
+    // Only an accepted ordinary input establishes an unscoped Chat task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_objective: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     operation: Option<continuation::Operation>,
     // Dispatch permission is consumed once and never survives a restart.
@@ -512,22 +517,6 @@ impl Session {
             .filter(|q| !self.round_answer_receipts.iter().any(|r| r.path == q.path))
     }
 
-    /// Prepare an explicit continuation of the current conversation. Pending
-    /// decisions and uncertain tool outcomes require their own runtime actions.
-    pub fn request_continue(&mut self) {
-        match self.status {
-            Status::Completed | Status::Failed | Status::Cancelled | Status::LimitReached => {
-                self.status = Status::Ready;
-            }
-            Status::Ready
-            | Status::Running
-            | Status::WaitingClarification
-            | Status::WaitingApproval
-            | Status::WaitingDraftReview
-            | Status::NeedsReconciliation => {}
-        }
-    }
-
     pub fn run_path(&self) -> String {
         format!("90_Agent/Runs/RUN-{}.md", self.id)
     }
@@ -560,6 +549,7 @@ impl Session {
             rewound_from: None,
             rewind_contexts: Default::default(),
             history: vec![],
+            chat_objective: None,
             operation: None,
             decision_dispatch: false,
             past_decision_drafts: vec![],
@@ -1384,6 +1374,11 @@ impl Runtime {
             ),
             "Handle the pending tool before sending a message"
         );
+        // A new objective cannot inherit a pending execution or its authority.
+        ensure!(
+            target.is_some() || s.pending.is_empty(),
+            "Finish or discard pending tools before sending another message"
+        );
         let mut rewind_context = RewindContext::capture(s);
         rewind_context.clarification_answer = Some(target.is_some());
         let requested = if target.is_none() {
@@ -1435,6 +1430,7 @@ impl Runtime {
         if s.status == Status::Completed {
             s.excluded_questions.clear();
         }
+        s.begin_chat_task();
         s.rewind_contexts.insert(s.history.len(), rewind_context);
         s.history
             .push(crate::chat_images::message(content, &images));
@@ -1638,11 +1634,6 @@ impl Runtime {
             }
             prompt.push_str("Chat pauses a supported PRD write_draft call for user review. Use one PRD candidate per call. Only the application records confirmation after showing the exact proposal. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
         }
-        if let Some(goal) = s.goal.as_ref().filter(|goal| goal.is_active()) {
-            prompt.push_str("\nThe operator explicitly set a persistent task goal. Resume from its saved progress. Only propose draft writes at its exact target paths. Keep normal clarification and permission gates. The application uses actual tool receipts to determine completion. If validation is required, run pm validate after writing all requested drafts.\n");
-            prompt.push_str(&serde_json::to_string(&goal.report(&self.workspace))?);
-            prompt.push('\n');
-        }
         if let Some(language) = &s.response_language {
             crate::config::validate_response_language(language)?;
             prompt.push_str(&format!(
@@ -1740,16 +1731,7 @@ impl Runtime {
             matches!(s.status, Status::Ready | Status::Running),
             "This session is paused; answer, approve or reconcile its pending item first"
         );
-        if !std::mem::take(&mut s.decision_dispatch) {
-            ensure!(
-                s.selection().is_none() || s.pending.is_empty(),
-                "Interrupted decision draft. Discard pending work with /discard-pending (CLI --discard-pending) before selecting again"
-            );
-            if s.selection().is_some() && s.status == Status::Running {
-                s.status = Status::Ready;
-            }
-            s.begin_operation();
-        }
+        s.start_task_turn()?;
         s.status = Status::Running;
         s.error = None;
         s.provider_destination = Some(crate::config::canonical_provider_endpoint(
@@ -1809,31 +1791,7 @@ impl Runtime {
             turn.resume();
             let _ = events.send(Event::Steering(feedback));
         }
-        let mut goal_completed = false;
-        if s.status == Status::Completed
-            && let Some(goal) = &mut s.goal
-            && goal.evidence_complete(&self.workspace)
-        {
-            match goal.blocked_questions(&self.workspace) {
-                Ok(questions) if questions.is_empty() => {
-                    goal.record_completion();
-                    goal_completed = true;
-                }
-                Ok(questions) => {
-                    s.blocked_questions = questions.into_iter().collect();
-                    s.status = Status::WaitingClarification;
-                    let _ = events.send(Event::Notice("Open questions still affect this task goal. Review Questions before continuing.".into()));
-                }
-                Err(error) => {
-                    s.status = Status::Failed;
-                    let message = crate::diagnostics::format_error(
-                        &error.context("Could not check clarification for the task goal"),
-                    );
-                    s.error = Some(message.clone());
-                    let _ = events.send(Event::Notice(message));
-                }
-            }
-        }
+        let goal_completed = self.finish_task_turn(s, events);
         self.save(s)?;
         self.write_run(s).with_context(|| {
             format!(
@@ -2875,26 +2833,7 @@ impl Runtime {
                     output.len() < 4 * 1024 * 1024,
                     "Tool result is too large; inspect the completed action before retrying"
                 );
-                if let Some(mut goal) = s.goal.clone()
-                    && goal.observe(&self.workspace, &call, &args, &value, validation_inputs)
-                {
-                    let prior = s.goal.replace(goal);
-                    if let Err(error) = self.store.finish_call_with_session(
-                        &s.id,
-                        call.local_id(),
-                        "completed",
-                        &output,
-                        s,
-                    ) {
-                        s.goal = prior;
-                        s.status = Status::NeedsReconciliation;
-                        return Err(error)
-                            .context("Could not save the tool and task goal evidence together");
-                    }
-                } else {
-                    self.store
-                        .finish_call(&s.id, call.local_id(), "completed", &output)?;
-                }
+                self.commit_task_result(s, &call, &args, &value, validation_inputs, &output)?;
                 record_tool(&mut s.history, &call, &output);
                 s.pending.remove(0);
                 s.draft_preview = None;
@@ -2965,18 +2904,17 @@ impl Runtime {
                 )));
             }
             let receipts = s.clarification_receipts(&self.workspace)?;
-            let operation = s
-                .selection()
-                .map(|d| d.instructions(&self.workspace, s))
-                .transpose()?
-                .unwrap_or_default();
-            let system = format!(
-                "{system}{}{}{operation}",
+            let evidence = format!(
+                "{}{}",
                 s.estimate_context(&self.workspace),
                 grilling::author_context(&receipts, &mut wire_history)?
             );
+            const MAX_INSTRUCTIONS: usize = 180_000;
+            let available = MAX_INSTRUCTIONS.saturating_sub(system.len() + evidence.len());
+            let task = s.task_instructions(&self.workspace, &receipts, available)?;
+            let system = format!("{system}{task}{evidence}");
             ensure!(
-                system.len() < 180_000,
+                system.len() < MAX_INSTRUCTIONS,
                 "Governance context too large with clarification receipts"
             );
             s.usage = None;
@@ -3949,6 +3887,26 @@ mod tests {
         assert_eq!(session.rewind_prompt(1), Some("User correction"));
         assert_eq!(session.rewind_prompt(2), None);
         assert_eq!(session.rewind_prompt(3), Some("Ordinary Chat input"));
+    }
+
+    #[tokio::test]
+    async fn rewind_cannot_carry_task_progress_into_a_new_session() {
+        let (_dir, w) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let rt = Runtime::open(w, cfg.clone()).await.unwrap();
+        let mut original = Session::new(&cfg, "workflow").unwrap();
+        rt.input(&mut original, "First task").unwrap();
+        let first = original.task_status(&rt.workspace).unwrap().unwrap();
+        rt.input(&mut original, "Second task").unwrap();
+        let mut branch = original.fork_at(1, &cfg).unwrap();
+        assert!(branch.task_status(&rt.workspace).unwrap().is_none());
+        rt.input(&mut branch, "First task").unwrap();
+        let replacement = branch.task_status(&rt.workspace).unwrap().unwrap();
+        assert_ne!(replacement.id, first.id);
+        assert!(replacement.artifacts.is_empty());
     }
 
     #[test]

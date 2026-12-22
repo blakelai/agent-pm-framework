@@ -8,8 +8,8 @@ use super::*;
 pub(super) struct Operation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) selection: Option<decision_draft::Selection>,
-    start: usize,
-    stop: Option<Stop>,
+    pub(super) start: usize,
+    pub(super) stop: Option<Stop>,
     // A legacy pause can resume calls issued before the first known boundary.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     resumed_drafts: Vec<String>,
@@ -31,10 +31,28 @@ pub struct Continuation {
     review_published_targets: Vec<PendingTarget>,
 }
 
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Adoption {
+    Adopted,
+    Pending,
+}
+
+impl Adoption {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Adopted => "adopted",
+            Self::Pending => "pending",
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct DecisionProgress {
     selection: decision_draft::Selection,
-    state: &'static str,
+    state: Adoption,
+    #[serde(skip)]
+    stale_save: bool,
 }
 
 #[derive(Serialize)]
@@ -136,7 +154,7 @@ impl Session {
         Ok((self.continuation_with_receipts(w, &receipts)?, receipts))
     }
 
-    fn continuation_with_receipts(
+    pub(super) fn continuation_with_receipts(
         &self,
         w: &Workspace,
         receipts: &[ClarificationReceipt],
@@ -144,20 +162,22 @@ impl Session {
         let Some(op) = &self.operation else {
             return Ok(None);
         };
-        let saved_drafts = self.current_saves(w, op)?;
-        let outcome = match self.status {
-            Status::Completed if op.selection.is_some() && !saved_drafts.is_empty() => {
+        let (saved_drafts, stale_save) = self.current_saves(w, op)?;
+        let outcome = match self.turn_result() {
+            _ if self.status == Status::Completed
+                && op.selection.is_some()
+                && !saved_drafts.is_empty() =>
+            {
                 Outcome::DraftSaved
             }
-            Status::WaitingClarification if self.awaiting_answer(w) => Outcome::WaitingForUser,
-            Status::WaitingClarification => Outcome::ClarificationPending,
-            Status::Failed => match op.stop {
-                Some(Stop::Empty) => Outcome::NoOutput,
-                Some(Stop::Refused) => Outcome::Refused,
-                None => Outcome::Failed,
-            },
-            Status::Completed if self.last_output.trim().is_empty() => Outcome::NoOutput,
-            Status::Completed => Outcome::Reply,
+            Some(TurnResult::Empty | TurnResult::ToolCompleted) => Outcome::NoOutput,
+            Some(TurnResult::Refused) => Outcome::Refused,
+            Some(TurnResult::Error) => Outcome::Failed,
+            Some(TurnResult::Reply) => Outcome::Reply,
+            _ if self.status == Status::WaitingClarification && self.awaiting_answer(w) => {
+                Outcome::WaitingForUser
+            }
+            _ if self.status == Status::WaitingClarification => Outcome::ClarificationPending,
             _ => Outcome::Paused,
         };
         let mut review_published_targets = Vec::new();
@@ -198,7 +218,12 @@ impl Session {
             });
             DecisionProgress {
                 selection: selection.clone(),
-                state: if adopted { "adopted" } else { "pending" },
+                state: if adopted {
+                    Adoption::Adopted
+                } else {
+                    Adoption::Pending
+                },
+                stale_save,
             }
         });
         Ok(Some(Continuation {
@@ -209,7 +234,7 @@ impl Session {
         }))
     }
 
-    fn awaiting_answer(&self, w: &Workspace) -> bool {
+    pub(super) fn awaiting_answer(&self, w: &Workspace) -> bool {
         let Ok(records) = crate::records::Records::load(w) else {
             return false;
         };
@@ -226,16 +251,23 @@ impl Session {
         })
     }
 
-    fn current_saves(&self, w: &Workspace, op: &Operation) -> Result<Vec<SavedDraft>> {
+    // Only local executions in the requested range count. Operations use their
+    // dispatch boundary. An unscoped Chat task can span several such ranges.
+    pub(super) fn draft_saves(
+        &self,
+        w: &Workspace,
+        start: usize,
+        resumed: &[String],
+    ) -> Result<std::collections::BTreeMap<String, (String, String)>> {
         let ids = self
             .tool_executions
-            .range(op.start..)
+            .range(start..)
             .flat_map(|(_, calls)| calls.values())
-            .chain(&op.resumed_drafts)
+            .chain(resumed)
             .map(String::as_str)
             .collect::<Vec<_>>();
         if ids.is_empty() {
-            return Ok(vec![]);
+            return Ok(Default::default());
         }
         let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
         let mut latest = std::collections::BTreeMap::new();
@@ -252,7 +284,16 @@ impl Session {
                 (call.call_id, tools::string(&result, "sha256")?.to_owned()),
             );
         }
-        Ok(latest
+        Ok(latest)
+    }
+
+    fn current_saves(&self, w: &Workspace, op: &Operation) -> Result<(Vec<SavedDraft>, bool)> {
+        let latest = self.draft_saves(w, op.start, &op.resumed_drafts)?;
+        let selected_save = op
+            .selection
+            .as_ref()
+            .is_some_and(|d| latest.contains_key(&d.target));
+        let current: Vec<_> = latest
             .into_iter()
             .filter_map(|(path, (execution_id, sha256))| {
                 let d = crate::records::read(w, &path).ok()?;
@@ -263,7 +304,12 @@ impl Session {
                     sha256,
                 })
             })
-            .collect())
+            .collect();
+        let stale = selected_save
+            && !current
+                .iter()
+                .any(|save| op.selection.as_ref().is_some_and(|d| d.target == save.path));
+        Ok((current, stale))
     }
 }
 
@@ -281,6 +327,26 @@ enum Outcome {
 }
 
 impl Continuation {
+    pub(super) fn decision_evidence(&self) -> Option<task::Artifact> {
+        let decision = self.decision_draft.as_ref()?;
+        let path = &decision.selection.target;
+        let save = self.saved_drafts.iter().find(|d| d.path == *path);
+        Some(task::Artifact {
+            path: path.clone(),
+            state: if decision.state == Adoption::Adopted {
+                task::ArtifactState::Reflected
+            } else if decision.stale_save {
+                task::ArtifactState::Stale
+            } else if save.is_some() {
+                task::ArtifactState::Saved
+            } else {
+                task::ArtifactState::Pending
+            },
+            sha256: save.map(|r| r.sha256.clone()),
+            execution_id: save.map(|r| r.execution_id.clone()),
+        })
+    }
+
     pub fn summary(&self) -> Option<String> {
         if let Some(d) = &self.decision_draft {
             let saved = self
@@ -291,7 +357,8 @@ impl Continuation {
                 .unwrap_or_else(|| "No current save verified".into());
             return Some(format!(
                 "{} · {saved} · decision adoption {}",
-                d.selection.target, d.state
+                d.selection.target,
+                d.state.label()
             ));
         }
         let label = match self.outcome {

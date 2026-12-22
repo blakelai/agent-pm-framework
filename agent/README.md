@@ -253,13 +253,30 @@ pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 | `assistant.text.replace` | Replace the last `previous_bytes` UTF-8 bytes of assistant text with `text` when a completed Responses message corrects the stream. |
 | `usage.updated` | `usage` with service-reported token counts, or null when unavailable |
 | `tool.updated` | Provider `call_id`, local `execution_id` when available, `tool`, `state`, native PM `exit_code` when available, and `artifacts`. Use `execution_id` to distinguish repeated Provider call IDs. A `stopped` tool includes the execution `status`. A `superseded` tool was withdrawn before dispatch. |
-| `turn.finished` | Optional `continuation` and `clarification_receipts` for current session decisions, `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
+| `turn.finished` | Optional `turn_result`, `task`, `continuation` and `clarification_receipts` for current session decisions, `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
 
 For Responses, terminal assistant text determines the saved answer. Explicit final answers take precedence over unlabelled messages. Commentary remains visible in history and does not count as a final answer. When the provider omits all terminal text parts, the streamed text remains the fallback. Matching item and content indexes allow appending a missing suffix or later parts. Missing coordinates use the available fields and an exact prefix match. Conflicting text or ordering produces a replacement for the current request, shown as a labelled correction on append-only displays.
 
 Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `limit_reached`, `waiting_clarification`, `waiting_approval`, `waiting_draft_review`, or `needs_reconciliation`. The pending object identifies the question paths, tool call, or exact draft preview for the associated pause. Reopening a saved clarification, approval, draft review, or reconciliation pause with a bare `--session ID` in JSON mode shows the saved state locally. Supply the corresponding `--answer`, `--approve`, `--apply-draft`, or `--reconcile` option to continue.
 
 `run` is the path of the available session Run. Artifact entries carry `kind`, a Vault-relative `path`, and the SHA-256 reported by the tool when available. They include saved drafts, question records, reports, work packets, and baseline manifests. A `result_recorded` tool event can carry a failing command exit code. The CLI exits `1` for invocation errors and `2` for a failed, interrupted, limited, or unreconciled execution. Completed runs and ordinary pauses exit `0`. Explicit denial and completed discard actions also exit `0` with status `cancelled`.
+
+### Inspect the current task
+
+Use `goal status --session ID --json` offline or `/goal` in Chat. Schema 2 also includes optional fields on `turn.finished`. Keep using the existing execution status and pending item for recovery.
+
+| Field | Meaning |
+| --- | --- |
+| `turn_result` | `reply`, `empty`, `refused`, `error`, `interrupted`, `paused` or `tool_completed` for a selected write ending without a model reply. A legacy session can lack an operation boundary. |
+| `task` | The current `id`, `kind`, operator `objective`, `state` and draft evidence. Treat this output as sensitive because it includes the original request. |
+| `task.state` | `active`, `waiting_for_answer`, `waiting_for_confirmation`, `blocked`, `suspended`, `recoverable` or `done`. A recoverable operation can still require manual reconciliation. |
+| `task.artifacts` | Per-path evidence. `pending` has no verified save, `saved` matches a native receipt, `stale` has lost its match, and `reflected` requires the reviewed applied unit for the selected decision at the current hash. Formal approval is outside these states. |
+
+An ordinary message starts a `chat` task unless an explicit Goal is active. Answers, steering and manual continuation keep the objective. Steering corrects the work in flight and can supersede a selection. Use the existing discard or reconciliation commands for outstanding calls before switching work. An ordinary request has no machine-checkable completion criteria. It can show verified saves across turns without claiming completion.
+
+A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Ordinary Continue archives the selection and grants no repeat dispatch. The publication and review history remain available through the existing receipts.
+
+The runtime stores only the accepted Chat input index alongside the existing session state. It reads the original input from append-only history even after compaction. Old sessions without that index retain any explicit Goal or selection and acquire no inferred objective. The provider receives current task data separately from historical messages. When repeating a Chat request would exceed the instruction limit, the projection references the original input to avoid duplicating large payloads. Local status retains the exact text. Task data never grants tools, approval or permission to publish, and publication does not start a new task automatically.
 
 ### What Chat saved
 

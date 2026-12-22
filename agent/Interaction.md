@@ -111,6 +111,8 @@ Before applying, the runtime checks the original document, source packet and app
 
 ## Persistent task goals
 
+`/goal` also shows the current task ID and state. A reply can leave work active. Esc stops the running turn. Review any pending call before continuing. Use `/continue-independent` for supported work while a Question stays open, and explicitly select a BRD again if a previous selection ended without adoption. [Task status and evidence](README.md#inspect-the-current-task)
+
 Use `/goal set 04_Requirements/PRD-APPROVAL.md --validate | Document the supported approval workflow` to save a single-draft goal in Chat. The `--validate` check is optional. `/goal` shows saved progress and receipts. `/continue` resumes the goal when the session is ready, and the normal question and review controls handle pauses. `/goal clear` releases the scope after pending tool decisions are handled. The CLI also supports goals with multiple draft targets. [Goal setup and completion](README.md#save-a-task-goal)
 
 ## Command and Skill suggestions
