@@ -942,7 +942,7 @@ fn show_continuation(workspace: &Workspace, app: &mut App) {
     let mut hint = None;
     let summary = match session.continuation_and_receipts(workspace) {
         Ok((result, receipts)) => {
-            if receipts.iter().any(|r| r.has_pending_target()) {
+            if receipts.iter().any(|r| r.has_pending_brd()) {
                 hint = Some(if session.clarification_zh(workspace) {
                     "/decision-draft · 查看待採用的 BRD 與可用操作"
                 } else {

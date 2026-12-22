@@ -101,15 +101,8 @@ impl Session {
                 ClarificationReceipt::StaleOrChanged { question } => options
                     .blocked
                     .push(format!("Changed or unverified publication\n{question}")),
-                ClarificationReceipt::Published {
-                    question_id,
-                    adoption,
-                    ..
-                } => {
-                    for row in adoption {
-                        let Some(path) = row["path"].as_str() else {
-                            continue;
-                        };
+                ClarificationReceipt::Published { question_id, .. } => {
+                    for (path, row) in receipt.brd_targets() {
                         if row["state"] == "reflected" {
                             options.adopted.push(format!("{question_id} · {path}"));
                             continue;

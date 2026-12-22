@@ -242,6 +242,9 @@ pub enum ClarificationReceipt {
         resolution: String,
         section: String,
         adoption: Vec<Value>,
+        // UI scope only. Keep all affected records in the public receipt.
+        #[serde(skip)]
+        brd_paths: std::collections::BTreeSet<String>,
     },
 }
 
@@ -250,16 +253,25 @@ pub(super) fn staging_notice(path: &str) -> Value {
 }
 
 impl ClarificationReceipt {
-    pub(crate) fn has_pending_target(&self) -> bool {
-        let Self::Published { adoption, .. } = self else {
-            return false;
+    pub(super) fn brd_targets(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let scope = match self {
+            Self::Published {
+                adoption,
+                brd_paths,
+                ..
+            } => Some((adoption, brd_paths)),
+            _ => None,
         };
-        adoption.iter().any(|row| {
-            row["state"] == "pending"
-                && row["path"]
-                    .as_str()
-                    .is_some_and(|path| path.starts_with("04_Requirements/"))
+        scope.into_iter().flat_map(|(rows, paths)| {
+            rows.iter().filter_map(|row| {
+                let path = row["path"].as_str()?;
+                paths.contains(path).then_some((path, row))
+            })
         })
+    }
+
+    pub fn has_pending_brd(&self) -> bool {
+        self.brd_targets().any(|(_, row)| row["state"] == "pending")
     }
 
     fn status(&self, zh: bool) -> String {
@@ -753,6 +765,7 @@ impl Session {
                 );
                 let mut support = BTreeMap::new();
                 let text = Self::verified_decision(w, &records, &d, &mut support)?;
+                let (adoption, brd_paths) = adoption::targets(&records, &d, &saves, &support);
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
@@ -761,7 +774,8 @@ impl Session {
                     answer_path: file,
                     answer_sha256: hash(text.as_bytes()),
                     section: id.clone(),
-                    adoption: adoption::targets(&records, &d, &saves, &support),
+                    adoption,
+                    brd_paths,
                 })
             };
             rows.push(
@@ -1223,6 +1237,7 @@ mod tests {
             resolution: "answer.md#QUESTION-a".into(),
             section: "QUESTION-a".into(),
             adoption: vec![],
+            brd_paths: Default::default(),
         }];
         let call = |id: &str, tool: &str| json!({"type":"function_call","name":tool,"call_id":id,"arguments":json!({"path":q}).to_string()});
         let result = |id: &str| json!({"type":"function_call_output","call_id":id,"output":staging_notice(q).to_string()});
