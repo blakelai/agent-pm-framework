@@ -14213,6 +14213,30 @@ impl DecisionFixture<'_> {
         closed
     }
 
+    async fn retry_unchanged(&self, protocol: &Protocol, proposal: &Value, stopped: &Value) {
+        // The operator continues in a new CLI process. An unrelated
+        // edit cannot settle a decision or change the review packet.
+        let unrelated = self.w.path("01_Sources/Assets/unrelated.md").unwrap();
+        atomic_write(&unrelated, b"Unrelated work").unwrap();
+        let count = self.observed.lock().unwrap().len();
+        self.queue.lock().unwrap().push_back(fixture_reply(
+            protocol,
+            "",
+            vec![call(0, "repeat", "write_draft", proposal.clone())],
+        ));
+        let repeated = self.chat(&[], true).await;
+        assert_eq!(repeated["task"], stopped["task"]);
+        assert_eq!(repeated["turn_result"], "paused");
+        assert_eq!(repeated["continuation"], stopped["continuation"]);
+        assert_eq!(
+            repeated["clarification_receipts"],
+            stopped["clarification_receipts"]
+        );
+        let requests = self.observed.lock().unwrap();
+        assert_eq!(requests.len(), count + 1);
+        assert!(requests[count]["tools"].to_string().contains("write_draft"));
+    }
+
     async fn prepare_in_separate_chat(&self, protocol: &Protocol, source: &str) {
         let w = self.w;
         let facts = w.read(source).unwrap();
@@ -14350,6 +14374,70 @@ impl DecisionFixture<'_> {
                 "{unsupported}"
             );
             assert_eq!(unsupported["task"]["id"], paused["task"]["id"]);
+
+            // First propose an extra unsupported reprint rule. The later
+            // candidate omits it and goes through a fresh review.
+            let mut proposal = args.clone();
+            let (meta, _) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+            proposal["content"] = json!(
+                note(
+                    meta,
+                    "# Receipt printing\n\nA manager must authorize all reprints."
+                )
+                .unwrap()
+            );
+            let mut conflict = review.clone();
+            conflict["decision"] = json!("needs_clarification");
+            conflict["decision_impact"] = json!("decision");
+            conflict["question"] = json!("Who authorizes reprints?");
+            conflict["body"] = json!("This changes permission to reprint.");
+            conflict["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Unspecified permission.","evidence":[],"applies_decisions":null});
+            conflict["findings"] = json!([{"unit_id":2,"reason":"No permission rule.","decision_impact":null,"question":null,"suggestion":null,"deferred_until":null}]);
+            let count = self.observed.lock().unwrap().len();
+            self.queue.lock().unwrap().extend([
+                fixture_reply(
+                    &protocol,
+                    "",
+                    vec![call(0, "proposal", "write_draft", proposal.clone())],
+                ),
+                fixture_reply(
+                    &protocol,
+                    "",
+                    vec![call(0, "review", "submit_grounding_review", conflict)],
+                ),
+            ]);
+            let stopped = self.chat(&[], true).await;
+            assert_eq!(
+                stopped["task"]["readiness"]["state"], "needs_decision",
+                "{stopped}"
+            );
+            assert_eq!(
+                stopped["task"]["readiness"]["question"],
+                "Who authorizes reprints?"
+            );
+            assert_eq!(self.observed.lock().unwrap().len(), count + 2);
+            self.retry_unchanged(&protocol, &proposal, &stopped).await;
+
+            // Keep the old pins and change the original on disk. Current
+            // evidence checks must run even on a previously reviewed call.
+            let src = self
+                .w
+                .path(proposal["citations"][0]["path"].as_str().unwrap())
+                .unwrap();
+            let old = std::fs::read(&src).unwrap();
+            atomic_write(&src, b"Changed original").unwrap();
+            self.queue.lock().unwrap().push_back(fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "stale-retry", "write_draft", proposal)],
+            ));
+            let stale = self.chat(&[], true).await;
+            assert_eq!(
+                stale["task"]["readiness"]["state"], "unsupported",
+                "{stale}"
+            );
+            assert_eq!(self.observed.lock().unwrap().len(), count + 4);
+            atomic_write(&src, &old).unwrap();
         }
         assert_eq!(self.w.read(path).ok(), before);
         let n = self.observed.lock().unwrap().len();
@@ -14629,7 +14717,12 @@ impl DecisionFixture<'_> {
                     ),
                     chat(
                         "",
-                        vec![call(0, "review", "submit_grounding_review", conflict)],
+                        vec![call(
+                            0,
+                            "review",
+                            "submit_grounding_review",
+                            conflict.clone(),
+                        )],
                     ),
                 ]);
                 let stopped = self.chat(&select, true).await;
@@ -14661,17 +14754,76 @@ impl DecisionFixture<'_> {
                     assert!(properties.get("question").is_some());
                     assert_eq!(properties.get("decision_impact").is_some(), focused);
                 }
+                self.retry_unchanged(&Protocol::ChatCompletions, &proposal, &stopped)
+                    .await;
                 if incidental {
-                    // An identical rejected packet must retain the normalized
-                    // revision outcome without a second reviewer request.
+                    // The same packet under revised project instructions must
+                    // not inherit a denial from the old instruction set.
+                    let path = w.path("90_Agent/Playbooks/04-BRD.md").unwrap();
+                    let old = std::fs::read_to_string(&path).unwrap();
+                    atomic_write(
+                        &path,
+                        format!("{old}\nReview the requested reporting scope.").as_bytes(),
+                    )
+                    .unwrap();
                     let count = self.observed.lock().unwrap().len();
-                    self.queue
-                        .lock()
+                    self.queue.lock().unwrap().extend([
+                        chat(
+                            "",
+                            vec![call(0, "refresh", "write_draft", proposal.clone())],
+                        ),
+                        chat(
+                            "",
+                            vec![call(0, "review", "submit_grounding_review", conflict)],
+                        ),
+                    ]);
+                    let revised = self.chat(&[], true).await;
+                    assert_eq!(revised["task"], stopped["task"]);
+                    assert_eq!(self.observed.lock().unwrap().len(), count + 2);
+                    atomic_write(&path, old.as_bytes()).unwrap();
+                }
+                if !focused {
+                    // A newly cited original addresses the precise business
+                    // choice. The old selection and candidate prose stay fixed.
+                    let policy = "01_Sources/Assets/reprint-policy.md";
+                    atomic_write(&w.path(policy).unwrap(), claim.as_bytes()).unwrap();
+                    proposal["citations"]
+                        .as_array_mut()
                         .unwrap()
-                        .push_back(chat("", vec![call(0, "repeat", "write_draft", proposal)]));
-                    let repeated = self.chat(&[], true).await;
-                    assert_eq!(repeated["task"], stopped["task"]);
-                    assert_eq!(self.observed.lock().unwrap().len(), count + 1);
+                        .push(json!({"path":policy,"sha256":hash(claim.as_bytes())}));
+                    let mut supported = review.clone();
+                    supported["checked_sources"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(policy));
+                    supported["assessments"] =
+                        assessment_values(proposal["content"].as_str().unwrap(), policy, claim);
+                    let count = self.observed.lock().unwrap().len();
+                    self.queue.lock().unwrap().extend([
+                        chat("", vec![call(0, "with-policy", "write_draft", proposal)]),
+                        chat(
+                            "",
+                            vec![call(0, "fresh", "submit_grounding_review", supported)],
+                        ),
+                    ]);
+                    let preview = self.chat(&[], true).await;
+                    assert_eq!(preview["task"]["id"], stopped["task"]["id"]);
+                    assert_eq!(
+                        preview["task"]["state"], "waiting_for_confirmation",
+                        "{preview}"
+                    );
+                    assert_eq!(
+                        preview["continuation"]["decision_draft"],
+                        stopped["continuation"]["decision_draft"]
+                    );
+                    assert_eq!(preview["continuation"]["saved_drafts"], json!([]));
+                    assert_eq!(self.observed.lock().unwrap().len(), count + 2);
+                    assert!(
+                        self.observed.lock().unwrap().last().unwrap()["messages"]
+                            .to_string()
+                            .contains(policy)
+                    );
+                    self.chat(&["--deny"], true).await;
                 }
                 assert_eq!(w.read(target).ok(), before);
                 assert_eq!(w.read(self.q).unwrap(), question);

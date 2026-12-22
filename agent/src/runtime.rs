@@ -2384,7 +2384,15 @@ impl Runtime {
                         self.start_questions(s, &call, plan, events)?;
                         return Ok(());
                     }
-                    if let Some(prior) = s.draft_reviews.iter().rev().find(|r| {
+                    if s.selection().is_some() {
+                        let scopes = self.design_bindings(s, &packet, &args)?;
+                        if let Some(outcome) =
+                            s.unchanged_pause(&system, &packet, &fingerprint, &scopes)?
+                        {
+                            s.pause_decision(&call, record_tool, outcome, events);
+                            return Ok(());
+                        }
+                    } else if let Some(prior) = s.draft_reviews.iter().rev().find(|r| {
                         r.state == "completed"
                             && r.execution_id.as_deref().unwrap_or(&r.call_id) != call.local_id()
                             && r.packet_sha256 == fingerprint
@@ -2392,13 +2400,6 @@ impl Runtime {
                                 matches!(review.decision, grounding::Decision::ReviseDraft)
                             })
                     }) {
-                        if s.selection().is_some()
-                            && let Some(review) = &prior.review
-                        {
-                            let outcome = Readiness::from_review(review);
-                            s.pause_decision(&call, record_tool, outcome, events);
-                            return Ok(());
-                        }
                         let instruction = "This exact draft and its evidence already received a revision request. Revise the draft against the recorded findings before resubmitting.";
                         let result = json!({"status":"revision_required","instruction":instruction,"findings":prior.review.as_ref().map(|r| &r.findings)});
                         record_tool(&mut s.history, &call, &result.to_string());
@@ -2505,6 +2506,8 @@ impl Runtime {
                     if s.selection().is_some()
                         && !matches!(review.decision, grounding::Decision::Supported)
                     {
+                        let key = s.review_context(&system, call.local_id())?;
+                        s.operation.as_mut().unwrap().paused_review = Some(key);
                         s.pause_decision(
                             &call,
                             record_tool,

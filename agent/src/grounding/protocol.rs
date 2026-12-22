@@ -203,7 +203,7 @@ impl Packet {
 }
 
 impl Observation {
-    fn replay(&self, packet: &Packet) -> Result<&Review> {
+    pub(crate) fn replay(&self, packet: &Packet) -> Result<&Review> {
         let review = self.review.as_ref().context("Missing completed review")?;
         let replay = parse_calls(packet, &self.saved_calls()?, self.wire_format).map_err(|_| {
             anyhow::anyhow!(

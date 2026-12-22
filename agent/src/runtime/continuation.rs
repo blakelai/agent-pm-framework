@@ -10,6 +10,9 @@ pub(super) struct Operation {
     pub(super) selection: Option<decision_draft::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pause: Option<Readiness>,
+    // Only a completed review that actually stopped this selection can be reused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) paused_review: Option<String>,
     pub(super) start: usize,
     pub(super) stop: Option<Stop>,
     // A legacy pause can resume calls issued before the first known boundary.
@@ -132,6 +135,7 @@ impl Session {
         self.archive_selection();
         self.operation = Some(Operation {
             pause: None,
+            paused_review: None,
             selection: None,
             start: self.history.len(),
             stop: None,

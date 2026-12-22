@@ -196,6 +196,61 @@ impl decision_draft::Selection {
 }
 
 impl Session {
+    // Bind the last negative review to this operation, including the effective
+    // instructions, not the changing conversation or a provider's wire call ID.
+    pub(super) fn review_context(&self, system: &str, execution: &str) -> Result<String> {
+        let op = self
+            .operation
+            .as_ref()
+            .context("Missing decision operation")?;
+        Ok(hash(&serde_json::to_vec(&(
+            &self.id,
+            op.start,
+            &op.selection,
+            execution,
+            &self.provider_fingerprint,
+            self.steering.len(),
+            system,
+        ))?))
+    }
+
+    // Called only after rebuilding the packet under the live selection and
+    // clarification gates. Its fingerprint includes candidate bytes, original
+    // pins, resolved answers and sections, reviewer policy and schema.
+    pub(super) fn unchanged_pause(
+        &self,
+        system: &str,
+        packet: &grounding::Packet,
+        fingerprint: &str,
+        scopes: &[Value],
+    ) -> Result<Option<Readiness>> {
+        let Some(key) = self
+            .operation
+            .as_ref()
+            .and_then(|op| op.paused_review.as_ref())
+        else {
+            return Ok(None);
+        };
+        let Some(last) = self.draft_reviews.last() else {
+            return Ok(None);
+        };
+        let Some(execution) = last.execution_id.as_deref() else {
+            return Ok(None);
+        };
+        if last.state != "completed"
+            || last.packet_sha256 != fingerprint
+            || last.execution_scopes != scopes
+            || last.candidate_sha256 != packet.candidate_sha256
+            || self.review_context(system, execution)? != *key
+            || last.packet.fingerprint()? != fingerprint
+        {
+            return Ok(None);
+        }
+        let review = last.replay(packet)?;
+        Ok((!matches!(review.decision, grounding::Decision::Supported))
+            .then(|| Readiness::from_review(review)))
+    }
+
     pub(super) fn pause_decision(
         &mut self,
         call: &Call,
