@@ -55,10 +55,7 @@ fn project(
             .review
             .as_ref()
             .and_then(|review| r.packet.applied_unit(review, question))
-        && r.packet.pins().all(|(path, sha)| {
-            clarification::correction::ensure_current_source(w, path).is_ok()
-                && crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
-        })
+        && current_pins(w, r)
     {
         row["state"] = json!("reflected");
         row["review"] =
@@ -90,17 +87,7 @@ pub(super) fn saves<'a>(
         let args: Value = serde_json::from_str(&call.arguments)?;
         let path = tools::string(&args, "path")?;
         saved.remove(path);
-        if let Some(r) = s.draft_reviews.iter().rev().find(|r| {
-            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.call_id
-                && r.packet.path == path
-                && result["grounding_review"]["packet_sha256"] == r.packet_sha256
-        }) && r.state == "completed"
-            && r.outcome == Some(grounding::ReviewOutcome::Supported)
-            && result["sha256"] == r.candidate_sha256
-            && r.packet.candidate_sha256 == r.candidate_sha256
-            && hash(r.packet.candidate.as_bytes()) == r.candidate_sha256
-            && r.packet.fingerprint()? == r.packet_sha256
-        {
+        if let Some(r) = verified_review(s, &call.call_id, path, &result)? {
             saved.insert(path.to_owned(), r);
         }
     }
@@ -115,4 +102,35 @@ pub(super) fn saves<'a>(
         }
     }
     Ok(saved)
+}
+
+pub(in crate::runtime) fn current_pins(w: &Workspace, r: &grounding::Observation) -> bool {
+    r.packet.pins().all(|(path, sha)| {
+        clarification::correction::ensure_current_source(w, path).is_ok()
+            && crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
+    })
+}
+
+// Both adoption and revision lineage require a completed, supported review
+// of exactly the saved candidate. Only adoption also needs an applied unit.
+pub(in crate::runtime) fn verified_review<'a>(
+    s: &'a Session,
+    execution_id: &str,
+    path: &str,
+    result: &Value,
+) -> Result<Option<&'a grounding::Observation>> {
+    if let Some(r) = s.draft_reviews.iter().rev().find(|r| {
+        r.execution_id.as_deref().unwrap_or(&r.call_id) == execution_id
+            && r.packet.path == path
+            && result["grounding_review"]["packet_sha256"] == r.packet_sha256
+    }) && r.state == "completed"
+        && r.outcome == Some(grounding::ReviewOutcome::Supported)
+        && result["sha256"] == r.candidate_sha256
+        && r.packet.candidate_sha256 == r.candidate_sha256
+        && hash(r.packet.candidate.as_bytes()) == r.candidate_sha256
+        && r.packet.fingerprint()? == r.packet_sha256
+    {
+        return Ok(Some(r));
+    }
+    Ok(None)
 }

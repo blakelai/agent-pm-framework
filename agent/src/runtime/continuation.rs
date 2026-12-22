@@ -51,11 +51,48 @@ struct SavedDraft {
     sha256: String,
 }
 
+// Keep the original operation boundary when another turn starts. Historical
+// selections without an execution range remain readable but cannot prove a save.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct ArchivedSelection {
+    #[serde(flatten)]
+    selection: decision_draft::Selection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_range: Option<std::ops::Range<usize>>,
+}
+
 impl Session {
     pub(super) fn archive_selection(&mut self) {
-        if let Some(d) = self.operation.as_mut().and_then(|o| o.selection.take()) {
-            self.past_decision_drafts.push(d)
+        if let Some(op) = &mut self.operation
+            && let Some(selection) = op.selection.take()
+        {
+            self.past_decision_drafts.push(ArchivedSelection {
+                selection,
+                history_range: Some(op.start..self.history.len()),
+            });
         }
+    }
+
+    pub(super) fn selection_for_execution(&self, id: &str) -> Option<&decision_draft::Selection> {
+        let (&item, _) = self
+            .tool_executions
+            .iter()
+            .rev()
+            .find(|(_, calls)| calls.values().any(|v| v == id))?;
+        if let Some(op) = &self.operation
+            && item >= op.start
+        {
+            return op.selection.as_ref();
+        }
+        self.past_decision_drafts
+            .iter()
+            .rev()
+            .find(|old| {
+                old.history_range
+                    .as_ref()
+                    .is_some_and(|range| range.contains(&item))
+            })
+            .map(|old| &old.selection)
     }
 
     pub(super) fn begin_operation(&mut self) {

@@ -1,6 +1,6 @@
 //! One session-local clarification phase. Only the explicitly reviewed conclusion is published.
 use super::*;
-mod adoption;
+pub(super) mod adoption;
 mod estimate;
 use crate::{records, workspace::Document};
 pub(crate) use estimate::{applicability, applicability_for_edit, estimate_command};

@@ -188,7 +188,7 @@ pub struct Session {
     #[serde(skip)]
     decision_dispatch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    past_decision_drafts: Vec<decision_draft::Selection>,
+    past_decision_drafts: Vec<continuation::ArchivedSelection>,
     /// The model's call IDs are scoped to one response. Keep the local IDs outside wire history.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     tool_executions: std::collections::BTreeMap<usize, std::collections::BTreeMap<String, String>>,
