@@ -242,6 +242,9 @@ pub enum ClarificationReceipt {
         resolution: String,
         section: String,
         adoption: Vec<Value>,
+        // UI scope only. Keep all affected records in the public receipt.
+        #[serde(skip)]
+        brd_paths: std::collections::BTreeSet<String>,
     },
 }
 
@@ -250,6 +253,27 @@ pub(super) fn staging_notice(path: &str) -> Value {
 }
 
 impl ClarificationReceipt {
+    pub(super) fn brd_targets(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let scope = match self {
+            Self::Published {
+                adoption,
+                brd_paths,
+                ..
+            } => Some((adoption, brd_paths)),
+            _ => None,
+        };
+        scope.into_iter().flat_map(|(rows, paths)| {
+            rows.iter().filter_map(|row| {
+                let path = row["path"].as_str()?;
+                paths.contains(path).then_some((path, row))
+            })
+        })
+    }
+
+    pub fn has_pending_brd(&self) -> bool {
+        self.brd_targets().any(|(_, row)| row["state"] == "pending")
+    }
+
     fn status(&self, zh: bool) -> String {
         let (label, path) = match self {
             Self::Published { resolution, .. } => (
@@ -741,6 +765,7 @@ impl Session {
                 );
                 let mut support = BTreeMap::new();
                 let text = Self::verified_decision(w, &records, &d, &mut support)?;
+                let (adoption, brd_paths) = adoption::targets(&records, &d, &saves, &support);
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
@@ -749,7 +774,8 @@ impl Session {
                     answer_path: file,
                     answer_sha256: hash(text.as_bytes()),
                     section: id.clone(),
-                    adoption: adoption::targets(&records, &d, &saves, &support),
+                    adoption,
+                    brd_paths,
                 })
             };
             rows.push(
@@ -771,11 +797,15 @@ impl Session {
         if rows.is_empty() {
             return Vec::new();
         }
-        let zh = self.response_language.as_deref().map_or_else(
+        let zh = self.clarification_zh(w);
+        rows.iter().map(|row| row.status(zh)).collect()
+    }
+
+    pub(crate) fn clarification_zh(&self, w: &Workspace) -> bool {
+        self.response_language.as_deref().map_or_else(
             || w.language().as_deref().ok() == Some("zh-TW"),
             |lang| lang == "zh-TW",
-        );
-        rows.iter().map(|row| row.status(zh)).collect()
+        )
     }
 
     pub(super) fn read_decision(&self, w: &Workspace, args: &Value) -> Result<Value> {
@@ -1207,6 +1237,7 @@ mod tests {
             resolution: "answer.md#QUESTION-a".into(),
             section: "QUESTION-a".into(),
             adoption: vec![],
+            brd_paths: Default::default(),
         }];
         let call = |id: &str, tool: &str| json!({"type":"function_call","name":tool,"call_id":id,"arguments":json!({"path":q}).to_string()});
         let result = |id: &str| json!({"type":"function_call_output","call_id":id,"output":staging_notice(q).to_string()});

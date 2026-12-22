@@ -13535,6 +13535,8 @@ async fn decision_draft_compaction_and_blank() {
 async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
     let target = if selected {
         "04_Requirements/BRD-ROOM.md"
+    } else if !repeated {
+        "04_Requirements/PRD-ROOM.md"
     } else {
         "04_Requirements/REQ-ROOM.md"
     };
@@ -13588,6 +13590,14 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
         .await
         .unwrap();
     confirm_phase(&w, &rt.store, &mut s);
+    let receipts = s.clarification_receipts(&w).unwrap();
+    assert_eq!(receipts[0].has_pending_brd(), selected);
+    let receipt = serde_json::to_value(&receipts[0]).unwrap();
+    assert_eq!(receipt["adoption"][0]["path"], target);
+    assert!(receipt.get("brd_paths").is_none());
+    let options = s.draft_options(&w).unwrap();
+    assert_eq!(options.available.len(), usize::from(selected));
+    assert!(options.blocked.is_empty(), "{:?}", options.blocked);
     let published = w.read(&question).unwrap();
     let prior = rt.store.calls(&s.id).unwrap().len();
     let resume = || {
@@ -13991,6 +14001,16 @@ async fn decision_draft_greenfield_revise() {
 }
 
 #[tokio::test]
+async fn decision_draft_custom_brd_stays_visible_when_missing() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::CustomPath,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn decision_draft_greenfield_implicit_version() {
     check_greenfield_context(
         "07_Decisions/Intake/Login.md",
@@ -14208,6 +14228,19 @@ impl DecisionFixture<'_> {
         );
         let rejected = self.chat(&select, false).await;
         assert!(rejected.to_string().contains("active Goal"));
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let options = store
+            .load::<Session>(self.session)
+            .unwrap()
+            .draft_options(w)
+            .unwrap();
+        assert!(options.available.is_empty());
+        assert!(
+            options
+                .blocked
+                .iter()
+                .any(|reason| reason.contains("active Goal"))
+        );
         let retained = goal("status").output().await.unwrap();
         assert_eq!(retained.stdout, set.stdout);
         assert!(goal("clear").output().await.unwrap().status.success());
@@ -14237,6 +14270,15 @@ impl DecisionFixture<'_> {
         }
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let mut prior = store.load::<Session>(self.session).unwrap();
+        let options = prior.draft_options(w).unwrap();
+        assert_eq!(options.available.len(), 1);
+        assert_eq!(
+            options.available[0].command(),
+            format!("/decision-draft {action} {} {target}", select[2])
+        );
+        let mut foreign = prior.clone();
+        foreign.id = uuid::Uuid::new_v4().to_string();
+        assert!(foreign.draft_options(w).unwrap().available.is_empty());
         compact_fixture_exchange(
             &mut prior.history,
             &Protocol::ChatCompletions,
@@ -14427,6 +14469,9 @@ impl DecisionFixture<'_> {
                     serde_json::to_value(saved.continuation(w).unwrap()).unwrap(),
                     *result
                 );
+                let options = saved.draft_options(w).unwrap();
+                assert_eq!(options.adopted.len(), usize::from(applied));
+                assert_eq!(options.available.len(), usize::from(!applied));
                 let original = w.read(target).unwrap();
                 if before.is_none() && applied {
                     let call = store.calls(self.session).unwrap().pop().unwrap();
@@ -16019,6 +16064,7 @@ async fn greenfield_managed_source_supports_adoption_alongside_question() {
 enum Greenfield {
     Independent,
     Selected,
+    CustomPath,
     ChatBaseline,
     ChatEdit,
     OperatorEdit,
@@ -16035,7 +16081,11 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
     let (_dir, w) = fixture();
     delivery_focus(&w);
-    let brd = "04_Requirements/BRD-CLASS-SIGNUP.md";
+    let brd = if matches!(mode, Greenfield::CustomPath) {
+        "04_Requirements/Course signup.md"
+    } else {
+        "04_Requirements/BRD-CLASS-SIGNUP.md"
+    };
     let plan = "09_Operations/PLAN-CLASS-SIGNUP.md";
     let other = "04_Requirements/BRD-OTHER.md";
     let independent = published_source.is_some();
@@ -16291,6 +16341,14 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                 serde_json::to_value(reopened.clarification_receipts(&w).unwrap()).unwrap(),
                 serde_json::to_value(saved.clarification_receipts(&w).unwrap()).unwrap()
             );
+            let options = reopened.draft_options(&w).unwrap();
+            assert!(options.available.is_empty());
+            assert!(
+                options
+                    .blocked
+                    .iter()
+                    .any(|reason| reason.contains("publication boundary"))
+            );
             let rejected = fixture.chat(&select, false).await;
             assert!(
                 rejected.to_string().contains("publication boundary"),
@@ -16299,8 +16357,44 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
             store.save(&id, &saved).unwrap();
             assert_eq!(_observed.lock().unwrap().len(), count);
         }
+        let current = store.load::<Session>(&id).unwrap();
+        let options = current.draft_options(&w).unwrap();
+        assert!(options.blocked.is_empty(), "{:?}", options.blocked);
+        assert_eq!(options.available.len(), 2);
+        assert!(
+            options
+                .available
+                .iter()
+                .all(|c| c.action() == "revise" && c.target() == brd)
+        );
+        assert_ne!(options.available[0].title, options.available[1].title);
+        let receipts = current.clarification_receipts(&w).unwrap();
+        assert!(receipts[0].has_pending_brd());
+        assert!(!receipts[3].has_pending_brd());
+        assert_eq!(
+            serde_json::to_value(&receipts[3]).unwrap()["adoption"][0]["path"],
+            plan
+        );
+        if matches!(mode, Greenfield::CustomPath) {
+            std::fs::remove_file(w.path(brd).unwrap()).unwrap();
+            let options = current.draft_options(&w).unwrap();
+            assert!(options.available.is_empty());
+            assert_eq!(options.blocked.len(), 2);
+            assert!(
+                options
+                    .blocked
+                    .iter()
+                    .all(|reason| reason.contains(brd)
+                        && reason.contains("Published draft is missing")),
+                "{:?}",
+                options.blocked
+            );
+            server.abort();
+            return;
+        }
         let original = w.read(brd).unwrap();
         save(brd, &draft(brd, 2, fact));
+        assert!(current.draft_options(&w).unwrap().available.is_empty());
         fixture.chat(&select, false).await;
         save(brd, &original);
         let mut prior = original.clone();

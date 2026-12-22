@@ -6,7 +6,7 @@ pub(super) fn targets(
     question: &Document,
     saves: &BTreeMap<String, &grounding::Observation>,
     support: &BTreeMap<String, String>,
-) -> Vec<Value> {
+) -> (Vec<Value>, BTreeSet<String>) {
     let strings = |field: &str| {
         question.metadata[field]
             .as_array()
@@ -17,12 +17,31 @@ pub(super) fn targets(
     let paths = strings("affected_paths").filter_map(|p| records.scope_path(p).ok());
     let ids =
         strings("affected_ids").filter_map(|id| records.by_id(id).ok().map(|d| d.path.clone()));
-    paths
+    let mut brds = BTreeSet::new();
+    let rows = paths
         .chain(ids)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|path| {
             let draft = records.active.iter().find(|d| d.path == path);
+            // Classify for discovery only. Keep a published BRD visible even
+            // when the current file has disappeared or changed kind.
+            let kind = question.metadata["draft_context"][&path]["kind"]
+                .as_str()
+                .or_else(|| draft.map(|d| d.kind.as_str()));
+            let is_brd = match kind {
+                Some(kind) => kind == "brd",
+                None => {
+                    path.starts_with("04_Requirements/")
+                        && path
+                            .rsplit('/')
+                            .next()
+                            .is_some_and(|name| name.starts_with("BRD-"))
+                }
+            };
+            if is_brd {
+                brds.insert(path.clone());
+            }
             let review = saves.get(&path).copied().filter(|r| {
                 draft.is_some_and(|d| {
                     clarification::draft_context::eligible(records, question, d, support, &r.packet)
@@ -30,7 +49,8 @@ pub(super) fn targets(
             });
             project(&records.workspace, question, &path, draft, review)
         })
-        .collect()
+        .collect();
+    (rows, brds)
 }
 
 fn project(

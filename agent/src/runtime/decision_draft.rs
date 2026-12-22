@@ -29,6 +29,108 @@ pub(super) struct Selection {
     expected_hash: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftChoice {
+    session: String,
+    pub title: String,
+    selection: Selection,
+}
+
+impl DraftChoice {
+    /// For display only. Dispatch retains the original verified selection.
+    pub fn command(&self) -> String {
+        let p = &self.selection;
+        format!(
+            "/decision-draft {} {} {}",
+            self.action(),
+            p.question_id,
+            p.target
+        )
+    }
+
+    pub fn action(&self) -> &'static str {
+        match self.selection.action {
+            Action::Create => "create",
+            Action::Revise => "revise",
+        }
+    }
+
+    pub fn question_id(&self) -> &str {
+        &self.selection.question_id
+    }
+
+    pub fn target(&self) -> &str {
+        &self.selection.target
+    }
+}
+
+#[derive(Default)]
+pub struct DraftOptions {
+    pub available: Vec<DraftChoice>,
+    pub blocked: Vec<String>,
+    pub adopted: Vec<String>,
+}
+
+impl Session {
+    fn require_draft_idle(&self) -> Result<()> {
+        self.require_withdrawal_recovery()?;
+        ensure!(
+            self.pending.is_empty()
+                && self.draft_preview.is_none()
+                && !matches!(
+                    self.status,
+                    Status::Running
+                        | Status::WaitingApproval
+                        | Status::WaitingDraftReview
+                        | Status::NeedsReconciliation
+                ),
+            "Finish or discard pending work before selecting a BRD"
+        );
+
+        Ok(())
+    }
+
+    /// Read-only discovery. Use one set of receipts and records for every row.
+    pub fn draft_options(&self, w: &Workspace) -> Result<DraftOptions> {
+        self.require_draft_idle()?;
+        let mut options = DraftOptions::default();
+        let receipts = self.clarification_receipts(w)?;
+        let records = Records::load(w)?;
+        for receipt in &receipts {
+            match receipt {
+                ClarificationReceipt::StaleOrChanged { question } => options
+                    .blocked
+                    .push(format!("Changed or unverified publication\n{question}")),
+                ClarificationReceipt::Published { question_id, .. } => {
+                    for (path, row) in receipt.brd_targets() {
+                        if row["state"] == "reflected" {
+                            options.adopted.push(format!("{question_id} · {path}"));
+                            continue;
+                        }
+                        match Selection::from_receipts(
+                            w,
+                            self,
+                            question_id,
+                            path,
+                            &records,
+                            &receipts,
+                        ) {
+                            Ok(selection) => options.available.push(DraftChoice {
+                                session: self.id.clone(),
+                                title: records.by_id(question_id)?.title.clone(),
+                                selection,
+                            }),
+                            Err(e) => options.blocked.push(format!("{e}\n{question_id}\n{path}")),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(options)
+    }
+}
+
 impl Runtime {
     pub fn decision_draft(
         &self,
@@ -37,21 +139,7 @@ impl Runtime {
         id: &str,
         target: &str,
     ) -> Result<()> {
-        ensure!(
-            self.preview_prd_drafts
-                && s.pending.is_empty()
-                && s.draft_preview.is_none()
-                && !matches!(
-                    s.status,
-                    Status::Running
-                        | Status::WaitingApproval
-                        | Status::WaitingDraftReview
-                        | Status::NeedsReconciliation
-                ),
-            "Finish or discard pending work before selecting a BRD"
-        );
-        self.check_provider(s)?;
-        self.refresh_questions(s)?;
+        self.prepare_decision(s)?;
         let selection = Selection::resolve(&self.workspace, s, id, target)?;
         ensure!(
             matches!(
@@ -60,6 +148,27 @@ impl Runtime {
             ),
             "Use create for an absent BRD or revise for an existing draft"
         );
+        self.begin_decision(s, selection)
+    }
+
+    fn prepare_decision(&self, s: &mut Session) -> Result<()> {
+        ensure!(self.preview_prd_drafts, "BRD previews are disabled");
+        s.require_draft_idle()?;
+        self.check_provider(s)?;
+        self.refresh_questions(s)
+    }
+
+    pub(crate) fn select_decision(&self, s: &mut Session, choice: DraftChoice) -> Result<()> {
+        ensure!(s.id == choice.session, "Resume the originating session");
+        self.prepare_decision(s)?;
+        choice
+            .selection
+            .verify(&self.workspace, s)
+            .context("Selection changed or unavailable. Reopen /decision-draft")?;
+        self.begin_decision(s, choice.selection)
+    }
+
+    fn begin_decision(&self, s: &mut Session, selection: Selection) -> Result<()> {
         // Audit the choice without replaying a command as ordinary conversational intent.
         s.history.push(json!({"role":"user","content":"[Operator selected a single BRD operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
         s.status = Status::Ready;
@@ -83,11 +192,28 @@ impl Session {
 
 impl Selection {
     fn resolve(w: &Workspace, s: &Session, id: &str, target: &str) -> Result<Self> {
+        Self::from_receipts(
+            w,
+            s,
+            id,
+            target,
+            &Records::load(w)?,
+            &s.clarification_receipts(w)?,
+        )
+    }
+
+    fn from_receipts(
+        w: &Workspace,
+        s: &Session,
+        id: &str,
+        target: &str,
+        records: &Records,
+        receipts: &[ClarificationReceipt],
+    ) -> Result<Self> {
         ensure!(
             !s.goal.as_ref().is_some_and(Goal::is_active),
             "Finish or clear the active Goal before selecting a decision draft"
         );
-        let records = Records::load(w)?;
         let q = records.by_id(id)?;
         ensure!(
             target.starts_with("04_Requirements/")
@@ -98,7 +224,6 @@ impl Selection {
             "Expected an exact managed BRD path"
         );
         records.require_usable(target)?;
-        let receipts = s.clarification_receipts(w)?;
         for receipt in receipts {
             let ClarificationReceipt::Published {
                 question,
@@ -113,7 +238,7 @@ impl Selection {
             else {
                 continue;
             };
-            if question_id != id || q.path != question || q.hash != question_sha256 {
+            if question_id != id || &q.path != question || &q.hash != question_sha256 {
                 continue;
             }
             let row = adoption
@@ -143,14 +268,17 @@ impl Selection {
                     Some(d.hash.clone()),
                 )
             } else {
+                ensure!(
+                    anchor.is_null(),
+                    "Published draft is missing. Restore the verified BRD"
+                );
                 let name = std::path::Path::new(target)
                     .file_stem()
                     .and_then(|x| x.to_str())
                     .context("Missing BRD ID")?;
                 records::identifier(name)?;
                 ensure!(
-                    anchor.is_null()
-                        && row["sha256"].is_null()
+                    row["sha256"].is_null()
                         && name.starts_with("BRD-")
                         && !records.active.iter().any(|d| d.id.as_deref() == Some(name))
                         && !records
@@ -163,13 +291,13 @@ impl Selection {
             };
             let selection = Self {
                 action,
-                question_id,
-                question,
-                question_sha256,
+                question_id: question_id.clone(),
+                question: question.clone(),
+                question_sha256: question_sha256.clone(),
                 question_version: q.metadata["version"].clone(),
-                answer_path,
-                answer_sha256,
-                section,
+                answer_path: answer_path.clone(),
+                answer_sha256: answer_sha256.clone(),
+                section: section.clone(),
                 target: target.into(),
                 kind: "brd".into(),
                 target_id,

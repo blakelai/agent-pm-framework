@@ -3,6 +3,7 @@ mod ask_interruption;
 mod continuation;
 mod decision_draft;
 pub use continuation::Continuation;
+pub use decision_draft::{DraftChoice, DraftOptions};
 mod design_revision;
 mod discussion;
 pub(crate) use discussion::FirstDiscussion;

@@ -11,7 +11,9 @@ use crate::retrieval::{Query, Snapshot};
 use crate::{
     clarification::withdrawal::ReviewStatus,
     provider::Usage,
-    runtime::{RewindOrigin, RoundRecoveryAction, RoundRecoveryReview, Session},
+    runtime::{
+        DraftChoice, DraftOptions, RewindOrigin, RoundRecoveryAction, RoundRecoveryReview, Session,
+    },
     skills::Catalog,
     workspace::Document,
 };
@@ -57,7 +59,7 @@ pub(super) fn help() -> String {
 }
 pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. Click a document link or use L to open it in Files. Tab moves between panes. In Files, Left/Right switch tabs, Delete closes the current tab and Esc returns to Browse. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
 
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Drag question text or double-click a word to copy. Open a document beside the answer form. Click a pane or press F3 to switch focus. Esc in the answer pane returns to Chat and keeps Files open; Esc in Files returns to the form. Narrow terminals show one pane at a time. F7 reviews what can continue. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply or file preview to open a tab in the right pane. Drag the divider between Chat and Files to resize the panes. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n{registered_commands}, /help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /language [TAG|auto], /pm plan, /session (or /sessions), /delete-session ID, /force-withdraw-question PATH or --all (review this Chat’s open questions), /rewind, /continue, /steer TEXT, /continue-independent, /decision-draft create|revise QUESTION_ID BRD_PATH, /answer QUESTION-ID TEXT, /confirm-answer, /cancel-answer, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /recover-questions, /new, /exit, /quit.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads. Delete, Backspace (Mac Delete), right-click or Control-click on a row, or clicking Delete selected opens deletion review. Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
+F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Drag question text or double-click a word to copy. Open a document beside the answer form. Click a pane or press F3 to switch focus. Esc in the answer pane returns to Chat and keeps Files open; Esc in Files returns to the form. Narrow terminals show one pane at a time. F7 reviews what can continue. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply or file preview to open a tab in the right pane. Drag the divider between Chat and Files to resize the panes. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume, /decision-draft and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n{registered_commands}, /help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /language [TAG|auto], /pm plan, /session (or /sessions), /delete-session ID, /force-withdraw-question PATH or --all (review this Chat’s open questions), /rewind, /continue, /steer TEXT, /continue-independent, /decision-draft [create|revise QUESTION_ID BRD_PATH], /answer QUESTION-ID TEXT, /confirm-answer, /cancel-answer, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /recover-questions, /new, /exit, /quit.\n/decision-draft opens pending BRDs in this Chat. Enter or click requests a reviewed preview. Esc closes without a request.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads. Delete, Backspace (Mac Delete), right-click or Control-click on a row, or clicking Delete selected opens deletion review. Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Skills remain selected in the session until cleared. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -100,6 +102,7 @@ pub enum Command {
     RecoveryJob(super::recovery::Job),
     None,
     Submit(String),
+    DecisionDraft(Box<DraftChoice>),
     ResumeSession(String),
     ReviewSessionDeletion(String),
     DeleteSession(crate::session_delete::Review),
@@ -196,6 +199,7 @@ enum Choice {
     Skill(String),
     ConfirmProvider(super::TransferChoice),
     RestoreRewindSkills(Vec<String>),
+    DecisionDraft(Box<DraftChoice>),
     ResumeSession(String),
     DeleteSession(crate::session_delete::Review),
     ForceWithdrawQuestion(crate::clarification::force_withdrawal::Review),
@@ -236,6 +240,7 @@ impl Menu {
             matches!(
                 choice,
                 Choice::ResumeSession(_)
+                    | Choice::DecisionDraft(_)
                     | Choice::DeleteSession(_)
                     | Choice::ForceWithdrawQuestion(_)
                     | Choice::ForceWithdrawSession(_)
@@ -1296,6 +1301,45 @@ impl App {
         ));
         self.project_output(&body);
     }
+    pub(super) fn draft_menu(&mut self, options: DraftOptions, zh: bool) {
+        for (items, label) in [
+            (options.adopted, if zh { "已採用" } else { "Adopted" }),
+            (options.blocked, if zh { "無法選取" } else { "Blocked" }),
+        ] {
+            for item in items {
+                self.notice(&format!("{label} · {item}"));
+            }
+        }
+        if options.available.is_empty() {
+            self.notice(if zh {
+                "此對話沒有可選取的待採用 BRD。請確認已在原對話發布決策，或檢查上方狀態。"
+            } else {
+                "No actionable BRDs. Check publication in the originating Chat or review the notices above."
+            });
+            return;
+        }
+        let rows = options
+            .available
+            .into_iter()
+            .map(|choice| {
+                let file = choice.target().rsplit('/').next().unwrap_or_default();
+                let label = format!("{} · {file} · {}", choice.action(), choice.title);
+                (
+                    transcript::one_line(&label, usize::MAX),
+                    Choice::DecisionDraft(Box::new(choice)),
+                )
+            })
+            .collect();
+        self.popup(
+            if zh {
+                "待採用 BRD · ↑↓ 選取 · Enter 請求預覽 · Esc 取消"
+            } else {
+                "Pending BRDs · ↑↓ select · Enter request preview · Esc cancel"
+            },
+            rows,
+        );
+    }
+
     pub(super) fn sessions_menu(&mut self, sessions: Vec<(String, String)>) {
         if sessions.is_empty() {
             self.list_sessions(&sessions);
@@ -1605,6 +1649,7 @@ impl App {
             }
             Choice::Latest => self.latest(),
             Choice::Skills => return Command::Skills,
+            Choice::DecisionDraft(choice) => return Command::DecisionDraft(choice),
             Choice::ResumeSession(id) => return Command::ResumeSession(id),
             Choice::DeleteSession(review) => return Command::DeleteSession(review),
             Choice::ForceWithdrawSession(review) => return Command::ForceWithdrawSession(review),
@@ -2652,6 +2697,7 @@ impl App {
                                 "/session"
                                     | "/sessions"
                                     | "/resume"
+                                    | "/decision-draft"
                                     | "/rewind"
                                     | "/recover-questions"
                                     | "/cancel-answer"
@@ -3055,15 +3101,48 @@ impl App {
         );
         if let Some(menu) = &mut self.menu {
             let width = all.width.min(90);
-            let height = (all.height.saturating_sub(2) as usize).min(menu.rows.len() + 2) as u16;
+            // Keep single-line hit targets and wrap the selected operation separately.
+            let details = match menu.rows.get(menu.selected) {
+                Some((_, Choice::DecisionDraft(choice))) if width > 4 => markdown::wrap(
+                    vec![
+                        Line::raw(format!("{} · {}", choice.action(), choice.target())),
+                        Line::raw(choice.question_id().to_owned()),
+                        Line::raw(transcript::one_line(&choice.title, usize::MAX)),
+                    ],
+                    usize::from(width - 2),
+                ),
+                _ => vec![],
+            };
+            let extra = if details.is_empty() || all.height < 8 {
+                0
+            } else {
+                (details.len() + 1).min(usize::from(all.height - 6)) as u16
+            };
+            let height = (all.height.saturating_sub(2) as usize)
+                .min(menu.rows.len() + 2 + usize::from(extra)) as u16;
             let area = Rect::new(
                 all.x + (all.width - width) / 2,
                 all.y + (all.height - height) / 2,
                 width,
                 height,
             );
-            menu.area = area;
             f.render_widget(Clear, area);
+            let area = Rect {
+                height: height.saturating_sub(extra),
+                ..area
+            };
+            menu.area = area;
+            if extra > 0 {
+                f.render_widget(
+                    Paragraph::new(details)
+                        .style(Style::default().fg(Color::Cyan))
+                        .block(
+                            Block::default()
+                                .borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM),
+                        ),
+                    Rect::new(area.x, area.bottom(), width, extra),
+                );
+            }
             let mut block = Block::default()
                 .borders(Borders::ALL)
                 .title(menu.title.as_str());
@@ -4566,7 +4645,7 @@ mod tests {
                 });
         assert!(logical.contains(&format!("{newest}  ·  2026-12-04 17:00:00 UTC\n{oldest}")));
 
-        for command in ["/session", "/sessions", "/resume"] {
+        for command in ["/session", "/sessions", "/resume", "/decision-draft"] {
             app.event(Event::Paste(command.into()));
             assert!(app.completion.is_some());
             assert_eq!(
