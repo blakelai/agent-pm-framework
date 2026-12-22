@@ -17895,3 +17895,77 @@ async fn task_skills_follow_explicit_scope_across_cli_reopen() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn explicit_cli_skills_accumulate_on_continue_and_answer() {
+    async fn submit(w: &Workspace, args: &[&str], status: &str) -> Value {
+        let out = json_chat(w).args(args).output().await.unwrap();
+        chat_json_output(out, 0, status).pop().unwrap()
+    }
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let ask = call(
+            0,
+            "owner",
+            "ask_clarification",
+            json!({"question":"Who owns review?","body":"A named reviewer is required."}),
+        );
+        let (url, _, requests, server) = server(vec![
+            fixture_reply(&protocol, "Ready.", vec![]),
+            fixture_reply(&protocol, "", vec![ask]),
+            fixture_reply(&protocol, "Recorded.", vec![]),
+        ])
+        .await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol)).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let first = submit(&w, &["--skill", "pm-review", "Review scope."], "completed").await;
+        let id = first["session_id"].as_str().unwrap();
+        let waiting = "waiting_clarification";
+        let pause = submit(&w, &["--session", id, "--skill", "pm-brd"], waiting).await;
+        let question = pause["pending"]["questions"][0].as_str().unwrap();
+        let answer = [
+            "--session",
+            id,
+            "--skill",
+            "pm-language",
+            "--answer",
+            question,
+            "Operations owns review.",
+        ];
+        let end = submit(&w, &answer, waiting).await;
+        assert_eq!(first["task"]["id"], pause["task"]["id"]);
+        assert_eq!(first["task"]["id"], end["task"]["id"]);
+        let saved: Session = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+            .unwrap()
+            .load(id)
+            .unwrap();
+        assert_eq!(
+            saved.selected_skills,
+            ["pm-review", "pm-brd", "pm-language"]
+        );
+        let observed = requests.lock().unwrap();
+        assert_eq!(observed.len(), 3);
+        for (i, request) in observed.iter().enumerate() {
+            let prompt = request["instructions"]
+                .as_str()
+                .or_else(|| request["messages"][0]["content"].as_str())
+                .unwrap();
+            for (j, method) in ["08-Review", "04-BRD", "03-Language"].iter().enumerate() {
+                let path = format!("90_Agent/Playbooks/{method}.md");
+                assert_eq!(prompt.contains(&w.read(&path).unwrap()), j <= i);
+                assert_eq!(
+                    saved.skill_history[i]
+                        .skills
+                        .iter()
+                        .flat_map(|s| &s.files)
+                        .any(|f| f.path == path),
+                    j <= i
+                );
+            }
+        }
+        server.abort();
+    }
+}
