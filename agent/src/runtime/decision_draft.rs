@@ -258,8 +258,8 @@ impl Selection {
             let operation = item.and_then(|i| s.selection_at(i));
             if item.is_some_and(|i| i < at) {
                 ensure!(
-                    !operation
-                        .is_some_and(|(_, prior)| prior.question_sha256 == self.question_sha256),
+                    operation
+                        .is_none_or(|(_, prior)| prior.question_sha256 != self.question_sha256),
                     "Publication boundary conflicts with an earlier selected operation"
                 );
                 continue;
