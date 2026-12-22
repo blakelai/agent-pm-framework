@@ -12671,6 +12671,68 @@ async fn estimate_rounds(decision_case: bool) {
                 .status
                 .success()
         );
+        {
+            use pm_agent::editing::{Edit, Target};
+            let mut effort = Edit::load(&w, dev).unwrap();
+            effort.apply(&Target::Cell(0, 0, 3), "4").unwrap();
+            let preview = effort.preview(&w).unwrap();
+            assert!(
+                preview
+                    .warnings
+                    .iter()
+                    .any(|line| line.contains("PBI-DEV: Effort pending")),
+                "{:?}",
+                preview.warnings
+            );
+            assert!(
+                !preview
+                    .warnings
+                    .iter()
+                    .any(|line| line.contains("PBI-QA: Effort pending"))
+            );
+            assert_eq!(w.read(dev).unwrap(), proposed);
+
+            // Set aside the portable plan's pending-decision fallback.
+            let portable = w.read(plan).unwrap();
+            save(plan, &original);
+            // Removing the local publication leaves the same three-point
+            // table totals. No Markdown document or displayed delta changes.
+            let mut capacity = Edit::load(&w, "06_Delivery/People.md").unwrap();
+            capacity.apply(&Target::Cell(0, 0, 4), "0.5").unwrap();
+            let reviewed = capacity.preview(&w).unwrap();
+            assert!(
+                !reviewed
+                    .warnings
+                    .iter()
+                    .any(|line| line.contains("Effort pending"))
+            );
+            let db =
+                rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let payload: String = db
+                .query_row("SELECT payload FROM sessions WHERE id=?1", [&id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            db.execute(
+                "UPDATE sessions SET payload=json_remove(payload,'$.phase') WHERE id=?1",
+                [&id],
+            )
+            .unwrap();
+            let current = capacity.preview(&w).unwrap();
+            assert_eq!(reviewed.planning_changes, current.planning_changes);
+            assert_eq!(reviewed.warnings, current.warnings);
+            assert!(capacity.save(&w, &reviewed).is_err());
+            db.execute(
+                "UPDATE sessions SET payload=?1 WHERE id=?2",
+                [&payload, &id],
+            )
+            .unwrap();
+            assert_eq!(
+                reviewed.fingerprint().unwrap(),
+                capacity.preview(&w).unwrap().fingerprint().unwrap()
+            );
+            save(plan, &portable);
+        }
         compare("AFTER");
         let reviewed = success(&["scenario", "review", "AFTER", "Handoff"]);
         let token = reviewed["review_sha256"].as_str().unwrap();

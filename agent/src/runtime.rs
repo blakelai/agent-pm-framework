@@ -7,7 +7,7 @@ mod discussion;
 pub(crate) use discussion::FirstDiscussion;
 mod grilling;
 pub use grilling::ClarificationReceipt;
-pub(crate) use grilling::{applicability, estimate_command};
+pub(crate) use grilling::{applicability, applicability_for_edit, estimate_command};
 mod round;
 mod source_refs;
 use crate::{
