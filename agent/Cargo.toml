@@ -1,6 +1,6 @@
 [package]
 name = "pm-agent"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2024"
 rust-version = "1.96"
 description = "Local project management agent for Obsidian-compatible workspaces"

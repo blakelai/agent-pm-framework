@@ -484,6 +484,12 @@ fn print_session(workspace: &Workspace, session: &Session) -> Result<()> {
         "\nSession: {}\nState: {:?}\nResume: pm-agent --vault <workspace> --config <config> chat --session {} [reply]",
         session.id, session.status, session.id
     );
+    if let Some(summary) = session
+        .continuation(workspace)?
+        .and_then(|result| result.summary())
+    {
+        eprintln!("{}", pm_agent::diagnostics::readable(&summary));
+    }
     if let Some(goal) = &session.goal {
         eprintln!("\n{}", goal.report(workspace).markdown());
     }

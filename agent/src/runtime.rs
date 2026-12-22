@@ -1,5 +1,7 @@
 #[cfg(test)]
 mod ask_interruption;
+mod continuation;
+pub use continuation::Continuation;
 mod design_revision;
 mod discussion;
 pub(crate) use discussion::FirstDiscussion;
@@ -179,6 +181,8 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     rewind_contexts: std::collections::BTreeMap<usize, RewindContext>,
     pub history: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation: Option<continuation::Operation>,
     /// The model's call IDs are scoped to one response. Keep the local IDs outside wire history.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     tool_executions: std::collections::BTreeMap<usize, std::collections::BTreeMap<String, String>>,
@@ -549,6 +553,7 @@ impl Session {
             rewound_from: None,
             rewind_contexts: Default::default(),
             history: vec![],
+            operation: None,
             tool_executions: Default::default(),
             reasoning_summaries: Default::default(),
             pending: vec![],
@@ -1716,6 +1721,7 @@ impl Runtime {
             matches!(s.status, Status::Ready | Status::Running),
             "This session is paused; answer, approve or reconcile its pending item first"
         );
+        s.begin_operation();
         s.status = Status::Running;
         s.error = None;
         s.provider_destination = Some(crate::config::canonical_provider_endpoint(
@@ -2928,6 +2934,7 @@ impl Runtime {
             }
             self.provider.append_completion(&mut s.history, &completion);
             if completion.refused() {
+                s.provider_stop(continuation::Stop::Refused);
                 bail!("Provider refused this request. No automatic retry.");
             }
             s.pending = completion.calls;
@@ -2949,6 +2956,7 @@ impl Runtime {
                 } else if self.config.active()?.protocol == crate::config::Protocol::Responses
                     && s.last_output.trim().is_empty()
                 {
+                    s.provider_stop(continuation::Stop::Empty);
                     bail!(
                         "No output from the provider. Review saved work, then use /continue or pm-agent chat --session {}",
                         s.id

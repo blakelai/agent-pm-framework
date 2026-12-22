@@ -251,13 +251,23 @@ pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 | `assistant.text.replace` | Replace the last `previous_bytes` UTF-8 bytes of assistant text with `text` when a completed Responses message corrects the stream. |
 | `usage.updated` | `usage` with service-reported token counts, or null when unavailable |
 | `tool.updated` | Provider `call_id`, local `execution_id` when available, `tool`, `state`, native PM `exit_code` when available, and `artifacts`. Use `execution_id` to distinguish repeated Provider call IDs. A `stopped` tool includes the execution `status`. A `superseded` tool was withdrawn before dispatch. |
-| `turn.finished` | Optional `clarification_receipts` for current session decisions, `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
+| `turn.finished` | Optional `continuation` and `clarification_receipts` for current session decisions, `status`, `run`, `pending`, `artifacts`, `diagnostic`, and the saved `goal` report when present |
 
 For Responses, terminal assistant text determines the saved answer. Explicit final answers take precedence over unlabelled messages. Commentary remains visible in history and does not count as a final answer. When the provider omits all terminal text parts, the streamed text remains the fallback. Matching item and content indexes allow appending a missing suffix or later parts. Missing coordinates use the available fields and an exact prefix match. Conflicting text or ordering produces a replacement for the current request, shown as a labelled correction on append-only displays.
 
 Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `limit_reached`, `waiting_clarification`, `waiting_approval`, `waiting_draft_review`, or `needs_reconciliation`. The pending object identifies the question paths, tool call, or exact draft preview for the associated pause. Reopening a saved clarification, approval, draft review, or reconciliation pause with a bare `--session ID` in JSON mode shows the saved state locally. Supply the corresponding `--answer`, `--approve`, `--apply-draft`, or `--reconcile` option to continue.
 
 `run` is the path of the available session Run. Artifact entries carry `kind`, a Vault-relative `path`, and the SHA-256 reported by the tool when available. They include saved drafts, question records, reports, work packets, and baseline manifests. A `result_recorded` tool event can carry a failing command exit code. The CLI exits `1` for invocation errors and `2` for a failed, interrupted, limited, or unreconciled execution. Completed runs and ordinary pauses exit `0`. Explicit denial and completed discard actions also exit `0` with status `cancelled`.
+
+### What Chat saved
+
+A completed turn can be an ordinary conversational reply. If Chat says it updated a delivery plan, check the **Draft saved** line for that exact plan. A save records draft bytes only. The separate goal, clarification, approval and acceptance checks still apply.
+
+Schema 2 adds optional `turn.finished.continuation`. Older sessions without an operation boundary and preflight errors can omit it. Existing statuses and exit codes still control recovery.
+
+- `outcome` describes the response or pause. A `reply` can stand alone. `waiting_for_user` indicates an unanswered question in the current round. `clarification_pending` covers other clarification gates, including held decisions. Consult `pending` and `clarification_receipts` for scope. Other outcomes are `no_output`, `refused`, `failed` and `paused`. Empty Responses answers still require manual continuation.
+- `saved_drafts` lists only completed `write_draft` saves from this operation whose current bytes match the receipt. Match the exact `path`, record `kind`, `sha256` and local `execution_id`. A question or failure can coexist with a save. A preview, Run, report or different draft cannot prove that a plan changed. Use `artifacts` for other tool outputs.
+- Inspecting a pause rechecks those files locally. Applying a pending tool retains the operation. For a legacy preview without a known boundary, Chat can attribute the pending draft by its verified local execution ID. It omits the projection when that identity is unavailable. A fresh message or manual continuation without pending tools starts a new one, even in the same session.
 
 ### First drafts with a deferred question
 

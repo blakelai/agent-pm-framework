@@ -26,16 +26,18 @@ fn ordered_calls(db: &Connection, session: &str, limit: Option<u32>) -> Result<V
          WHERE session=?1 ORDER BY id LIMIT ?2",
     )?;
     // SQLite uses a negative LIMIT for an unbounded query.
-    let rows = statement.query_map(params![session, limit.map_or(-1, i64::from)], |r| {
-        Ok(CallRecord {
-            call_id: r.get(0)?,
-            name: r.get(1)?,
-            arguments: r.get(2)?,
-            status: r.get(3)?,
-            result: r.get(4)?,
-        })
-    })?;
+    let rows = statement.query_map(params![session, limit.map_or(-1, i64::from)], call_record)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn call_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
+    Ok(CallRecord {
+        call_id: r.get(0)?,
+        name: r.get(1)?,
+        arguments: r.get(2)?,
+        status: r.get(3)?,
+        result: r.get(4)?,
+    })
 }
 
 impl Store {
@@ -88,6 +90,19 @@ impl Store {
             "Tool audit exceeds 10,000 calls; no partial evidence returned"
         );
         Ok(calls)
+    }
+    /// Read only the current operation's draft calls. Keep journal order even
+    /// when a single model response included several writes to one path.
+    pub(crate) fn draft_calls(&self, session: &str, ids: &[&str]) -> Result<Vec<CallRecord>> {
+        let connection = self.conn.lock().unwrap();
+        let mut statement = connection.prepare(
+            "SELECT call_id,name,arguments,status,result FROM ledger
+             WHERE session=?1 AND name='write_draft' AND status='completed'
+               AND call_id IN (SELECT value FROM json_each(?2)) ORDER BY id",
+        )?;
+        Ok(statement
+            .query_map(params![session, serde_json::to_string(ids)?], call_record)?
+            .collect::<rusqlite::Result<_>>()?)
     }
     pub(crate) fn saved_draft_results(&self, session: &str) -> Result<Vec<String>> {
         let connection = self.conn.lock().unwrap();

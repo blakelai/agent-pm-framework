@@ -67,6 +67,8 @@ enum Line<'a> {
     },
     #[serde(rename = "turn.finished")]
     Finished {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        continuation: Option<pm_agent::runtime::Continuation>,
         status: Status,
         run: Option<&'a str>,
         pending: Option<Pending<'a>>,
@@ -309,6 +311,7 @@ impl Stream {
             .filter(|artifact| w.path(&artifact.path).is_ok_and(|p| p.is_file()))
             .collect();
         self.emit(Line::Finished {
+            continuation: session.continuation(w)?,
             status: session.status,
             run,
             pending,
@@ -325,6 +328,7 @@ impl Stream {
         }
         let artifacts: Vec<_> = std::mem::take(&mut self.artifacts).into_values().collect();
         self.emit(Line::Finished {
+            continuation: None,
             status: Status::Failed,
             run: None,
             pending: None,

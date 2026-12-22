@@ -924,6 +924,22 @@ fn accept_round(
     });
     Ok(())
 }
+fn show_continuation(workspace: &Workspace, app: &mut App) {
+    let Some(session) = &app.session else { return };
+    let summary = match session.continuation(workspace) {
+        Ok(Some(result)) => result.summary(),
+        Ok(None) => None,
+        Err(_) => Some("Could not verify draft saves for this turn".into()),
+    };
+    if let Some(summary) = summary {
+        let status = app.status.clone();
+        for line in summary.lines() {
+            app.notice(line);
+        }
+        app.status = status;
+    }
+}
+
 fn finish_chat_outcome(
     workspace: &Workspace,
     store: &Store,
@@ -959,6 +975,7 @@ fn finish_chat_outcome(
     {
         app.notice(&format!("Answer form unavailable: {e:#}"));
     }
+    show_continuation(workspace, app);
     if let Some(error) = error {
         app.notice(&format!(
             "Error: {}",
@@ -1808,6 +1825,7 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     }
     app.status = hint;
     app.session = Some(session);
+    show_continuation(workspace, app);
     Ok(())
 }
 
@@ -3433,6 +3451,14 @@ mod tests {
         assert!(received.try_recv().is_err());
         app.busy = false;
         finish_chat_outcome(&w, store, &mut app, *saved, false);
+        let label = "Reply received · no draft save verified this turn";
+        assert!(
+            transcript_text(&app).contains(label),
+            "{}",
+            transcript_text(&app)
+        );
+        resume_session(&w, &mut app, store, &session.id).unwrap();
+        assert!(transcript_text(&app).contains(label));
         let text_only = "Text-only follow-up";
         app.input.insert(text_only);
         assert!(press_enter(&mut app).is_some());
