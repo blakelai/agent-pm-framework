@@ -86,7 +86,7 @@ impl Session {
     pub fn turn_result(&self) -> Option<TurnResult> {
         use TurnResult::*;
         let op = self.operation.as_ref()?;
-        if op.pause.is_some() {
+        if self.status == Status::Completed && op.pause.is_some() {
             return Some(Paused);
         }
         Some(match self.status {
@@ -166,7 +166,10 @@ impl Session {
                 ArtifactState::Stale => State::Blocked,
                 ArtifactState::Saved => State::Suspended,
                 ArtifactState::Pending if selection.verify(w, self).is_err() => State::Blocked,
-                ArtifactState::Pending if self.operation.as_ref()?.pause.is_some() => {
+                ArtifactState::Pending
+                    if self.status == Status::Completed
+                        && self.operation.as_ref()?.pause.is_some() =>
+                {
                     State::Blocked
                 }
                 ArtifactState::Pending if self.status == Status::Completed => State::Suspended,
@@ -246,15 +249,23 @@ impl Session {
     /// Prepare an explicit continuation of the current conversation. Pending
     /// decisions and uncertain tool outcomes require their own runtime actions.
     pub fn request_continue(&mut self) {
+        // A pause survives every preflight save, including a crash while
+        // Running. Only explicit Continue can retry it. Cancellation ends it.
+        if matches!(
+            self.status,
+            Status::Completed
+                | Status::Failed
+                | Status::LimitReached
+                | Status::Running
+                | Status::Ready
+        ) && self.selection().is_some()
+            && self.pending.is_empty()
+            && self.operation.as_ref().is_some_and(|op| op.pause.is_some())
+        {
+            self.decision_dispatch = true;
+        }
         match self.status {
             Status::Completed | Status::Failed | Status::Cancelled | Status::LimitReached => {
-                if self.status == Status::Completed
-                    && self.selection().is_some()
-                    && self.pending.is_empty()
-                    && self.operation.as_ref().is_some_and(|op| op.pause.is_some())
-                {
-                    self.decision_dispatch = true;
-                }
                 self.status = Status::Ready;
             }
             Status::Ready
@@ -403,7 +414,10 @@ impl Runtime {
         s.status = Status::Ready;
         s.last_output.clear();
         s.begin_operation();
-        s.operation.as_mut().unwrap().selection = Some(selection);
+        let op = s.operation.as_mut().unwrap();
+        op.selection = Some(selection);
+        // Even the first attempt can fail while assembling its instructions.
+        op.pause = Some(decision_draft::Selection::discovery(&self.workspace));
         s.decision_dispatch = true;
         self.save(s)
     }

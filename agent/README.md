@@ -392,6 +392,8 @@ The picker verifies eligibility against the publication and draft history. The o
 | `stale` | Inspect changed inputs. Discard a stale preview before selecting again. |
 | `draft_dependencies_checked` | Inspect the proposed diff and cited sources. These checks alone establish neither semantic support nor formal approval. |
 
+If required guidance is unavailable before the author request, restore the missing file and use Continue in the original session. The failed attempt preserves the selected task and its tool restrictions. Continue rechecks the original Question, publication and target. Changed pins stop the request. Cancellation and a new ordinary message end the retry path.
+
 A readiness pause has `turn_result: paused`, a blocked task and no pending write. Use read-only discovery within the selected scope. If preparation requires writing a glossary or EVD, authorize and review it separately in another session. Then use `pm-agent chat --session SESSION-ID --json` or `/continue` in the original session. This explicitly resumes the same operation and rechecks the original selection. A new message starts separate work. Continue requests a new author turn. If it resubmits the same candidate with the same current evidence, decisions, scope and instructions, the application can restore the last verified question or revision request without another reviewer call. A changed proposal or newly cited evidence goes through fresh checks. This reuse cannot authorize a preview or save. No tool is replayed, and a fresh candidate still requires grounding, preview and confirmation. Draft-grade records may have outstanding review warnings. Approved records retain their stricter validation.
 
 

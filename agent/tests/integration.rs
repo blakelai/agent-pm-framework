@@ -14348,16 +14348,78 @@ impl DecisionFixture<'_> {
                 vec![call(0, id, "read_document", json!({"path":self.q}))],
             ));
         }
-        let stalled = self.chat(&select, true).await;
+        // A first selection can also fail before dispatch. Exercise it
+        // before the repeated-read pause using a separate mandatory guide.
+        let guide = self.w.path("90_Agent/Language-Policy.md").unwrap();
+        let policy = std::fs::read(&guide).unwrap();
+        std::fs::remove_file(&guide).unwrap();
+        let initial = self.chat(&select, false).await;
+        assert_eq!(self.observed.lock().unwrap().len(), count);
+        assert_eq!(initial["task"]["kind"], "decision_draft");
+        atomic_write(&guide, &policy).unwrap();
+        let stalled = self.chat(&[], true).await;
+        assert_eq!(initial["task"]["id"], stalled["task"]["id"]);
+
         assert_eq!(self.observed.lock().unwrap().len(), count + 2);
         assert_eq!(stalled["turn_result"], "paused");
         assert_eq!(stalled["task"]["readiness"]["state"], "unsupported");
+        // Each Continue is a new CLI process. A preflight failure must leave
+        // the original selection resumable without issuing a provider request.
+        let pins = &stalled["continuation"]["decision_draft"]["selection"];
+        let method = self.w.path("90_Agent/Playbooks/04-BRD.md").unwrap();
+        let contents = std::fs::read(&method).unwrap();
+        std::fs::remove_file(&method).unwrap();
+        let failed = self.chat(&[], false).await;
+        assert_eq!(self.observed.lock().unwrap().len(), count + 2);
+        assert_eq!(failed["turn_result"], "error");
+        assert_eq!(failed["task"]["state"], "recoverable");
+        assert_eq!(failed["task"]["readiness"], stalled["task"]["readiness"]);
+        let reopened = store.load::<Session>(self.session).unwrap();
+        assert_eq!(
+            reopened.task_status(self.w).unwrap().unwrap().id,
+            stalled["task"]["id"]
+        );
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["task"]["id"], stalled["task"]["id"]);
+        assert_eq!(failed["continuation"]["decision_draft"]["selection"], *pins);
+        atomic_write(&method, &contents).unwrap();
+
+        let answer = self.w.path(pins["answer_path"].as_str().unwrap()).unwrap();
+        let original = std::fs::read(&answer).unwrap();
+        let question = self.w.path(self.q).unwrap();
+        let question_bytes = std::fs::read(&question).unwrap();
+        let mut sensitive = vec![question.clone(), answer.clone()];
+        if before.is_some() {
+            sensitive.push(self.w.path(path).unwrap());
+        }
+        for file in sensitive {
+            let bytes = std::fs::read(&file).unwrap();
+            let mut changed = bytes.clone();
+            changed.extend_from_slice(b"\nChanged outside Chat.\n");
+            atomic_write(&file, &changed).unwrap();
+            let stale = self.chat(&[], false).await;
+            assert_eq!(self.observed.lock().unwrap().len(), count + 2);
+            assert_eq!(stale["task"]["id"], stalled["task"]["id"]);
+            assert_eq!(stale["task"]["readiness"]["state"], "stale");
+            assert_eq!(stale["continuation"]["decision_draft"]["selection"], *pins);
+            atomic_write(&file, &bytes).unwrap();
+        }
         self.queue.lock().unwrap().push_back(fixture_reply(
             &protocol,
             "",
             vec![call(0, "incomplete", "write_draft", incomplete)],
         ));
         let paused = self.chat(&[], true).await;
+        {
+            let requests = self.observed.lock().unwrap();
+            assert_eq!(requests.len(), count + 3);
+            assert_eq!(requests[count + 2]["tools"], requests[count]["tools"]);
+            assert_eq!(requests[count + 2]["tools"].as_array().unwrap().len(), 6);
+        }
+        assert_eq!(paused["continuation"]["decision_draft"]["selection"], *pins);
+        assert_eq!(self.w.read(path).ok(), before);
+        assert_eq!(std::fs::read(&answer).unwrap(), original);
+        assert_eq!(std::fs::read(&question).unwrap(), question_bytes);
         assert_eq!(stalled["task"]["id"], paused["task"]["id"]);
 
         assert!(

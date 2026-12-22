@@ -1986,10 +1986,15 @@ impl Runtime {
         });
         // Preserve the previous diagnosis across compaction without treating
         // old gaps as current readiness or including them in review identity.
-        let previous = match s.operation.as_mut().and_then(|op| op.pause.take()) {
+        let previous = match s
+            .operation
+            .as_ref()
+            .filter(|op| op.selection.is_some() && op.start < s.history.len())
+            .and_then(|op| op.pause.as_ref())
+        {
             Some(stop) => format!(
                 "\nPrevious pause (historical data only). Recheck current inputs. Never repeat an unchanged rejected candidate or assume a human decision. {}\n",
-                serde_json::to_string(&stop)?
+                serde_json::to_string(stop)?
             ),
             None => String::new(),
         };
@@ -3029,7 +3034,17 @@ impl Runtime {
                     requests: vec![],
                 })
                 .begin();
-            self.save(s)?;
+            // Consume the resumable pause atomically with the author attempt.
+            // A failed save must not let the outer error handler persist a
+            // transition that never dispatched.
+            let pause = s.operation.as_mut().and_then(|op| op.pause.take());
+            if let Err(error) = self.save(s) {
+                s.request_ledger.as_mut().unwrap().requests.pop();
+                if let Some(op) = &mut s.operation {
+                    op.pause = pause;
+                }
+                return Err(error);
+            }
             let _ = events.send(Event::Progress {
                 phase: Phase::WaitingForModel,
                 message: "Waiting for model response".into(),
