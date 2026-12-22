@@ -14218,6 +14218,11 @@ impl DecisionFixture<'_> {
         // edit cannot settle a decision or change the review packet.
         let unrelated = self.w.path("01_Sources/Assets/unrelated.md").unwrap();
         atomic_write(&unrelated, b"Unrelated work").unwrap();
+        atomic_write(
+            &self.w.path(".agents/skills/spare/SKILL.md").unwrap(),
+            b"---\nname: spare\ndescription: An unrelated method\n---\nSPARE_METHOD",
+        )
+        .unwrap();
         let count = self.observed.lock().unwrap().len();
         self.queue.lock().unwrap().push_back(fixture_reply(
             protocol,
@@ -14257,7 +14262,7 @@ impl DecisionFixture<'_> {
             reply("verify", "submit_grounding_review", review),
             fixture_reply(protocol, "Prepared.", vec![]),
         ]);
-        let scope = "Use SRC-REG line 1 to capture EVD-REG and draft only 02_Domain/test/CONTEXT.md. Do not change any BRD or Question.";
+        let scope = "$pm-agent-tools $pm-language Use SRC-REG line 1 to capture EVD-REG and draft only 02_Domain/test/CONTEXT.md. Do not change any BRD or Question.";
         let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
             .arg("--vault")
             .arg(&w.root)
@@ -14267,6 +14272,16 @@ impl DecisionFixture<'_> {
             .unwrap();
         let events = chat_json_output(output, 0, "completed");
         let end = events.last().unwrap();
+        {
+            let observed = self.observed.lock().unwrap();
+            let last = observed.last().unwrap();
+            let instructions = last["instructions"]
+                .as_str()
+                .or_else(|| last["messages"][0]["content"].as_str())
+                .unwrap();
+            assert!(instructions.contains(&w.read("90_Agent/Playbooks/03-Language.md").unwrap()));
+            assert!(!instructions.contains("Operator-selected BRD operation"));
+        }
         assert_ne!(end["session_id"], self.session);
         assert_eq!(end["task"]["kind"], "chat");
         assert_eq!(end["task"]["objective"], scope);
@@ -14316,12 +14331,42 @@ impl DecisionFixture<'_> {
         meta["contexts"] = json!(["missing"]);
         meta["evidence"] = json!([]);
         incomplete["content"] = json!(note(meta, &body).unwrap());
+        let store = store::Store::open(&self.w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut saved = store.load::<Session>(self.session).unwrap();
+        compact_fixture_exchange(
+            &mut saved.history,
+            &protocol,
+            "old-guidance",
+            Some(json!({"content":"old ".repeat(180_000)})),
+        );
+        store.save(self.session, &saved).unwrap();
+        let count = self.observed.lock().unwrap().len();
+        for id in ["read", "repeat"] {
+            self.queue.lock().unwrap().push_back(fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, id, "read_document", json!({"path":self.q}))],
+            ));
+        }
+        let stalled = self.chat(&select, true).await;
+        assert_eq!(self.observed.lock().unwrap().len(), count + 2);
+        assert_eq!(stalled["turn_result"], "paused");
+        assert_eq!(stalled["task"]["readiness"]["state"], "unsupported");
         self.queue.lock().unwrap().push_back(fixture_reply(
             &protocol,
             "",
             vec![call(0, "incomplete", "write_draft", incomplete)],
         ));
-        let paused = self.chat(&select, true).await;
+        let paused = self.chat(&[], true).await;
+        assert_eq!(stalled["task"]["id"], paused["task"]["id"]);
+
+        assert!(
+            store
+                .load::<Session>(self.session)
+                .unwrap()
+                .context_checkpoint
+                .is_some()
+        );
         assert_eq!(
             paused["task"]["readiness"]["state"], "needs_preparation",
             "{paused}"
@@ -14473,6 +14518,38 @@ impl DecisionFixture<'_> {
                 &author["messages"][0]["content"]
             };
             let system = system.as_str().unwrap();
+            let selection: Value = serde_json::from_str(
+                system
+                    .split_once("Selection data: ")
+                    .unwrap()
+                    .1
+                    .lines()
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(selection, *pins);
+            let section = pins["section"].as_str().unwrap();
+            let published = self.w.read(pins["answer_path"].as_str().unwrap()).unwrap();
+            let body = published
+                .split_once(&format!("<!-- decision:{section} -->\n"))
+                .unwrap()
+                .1
+                .split_once(&format!("\n<!-- end:{section} -->"))
+                .unwrap()
+                .0;
+            assert!(system.contains(&json!(body).to_string()));
+            assert!(system.contains("Previous pause"));
+            assert!(!system.contains("capacity_observation"));
+            assert!(system.contains(&self.w.read("90_Agent/Playbooks/04-BRD.md").unwrap()));
+            assert!(!system.contains(&self.w.read("90_Agent/Playbooks/03-Language.md").unwrap()));
+            let reviewer = &requests[n + 1];
+            let policy = reviewer["instructions"]
+                .as_str()
+                .or_else(|| reviewer["messages"][0]["content"].as_str())
+                .unwrap();
+            assert!(!policy.contains("Project Skill catalog"));
+            assert_eq!(reviewer["tools"].as_array().unwrap().len(), 1);
             assert!(system.contains("Operator-selected BRD operation"));
             assert!(
                 system.contains("query_documents_v2")
@@ -17530,7 +17607,8 @@ async fn answer_with_objective(
     if !compact_on_answer {
         pressure(&mut session);
     }
-    rt.input(&mut session, &objective).unwrap();
+    rt.input_with_skills(&mut session, &objective, &[], &["pm-review".into()])
+        .unwrap();
     let resume = || {
         let mut cmd = json_chat(&w);
         cmd.args(["--session", &session.id]);
@@ -17590,6 +17668,12 @@ async fn answer_with_objective(
             Protocol::ChatCompletions => (&request["messages"][0]["content"], &request["messages"]),
             Protocol::Responses => (&request["instructions"], &request["input"]),
         };
+        assert!(
+            system
+                .as_str()
+                .unwrap()
+                .contains(&w.read("90_Agent/Playbooks/08-Review.md").unwrap())
+        );
         last_size = system.as_str().unwrap().len();
         assert!(
             system.as_str().unwrap().contains(&objective)
@@ -17605,4 +17689,147 @@ async fn answer_with_objective(
     }
     server.abort();
     last_size
+}
+
+#[tokio::test]
+async fn task_skills_follow_explicit_scope_across_cli_reopen() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        atomic_write(
+            &w.path(".agents/skills/scope/SKILL.md").unwrap(),
+            b"---\nname: scope\ndescription: Check scope\npm_agent:\n  requires: [pm-brd]\n  references: [shared.md]\n---\nSCOPE_METHOD",
+        ).unwrap();
+        atomic_write(
+            &w.path(".agents/skills/scope/shared.md").unwrap(),
+            b"SHARED_SCOPE_REFERENCE",
+        )
+        .unwrap();
+        let native = w.path(".agents/skills/pm-brd/SKILL.md").unwrap();
+        let brd_skill = std::fs::read_to_string(&native).unwrap();
+        let extended = brd_skill.replacen(
+            "---\n",
+            "---\npm_agent:\n  references: [../scope/shared.md]\n",
+            1,
+        );
+        atomic_write(&native, extended.as_bytes()).unwrap();
+        let (url, _, requests, server) = server(
+            (0..3)
+                .map(|_| fixture_reply(&protocol, "Checked", vec![]))
+                .collect(),
+        )
+        .await;
+        let cfg = config(url, protocol.clone());
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&cfg).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let first = chat_json_output(
+            json_chat(&w)
+                .args(["--skill", "scope", "Check business scope"])
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "completed",
+        )
+        .pop()
+        .unwrap();
+        let id = first["session_id"].as_str().unwrap();
+        for (args, same) in [
+            (vec!["--session", id], true),
+            (vec!["--session", id, "$pm-language Define a term"], false),
+        ] {
+            let result = chat_json_output(
+                json_chat(&w).args(args).output().await.unwrap(),
+                0,
+                "completed",
+            )
+            .pop()
+            .unwrap();
+            assert_eq!(first["task"]["id"] == result["task"]["id"], same);
+        }
+        let brd = w.read("90_Agent/Playbooks/04-BRD.md").unwrap();
+        std::fs::remove_file(w.path("90_Agent/Playbooks/04-BRD.md").unwrap()).unwrap();
+        let invalid = json_chat(&w)
+            .args(["--session", id, "$scope Use scope"])
+            .output()
+            .await
+            .unwrap();
+        assert!(!invalid.status.success());
+        assert!(String::from_utf8_lossy(&invalid.stdout).contains("04-BRD.md"));
+        atomic_write(
+            &w.path("90_Agent/Playbooks/04-BRD.md").unwrap(),
+            brd.as_bytes(),
+        )
+        .unwrap();
+        let observed = requests.lock().unwrap();
+        assert_eq!(observed.len(), 3);
+        for (i, r) in observed.iter().enumerate() {
+            let prompt = r["instructions"]
+                .as_str()
+                .or_else(|| r["messages"][0]["content"].as_str())
+                .unwrap();
+            eprintln!("{protocol:?} {i} instruction bytes {}", prompt.len());
+            assert!(prompt.contains("Check scope"));
+            assert_eq!(prompt.contains("SCOPE_METHOD"), i < 2);
+            assert_eq!(
+                prompt.matches("SHARED_SCOPE_REFERENCE").count(),
+                usize::from(i < 2)
+            );
+            if i == 1 {
+                let first = &observed[0];
+                assert_eq!(
+                    prompt,
+                    first["instructions"]
+                        .as_str()
+                        .or_else(|| first["messages"][0]["content"].as_str())
+                        .unwrap()
+                );
+            }
+            for (path, active) in [
+                ("90_Agent/Playbooks/04-BRD.md", i < 2),
+                ("90_Agent/Playbooks/03-Language.md", i == 2),
+                (".agents/skills/pm-workflow/SKILL.md", false),
+                ("AGENTS.md", true),
+            ] {
+                assert_eq!(
+                    prompt.matches(&w.read(path).unwrap()).count(),
+                    usize::from(active),
+                    "{path}"
+                );
+            }
+            assert_eq!(r["tools"], observed[0]["tools"]);
+            let names = r["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    t["name"]
+                        .as_str()
+                        .or_else(|| t["function"]["name"].as_str())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                names,
+                [
+                    "query_context",
+                    "system_context",
+                    "delegate_research",
+                    "list_consolidation_candidates",
+                    "query_documents_v2",
+                    "list_documents",
+                    "search_documents",
+                    "list_source_files",
+                    "read_document",
+                    "write_draft",
+                    "ask_clarification",
+                    "pm",
+                    "resolve_clarification"
+                ]
+            );
+        }
+        server.abort();
+    }
 }

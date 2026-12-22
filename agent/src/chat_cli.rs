@@ -283,7 +283,8 @@ async fn run_chat(
         );
         return Ok(0);
     }
-    if !args.skills.is_empty() {
+    let new_input = (args.prompt.is_some() || !images.is_empty()) && args.answer.is_none();
+    if !args.skills.is_empty() && !new_input {
         ensure!(
             session.pending.is_empty(),
             "Cannot change Skills while a tool is pending"
@@ -320,7 +321,7 @@ async fn run_chat(
         if let Some(id) = &args.answer {
             runtime.answer_with_images(&mut session, id, prompt, &images)?;
         } else {
-            runtime.input_with_images(&mut session, prompt, &images)?;
+            runtime.input_with_skills(&mut session, prompt, &images, &args.skills)?;
         }
     } else {
         session.request_continue();

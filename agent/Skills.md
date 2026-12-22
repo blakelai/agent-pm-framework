@@ -7,7 +7,7 @@ generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 
 # Custom project Skills
 
-PM Agent discovers project-local Skills at `.agents/skills/<name>/SKILL.md`. Discovery lists metadata. Chat loads the current stage Skill and any additional Skills explicitly selected by the user. For standalone, session-free context queries or deterministic commands, use the [tool Skill](../.agents/skills/pm-agent-tools/SKILL.md) with the CLI.
+PM Agent discovers project-local Skills at `.agents/skills/<name>/SKILL.md`. Discovery lists metadata. Chat sends the project catalog as discovery metadata. The session stage supplies the default method when no explicit method is selected. For standalone, session-free context queries or deterministic commands, use the [tool Skill](../.agents/skills/pm-agent-tools/SKILL.md) with the CLI.
 
 ## Discover and select
 
@@ -15,7 +15,7 @@ Use `pm-agent --vault <vault> skills` for a JSON catalog without a model request
 
 In the TUI, type `$` at the start of the composer to open a filterable Skill popup. Up/Down or the wheel selects; Tab, Enter or a click inserts a candidate without submitting. Esc closes the popup. Discovery refreshes for a new `$` context, and only valid entries are suggested. `/skills` opens the full keyboard/mouse catalog, including invalid-entry diagnostics. Choosing a Skill inserts a leading `$skill-name` into the draft; nothing is sent until Enter. You can also type `$risk-review $pm-review Review the supplied evidence.` directly. Only leading tokens in an actual user message activate Skills. Mentions inside quoted source data, tool results or ordinary message prose do not activate anything.
 
-The CLI supports repeatable `chat --skill risk-review --skill pm-review "Review the supplied evidence."`. Additional selections persist in the session. Use `/skills clear` to return to the stage default, or `/new` for a new session. Selections cannot change while a tool is pending. There is no automatic selection from a description, global home-directory discovery, installation from remote repositories or script execution.
+The CLI supports repeatable `chat --skill risk-review --skill pm-review "Review the supplied evidence."`. An explicit selection replaces the stage default for this task. Answers, steering and Continue retain the selection after reopening or compaction. A new ordinary message starts a fresh task. Repeat the selection for that task if needed. An active Goal keeps its scope across messages. Use `/skills clear` to return to the stage default, or `/new` for a new session. Selections cannot change while a tool is pending. There is no automatic selection from a description, global home-directory discovery, installation from remote repositories or script execution.
 
 ## File contract
 
@@ -53,7 +53,11 @@ Native Skill adapters retain their runtime metadata format. Their knowledge repr
 
 ## Evidence and execution limits
 
-Each runtime invocation records the selected stage Skill, explicit Skills, declared dependencies, versions and SHA256 hashes of the exact loaded instruction files. The stage Playbook is included in that record. The SQLite session retains activation history, and the English Run lists those activations. These are content fingerprints, not fabricated Git versions or semantic approval.
+Each runtime invocation records the active Skills, declared dependencies, versions and SHA256 hashes of the exact loaded instruction files. Each native stage Skill brings its Playbook, including through `requires`. Shared files appear once in the instructions. A selected BRD operation loads the BRD method independently of prior selections. The author receives the verified decision section, current task, exact pins and live dependency status. The grounding reviewer sees its own policy and review packet.
+
+When the BRD needs prerequisites, inspect the missing inputs. In a separate Chat, select `$pm-agent-tools` for a scoped evidence command or `$pm-language` for a sourced glossary. Specify the permitted source, locator and output. Check the saved records before continuing the original paused session. Continue rechecks applicability and leaves human decisions and draft confirmation to the operator.
+
+The SQLite session retains activation history, and the English Run lists those activations. These are content fingerprints, not fabricated Git versions or semantic approval.
 
 A selected Skill change is picked up on the next turn and recorded as another activation. If a tool is already pending, instruction changes block continuation until the recorded files are restored. Missing or invalid explicitly requested Skills fail before sending a model request.
 
