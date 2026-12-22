@@ -470,7 +470,7 @@ impl Selection {
     pub(super) fn instructions(&self, w: &Workspace, s: &Session) -> Result<String> {
         self.verify(w, s)?;
         Ok(format!(
-            "\nOperator-selected BRD operation (one preview only). Apply the published decision in write_draft. Read the pinned Question, its answer section and original evidence. Cite the Question and independent evidence. For create the target must be absent, set expected_hash to null and use version 1. For revise read and preserve the pinned draft's unrelated content, use its exact expected_hash and advance version. Pin other applicable published and held Questions, preserving each unresolved issue as a separate linked unknown. If evidence or glossary records are missing, report the blocker. Do not republish, stage decisions or infer approval. Selection data: {}\n",
+            "\nOperator-selected BRD operation (one preview only). Apply the published decision in write_draft. Read the pinned Question, its answer section and original evidence. Cite the Question and independent evidence. For create the target must be absent, set expected_hash to null and use version 1. For revise read and preserve the pinned draft's unrelated content, use its exact expected_hash and advance version. Pin other applicable published and held Questions, preserving each unresolved issue as a separate linked unknown. Use read-only discovery within scope to prepare the candidate. Link nonempty contexts and evidence, pin applicable glossary, EVD and original sources. Never invent support. Separate prerequisite writes require separate explicit scope and review. If blocked, identify the exact missing records and next action. Do not republish, stage decisions or infer approval. Selection data: {}\n",
             serde_json::to_string(self)?
         ))
     }
@@ -513,7 +513,17 @@ impl Selection {
             .context("Confirm this decision draft preview")?;
         let packet = preview.ensure_current(rt, call, args, s)?;
         let path = rt.workspace.path(&self.target)?;
-        let check = |_: &std::fs::File| self.check_write(&rt.workspace, s, args);
+        let check = |_: &std::fs::File| {
+            self.check_write(&rt.workspace, s, args)?;
+            ensure!(
+                matches!(
+                    self.assess(&rt.workspace, args),
+                    Readiness::DraftDependenciesChecked
+                ),
+                "Draft dependencies changed"
+            );
+            Ok(())
+        };
         match self.action {
             Action::Create => {
                 workspace::atomic_create_with(&path, packet.candidate.as_bytes(), check)?
