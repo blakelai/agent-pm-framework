@@ -1330,7 +1330,7 @@ impl Runtime {
             && let Some(pair) = self.first_discussions(s)?.first()
         {
             format!(
-                "For the first independent draft at {}, pin current original evidence, the held Questions and the published sibling Questions with their verified decision sections. Keep unresolved premises unknown. Use a draft BRD first, then a conditional delivery_plan with advisory_only true and parents containing only {}. Use filename stems as IDs, version 1. No production permission, commitments or assignments. Each requires operator preview.",
+                "For the first independent draft at {}, pin current original evidence, the held Questions and the published sibling Questions with their verified decision sections. Put each open decision on a separate line linked to its held Question. State that it is unknown without mixing in supported claims. Use a draft BRD first, then a conditional delivery_plan with advisory_only true and parents containing only {}. Use filename stems as IDs, version 1. No production permission, commitments or assignments. Each requires operator preview.",
                 pair.target, pair.brd
             )
         } else if scopes.is_empty() {

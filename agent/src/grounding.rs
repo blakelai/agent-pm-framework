@@ -1794,6 +1794,75 @@ fn parse_calls(
     format.decode(packet, value)
 }
 
+// Only explicit local links can narrow the existing unknown-unit guard.
+// A link identifies a candidate line for review. It never proves the claim.
+fn check_deferred_units(metadata: &Value, body: &str, review: &Review) -> Result<()> {
+    use pulldown_cmark::{Event, Tag};
+    let prose = crate::markdown::Prose::new(body);
+    // review_units numbers nonempty body lines, including headings.
+    let mut offset = 0;
+    let mut starts = Vec::new();
+    for line in body.split_inclusive('\n') {
+        if !line.trim().is_empty() {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    let mut linked = BTreeMap::<String, BTreeSet<usize>>::new();
+    for (event, range) in prose.parser().into_offset_iter() {
+        let Event::Start(Tag::Link { dest_url, .. }) = event else {
+            continue;
+        };
+        let Some(span) = prose.source_range(range) else {
+            continue;
+        };
+        if body[span.clone()].contains('\n') {
+            continue;
+        }
+        let dest = crate::okf::decode(dest_url.split('#').next().unwrap_or_default());
+        // Both first-draft targets are one directory below the Vault root.
+        let path = dest
+            .strip_prefix("../")
+            .or_else(|| dest.strip_prefix('/'))
+            .unwrap_or(&dest);
+        let Some(id) = path
+            .strip_prefix("07_Decisions/")
+            .and_then(|p| p.strip_suffix(".md"))
+        else {
+            continue;
+        };
+        let unit = starts.partition_point(|offset| *offset <= span.start);
+        linked.entry(id.to_owned()).or_default().insert(unit);
+    }
+    let unknown: BTreeSet<_> = review
+        .assessments
+        .iter()
+        .filter(|a| a.classification == Classification::Unknown)
+        .map(|a| a.unit_id)
+        .collect();
+    for pending in metadata["pending_decisions"]
+        .as_array()
+        .context("Missing deferred decisions")?
+    {
+        let id = pending["id"]
+            .as_str()
+            .context("Missing deferred Question ID")?;
+        if let Some(units) = linked.get(id) {
+            ensure!(
+                !units.is_disjoint(&unknown),
+                "Explicitly retain the outstanding decision as unknown. {id} is linked from candidate units {:?}. Review those units and separate the open decision onto its own linked line if mixed with supported claims. Do not assume the answer.",
+                units.iter().collect::<Vec<_>>()
+            );
+        } else {
+            ensure!(
+                !unknown.is_empty(),
+                "Explicitly retain the outstanding decision as unknown. Review {id} and put the open decision on its own linked line."
+            );
+        }
+    }
+    Ok(())
+}
+
 fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     let mut blanks = vec![];
     let bad_roster = decode_sources(packet, &mut value, &mut blanks)?;
@@ -1824,7 +1893,7 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
-    let (metadata, _) = parse_note(&packet.candidate)?;
+    let (metadata, body) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
     let mut short_span = None;
     if let Some(path) = metadata["capacity_source"].as_str()
@@ -2150,6 +2219,9 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
         !(advisory || standalone) || cites_decision,
         "Ground a conditional premise in the verified published decision section for the affected work"
     );
+    if first {
+        check_deferred_units(&metadata, &body, &review)?;
+    }
     ensure!(
         !(standalone || first)
             || review
@@ -2467,4 +2539,58 @@ pub struct Observation {
     #[serde(default)]
     pub response: Option<Value>,
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod first_discussion_replay {
+    use super::*;
+
+    fn recorded() -> (Packet, Value) {
+        let mut fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/first-discussion.json")).unwrap();
+        let packet: Packet = serde_json::from_value(fixture["packet"].take()).unwrap();
+        assert!(
+            packet
+                .policy()
+                .contains("an explicit unknown unit for the deferred decision")
+        );
+        (packet, fixture["review"].take())
+    }
+
+    #[test]
+    fn request_51_identifies_the_mixed_units_without_reclassifying_them() {
+        let (packet, review) = recorded();
+        let error = WireFormat::ResponsesStrictV1
+            .decode(&packet, review)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e")
+                && error.contains("[7, 12]"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn first_discussion_unknown_must_address_the_linked_question() {
+        for (line, valid) in [
+            ("通知方式尚未決定。", false),
+            (
+                "[正式登入方式](../07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md)仍未決定。",
+                true,
+            ),
+        ] {
+            let (mut packet, mut review) = recorded();
+            packet.candidate.push_str(&format!("\n\n{line}\n"));
+            packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+            packet.units = review_units(&packet.candidate).unwrap();
+            review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":13,"classification":"unknown","evidence":[],"rationale":"Decision still open.","applies_decisions":null}));
+            let result = WireFormat::ResponsesStrictV1.decode(&packet, review);
+            if valid {
+                result.unwrap();
+            } else {
+                assert!(result.unwrap_err().to_string().contains("[7, 12]"));
+            }
+        }
+    }
 }

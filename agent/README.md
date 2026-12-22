@@ -267,13 +267,14 @@ Schema 2 adds optional `turn.finished.continuation`. Older sessions without an o
 
 - `outcome` describes the response or pause. A `reply` can stand alone. `waiting_for_user` indicates an unanswered question in the current round. `clarification_pending` covers other clarification gates, including held decisions. Consult `pending` and `clarification_receipts` for scope. Other outcomes are `no_output`, `refused`, `failed` and `paused`. Empty Responses answers still require manual continuation.
 - `saved_drafts` lists only completed `write_draft` saves from this operation whose current bytes match the receipt. Match the exact `path`, record `kind`, `sha256` and local `execution_id`. A question or failure can coexist with a save. A preview, Run, report or different draft cannot prove that a plan changed. Use `artifacts` for other tool outputs.
+- Optional `review_published_targets` lists each published `question_id` and pending target `path` on a reply with no verified draft save. Review that target against the pinned decision in `clarification_receipts` before choosing whether to continue. Publication is already complete for this scope, even if the reply asks to publish again. Pending adoption can mean the target is absent or that application of the decision has yet to be verified.
 - Inspecting a pause rechecks those files locally. Applying a pending tool retains the operation. For a legacy preview without a known boundary, Chat can attribute the pending draft by its verified local execution ID. It omits the projection when that identity is unavailable. A fresh message or manual continuation without pending tools starts a new one, even in the same session.
 
 ### First drafts with a deferred question
 
 In delivery-focused Chat, use `--independent` or `/continue-independent` after reviewing a clarification round. A published decision and an explicitly deferred question can cover the same two future record paths, `04_Requirements/BRD-*.md` and `09_Operations/PLAN-*.md`. Pin both questions at their current hashes and the original evidence. Use version 1 and the filename stem as the record ID. Review and confirm the BRD preview first. The conditional `delivery_plan` with `advisory_only: true` must pin that exact confirmed BRD as its only parent and requires its own preview.
 
-Keep the deferred premise explicit and unknown. A supported rehearsal does not authorize live data, production access, staffing or delivery. The question stays open. A bare JSON session read only reports the pause.
+Give each deferred decision its own line with a local Markdown link to the held Question. Separate supported facts from what remains unknown. A supported rehearsal does not authorize live data, production access, staffing or delivery. The question stays open. A bare JSON session read only reports the pause.
 
 ## Correct a running Chat turn
 

@@ -1,0 +1,377 @@
+{
+  "packet": {
+    "resolved_answers": {
+      "07_Decisions/QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7.md": {
+        "question_sha256": "8d813e60ce496085bc35e8b1b29f8b2e33d30163efe96efc3d4e7c7929138b04",
+        "answer_path": "01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md",
+        "answer_sha256": "da9318730ff597e6aff56dc6eeeb63a2174212ae597ec2d6951f46c5c0d7fb99",
+        "question_id": "QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7",
+        "locator": "01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md#QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7",
+        "discussion_basis": true
+      }
+    },
+    "delivery_focused": true,
+    "document_language": "zh-TW",
+    "path": "04_Requirements/BRD-CLASS-SIGNUP.md",
+    "candidate_sha256": "84f9492ef80b4e0449a2601f72b6f522800837d956ca170bdffe5750eae0418b",
+    "candidate": "---\ncontexts: [\"class-signup\"]\ndoc_status: \"draft\"\nevidence: [\"EVD-CLASS-01\",\"EVD-CLASS-02\",\"EVD-CLASS-03\",\"EVD-CLASS-04\"]\nevidence_paths: [\"01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md\",\"01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md\",\"01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md\",\"01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md\",\"02_Domain/class-signup/CONTEXT.md\",\"01_Sources/Evidence/EVD-CLASS-01.md\",\"01_Sources/Evidence/EVD-CLASS-02.md\",\"01_Sources/Evidence/EVD-CLASS-03.md\",\"01_Sources/Evidence/EVD-CLASS-04.md\",\"07_Decisions/QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7.md\",\"01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md\",\"07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md\",\"00_Governance/Project.md\"]\nid: \"BRD-CLASS-SIGNUP\"\nlanguage: \"zh-TW\"\nowner: null\npending_decisions: [{\"affected_path\":\"04_Requirements/BRD-CLASS-SIGNUP.md\",\"id\":\"QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e\",\"question\":\"兩課試辦時，居民查詢報名結果是否須自行登入／驗證身分，還是容許由櫃台提供狀態？\",\"question_sha256\":\"f3004ed707b516e8deb6f94e3481c8aaca92aad2570e863da6aa1ffd35e41a4f\"}]\nsources: [{\"resource\":\"01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md\",\"sha256\":\"5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec\"},{\"resource\":\"01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md\",\"sha256\":\"102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94\"},{\"resource\":\"01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md\",\"sha256\":\"7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d\"},{\"resource\":\"01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md\",\"sha256\":\"184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302\"},{\"resource\":\"02_Domain/class-signup/CONTEXT.md\",\"sha256\":\"5d238791003cee2a7bb4d390b489177a337081ea4d2fa150f5a35d1611150994\"},{\"resource\":\"01_Sources/Evidence/EVD-CLASS-01.md\",\"sha256\":\"1f8c46fba581d4e15a5ecb58fc780115b76849327c076d97cd88ea29f4752c15\"},{\"resource\":\"01_Sources/Evidence/EVD-CLASS-02.md\",\"sha256\":\"e82a32bd8ff4a18668dc431f6f7c6c3a12f87c89b6f94be687635a06590c4871\"},{\"resource\":\"01_Sources/Evidence/EVD-CLASS-03.md\",\"sha256\":\"2f83d64c4de0eaedcaf196eff02d1f0f3a4f915e795ba84e55c83d0277ba381e\"},{\"resource\":\"01_Sources/Evidence/EVD-CLASS-04.md\",\"sha256\":\"6b8125289a6b8eca181ddc6a55a401b89bccde4df8772035fcc3d064c80ef830\"},{\"resource\":\"07_Decisions/QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7.md\",\"sha256\":\"8d813e60ce496085bc35e8b1b29f8b2e33d30163efe96efc3d4e7c7929138b04\"},{\"resource\":\"01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md\",\"sha256\":\"da9318730ff597e6aff56dc6eeeb63a2174212ae597ec2d6951f46c5c0d7fb99\"},{\"resource\":\"07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md\",\"sha256\":\"f3004ed707b516e8deb6f94e3481c8aaca92aad2570e863da6aa1ffd35e41a4f\"},{\"resource\":\"00_Governance/Project.md\",\"sha256\":\"0e2f0d1c577b1d55e5a8dc8c3862e8b61e8714507de8b65e62cf87e87cfa1f5c\"}]\ntitle: \"社區課程報名與候補業務需求草案\"\ntype: \"brd\"\nversion: 1\n---\n\n# 社區課程報名與候補業務需求草案\n\n## 問題與現況\n\n主任指出現以試算表及電話收件，居民常不清楚是否報到；一週[作業觀察](../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)發現三張重複登記表，同一人可能電話與現場重複報名，櫃台按課程整理名單。[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)為需求陳述；觀察不是全中心基線。\n\n## 利害關係人與成果\n\n發起人為社區中心主任黃雅雯，產品窗口為營運主管陳志明，技術負責人為林郁庭（[專案章程](../00_Governance/Project.md)）。主任希望居民查班、提交報名及了解結果，櫃台可設定名額並匯出名單；滿班可候補，取消後可處理補位（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)）。\n\n### 報名狀態的早期訊號\n\n主任提出參與者可自行知道狀態作為早期成功訊號；[訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)指出居民需要區分「已收到」與「報名成功」。試辦期間可討論如何觀察狀態辨識並建立基線；目前沒有以往達成率，所附資料未提供核准數值目標。查詢路徑及首波驗收界線仍依[待決問題](../07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md)確認，不預填結果。\n\n## 首波討論範圍與優先順序\n\n以 2027-03-01 規劃，主任希望 2027-06-28 以兩門課小規模試辦；A、B 僅為暫稱。居民查班、提交報名與了解結果，櫃台名額設定與名單匯出，以及**候補登記與櫃台人工補位**為首波討論範圍；不承諾自動遞補（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)、[首波決定](../07_Decisions/QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7.md)、[決定原文](../01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md#QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7)）。自動遞補順位例外與保留時限留待第二期決定。7～8 月擴大是可能方向，非全中心正式上線承諾（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)）。\n\n第一期不更換既有櫃台付款方式。開課提醒、通知通道與跨據點擴展不列為已確定的首波交付（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)、[訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)、[觀察](../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)）。\n\n## 規則、限制與決策閘門\n\n課程公佈、剩餘名額、資格審核、報名結果為不同資訊；[語境草案](../02_Domain/class-signup/CONTEXT.md)未定義狀態轉換、重複報名處置或資格規則。通知通道、登入方式及正式資料保存期限未核准；使用正式環境前須由資料負責人確認保存方案，可先用假資料練習（[訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)、[觀察](../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)）。[查詢決策](../07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md)仍開放，產品窗口可協調確認正式決策角色；最晚須在鎖定試辦範圍與驗收方案前決定，資料未載明核准日曆日期。\n",
+    "sources": [
+      {
+        "path": "00_Governance/Project.md",
+        "sha256": "0e2f0d1c577b1d55e5a8dc8c3862e8b61e8714507de8b65e62cf87e87cfa1f5c",
+        "content": "---\ntype: \"project\"\nlanguage: \"zh-TW\"\ntitle: \"Project charter\"\nid: \"CLASS-SIGNUP\"\nowner: null\nworkflow_status: \"draft\"\n---\n\n# Project charter\n\nComplete this charter in the configured project language. Replace CLASS-SIGNUP with a stable project ID and set workflow_status to draft when the initial setup is recorded. Unknown decisions remain open.\n\n| Decision area | Project input |\n|---|---|\n| Business problem and evidence | TBD |\n| Measurable outcome and baseline | TBD |\n| Included scope | 社區課程報名與候補平台，BRD 草案及 3～6 個月分期計畫 |\n| Excluded scope | TBD |\n| Sponsor and product owner | 發起人為社區中心主任黃雅雯，產品窗口為營運主管陳志明 |\n| Business and system owners | 技術負責人為林郁庭 |\n| Delivery team and resource authority | TBD |\n| Decision rights and escalation route | TBD |\n| Deadlines and external windows | TBD |\n| Data-use and repository access boundaries | 尚無程式庫、OpenWiki 或歷史系統。使用 Inbox 內需求資料。 |\n\nUse [Project setup](Project-Setup.md) and [Discovery](Discovery-and-Prioritization.md) to complete the initial scope.\n"
+      },
+      {
+        "path": "01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md",
+        "sha256": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
+        "content": "# 訪談摘錄｜2027-03-01，非定案\n\n櫃台：「熱門課一滿，電話就打不停；能不能先讓大家排隊？我可以手動通知。」課務：「最好系統自動遞補，但保留多久需要討論。」志工：「如果能提醒開課更好。」居民：「報完後需要知道是報名成功還是只是收到。」目前尚無核准的候補順位例外、通知通道與個資保留期限。使用正式環境前須由資料負責人確認保存方案；可先用假資料練習。\n"
+      },
+      {
+        "path": "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md",
+        "sha256": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+        "content": "# 初步建置資源｜林郁庭，2027-03-01\n\n2027 年 3～6 月先規劃，7～8 月為未承諾擴展期。3/4/5/6 月可用工作日分別為 20/19/21/19，不再另扣假日。兩名全職開發各投入 0.75 FTE，測試 0.5 FTE，產品分析 0.5 FTE。各角色 Focus 0.8，Reserve 0.15，無已知請假或本案已消耗工時。7 月起分配未知。這是規劃上限，不是團隊交付承諾。\n\n團隊提供粗估範圍（僅開發人日，不是各角色完整三點估算）：課程目錄及管理 12～18；報名與狀態 18～26；名額及名單 10～16；初期候補流程 8～14（前提為人工補位）；串接／試辦修正 8～15。候補自動化、通知通道與擴展資料作業未估；測試及產品分析工作量未估。\n"
+      },
+      {
+        "path": "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+        "sha256": "5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec",
+        "content": "# 主任立案備忘｜黃雅雯，2027-03-01\n\n中心目前靠試算表和電話收件，經常有人不確定是否報到了。新平台讓居民查班、送出報名、查看狀態；櫃台能設定名額、匯出名單；班級已滿可候補，取消時可補位。6 月 28 日希望能用兩門課做小規模試辦，並保留 7～8 月擴大。全中心正式上線尚未承諾。第 1 期不要更換既有櫃台付款方式。成功的早期訊號是參與者可以自行知道狀態；沒有以往達成率可當基線。\n"
+      },
+      {
+        "path": "01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md",
+        "sha256": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
+        "content": "# 現行作業觀察｜2027-03-01\n\n一週觀察到三張重複登記表，同一人可能電話與現場各報一次；櫃台依課程整理名單。課程公佈、剩餘名額、資格審核、報名結果是不同資訊。受試課程先暫稱 A、B。登入方式、通知通道、正式資料保留期限及跨據點擴大政策尚未定案。不要在計畫裡替這些事項填不存在的答案。\n"
+      },
+      {
+        "path": "01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md",
+        "sha256": "da9318730ff597e6aff56dc6eeeb63a2174212ae597ec2d6951f46c5c0d7fb99",
+        "content": "# 釐清結論\n\n## 已確認決策\n\n### QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7\n\n[[07_Decisions/QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7.md]] — 首波兩門課試辦的候補補位，應採「櫃台人工確認／通知」還是首波就要系統自動遞補？\n\nScope: \"records\" / [] / [\"04_Requirements/BRD-CLASS-SIGNUP.md\",\"09_Operations/PLAN-CLASS-SIGNUP.md\"]\n\n[Source](</01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md>) (102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94)\n[Source](</01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md>) (184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302)\n[Source](</01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md>) (5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec)\n<!-- decision:QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7 -->\n首波包含登記候補與櫃台人工補位，不承諾自動遞補；自動遞補順位例外與保留時限留待第二期決定。此結論僅適用該問題的首波候補範圍，不決定居民自行查詢方式，亦不確認任何工期或交付承諾。\n<!-- end:QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7 -->\n\n## 仍待釐清\n\n**Deferred / 尚未決定**\n\n### QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e\n\n[[07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md]] — 兩課試辦時，居民查詢報名結果是否須自行登入／驗證身分，還是容許由櫃台提供狀態？\n\nScope: \"records\" / [] / [\"04_Requirements/BRD-CLASS-SIGNUP.md\",\"09_Operations/PLAN-CLASS-SIGNUP.md\"]\n\n[Source](</01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md>) (102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94)\n[Source](</01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md>) (5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec)\n[Source](</01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md>) (7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d)\n"
+      },
+      {
+        "path": "01_Sources/Evidence/EVD-CLASS-01.md",
+        "sha256": "1f8c46fba581d4e15a5ecb58fc780115b76849327c076d97cd88ea29f4752c15",
+        "content": "---\nassertion_type: \"reported_need\"\ncreated_at: \"2026-12-22T00:19:52Z\"\nid: \"EVD-CLASS-01\"\nlanguage: \"zh-TW\"\nlocator: \"全文，第 1–3 行\"\nsource: \"[[01_Sources/Notes/SRC-5396e98427e5c985]]\"\nsource_id: \"SRC-5396e98427e5c985\"\nsource_sha256: \"5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec\"\ntitle: \"證據主張\"\ntype: \"evidence\"\nworkflow_status: \"draft\"\n---\n\n# 證據主張\n\n主任提出居民查班、報名、查狀態，櫃台名額與名單，滿班候補和取消補位；希望 6 月 28 日以兩門課試辦，7～8 月擴大未承諾，第一期不更改付款方式。\n\n## 檢視紀錄\n\n待核對原文及適用情境。\n\n## 原始摘錄\n\n請補上精確摘錄或圖片區域描述。\n"
+      },
+      {
+        "path": "01_Sources/Evidence/EVD-CLASS-02.md",
+        "sha256": "e82a32bd8ff4a18668dc431f6f7c6c3a12f87c89b6f94be687635a06590c4871",
+        "content": "---\nassertion_type: \"reported_need\"\ncreated_at: \"2026-12-22T00:19:56Z\"\nid: \"EVD-CLASS-02\"\nlanguage: \"zh-TW\"\nlocator: \"全文，第 1–3 行\"\nsource: \"[[01_Sources/Notes/SRC-102e8507f160e3ae]]\"\nsource_id: \"SRC-102e8507f160e3ae\"\nsource_sha256: \"102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94\"\ntitle: \"證據主張\"\ntype: \"evidence\"\nworkflow_status: \"draft\"\n---\n\n# 證據主張\n\n訪談為非定案：櫃台可手動通知候補；課務希望自動遞補但保留期限未定；通知通道、候補順位例外及個資保留未核准，正式環境前需確認保存方案。\n\n## 檢視紀錄\n\n待核對原文及適用情境。\n\n## 原始摘錄\n\n請補上精確摘錄或圖片區域描述。\n"
+      },
+      {
+        "path": "01_Sources/Evidence/EVD-CLASS-03.md",
+        "sha256": "2f83d64c4de0eaedcaf196eff02d1f0f3a4f915e795ba84e55c83d0277ba381e",
+        "content": "---\nassertion_type: \"reported_need\"\ncreated_at: \"2026-12-22T00:19:59Z\"\nid: \"EVD-CLASS-03\"\nlanguage: \"zh-TW\"\nlocator: \"全文，第 1–5 行\"\nsource: \"[[01_Sources/Notes/SRC-184b43aa10a9f479]]\"\nsource_id: \"SRC-184b43aa10a9f479\"\nsource_sha256: \"184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302\"\ntitle: \"證據主張\"\ntype: \"evidence\"\nworkflow_status: \"draft\"\n---\n\n# 證據主張\n\n資源文件提供 3～6 月工作日、開發及測試與分析投入上限、開發粗估範圍及未估項；7 月起分配未知，規劃非交付承諾。\n\n## 檢視紀錄\n\n待核對原文及適用情境。\n\n## 原始摘錄\n\n請補上精確摘錄或圖片區域描述。\n"
+      },
+      {
+        "path": "01_Sources/Evidence/EVD-CLASS-04.md",
+        "sha256": "6b8125289a6b8eca181ddc6a55a401b89bccde4df8772035fcc3d064c80ef830",
+        "content": "---\nassertion_type: \"reported_need\"\ncreated_at: \"2026-12-22T00:20:02Z\"\nid: \"EVD-CLASS-04\"\nlanguage: \"zh-TW\"\nlocator: \"全文，第 1–3 行\"\nsource: \"[[01_Sources/Notes/SRC-7ab2df958525b4d5]]\"\nsource_id: \"SRC-7ab2df958525b4d5\"\nsource_sha256: \"7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d\"\ntitle: \"證據主張\"\ntype: \"evidence\"\nworkflow_status: \"draft\"\n---\n\n# 證據主張\n\n現行觀察見重複登記表及電話與現場重複報名風險；課程公佈、名額、資格審核及報名結果不同，試辦課暫稱 A、B；登入與資料政策未定。\n\n## 檢視紀錄\n\n待核對原文及適用情境。\n\n## 原始摘錄\n\n請補上精確摘錄或圖片區域描述。\n"
+      },
+      {
+        "path": "02_Domain/class-signup/CONTEXT.md",
+        "sha256": "5d238791003cee2a7bb4d390b489177a337081ea4d2fa150f5a35d1611150994",
+        "content": "---\ncontext: \"class-signup\"\ndoc_status: \"draft\"\nevidence_paths: [\"01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md\",\"01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md\",\"01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md\"]\nid: \"LANG-CLASS-SIGNUP\"\nlanguage: \"zh-TW\"\nsources: [{\"resource\":\"01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md\",\"sha256\":\"5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec\"},{\"resource\":\"01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md\",\"sha256\":\"102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94\"},{\"resource\":\"01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md\",\"sha256\":\"7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d\"}]\ntitle: \"課程報名與候補語境\"\ntype: \"glossary\"\nversion: 1\n---\n\n# 課程報名與候補語境\n\n## 責任與邊界\n\n本草案僅界定社區課程資訊、居民報名、名額與候補的業務語彙；付款方式沿用既有櫃台方式，尚不界定資格審核、登入或個資保存的實作規則。[主任備忘](../../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)；[現行觀察](../../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)。\n\n## 語彙\n\n**報名狀態**：居民提交報名後需要查閱的結果資訊；「已收到」是否等於「報名成功」尚未定義，不應混用。 ^term-registration-status\n\n**候補**：班級額滿後居民等待空缺的安排；補位採人工或自動、順位例外與保留期限均待決。 ^term-waitlist\n\n**名額**：櫃台為班級設定的可收人數；與課程公佈、資格審核、報名結果分別處理。 ^term-capacity\n\n## 證據與未定意義\n\n依據[主任備忘](../../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)、[訪談摘錄](../../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)及[現行觀察](../../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)；上述為草案語彙，不代表核准之狀態轉換規則。\n\n## 上下游翻譯\n\n尚未界定其他語境或系統對應關係。\n"
+      },
+      {
+        "path": "07_Decisions/QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7.md",
+        "sha256": "8d813e60ce496085bc35e8b1b29f8b2e33d30163efe96efc3d4e7c7929138b04",
+        "content": "---\naffected_ids: []\naffected_paths: [\"04_Requirements/BRD-CLASS-SIGNUP.md\",\"09_Operations/PLAN-CLASS-SIGNUP.md\"]\nanswer_for_sha256: \"5b8550c04d41687915646252dddbaccaf12a03d2f83a55e0cee2a668cac999e8\"\nanswer_path: \"01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md\"\nanswer_received_at: \"2026-12-22T00:23:36Z\"\nanswer_sha256: \"da9318730ff597e6aff56dc6eeeb63a2174212ae597ec2d6951f46c5c0d7fb99\"\nanswer_source: \"local-user/session/00000000-0000-4000-8000-000000000051\"\nasked_at: \"2026-12-22T00:20:59Z\"\nblocking_scope: \"records\"\nclarification_schema: \"clarification-v1\"\ndecision_impact: \"decision\"\ndue_date: null\nid: \"QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7\"\nlanguage: \"zh-TW\"\nowner: null\nresolution: \"01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md#QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7\"\nresolution_at: \"2026-12-22T00:23:36Z\"\nsession_id: \"00000000-0000-4000-8000-000000000051\"\nsuggestion: \"建議討論方案：首波人工補位，將自動遞補列後續待評估；符合已給粗估前提，仍須確認人工操作與居民狀態的細節。\"\ntitle: \"首波兩門課試辦的候補補位，應採「櫃台人工確認／通知」還是首波就要系統自動遞補？\"\ntype: \"question\"\nworkflow_status: \"resolved\"\n---\n\n# 首波兩門課試辦的候補補位，應採「櫃台人工確認／通知」還是首波就要系統自動遞補？\n\n[主任立案備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)提出滿班候補、取消可補位及 6 月 28 日兩課試辦；[非定案訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)同時提出櫃台手動通知與系統自動遞補，且保留多久未定。[資源文件](../01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md)的 8～14 開發人日僅適用人工補位，自動化未估。這項選擇會改變 BRD 的首波候補範圍及分期計畫的依賴與估算適用性；不把粗估當承諾。\n"
+      },
+      {
+        "path": "07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md",
+        "sha256": "f3004ed707b516e8deb6f94e3481c8aaca92aad2570e863da6aa1ffd35e41a4f",
+        "content": "---\naffected_ids: []\naffected_paths: [\"04_Requirements/BRD-CLASS-SIGNUP.md\",\"09_Operations/PLAN-CLASS-SIGNUP.md\"]\nasked_at: \"2026-12-22T00:20:59Z\"\nblocking_scope: \"records\"\nclarification_schema: \"clarification-v1\"\ndecision_impact: \"decision\"\ndue_date: null\nid: \"QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e\"\nlanguage: \"zh-TW\"\nowner: null\nsession_id: \"00000000-0000-4000-8000-000000000051\"\ntitle: \"兩課試辦時，居民查詢報名結果是否須自行登入／驗證身分，還是容許由櫃台提供狀態？\"\ntype: \"question\"\nworkflow_status: \"open\"\n---\n\n# 兩課試辦時，居民查詢報名結果是否須自行登入／驗證身分，還是容許由櫃台提供狀態？\n\n[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)以居民能自行知道狀態作為早期訊號；[訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)指出收到與成功有別；[現行觀察](../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)說明登入方式尚未定案。決定首波是否必須包含可供居民自行且安全查詢的途徑，或可暫由櫃台告知，會改變 BRD 首波結果與分期驗收邊界；不要求現在選定技術性登入方法。\n"
+      }
+    ],
+    "units": [
+      {
+        "id": 1,
+        "text": "# 社區課程報名與候補業務需求草案"
+      },
+      {
+        "id": 2,
+        "text": "## 問題與現況"
+      },
+      {
+        "id": 3,
+        "text": "主任指出現以試算表及電話收件，居民常不清楚是否報到；一週[作業觀察](../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)發現三張重複登記表，同一人可能電話與現場重複報名，櫃台按課程整理名單。[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)為需求陳述；觀察不是全中心基線。"
+      },
+      {
+        "id": 4,
+        "text": "## 利害關係人與成果"
+      },
+      {
+        "id": 5,
+        "text": "發起人為社區中心主任黃雅雯，產品窗口為營運主管陳志明，技術負責人為林郁庭（[專案章程](../00_Governance/Project.md)）。主任希望居民查班、提交報名及了解結果，櫃台可設定名額並匯出名單；滿班可候補，取消後可處理補位（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)）。"
+      },
+      {
+        "id": 6,
+        "text": "### 報名狀態的早期訊號"
+      },
+      {
+        "id": 7,
+        "text": "主任提出參與者可自行知道狀態作為早期成功訊號；[訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)指出居民需要區分「已收到」與「報名成功」。試辦期間可討論如何觀察狀態辨識並建立基線；目前沒有以往達成率，所附資料未提供核准數值目標。查詢路徑及首波驗收界線仍依[待決問題](../07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md)確認，不預填結果。"
+      },
+      {
+        "id": 8,
+        "text": "## 首波討論範圍與優先順序"
+      },
+      {
+        "id": 9,
+        "text": "以 2027-03-01 規劃，主任希望 2027-06-28 以兩門課小規模試辦；A、B 僅為暫稱。居民查班、提交報名與了解結果，櫃台名額設定與名單匯出，以及**候補登記與櫃台人工補位**為首波討論範圍；不承諾自動遞補（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)、[首波決定](../07_Decisions/QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7.md)、[決定原文](../01_Sources/Assets/CLARIFICATION-434c1105360416e4fa17733072ddfd32287c3be1e66b40a398df663ba5ef3c55.md#QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7)）。自動遞補順位例外與保留時限留待第二期決定。7～8 月擴大是可能方向，非全中心正式上線承諾（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)）。"
+      },
+      {
+        "id": 10,
+        "text": "第一期不更換既有櫃台付款方式。開課提醒、通知通道與跨據點擴展不列為已確定的首波交付（[主任備忘](../01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md)、[訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)、[觀察](../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)）。"
+      },
+      {
+        "id": 11,
+        "text": "## 規則、限制與決策閘門"
+      },
+      {
+        "id": 12,
+        "text": "課程公佈、剩餘名額、資格審核、報名結果為不同資訊；[語境草案](../02_Domain/class-signup/CONTEXT.md)未定義狀態轉換、重複報名處置或資格規則。通知通道、登入方式及正式資料保存期限未核准；使用正式環境前須由資料負責人確認保存方案，可先用假資料練習（[訪談](../01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md)、[觀察](../01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md)）。[查詢決策](../07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md)仍開放，產品窗口可協調確認正式決策角色；最晚須在鎖定試辦範圍與驗收方案前決定，資料未載明核准日曆日期。"
+      }
+    ]
+  },
+  "review": {
+    "assessments": [
+      {
+        "applies_decisions": null,
+        "classification": "structural",
+        "evidence": [],
+        "rationale": "文件標題，未主張已核准試辦或上線。",
+        "unit_id": 1
+      },
+      {
+        "applies_decisions": null,
+        "classification": "structural",
+        "evidence": [],
+        "rationale": "章節標題。",
+        "unit_id": 2
+      },
+      {
+        "applies_decisions": null,
+        "classification": "supported",
+        "evidence": [
+          {
+            "end_line": 3,
+            "source_id": 4,
+            "start_line": 3
+          },
+          {
+            "end_line": 3,
+            "source_id": 5,
+            "start_line": 3
+          }
+        ],
+        "rationale": "備忘記載主任對收件方式與居民不確定報到的描述；一週觀察記載三張表、可能重複報名及櫃台整理名單。文字將觀察限於一週，未當作全中心基線。",
+        "unit_id": 3
+      },
+      {
+        "applies_decisions": null,
+        "classification": "structural",
+        "evidence": [],
+        "rationale": "章節標題。",
+        "unit_id": 4
+      },
+      {
+        "applies_decisions": null,
+        "classification": "supported",
+        "evidence": [
+          {
+            "end_line": 21,
+            "source_id": 1,
+            "start_line": 20
+          },
+          {
+            "end_line": 3,
+            "source_id": 4,
+            "start_line": 3
+          }
+        ],
+        "rationale": "章程列出三個角色及姓名；主任備忘逐項提出居民、櫃台及候補補位需求。",
+        "unit_id": 5
+      },
+      {
+        "applies_decisions": null,
+        "classification": "structural",
+        "evidence": [],
+        "rationale": "小節標題。",
+        "unit_id": 6
+      },
+      {
+        "applies_decisions": null,
+        "classification": "supported",
+        "evidence": [
+          {
+            "end_line": 3,
+            "source_id": 4,
+            "start_line": 3
+          },
+          {
+            "end_line": 3,
+            "source_id": 2,
+            "start_line": 3
+          },
+          {
+            "end_line": 17,
+            "source_id": 1,
+            "start_line": 17
+          },
+          {
+            "end_line": 3,
+            "source_id": 5,
+            "start_line": 3
+          },
+          {
+            "end_line": 15,
+            "source_id": 13,
+            "start_line": 15
+          }
+        ],
+        "rationale": "備忘提出自行知悉狀態及缺乏歷史基線；訪談要求區分收到與成功；章程的數值成果欄仍為 TBD。觀察記載登入未定，查詢問題仍標示 open。試辦觀察與建立基線僅為可討論事項，未聲稱已有測量結果或核准目標。",
+        "unit_id": 7
+      },
+      {
+        "applies_decisions": null,
+        "classification": "structural",
+        "evidence": [],
+        "rationale": "章節標題，『討論』未宣稱範圍已獲交付承諾。",
+        "unit_id": 8
+      },
+      {
+        "applies_decisions": [
+          "QUESTION-82d922c2-54a5-4dc5-9d80-5b85d0d31ab7"
+        ],
+        "classification": "supported",
+        "evidence": [
+          {
+            "end_line": 3,
+            "source_id": 4,
+            "start_line": 1
+          },
+          {
+            "end_line": 3,
+            "source_id": 5,
+            "start_line": 3
+          },
+          {
+            "end_line": 17,
+            "source_id": 12,
+            "start_line": 17
+          },
+          {
+            "end_line": 15,
+            "source_id": 6,
+            "start_line": 15
+          }
+        ],
+        "rationale": "備忘載明日期、兩課試辦、居民與櫃台需求及未承諾的擴大；觀察記載 A、B 暫稱。已解析問題的定位與核實決策原文共同支持首波候補登記、櫃台人工補位、不承諾自動遞補及第二期再決定順位例外與時限。整段僅稱首波討論範圍，沒有將試辦期望誤作交付承諾。",
+        "unit_id": 9
+      },
+      {
+        "applies_decisions": null,
+        "classification": "supported",
+        "evidence": [
+          {
+            "end_line": 3,
+            "source_id": 4,
+            "start_line": 3
+          },
+          {
+            "end_line": 3,
+            "source_id": 2,
+            "start_line": 3
+          },
+          {
+            "end_line": 3,
+            "source_id": 5,
+            "start_line": 3
+          }
+        ],
+        "rationale": "備忘明定第一期沿用付款方式；訪談只提出提醒構想且通知通道未核准，觀察指出跨據點擴大政策未定，故未列作已確定的首波交付。",
+        "unit_id": 10
+      },
+      {
+        "applies_decisions": null,
+        "classification": "structural",
+        "evidence": [],
+        "rationale": "章節標題。",
+        "unit_id": 11
+      },
+      {
+        "applies_decisions": null,
+        "classification": "supported",
+        "evidence": [
+          {
+            "end_line": 3,
+            "source_id": 5,
+            "start_line": 3
+          },
+          {
+            "end_line": 17,
+            "source_id": 11,
+            "start_line": 17
+          },
+          {
+            "end_line": 25,
+            "source_id": 11,
+            "start_line": 21
+          },
+          {
+            "end_line": 29,
+            "source_id": 11,
+            "start_line": 29
+          },
+          {
+            "end_line": 3,
+            "source_id": 2,
+            "start_line": 3
+          },
+          {
+            "end_line": 20,
+            "source_id": 1,
+            "start_line": 20
+          },
+          {
+            "end_line": 23,
+            "source_id": 1,
+            "start_line": 23
+          },
+          {
+            "end_line": 15,
+            "source_id": 13,
+            "start_line": 15
+          },
+          {
+            "end_line": 20,
+            "source_id": 13,
+            "start_line": 20
+          }
+        ],
+        "rationale": "觀察區分四種資訊並記載登入、通知及保存期限未定；語境草案僅界定語彙、不界定資格實作或狀態轉換，也未列重複報名處置。訪談明載正式環境前的保存方案確認與假資料練習。章程載產品窗口而決策權仍 TBD；未結問題顯示查詢取徑會改變首波範圍及驗收邊界。『可協調』是提議而非授權主張，決策時點是由須先確定驗收界線推出的規劃依賴，沒有捏造日曆核准日。",
+        "unit_id": 12
+      }
+    ],
+    "body": "",
+    "checked_sources": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13
+    ],
+    "decision": "supported",
+    "decision_impact": null,
+    "findings": [],
+    "question": ""
+  }
+}

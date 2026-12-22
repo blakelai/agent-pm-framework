@@ -68,7 +68,7 @@ enum Line<'a> {
     #[serde(rename = "turn.finished")]
     Finished {
         #[serde(skip_serializing_if = "Option::is_none")]
-        continuation: Option<pm_agent::runtime::Continuation>,
+        continuation: Option<&'a pm_agent::runtime::Continuation>,
         status: Status,
         run: Option<&'a str>,
         pending: Option<Pending<'a>>,
@@ -310,14 +310,15 @@ impl Stream {
             .into_values()
             .filter(|artifact| w.path(&artifact.path).is_ok_and(|p| p.is_file()))
             .collect();
+        let (continuation, clarification_receipts) = session.continuation_and_receipts(w)?;
         self.emit(Line::Finished {
-            continuation: session.continuation(w)?,
+            continuation: continuation.as_ref(),
             status: session.status,
             run,
             pending,
             artifacts: &artifacts,
             diagnostic: session.error.as_deref(),
-            clarification_receipts: session.clarification_receipts(w)?,
+            clarification_receipts,
             goal: session.goal.as_ref().map(|goal| goal.report(w)),
         })
     }
