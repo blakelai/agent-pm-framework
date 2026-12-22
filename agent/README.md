@@ -155,6 +155,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/pm materials [SRC-ID]` | Read the material catalog or explicitly inspect original/extraction/evidence without a model |
 | `/answer QUESTION-ID TEXT` | Associate actual input with one open question; resume its originating session first |
 | `/questionnaire export PATH`, `/questionnaire import PATH` | Edit the current clarification round as Markdown and review the answers in Chat. [Questionnaire workflow](Clarification.md#edit-a-markdown-questionnaire) |
+| `/decision-draft` | List this Chat’s pending BRD operations and explain unavailable targets. |
 | `/decision-draft ACTION QUESTION_ID BRD_PATH` | Preview one BRD using a published decision. Choose `create` or `revise`. |
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
 | `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
@@ -335,7 +336,9 @@ Every model-requested MCP invocation is checked against user tool permissions, i
 
 ## Apply a published decision to one BRD
 
-In the originating Chat, choose a pending target from the published Question. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
+After publication, enter `/decision-draft` in the originating Chat, even after a blank reply. Use `/resume` to reopen that Chat. Use Up/Down or the wheel to inspect the Question title, action and exact target. Enter or a click requests one independently reviewed preview. Esc closes the list without a model request. The BRD changes only when you choose **Apply reviewed draft**. An applied decision in the review determines adoption. Blocked and adopted targets appear as notices outside the list.
+
+You can also enter the full command. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
 
 After a confirmed save that leaves adoption pending, select `revise` again in the same session for the same Question and path. Each revision needs a fresh review and confirmation. The application follows confirmed saves from the published version and requires the exact bytes of the latest revision. Restoring an earlier version, including the original published draft, blocks another revision. External edits or unrelated saves to that BRD after publication block the handoff, as does missing evidence. Finish or clear an active Goal separately before starting.
 

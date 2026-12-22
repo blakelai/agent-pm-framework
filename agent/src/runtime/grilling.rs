@@ -250,6 +250,18 @@ pub(super) fn staging_notice(path: &str) -> Value {
 }
 
 impl ClarificationReceipt {
+    pub(crate) fn has_pending_target(&self) -> bool {
+        let Self::Published { adoption, .. } = self else {
+            return false;
+        };
+        adoption.iter().any(|row| {
+            row["state"] == "pending"
+                && row["path"]
+                    .as_str()
+                    .is_some_and(|path| path.starts_with("04_Requirements/"))
+        })
+    }
+
     fn status(&self, zh: bool) -> String {
         let (label, path) = match self {
             Self::Published { resolution, .. } => (
@@ -771,11 +783,15 @@ impl Session {
         if rows.is_empty() {
             return Vec::new();
         }
-        let zh = self.response_language.as_deref().map_or_else(
+        let zh = self.clarification_zh(w);
+        rows.iter().map(|row| row.status(zh)).collect()
+    }
+
+    pub(crate) fn clarification_zh(&self, w: &Workspace) -> bool {
+        self.response_language.as_deref().map_or_else(
             || w.language().as_deref().ok() == Some("zh-TW"),
             |lang| lang == "zh-TW",
-        );
-        rows.iter().map(|row| row.status(zh)).collect()
+        )
     }
 
     pub(super) fn read_decision(&self, w: &Workspace, args: &Value) -> Result<Value> {

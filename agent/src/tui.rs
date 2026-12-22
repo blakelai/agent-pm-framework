@@ -62,6 +62,7 @@ enum Action {
     Continue,
     Independent,
     DecisionDraft(String, String, String),
+    SelectedDraft(Box<crate::runtime::DraftChoice>),
     ResumeRound,
     Answer(String, String),
     Reconcile(String),
@@ -566,6 +567,16 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                         refresh::manual(&workspace,&mut app,false);
                     },
+                    Command::DecisionDraft(choice)=>{
+                        let result=Config::load(&config_path).and_then(|config|{
+                            anyhow::ensure!(!app.busy && app.session.is_some() && app.rewind_draft.is_none(),"Resume the originating Chat");
+                            let label=choice.command();
+                            dispatch_inference(&workspace,config,&mut app,Action::SelectedDraft(choice),label,&tx,&done_tx)
+                        });
+                        if let Some(token)=handle_submission(&mut app,"",result){
+                            cancellation=token;
+                        }
+                    },
                     Command::Submit(input)=>{
                         if let Some(token)=submit(&workspace,&config_path,&mut app,&store,input,&tx,&done_tx) {
                             cancellation=token;
@@ -927,18 +938,30 @@ fn accept_round(
 }
 fn show_continuation(workspace: &Workspace, app: &mut App) {
     let Some(session) = &app.session else { return };
-    let summary = match session.continuation(workspace) {
-        Ok(Some(result)) => result.summary(),
-        Ok(None) => None,
+    let status = app.status.clone();
+    let mut hint = None;
+    let summary = match session.continuation_and_receipts(workspace) {
+        Ok((result, receipts)) => {
+            if receipts.iter().any(|r| r.has_pending_target()) {
+                hint = Some(if session.clarification_zh(workspace) {
+                    "/decision-draft · 查看待採用的 BRD 與可用操作"
+                } else {
+                    "/decision-draft · Check pending BRDs and available actions"
+                });
+            }
+            result.and_then(|r| r.summary())
+        }
         Err(_) => Some("Could not verify draft saves for this turn".into()),
     };
     if let Some(summary) = summary {
-        let status = app.status.clone();
         for line in summary.lines() {
             app.notice(line);
         }
-        app.status = status;
     }
+    if let Some(hint) = hint {
+        app.notice(hint);
+    }
+    app.status = status;
 }
 
 fn finish_chat_outcome(
@@ -1078,7 +1101,16 @@ fn submit(
     tx: &mpsc::UnboundedSender<Event>,
     done: &mpsc::UnboundedSender<Outcome>,
 ) -> Option<CancellationToken> {
-    match dispatch(workspace, config_path, app, store, input.clone(), tx, done) {
+    let result = dispatch(workspace, config_path, app, store, input.clone(), tx, done);
+    handle_submission(app, &input, result)
+}
+
+fn handle_submission(
+    app: &mut App,
+    input: &str,
+    result: Result<Option<CancellationToken>>,
+) -> Option<CancellationToken> {
+    match result {
         Ok(Some(token)) => {
             app.start_operation();
             app.messages.boundary();
@@ -1086,7 +1118,7 @@ fn submit(
         }
         Ok(None) => None,
         Err(error) => {
-            app.input.insert(&input);
+            app.input.insert(input);
             if let Some(choice) = error.downcast_ref::<TransferChoice>() {
                 app.review_provider_transfer(choice.clone());
             } else {
@@ -1165,6 +1197,18 @@ fn dispatch(
         app.notice("Outside current scope / 不在本次範圍。未作答；相依工作仍待決。Use /continue-independent for supported work.");
         return Ok(None);
     }
+    if input == "/decision-draft" {
+        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        let session = app
+            .session
+            .as_ref()
+            .context("Resume the originating Chat")?;
+        app.draft_menu(
+            session.draft_options(workspace)?,
+            session.clarification_zh(workspace),
+        );
+        return Ok(None);
+    }
     if input == "/finish-grilling" || input.starts_with("/finish-grilling ") {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
         let session = app
@@ -1177,6 +1221,9 @@ fn dispatch(
             input.strip_prefix("/finish-grilling ").map(str::trim),
         )?;
         app.notice(&result);
+        if input.starts_with("/finish-grilling ") {
+            show_continuation(workspace, app);
+        }
         return Ok(None);
     }
     if input == "/cancel-answer" {
@@ -1614,7 +1661,7 @@ fn dispatch(
     let submitted_text = input.clone();
     let action = match input.as_str() {
         "/continue" => Action::Continue,
-        _ if input == "/decision-draft" || input.starts_with("/decision-draft ") => {
+        _ if input.starts_with("/decision-draft ") => {
             anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
             app.session
                 .as_ref()
@@ -1721,6 +1768,7 @@ fn dispatch_inference(
                 Action::Message(input) => {
                     runtime.chat_instruction(&mut session, &input, &images)?
                 }
+                Action::SelectedDraft(choice) => runtime.select_decision(&mut session, *choice)?,
                 Action::DecisionDraft(action, id, path) => {
                     runtime.decision_draft(&mut session, &action, &id, &path)?
                 }
@@ -3159,6 +3207,20 @@ mod tests {
         let command = "/decision-draft create Q-MISSING 04_Requirements/BRD-NEXT.md";
         assert!(dispatch(&w, &path, &mut app, &store, command.into(), &tx, &done).is_err());
         app.session = Some(Session::new(&cfg, "workflow").unwrap());
+        assert!(
+            dispatch(
+                &w,
+                &path,
+                &mut app,
+                &store,
+                "/decision-draft".into(),
+                &tx,
+                &done
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(outcomes.try_recv().is_err());
         dispatch(&w, &path, &mut app, &store, command.into(), &tx, &done)
             .unwrap()
             .unwrap();
