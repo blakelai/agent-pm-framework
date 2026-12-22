@@ -115,9 +115,13 @@ impl Session {
             for receipt in receipts {
                 if let ClarificationReceipt::Published {
                     question_id,
+                    question,
+                    answer_path,
+                    answer_sha256,
                     adoption,
                     ..
                 } = receipt
+                    && self.continues_publication(op.start, question, answer_path, answer_sha256)
                 {
                     for target in adoption {
                         if target["state"] == "pending"

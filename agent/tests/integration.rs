@@ -9461,7 +9461,15 @@ async fn first_provisional_pair_rejects_dependent_claims_and_stale_inputs() {
     review_discussion(Discussion::ChallengePair, false, false, false).await;
 }
 
+#[tokio::test]
+async fn first_provisional_pair_rejects_unrelated_unknown_for_equivalent_links() {
+    for alternate in [false, true] {
+        review_discussion(Discussion::UnrelatedUnknown(alternate), false, false, false).await;
+    }
+}
+
 enum Discussion {
+    UnrelatedUnknown(bool),
     Existing,
     Standalone,
     FirstPair,
@@ -9470,7 +9478,10 @@ enum Discussion {
 
 async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, narrative: bool) {
     let new = matches!(mode, Discussion::Standalone);
-    let first_pair = matches!(mode, Discussion::FirstPair | Discussion::ChallengePair);
+    let first_pair = matches!(
+        mode,
+        Discussion::FirstPair | Discussion::ChallengePair | Discussion::UnrelatedUnknown(_)
+    );
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let brd = "04_Requirements/BRD-CLASS.md";
@@ -9642,8 +9653,16 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
             } else {
                 "Conditional milestone: rehearse status checks with synthetic data."
             };
+            let link = if matches!(
+                mode,
+                Discussion::ChallengePair | Discussion::UnrelatedUnknown(true)
+            ) {
+                held.replace("07_Decisions/", "07_Decisions/./")
+            } else {
+                held.clone()
+            };
             let prose = format!(
-                "# Discussion\n\n{body}\n\n[Production login](../{held}) and live data authorization pending."
+                "# Discussion\n\n{body}\n\n[Production login](../{link}) and live data authorization pending."
             );
             let candidate = note(meta.clone(), &prose).unwrap();
             let args =
@@ -9654,6 +9673,48 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}));
+            if matches!(mode, Discussion::UnrelatedUnknown(_)) {
+                let mut wrong = args.clone();
+                wrong["content"] = json!(format!("{candidate}\nNotifications remain open.\n"));
+                let mut unrelated = review["assessments"][2].clone();
+                unrelated["unit_id"] = json!(4);
+                review["assessments"][2] = review["assessments"][1].clone();
+                review["assessments"][2]["unit_id"] = json!(3);
+                review["assessments"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(unrelated);
+                queue.lock().unwrap().extend([
+                    chat("", vec![call(0, key, "write_draft", wrong)]),
+                    chat(
+                        "",
+                        vec![call(0, "review", "submit_grounding_review", review)],
+                    ),
+                ]);
+                let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                    .arg("--vault")
+                    .arg(&w.root)
+                    .arg("--config")
+                    .arg(&cfg)
+                    .args(["chat", "--session", &id, "--independent", "--json"])
+                    .output()
+                    .await
+                    .unwrap();
+                let events = chat_json_output(out, 2, "failed");
+                let last = events.last().unwrap();
+                assert!(
+                    last["diagnostic"]
+                        .as_str()
+                        .unwrap()
+                        .contains("candidate units [3]"),
+                    "{last}"
+                );
+                assert_eq!(last["continuation"]["saved_drafts"], json!([]));
+                assert!(load().draft_preview.is_none() && !w.path(path).unwrap().exists());
+                assert_eq!(w.read(held).unwrap(), before);
+                server.abort();
+                return;
+            }
             if matches!(mode, Discussion::ChallengePair) {
                 for index in 0..citations.len() {
                     let mut unpinned = args.clone();
@@ -13574,6 +13635,37 @@ async fn publication_reply(repeated: bool, compact: bool) {
         );
         let summary = end.continuation(&w).unwrap().unwrap().summary().unwrap();
         assert!(summary.contains("already published") && summary.contains("adoption pending"));
+        let legacy = |session: &Session| {
+            let mut saved = serde_json::to_value(session).unwrap();
+            saved["phase"]
+                .as_object_mut()
+                .unwrap()
+                .remove("published_at");
+            let prior: Session = serde_json::from_value(saved).unwrap();
+            serde_json::to_value(prior.continuation(&w).unwrap()).unwrap()
+        };
+        assert_eq!(legacy(&end), last["continuation"]);
+        let mut unrelated = resume();
+        unrelated.arg("Summarize the inventory only.");
+        let events = chat_json_output(unrelated.output().await.unwrap(), 0, "completed");
+        let next = events.last().unwrap();
+        assert_eq!(
+            next["clarification_receipts"],
+            last["clarification_receipts"]
+        );
+        assert_eq!(
+            next["continuation"],
+            json!({"outcome":"reply","saved_drafts":[]})
+        );
+        let reopened: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(legacy(&reopened), next["continuation"]);
+        assert_eq!(
+            serde_json::to_value(reopened.continuation(&w).unwrap()).unwrap(),
+            next["continuation"]
+        );
+        assert_eq!(w.read(&question).unwrap(), published);
+        assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
+        assert_eq!(requests.lock().unwrap().len(), 5);
         atomic_write(&w.path(asset).unwrap(), b"changed").unwrap();
         let stale = serde_json::to_value(end.continuation(&w).unwrap()).unwrap();
         assert!(stale.get("review_published_targets").is_none());
