@@ -335,7 +335,9 @@ Every model-requested MCP invocation is checked against user tool permissions, i
 
 ## Apply a published decision to one BRD
 
-In the originating Chat, choose a pending target from the published Question. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. If the Question captured a draft context, start from that exact version. After a confirmed save that leaves adoption pending, select `revise` again in the same session for the same Question and path. Each revision needs a fresh review and confirmation. The application follows confirmed saves from the published version and requires the exact bytes of the latest revision. Restoring an earlier version, including the original published draft, blocks another revision. External edits, unrelated saves or missing evidence block the handoff. Finish or clear an active Goal separately before starting.
+In the originating Chat, choose a pending target from the published Question. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
+
+After a confirmed save that leaves adoption pending, select `revise` again in the same session for the same Question and path. Each revision needs a fresh review and confirmation. The application follows confirmed saves from the published version and requires the exact bytes of the latest revision. Restoring an earlier version, including the original published draft, blocks another revision. External edits or unrelated saves to that BRD after publication block the handoff, as does missing evidence. Finish or clear an active Goal separately before starting.
 
 ```text
 /decision-draft create QUESTION-ID 04_Requirements/BRD-PRINT.md

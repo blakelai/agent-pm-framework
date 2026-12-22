@@ -155,6 +155,9 @@ pub(super) struct Phase {
     last: Option<(String, String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     published_at: Option<usize>,
+    // Preserve the history offset when another conclusion becomes the latest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    prior_publications: BTreeMap<String, (String, usize)>,
     #[serde(default)]
     publishing: Option<Publication>,
 }
@@ -173,6 +176,28 @@ struct Publication {
 }
 
 impl Phase {
+    fn record_publication(&mut self, digest: &str, path: String, sha: String, at: usize) {
+        if let Some((_, old_path, old_sha)) = self.last.take()
+            && let Some(old_at) = self.published_at
+        {
+            self.prior_publications.insert(old_path, (old_sha, old_at));
+        }
+        self.last = Some((digest.into(), path, sha));
+        self.published_at = Some(at);
+    }
+
+    // Explicit selection needs the native confirmation boundary for this
+    // exact conclusion. Passive Continue has a separate legacy projection.
+    pub(super) fn publication_boundary(&self, path: &str, sha: &str) -> Option<usize> {
+        if let Some((_, latest, digest)) = &self.last
+            && latest == path
+        {
+            return self.published_at.filter(|_| digest == sha);
+        }
+        let (digest, at) = self.prior_publications.get(path)?;
+        (digest == sha).then_some(*at)
+    }
+
     pub(super) fn applying_source(&self) -> bool {
         self.source_journal.is_some()
     }
@@ -1145,14 +1170,30 @@ impl Session {
                 self.phase.held.insert(path, reply);
             }
         }
-        self.phase.last = Some((digest.into(), p.path.clone(), hash(p.text.as_bytes())));
-        self.phase.published_at = Some(self.history.len());
+        self.phase.record_publication(
+            digest,
+            p.path.clone(),
+            hash(p.text.as_bytes()),
+            self.history.len(),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_boundaries_follow_exact_assets_across_rounds_and_reopen() {
+        let mut phase = Phase::default();
+        phase.record_publication("first", "a".into(), "sha-a".into(), 12);
+        phase.record_publication("second", "b".into(), "sha-b".into(), 29);
+        let phase: Phase = serde_json::from_value(serde_json::to_value(phase).unwrap()).unwrap();
+        assert_eq!(phase.publication_boundary("a", "sha-a"), Some(12));
+        assert_eq!(phase.publication_boundary("b", "sha-b"), Some(29));
+        assert_eq!(phase.publication_boundary("a", "sha-b"), None);
+        assert_eq!(phase.publication_boundary("b", "sha-a"), None);
+    }
 
     #[test]
     fn responses_projection_requires_the_exact_tool_result_and_preserves_other_items() {

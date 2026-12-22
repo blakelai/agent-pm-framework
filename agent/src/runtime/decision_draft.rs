@@ -176,8 +176,13 @@ impl Selection {
                 version,
                 expected_hash,
             };
+            let at = s
+                .phase
+                .publication_boundary(&selection.answer_path, &selection.answer_sha256)
+                .filter(|at| *at > 0 && *at <= s.history.len())
+                .context("Missing or invalid publication boundary for this decision")?;
             if !anchor.is_null() {
-                selection.verify_tip(w, s, anchor)?;
+                selection.verify_tip(w, s, anchor, at)?;
             }
             return Ok(selection);
         }
@@ -186,7 +191,7 @@ impl Selection {
 
     // History can expose a missing or reordered ledger entry, but cannot
     // authorize a revision. Match local executions, not reusable wire IDs.
-    fn saved_outputs<'a>(&self, s: &'a Session) -> Result<Vec<(&'a str, &'a str)>> {
+    fn saved_outputs<'a>(&self, s: &'a Session, at: usize) -> Result<Vec<(&'a str, &'a str)>> {
         let reviewed: std::collections::BTreeSet<_> = s
             .draft_reviews
             .iter()
@@ -194,7 +199,7 @@ impl Selection {
             .filter_map(|r| r.execution_id.as_deref())
             .collect();
         let mut saves = Vec::new();
-        for (index, item) in s.history.iter().enumerate() {
+        for (index, item) in s.history.iter().enumerate().skip(at) {
             let Some(wire) = replay::result_id(item)? else {
                 continue;
             };
@@ -222,7 +227,7 @@ impl Selection {
 
     // Start from the immutable publication even when disk matches it. Only
     // compare disk after consuming every confirmed successor in journal order.
-    fn verify_tip(&self, w: &Workspace, s: &Session, anchor: &Value) -> Result<()> {
+    fn verify_tip(&self, w: &Workspace, s: &Session, anchor: &Value, at: usize) -> Result<()> {
         let initial = records::positive_version(anchor)?;
         let mut cursor = Self {
             version: Some(initial),
@@ -231,12 +236,32 @@ impl Selection {
             kind: tools::string(anchor, "kind")?.to_owned(),
             ..self.clone()
         };
-        let mut outputs = self.saved_outputs(s)?.into_iter();
+        // Use the same native history ordinals as the operation archive.
+        // A pre-publication save says nothing about the confirmed snapshot.
+        let mut executions = std::collections::BTreeMap::new();
+        for (&index, calls) in &s.tool_executions {
+            for id in calls.values() {
+                ensure!(
+                    executions.insert(id, index).is_none(),
+                    "Ambiguous tool execution"
+                );
+            }
+        }
+        let mut outputs = self.saved_outputs(s, at)?.into_iter();
         let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
-        let mut baseline = None;
         let mut last = None;
         for call in store.calls(&s.id)? {
             if call.name != "write_draft" {
+                continue;
+            }
+            let item = executions.get(&call.call_id).copied();
+            let operation = item.and_then(|i| s.selection_at(i));
+            if item.is_some_and(|i| i < at) {
+                ensure!(
+                    !operation
+                        .is_some_and(|(_, prior)| prior.question_sha256 == self.question_sha256),
+                    "Publication boundary conflicts with an earlier selected operation"
+                );
                 continue;
             }
             // Apply revalidates after begin_call. Only the current pending
@@ -270,9 +295,6 @@ impl Selection {
             let review =
                 grilling::adoption::verified_review(s, &call.call_id, &self.target, &result)?
                     .context("Missing verified BRD review")?;
-            // The ordinary writer supplies the initial version, inherits
-            // omitted versions on edit, and renders provenance. The verified
-            // packet contains those persisted bytes. Raw input may not.
             let meta = parse_note(&review.packet.candidate)?.0;
             let version = records::positive_version(&meta)?;
             ensure!(
@@ -282,18 +304,9 @@ impl Selection {
                     && meta["doc_status"] == "draft",
                 "Invalid BRD save identity"
             );
-            let previous = s.selection_for_execution(&call.call_id);
-            if last.is_none()
-                && version <= initial
-                && previous.is_none_or(|p| p.question_sha256 != self.question_sha256)
-            {
-                // Several ordinary edits may share the publication version.
-                // Only their final output can match the anchor. None advances it.
-                baseline = Some(&review.candidate_sha256);
-                continue;
-            }
             ensure!(
-                previous == Some(&cursor) && cursor.proposed_version(&args)? == version,
+                operation.is_some_and(|(start, previous)| start >= at && previous == &cursor)
+                    && cursor.proposed_version(&args)? == version,
                 "BRD save belongs to a different decision or target"
             );
             let preview = &result["applied_preview"];
@@ -313,10 +326,6 @@ impl Selection {
             cursor.version = Some(version);
             last = Some(call.call_id);
         }
-        ensure!(
-            baseline.is_none_or(|digest| anchor["sha256"] == *digest),
-            "BRD save differs from the published draft context"
-        );
         ensure!(outputs.next().is_none(), "Missing BRD save receipt");
         if let Some(id) = last {
             ensure!(

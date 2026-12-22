@@ -73,26 +73,18 @@ impl Session {
         }
     }
 
-    pub(super) fn selection_for_execution(&self, id: &str) -> Option<&decision_draft::Selection> {
-        let (&item, _) = self
-            .tool_executions
-            .iter()
-            .rev()
-            .find(|(_, calls)| calls.values().any(|v| v == id))?;
+    pub(super) fn selection_at(&self, item: usize) -> Option<(usize, &decision_draft::Selection)> {
         if let Some(op) = &self.operation
             && item >= op.start
         {
-            return op.selection.as_ref();
+            return Some((op.start, op.selection.as_ref()?));
         }
-        self.past_decision_drafts
-            .iter()
-            .rev()
-            .find(|old| {
-                old.history_range
-                    .as_ref()
-                    .is_some_and(|range| range.contains(&item))
-            })
-            .map(|old| &old.selection)
+        self.past_decision_drafts.iter().rev().find_map(|old| {
+            let range = old.history_range.as_ref()?;
+            range
+                .contains(&item)
+                .then_some((range.start, &old.selection))
+        })
     }
 
     pub(super) fn begin_operation(&mut self) {
