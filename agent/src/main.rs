@@ -868,13 +868,17 @@ async fn main() -> Result<()> {
                 }
             };
             let goal = session.goal.as_ref().map(|goal| goal.report(&workspace));
+            let task = session.task_status(&workspace)?;
             if json {
                 println!(
                     "{}",
-                    serde_json::json!({"session_id": session.id,"session_status":session.status,"goal":goal})
+                    serde_json::json!({"session_id": session.id,"session_status":session.status,"goal":goal,"task":task})
                 );
             } else {
                 println!("Session {} · {:?}", session.id, session.status);
+                if let Some(task) = task {
+                    println!("{}", task.summary());
+                }
                 if let Some(goal) = goal {
                     print!("\n{}", goal.markdown());
                 } else {

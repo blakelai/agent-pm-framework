@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -129,18 +129,13 @@ pub fn set(workspace: &Workspace, session: &mut Session, mut criteria: Criteria)
         );
         workspace.path(path)?;
     }
-    let goal = Goal::new(criteria);
-    let id = &goal.id;
-    session.history.push(json!({"role":"user","content":format!("[Application control: the operator set task goal {id}. Use its saved objective, draft targets and completion criteria in the current instructions.]" )}));
-    session.goal = Some(goal);
+    session.install_goal(Goal::new(criteria));
     Ok(())
 }
 
 pub fn clear(session: &mut Session) -> Result<()> {
     editable(session)?;
-    ensure!(session.goal.take().is_some(), "This session has no goal");
-    session.history.push(json!({"role":"user","content":"[Application control: the operator cleared the saved task goal.]"}));
-    Ok(())
+    session.clear_goal()
 }
 
 fn current(workspace: &Workspace, receipt: &Receipt) -> bool {
@@ -150,6 +145,10 @@ fn current(workspace: &Workspace, receipt: &Receipt) -> bool {
 }
 
 impl Goal {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn is_active(&self) -> bool {
         self.completed_at.is_none()
     }

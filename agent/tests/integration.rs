@@ -622,6 +622,14 @@ async fn manual_cancellation_stops_long_running_chat_and_preserves_completed_too
     let saved: Session = rt.store.load(&s.id).unwrap();
     assert_eq!(saved.status, Status::Cancelled);
     assert_eq!(rt.store.calls(&s.id).unwrap().len(), 40);
+    assert_eq!(
+        serde_json::to_value(saved.turn_result()).unwrap(),
+        "interrupted"
+    );
+    assert_eq!(
+        serde_json::to_value(saved.task_status(&rt.workspace).unwrap()).unwrap()["state"],
+        "suspended"
+    );
     let ledger = saved.request_ledger.unwrap();
     assert_eq!(ledger.requests.len(), 41);
     assert!(matches!(
@@ -1592,6 +1600,12 @@ async fn context_compaction_replays_long_sessions_in_both_protocols_and_preserve
         let store =
             pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let mut session = Session::new(&cfg, "workflow").unwrap();
+        let objective = "Review this exact scope across turns. 保留原始目標。";
+        Runtime::open(w.clone(), cfg.clone())
+            .await
+            .unwrap()
+            .input(&mut session, objective)
+            .unwrap();
         let question = "07_Decisions/QUESTION-COMPACTION.md";
         let question_text = "Who owns the approval policy?";
         let text = note(json!({"id":"QUESTION-COMPACTION","type":"question","title":question_text,"blocking_scope":"records",
@@ -1649,6 +1663,8 @@ async fn context_compaction_replays_long_sessions_in_both_protocols_and_preserve
             0,
             "waiting_clarification",
         );
+        let task = &first.last().unwrap()["task"];
+        assert_eq!(task["objective"], objective);
         let event = first
             .iter()
             .find(|event| event["type"] == "context.compacted")
@@ -1702,6 +1718,8 @@ async fn context_compaction_replays_long_sessions_in_both_protocols_and_preserve
                 .any(|event| event["type"] == "context.compacted"
                     && event["archived_items"].as_u64().unwrap() > archived as u64)
         );
+        assert_eq!(resumed.last().unwrap()["task"], *task);
+        assert_eq!(extended.last().unwrap()["task"], *task);
         let saved: Session = store.load(&session.id).unwrap();
         assert_eq!(&saved.history[..original.len()], original);
         assert_eq!(saved.request_ledger.unwrap().requests.len(), 3);
@@ -1713,6 +1731,14 @@ async fn context_compaction_replays_long_sessions_in_both_protocols_and_preserve
         };
         for (index, request) in requests.iter().enumerate() {
             let items = request[field].as_array().unwrap();
+            let system = request["instructions"]
+                .as_str()
+                .or_else(|| items[0]["content"].as_str())
+                .unwrap();
+            assert!(system.contains(objective) && system.contains(task["id"].as_str().unwrap()));
+            assert!(
+                !system.contains("Keep the approval owner open and continue independent review.")
+            );
             let content = items[digest_index]["content"].as_str().unwrap();
             let (_, data) = content.split_once('\n').unwrap();
             let digest: Value = serde_json::from_str(data).unwrap();
@@ -2117,6 +2143,8 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
     .await;
     let id = set["session_id"].as_str().unwrap();
     assert_eq!(set["goal"]["status"], "active");
+    assert_eq!(set["task"]["id"], set["goal"]["id"]);
+    assert_eq!(set["task"]["state"], "active");
     assert!(requests.lock().unwrap().is_empty());
 
     let first = chat_json_output(
@@ -2129,6 +2157,8 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
         "completed",
     );
     assert_eq!(first.last().unwrap()["goal"]["status"], "active");
+    assert_eq!(first.last().unwrap()["task"], set["task"]);
+    assert_eq!(first.last().unwrap()["turn_result"], "reply");
     assert!(!w.path(target).unwrap().exists());
     let second = chat_json_output(
         json_chat(&w)
@@ -2160,6 +2190,10 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
     std::fs::remove_file(&config_path).unwrap();
     let offline = goal_output(goal_command(&w).args(["status", "--session", id, "--json"])).await;
     assert_eq!(&offline["goal"], progress);
+    assert_eq!(offline["task"], second.last().unwrap()["task"]);
+    assert_eq!(offline["task"]["id"], set["goal"]["id"]);
+    assert_eq!(offline["task"]["state"], "active");
+    assert_eq!(offline["task"]["artifacts"][0]["state"], "saved");
     atomic_write(&config_path, config_text.as_bytes()).unwrap();
     let bad = w.path("04_Requirements/INVALID-GOAL-FIXTURE.md").unwrap();
     atomic_write(&bad, note(json!({"type":"prd","id":"INVALID-GOAL-FIXTURE","title":"An incomplete fixture","language":"en","version":1,"doc_status":"draft"}), "# An incomplete fixture").unwrap().as_bytes()).unwrap();
@@ -2194,6 +2228,11 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
         "completed",
     );
     let complete = &third.last().unwrap()["goal"];
+    assert_eq!(third.last().unwrap()["task"]["state"], "done");
+    assert_eq!(
+        third.last().unwrap()["task"]["objective"],
+        "Record the fixture review and validate it."
+    );
     assert_eq!(complete["status"], "completed", "{complete}");
     assert_eq!(
         complete["validation"]["report"]["call_id"],
@@ -2220,6 +2259,11 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
                 .unwrap()
                 .contains("Record the fixture review and validate it.")
         );
+        let instructions = req[4]["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            instructions.contains("Current application task")
+                && instructions.contains(set["task"]["id"].as_str().unwrap())
+        );
         assert!(
             req[3]["messages"]
                 .to_string()
@@ -2237,6 +2281,8 @@ async fn persistent_goal_completes_from_current_draft_and_later_native_validatio
     atomic_write(&w.path(target).unwrap(), changed.as_bytes()).unwrap();
     let stale = goal_output(goal_command(&w).args(["status", "--session", id, "--json"])).await;
     assert_eq!(stale["goal"]["status"], "stale");
+    assert_eq!(stale["task"]["state"], "blocked");
+    assert_eq!(stale["task"]["artifacts"][0]["state"], "stale");
     assert_eq!(stale["goal"]["completed_at"], complete["completed_at"]);
     assert_eq!(stale["goal"]["validation_current"], false);
     let cleared = goal_output(goal_command(&w).args(["clear", "--session", id, "--json"])).await;
@@ -2332,6 +2378,10 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
     let question = blocked.last().unwrap()["pending"]["questions"][0]
         .as_str()
         .unwrap();
+    assert_eq!(
+        blocked.last().unwrap()["task"]["state"],
+        "waiting_for_answer"
+    );
     let independent = chat_json_output(
         json_chat(&w)
             .args(["--session", id, "--independent"])
@@ -2387,6 +2437,7 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
 
     let before = preview.last().unwrap();
     assert_eq!(before["goal"]["status"], "active");
+    assert_eq!(before["task"]["state"], "waiting_for_confirmation");
     assert_eq!(before["goal"]["drafts"][0]["receipt"], Value::Null);
     assert!(!w.path(&target).unwrap().exists());
     let preview_id = before["pending"]["preview_id"].as_str().unwrap();
@@ -2659,6 +2710,8 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
         "failed",
     );
     assert_eq!(failure.last().unwrap()["continuation"]["outcome"], "failed");
+    assert_eq!(failure.last().unwrap()["turn_result"], "error");
+    assert_eq!(failure.last().unwrap()["task"]["state"], "recoverable");
     assert_eq!(failure.last().unwrap()["run"], Value::Null);
 
     cfg.session_limits.max_total_tokens = Some(0);
@@ -2695,6 +2748,7 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
         "needs_reconciliation",
     );
     assert_eq!(paused.last().unwrap()["pending"]["kind"], "reconciliation");
+    assert!(paused.last().unwrap().get("task").is_none());
     assert_eq!(
         paused.last().unwrap()["pending"]["call"]["call_id"],
         "interrupted"
@@ -13622,7 +13676,10 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
         );
         let last = events.last().unwrap();
         let op = &last["continuation"]["decision_draft"];
+        assert_eq!(last["turn_result"], "empty");
+        assert_eq!(last["task"]["state"], "recoverable");
         assert_eq!(op["state"], "pending");
+        assert_eq!(last["task"]["kind"], "decision_draft");
         assert_eq!(
             op["selection"]["question_sha256"],
             hash(published.as_bytes())
@@ -13827,6 +13884,8 @@ async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
         "{diagnostic}"
     );
     let refused = chat_json_output(run().arg("--json").output().await.unwrap(), 2, "failed");
+    assert_eq!(refused.last().unwrap()["turn_result"], "refused");
+    assert_eq!(refused.last().unwrap()["task"]["state"], "recoverable");
     assert_eq!(
         refused.last().unwrap()["continuation"]["outcome"],
         "refused"
@@ -14101,6 +14160,7 @@ impl DecisionFixture<'_> {
         let discard = self.chat(&["--discard-pending"], !unknown).await;
         if unknown {
             assert_eq!(discard["status"], "needs_reconciliation", "{discard}");
+            assert_eq!(discard["task"]["state"], "recoverable");
             let observation = "Checked disk, no new draft.";
             let end = self.chat(&["--reconcile", observation], true).await;
             assert_eq!(end["status"], "cancelled");
@@ -14257,6 +14317,12 @@ impl DecisionFixture<'_> {
             .push_back(chat("Summary only.", vec![]));
         let unrelated = self.chat(&["Summarize the inventory only."], true).await;
         assert!(unrelated["continuation"].get("decision_draft").is_none());
+        assert_eq!(
+            unrelated["task"]["objective"],
+            "Summarize the inventory only."
+        );
+        assert_ne!(status["task"]["id"], unrelated["task"]["id"]);
+        assert_eq!(unrelated["task"]["artifacts"], json!([]));
         {
             let req = self.observed.lock().unwrap();
             let last = req.last().unwrap();
@@ -14349,6 +14415,7 @@ impl DecisionFixture<'_> {
                         .any(|f| f.path == "90_Agent/Playbooks/04-BRD.md")
             }));
             let op = &preview["continuation"]["decision_draft"];
+            assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
             assert_eq!(op["state"], "pending");
             let pins = &op["selection"];
             assert_eq!(pins["expected_hash"], args["expected_hash"]);
@@ -14386,6 +14453,7 @@ impl DecisionFixture<'_> {
             }
             let reopened = self.chat(&[], true).await;
             assert_eq!(reopened["continuation"]["decision_draft"], *op);
+            assert_eq!(reopened["task"], preview["task"]);
             let apply = ["--apply-draft", token];
             if step == "unknown" {
                 let call = &saved.pending[0];
@@ -14456,6 +14524,12 @@ impl DecisionFixture<'_> {
                     hash(w.read(target).unwrap().as_bytes())
                 );
                 assert_eq!(result["decision_draft"]["selection"], *pins);
+                assert_eq!(end["task"]["id"], preview["task"]["id"]);
+                assert_eq!(end["task"]["state"] == "done", applied);
+                assert_eq!(
+                    end["task"]["artifacts"][0]["state"],
+                    if applied { "reflected" } else { "saved" }
+                );
                 assert_eq!(
                     result["decision_draft"]["state"],
                     if applied { "adopted" } else { "pending" },
@@ -14484,6 +14558,10 @@ impl DecisionFixture<'_> {
                     );
                     assert_eq!(w.read(target).unwrap(), original);
                     assert_eq!(
+                        serde_json::to_value(closed.task_status(w).unwrap()).unwrap()["state"],
+                        "done"
+                    );
+                    assert_eq!(
                         serde_json::to_value(closed.continuation(w).unwrap()).unwrap()["decision_draft"]
                             ["state"],
                         "adopted"
@@ -14496,6 +14574,9 @@ impl DecisionFixture<'_> {
                 .unwrap();
                 let stale = serde_json::to_value(saved.continuation(w).unwrap()).unwrap();
                 assert_eq!(stale["decision_draft"]["state"], "pending");
+                let task = serde_json::to_value(saved.task_status(w).unwrap()).unwrap();
+                assert_eq!(task["state"], "blocked");
+                assert_eq!(task["artifacts"][0]["state"], "stale");
                 assert_eq!(stale["saved_drafts"], json!([]));
                 atomic_write(&w.path(target).unwrap(), original.as_bytes()).unwrap();
             }
@@ -16803,6 +16884,11 @@ async fn chat_continuation_distinguishes_a_reply_from_a_saved_plan() {
         "completed",
     );
     assert_eq!(second.last().unwrap()["continuation"], end["continuation"]);
+    let next = &second.last().unwrap()["task"];
+    assert_ne!(end["task"]["id"], next["id"]);
+    assert_eq!(next["objective"], "Update 09_Operations/PLAN-TEST.md");
+    assert_eq!(next["state"], "active");
+    assert_eq!(next["artifacts"], json!([]));
     assert!(!w.path("09_Operations/PLAN-TEST.md").unwrap().exists());
     task.abort();
 }
@@ -16848,6 +16934,9 @@ async fn legacy_preview_apply_reports_only_the_confirmed_execution() {
     );
     let end = first.last().unwrap();
     assert_eq!(end["continuation"]["saved_drafts"][0]["path"], old_path);
+    assert_eq!(end["task"]["artifacts"][0]["path"], old_path);
+    assert_eq!(end["task"]["artifacts"][0]["state"], "saved");
+    assert_ne!(end["task"]["state"], "done");
     let id = end["session_id"].as_str().unwrap();
     let resume = || {
         let mut cmd = json_chat(&w);
@@ -16867,9 +16956,11 @@ async fn legacy_preview_apply_reports_only_the_confirmed_execution() {
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let mut legacy: Value = store.load(id).unwrap();
     legacy.as_object_mut().unwrap().remove("operation");
+    legacy.as_object_mut().unwrap().remove("chat_objective");
     store.save(id, &legacy).unwrap();
     let inspected = chat_json_output(resume().output().await.unwrap(), 0, "waiting_draft_review");
     assert!(inspected.last().unwrap().get("continuation").is_none());
+    assert!(inspected.last().unwrap().get("task").is_none());
     let apply = || {
         let mut cmd = resume();
         cmd.args(["--apply-draft", token]);
@@ -16908,4 +16999,144 @@ async fn legacy_preview_apply_reports_only_the_confirmed_execution() {
     assert_eq!(w.read(target).unwrap(), bytes);
     assert_eq!(requests.lock().unwrap().len(), 8);
     task.abort();
+}
+
+#[tokio::test]
+async fn chat_objective_must_reach_the_provider_after_answer_and_reopen() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        // Calibrate with an actual post-answer request, including the fixture
+        // governance and clarification receipts. The limit is strictly below 180000.
+        let measured = answer_with_objective(&protocol, 16_000, true, false).await;
+        let boundary = 16_000 + (180_000 - measured);
+        assert_eq!(
+            answer_with_objective(&protocol, boundary - 1, true, false).await,
+            179_999
+        );
+        answer_with_objective(&protocol, boundary, true, true).await;
+        answer_with_objective(&protocol, 190_000, true, true).await;
+        answer_with_objective(&protocol, 190_000, false, false).await;
+    }
+}
+
+async fn answer_with_objective(
+    protocol: &Protocol,
+    bytes: usize,
+    compact_on_answer: bool,
+    blocked: bool,
+) -> usize {
+    let (_dir, w) = fixture();
+    let ask = fixture_reply(
+        protocol,
+        "",
+        vec![call(
+            0,
+            "owner",
+            "ask_clarification",
+            json!({"question":"Who owns review?","body":"A named reviewer is required."}),
+        )],
+    );
+    let reply = context_reply(protocol);
+    let (url, _, requests, server) = server(vec![ask, reply.clone(), reply]).await;
+    let mut cfg = config(url, protocol.clone());
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&cfg).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "workflow").unwrap();
+    const CONDITION: &str = "Preserve delivery condition ALPHA-371.";
+    let half = bytes / 2;
+    let objective = format!(
+        "{}{CONDITION}{}",
+        "a".repeat(half),
+        "b".repeat(bytes - half - CONDITION.len())
+    );
+    // Exercise compaction on either side of the original input.
+    let pressure = |s: &mut Session| {
+        compact_fixture_exchange(
+            &mut s.history,
+            protocol,
+            "large",
+            Some(json!({"content":"x".repeat(710_000)})),
+        )
+    };
+    if !compact_on_answer {
+        pressure(&mut session);
+    }
+    rt.input(&mut session, &objective).unwrap();
+    let resume = || {
+        let mut cmd = json_chat(&w);
+        cmd.args(["--session", &session.id]);
+        cmd
+    };
+    let first = chat_json_output(resume().output().await.unwrap(), 0, "waiting_clarification");
+    let paused = first.last().unwrap();
+    let path = paused["pending"]["questions"][0].as_str().unwrap();
+    let mut saved: Session = rt.store.load(&session.id).unwrap();
+    if compact_on_answer {
+        pressure(&mut saved);
+        rt.store.save(&session.id, &saved).unwrap();
+    } else {
+        assert!(first.iter().any(|e| e["type"] == "context.compacted"));
+        // Changing the model on the same endpoint uses portable replay.
+        cfg.providers.get_mut("fixture").unwrap().model = "fixture-second".into();
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&cfg).unwrap().as_bytes(),
+        )
+        .unwrap();
+    }
+    let output = resume()
+        .args(["--answer", path, "Operations owns the review."])
+        .output()
+        .await
+        .unwrap();
+    let second = if blocked {
+        chat_json_output(output, 2, "failed")
+    } else {
+        chat_json_output(output, 0, "waiting_clarification")
+    };
+    assert_eq!(
+        second.iter().any(|e| e["type"] == "context.compacted"),
+        compact_on_answer
+    );
+    let end = second.last().unwrap();
+    assert_eq!(end["task"]["id"], paused["task"]["id"]);
+    assert!(end["task"]["objective"] == objective);
+    if blocked {
+        assert!(
+            end["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("full task objective")
+        );
+        let reopened = chat_json_output(resume().output().await.unwrap(), 2, "failed");
+        assert!(reopened.last().unwrap()["task"]["objective"] == objective);
+        let stored: Session = rt.store.load(&session.id).unwrap();
+        assert_eq!(stored.request_ledger.unwrap().requests.len(), 1);
+    }
+    let outbound = requests.lock().unwrap();
+    assert_eq!(outbound.len(), if blocked { 1 } else { 2 });
+    let mut last_size = 0;
+    for request in outbound.iter() {
+        let (system, messages) = match protocol {
+            Protocol::ChatCompletions => (&request["messages"][0]["content"], &request["messages"]),
+            Protocol::Responses => (&request["instructions"], &request["input"]),
+        };
+        last_size = system.as_str().unwrap().len();
+        assert!(
+            system.as_str().unwrap().contains(&objective)
+                || messages
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["role"] == "user" && m["content"] == objective)
+        );
+    }
+    if !compact_on_answer {
+        assert_eq!(outbound[1]["model"], "fixture-second");
+    }
+    server.abort();
+    last_size
 }

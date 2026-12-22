@@ -69,6 +69,10 @@ enum Line<'a> {
     Finished {
         #[serde(skip_serializing_if = "Option::is_none")]
         continuation: Option<&'a pm_agent::runtime::Continuation>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        task: Option<&'a pm_agent::runtime::Task>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turn_result: Option<pm_agent::runtime::TurnResult>,
         status: Status,
         run: Option<&'a str>,
         pending: Option<Pending<'a>>,
@@ -310,8 +314,14 @@ impl Stream {
             .into_values()
             .filter(|artifact| w.path(&artifact.path).is_ok_and(|p| p.is_file()))
             .collect();
-        let (continuation, clarification_receipts) = session.continuation_and_receipts(w)?;
+        let pm_agent::runtime::Progress {
+            continuation,
+            task,
+            receipts: clarification_receipts,
+        } = session.progress(w)?;
         self.emit(Line::Finished {
+            task: task.as_ref(),
+            turn_result: session.turn_result(),
             continuation: continuation.as_ref(),
             status: session.status,
             run,
@@ -330,6 +340,8 @@ impl Stream {
         let artifacts: Vec<_> = std::mem::take(&mut self.artifacts).into_values().collect();
         self.emit(Line::Finished {
             continuation: None,
+            task: None,
+            turn_result: None,
             status: Status::Failed,
             run: None,
             pending: None,

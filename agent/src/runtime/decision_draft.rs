@@ -15,7 +15,7 @@ enum Action {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Selection {
     action: Action,
-    question_id: String,
+    pub(super) question_id: String,
     question: String,
     question_sha256: String,
     question_version: Value,
@@ -166,17 +166,6 @@ impl Runtime {
             .verify(&self.workspace, s)
             .context("Selection changed or unavailable. Reopen /decision-draft")?;
         self.begin_decision(s, choice.selection)
-    }
-
-    fn begin_decision(&self, s: &mut Session, selection: Selection) -> Result<()> {
-        // Audit the choice without replaying a command as ordinary conversational intent.
-        s.history.push(json!({"role":"user","content":"[Operator selected a single BRD operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
-        s.status = Status::Ready;
-        s.last_output.clear();
-        s.begin_operation();
-        s.operation.as_mut().unwrap().selection = Some(selection);
-        s.decision_dispatch = true;
-        self.save(s)
     }
 }
 

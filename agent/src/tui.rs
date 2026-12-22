@@ -1455,6 +1455,11 @@ fn dispatch(
         return Ok(None);
     }
     if input == "/goal" {
+        if let Some(session) = &app.session
+            && let Some(task) = session.task_status(workspace)?
+        {
+            app.append(&task.summary());
+        }
         let goal = app
             .session
             .as_ref()
@@ -3915,6 +3920,7 @@ command = "this-command-must-not-run"
             .is_none()
         );
         assert!(app.output.contains("Draft the supplied behavior"));
+        assert!(app.output.contains(&format!("Task {} · Active", report.id)));
         assert_eq!(app.input.text, "Preserved composer text");
         assert!(
             dispatch(
