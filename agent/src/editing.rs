@@ -853,15 +853,18 @@ impl Edit {
     pub fn preview(&self, w: &Workspace) -> Result<Preview> {
         let (d, content, mut warnings) = self.validated_candidate(w)?;
         let mut planning_changes = vec![];
+        let mut planning_pin = None;
         if matches!(
             d.path.as_str(),
             "06_Delivery/People.md" | "06_Delivery/Iterations.md" | "06_Delivery/Planning.md"
         ) || d.kind == "pbi"
         {
             check_period_references(w, &d)?;
-            match planning::preview(w, &d.path, &content) {
+            let forecast = planning::preview(w, &d, &content).context("Planning check failed")?;
+            planning_pin = Some(forecast.fingerprint);
+            match forecast.after {
                 Ok(plan) => {
-                    planning_changes = crate::schedule::impact(planning::calculate(w), &plan);
+                    planning_changes = crate::schedule::impact(forecast.before, &plan);
                     warnings.extend(plan.messages);
                 }
                 Err(e) if e.downcast_ref::<planning::Incomplete>().is_some() => {
@@ -878,7 +881,10 @@ impl Edit {
             changes,
             warnings,
             planning_changes,
-            context: context(w)?,
+            context: match planning_pin {
+                Some(pin) => format!("{}:{pin}", context(w)?),
+                None => context(w)?,
+            },
             before: self.original.clone(),
         })
     }

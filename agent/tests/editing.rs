@@ -156,7 +156,18 @@ fn iterations_and_forecast_date_are_checked_without_inventing_capacity() {
     assert!(e.preview(&w).unwrap_err().to_string().contains("overlap"));
     e.apply(&Target::Cell(0, 1, 1), "2026-11-16").unwrap();
     save(&w, &e);
+    let mut e = Edit::load(&w, "06_Delivery/Iterations.md").unwrap();
+    e.apply(&Target::Cell(0, 0, 2), "2026-11-06").unwrap();
+    assert!(format!("{:#}", e.preview(&w).unwrap_err()).contains("calendar days"));
     let mut e = Edit::load(&w, "06_Delivery/Planning.md").unwrap();
+    set(&mut e, "as_of", "2026-11-03");
+    assert!(
+        e.preview(&w)
+            .unwrap()
+            .planning_changes
+            .iter()
+            .any(|line| line.contains("Time basis changed: 2026-11-02 → 2026-11-03"))
+    );
     assert!(
         e.apply(&Target::Property("as_of".into()), "2026-2-3")
             .is_err()
@@ -854,4 +865,108 @@ fn assignment_checks_the_candidate_owner_and_prerequisites_on_every_path() {
     let draft = workspace::note(meta, &body).unwrap();
     w.save_draft(path, &draft, Some(&pin), &citations).unwrap();
     assert_eq!(planning::calculate(&w).unwrap().items[0].sprint, Some(1));
+}
+
+#[test]
+fn unchanged_display_does_not_authorize_save_after_planning_input_drift() {
+    let (_dir, w) = fixture();
+    let path = "06_Delivery/People.md";
+    let original = w.read(path).unwrap();
+    let mut edit = Edit::load(&w, path).unwrap();
+    edit.apply(&Target::Cell(0, 0, 4), "0.5").unwrap();
+    let reviewed = edit.preview(&w).unwrap();
+    let locale = "tools/locales/en.json";
+    workspace::atomic_write(
+        &w.path(locale).unwrap(),
+        format!(
+            "{}\n",
+            std::fs::read_to_string(w.path(locale).unwrap()).unwrap()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let current = edit.preview(&w).unwrap();
+    assert_eq!(reviewed.planning_changes, current.planning_changes);
+    assert!(edit.save(&w, &reviewed).is_err());
+    assert_eq!(w.read(path).unwrap(), original);
+    assert_ne!(
+        current.fingerprint().unwrap(),
+        reviewed.fingerprint().unwrap()
+    );
+    let saved = edit.save(&w, &current).unwrap();
+    assert!(saved.audit_path.is_some());
+    assert!(edit.save(&w, &current).is_err());
+    assert_eq!(
+        std::fs::read_dir(w.path("90_Agent/Runs").unwrap())
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn interrupted_application_blocks_planning_preview_and_save() {
+    let (_dir, w) = fixture();
+    let mut edit = Edit::load(&w, schedule::PEOPLE).unwrap();
+    edit.apply(&Target::Cell(0, 0, 4), "0.5").unwrap();
+    let preview = edit.preview(&w).unwrap();
+    workspace::atomic_write(
+        &w.path(".pm-agent/planning-scenario-apply.json").unwrap(),
+        b"{}",
+    )
+    .unwrap();
+    assert!(format!("{:#}", edit.preview(&w).unwrap_err()).contains("scenario recover"));
+    assert!(edit.save(&w, &preview).is_err());
+    assert!(planning::calculate(&w).is_err());
+}
+
+#[test]
+fn unconfigured_periods_allow_pbi_edits_but_recheck_missing_planning_note() {
+    let (_dir, w) = fixture();
+    let path = "05_Backlog/PBI-1.md";
+    let mut edit = Edit::load(&w, path).unwrap();
+    set(&mut edit, "title", "Changed during setup");
+    let config = w.read(schedule::PLANNING).unwrap();
+    std::fs::remove_file(w.path(schedule::PLANNING).unwrap()).unwrap();
+    // Configured periods still require a readable Planning note.
+    assert!(format!("{:#}", edit.preview(&w).unwrap_err()).contains("Planning.md"));
+    for note in [schedule::PEOPLE, schedule::ITERATIONS] {
+        let empty = w
+            .read(note)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.contains("Fixture person") && !line.contains("Synthetic goal"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        workspace::atomic_write(&w.path(note).unwrap(), empty.as_bytes()).unwrap();
+    }
+    let reviewed = edit.preview(&w).unwrap();
+    let blocked = planning::run(&w, &[]).unwrap();
+    assert_eq!(blocked["successful"], false);
+    assert_eq!(blocked["reports"], json!([]));
+    assert!(
+        planning::calculate(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("add periods")
+    );
+    assert!(
+        reviewed
+            .warnings
+            .iter()
+            .any(|s| s.contains("Forecast unavailable") && s.contains("add periods"))
+    );
+    workspace::atomic_write(&w.path(schedule::PLANNING).unwrap(), config.as_bytes()).unwrap();
+    let present = edit.preview(&w).unwrap();
+    assert_eq!(present.warnings, reviewed.warnings);
+    assert_ne!(
+        present.fingerprint().unwrap(),
+        reviewed.fingerprint().unwrap()
+    );
+    assert!(edit.save(&w, &reviewed).is_err());
+    std::fs::remove_file(w.path(schedule::PLANNING).unwrap()).unwrap();
+    assert!(edit.save(&w, &present).is_err());
+    let fresh = edit.preview(&w).unwrap();
+    edit.save(&w, &fresh).unwrap();
+    assert!(w.read(path).unwrap().contains("Changed during setup"));
 }

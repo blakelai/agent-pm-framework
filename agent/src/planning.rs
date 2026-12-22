@@ -322,9 +322,6 @@ fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
     ensure!(!result.is_empty(), "Empty estimate");
     Ok(result)
 }
-fn read(workspace: &Workspace, path: &str) -> Result<(Value, String)> {
-    parse_note(&workspace.read(path)?).with_context(|| path.to_owned())
-}
 fn optional_date(meta: &Value, key: &str) -> Result<Option<NaiveDate>> {
     match &meta[key] {
         Value::Null => Ok(None),
@@ -369,46 +366,45 @@ fn dependency<'a>(reference: &str, docs: &'a [Document]) -> Result<&'a str> {
 
 /// Read and validate the current inputs without changing project records.
 pub fn calculate(workspace: &Workspace) -> Result<Forecast> {
-    calculate_with(workspace, &Catalog::load(workspace)?, None)
-}
-/// Evaluate a single proposed document without writing it or a report.
-pub(crate) fn preview(workspace: &Workspace, path: &str, content: &str) -> Result<Forecast> {
-    calculate_with(workspace, &Catalog::load(workspace)?, Some((path, content)))
-}
-fn calculate_with(
-    workspace: &Workspace,
-    t: &Catalog,
-    replacement: Option<(&str, &str)>,
-) -> Result<Forecast> {
     crate::scenarios::require_no_pending_apply(workspace)?;
-    check_links(workspace)?;
-    let read_input = |path: &str| {
-        if let Some((target, content)) = replacement.filter(|(target, _)| *target == path) {
-            parse_note(content).with_context(|| target.to_owned())
-        } else {
-            read(workspace, path)
+    PinnedInputs::capture_for_forecast(workspace, None)?
+        .0
+        .forecast(&BTreeMap::new())
+}
+
+pub(crate) struct EditForecast {
+    pub before: Result<Forecast>,
+    pub after: Result<Forecast>,
+    pub fingerprint: String,
+}
+
+pub(crate) fn preview(w: &Workspace, candidate: &Document, content: &str) -> Result<EditForecast> {
+    crate::scenarios::require_no_pending_apply(w)?;
+    // Judge the exact bytes that save will write, including normalized body lines.
+    let mut item = candidate.clone();
+    (item.metadata, item.body) = parse_note(content)?;
+    let (mut inputs, edited) = PinnedInputs::capture_for_forecast(w, Some(&item))?;
+    let fingerprint = hash(&serde_json::to_vec(&(&inputs.pins, &edited))?);
+    let before = inputs.forecast(&BTreeMap::new());
+    inputs.decisions.extend(edited);
+    if item.kind == "pbi" {
+        match inputs.items.binary_search_by(|d| d.path.cmp(&item.path)) {
+            Ok(i) => inputs.items[i] = item,
+            Err(i) => inputs.items.insert(i, item),
         }
-    };
-    let documents = || -> Result<Vec<Document>> {
-        let mut documents = workspace.documents()?;
-        if let Some((path, content)) = replacement {
-            let (metadata, body) = parse_note(content)?;
-            documents.retain(|d| d.path != path);
-            documents.push(Document {
-                path: path.into(),
-                title: metadata["title"].as_str().unwrap_or(path).into(),
-                kind: metadata["type"].as_str().unwrap_or("").into(),
-                id: metadata["id"].as_str().map(String::from),
-                hash: hash(content.as_bytes()),
-                metadata,
-                body,
-            });
-        }
-        Ok(documents)
-    };
-    let docs = documents()?;
-    let decisions = crate::runtime::applicability(workspace, &docs)?;
-    calculate_from(t, read_input, || Ok(docs), &decisions, &BTreeMap::new())
+    } else {
+        let note = inputs
+            .notes
+            .get_mut(candidate.path.as_str())
+            .context("Unknown planning input")?;
+        *note = content.to_owned();
+    }
+    let after = inputs.forecast(&BTreeMap::new());
+    Ok(EditForecast {
+        before,
+        after,
+        fingerprint,
+    })
 }
 
 fn check_links(workspace: &Workspace) -> Result<()> {
@@ -445,6 +441,22 @@ pub(crate) struct PinnedInputs {
 
 impl PinnedInputs {
     pub fn capture(w: &Workspace) -> Result<Self> {
+        // Stored scenarios and published reports require a complete input set.
+        let (inputs, _) = Self::capture_for_forecast(w, None)?;
+        for path in INPUTS {
+            inputs.note(path)?;
+        }
+        Ok(inputs)
+    }
+
+    fn note(&self, path: &str) -> Result<&str> {
+        self.notes
+            .get(path)
+            .map(String::as_str)
+            .with_context(|| format!("Missing planning input: {path}"))
+    }
+
+    fn capture_for_forecast(w: &Workspace, item: Option<&Document>) -> Result<(Self, Decisions)> {
         check_links(w)?;
         let settings = "00_Governance/Settings.md";
         let settings_hash = hash(w.read(settings)?.as_bytes());
@@ -452,12 +464,17 @@ impl PinnedInputs {
         let mut pins = BTreeMap::from([(settings.into(), settings_hash), catalog.source.clone()]);
         let mut notes = BTreeMap::new();
         for path in INPUTS {
+            // Absence is represented by a missing pin. A forecast may stop
+            // at empty iterations before it needs the next note.
+            if !w.path(path)?.try_exists()? {
+                continue;
+            }
             let text = w.read(path)?;
             pins.insert(path.into(), hash(text.as_bytes()));
             notes.insert(path, text);
         }
         let docs = w.documents()?;
-        let decisions = crate::runtime::applicability(w, &docs)?;
+        let (decisions, edited) = crate::runtime::applicability_for_edit(w, &docs, item)?;
         for (path, decision) in &decisions {
             pins.insert(
                 format!("estimate:{path}"),
@@ -469,13 +486,16 @@ impl PinnedInputs {
             .filter(|d| managed(d) && d.kind == "pbi")
             .collect();
         pins.extend(items.iter().map(|d| (d.path.clone(), d.hash.clone())));
-        Ok(Self {
-            pins,
-            decisions,
-            items,
-            notes,
-            catalog,
-        })
+        Ok((
+            Self {
+                pins,
+                decisions,
+                items,
+                notes,
+                catalog,
+            },
+            edited,
+        ))
     }
 
     pub fn forecast(&self, moves: &BTreeMap<String, Option<i64>>) -> Result<Forecast> {
@@ -509,7 +529,7 @@ impl PinnedInputs {
     ) -> Result<Forecast> {
         calculate_from(
             &self.catalog,
-            |path| parse_note(&self.notes[path]).with_context(|| path.to_owned()),
+            |path| parse_note(self.note(path)?).with_context(|| path.to_owned()),
             documents,
             &self.decisions,
             moves,

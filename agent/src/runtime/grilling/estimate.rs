@@ -799,6 +799,15 @@ fn semantic_pin(d: &Document) -> Result<String> {
 // Preserve all scope prose, original estimates, roles and dependency metadata.
 // Only progress fields and a parsed remaining-effort table may vary.
 fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
+    execution_pin_with(records, d, None, &mut BTreeMap::new())
+}
+
+fn execution_pin_with(
+    records: &records::Records,
+    d: &Document,
+    overlay: Option<&Document>,
+    digests: &mut BTreeMap<String, Result<String>>,
+) -> Result<String> {
     use crate::planning::{ESTIMATE, REMAINING, effort, estimate_range, estimate_rows};
     let m = &d.metadata;
     let state = records::string(m, "delivery_status")?;
@@ -831,6 +840,10 @@ fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
     let mut inputs = BTreeMap::new();
     for key in ["parents", "satisfies", "origins", "evidence"] {
         for target in records.targets(m.get(key).filter(|v| !v.is_null()), &[])? {
+            let target = overlay
+                .filter(|edit| edit.path == target.path)
+                .cloned()
+                .unwrap_or(target);
             inputs.insert(target.path.clone(), target);
         }
     }
@@ -873,10 +886,19 @@ fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
                     docs.values()
                         .any(|v| v["path"] == path && v["file_sha256"] == pinned)
                 });
-            ensure!(
-                snapshot || crate::sources::citation_digest(&records.workspace, &path)? == pinned,
-                "Estimate source changed: {path}"
-            );
+            if snapshot {
+                continue;
+            }
+            let digest = if let Some(edit) = overlay.filter(|edit| edit.path == path) {
+                &edit.hash
+            } else {
+                digests
+                    .entry(path.clone())
+                    .or_insert_with(|| crate::sources::citation_digest(&records.workspace, &path))
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?
+            };
+            ensure!(digest == &pinned, "Estimate source changed: {path}");
         }
     }
     let mut body = d.body.clone();
@@ -1043,18 +1065,22 @@ impl Phase {
 
 use crate::planning::{Applicability, EstimateState};
 
-pub(crate) fn applicability(
+type Decisions = BTreeMap<String, Applicability>;
+
+pub(crate) fn applicability(w: &Workspace, docs: &[Document]) -> Result<Decisions> {
+    Ok(applicability_for_edit(w, docs, None)?.0)
+}
+
+// Verify each publication once. An edit may affect its own package and
+// any package that pins the edited document as evidence.
+pub(crate) fn applicability_for_edit(
     w: &Workspace,
     docs: &[Document],
-) -> Result<BTreeMap<String, Applicability>> {
-    let mut output = BTreeMap::new();
-
-    let mut add = |path: &str, value: Applicability| {
-        output
-            .entry(path.to_owned())
-            .and_modify(|existing: &mut Applicability| existing.state = EstimateState::Pending)
-            .or_insert(value);
-    };
+    candidate: Option<&Document>,
+) -> Result<(Decisions, Decisions)> {
+    let mut digests = BTreeMap::new();
+    let mut output = Decisions::new();
+    let mut edited = Decisions::new();
     let index = std::cell::OnceCell::new();
     // A removed/replaced Question cannot silently restore old table values.
     for (session, phase) in published_phases(w)? {
@@ -1126,62 +1152,68 @@ pub(crate) fn applicability(
                     }
             });
             for path in b.scope.packages() {
-                let current = valid
-                    && docs.iter().find(|d| d.path == *path).is_some_and(|d| {
-                        if b.full && !b.scope.execution_pins.is_empty() {
-                            index
-                                .get_or_init(|| records::Records::for_edit(w).ok())
-                                .as_ref()
-                                .is_some_and(|r| {
-                                    execution_pin(r, d).is_ok_and(|pin| {
-                                        b.scope.execution_pins.get(path) == Some(&pin)
-                                    })
-                                })
-                        } else {
-                            b.scope.current(d)
-                        }
-                    });
-                let second = transition.filter(|_| *path != b.scope.item);
-                let state = if current && b.full {
-                    EstimateState::ThreePoint
-                } else if current && *path == b.scope.item {
-                    EstimateState::ExpectedOnly(b.scope.days)
-                } else if current
-                    && let Some(v) = second.and_then(|t| t.expected.as_ref())
-                    && v.item == *path
+                let original = docs.iter().find(|d| d.path == *path);
+                for (overlay, target) in std::iter::once((None, &mut output))
+                    .chain(candidate.map(|edit| (Some(edit), &mut edited)))
                 {
-                    EstimateState::ExpectedOnly(v.days)
-                } else {
-                    EstimateState::Pending
-                };
-                let origin = b
-                    .scope
-                    .sibling
-                    .as_ref()
-                    .filter(|_| *path != b.scope.item)
-                    .map_or(key, |(other, _)| other);
-                add(
-                    path,
-                    Applicability {
-                        question: origin.clone(),
-                        question_hash: docs
-                            .iter()
-                            .find(|d| d.path == *origin)
-                            .map(|q| q.hash.clone())
-                            .unwrap_or_default(),
-                        source: second.map_or(asset, |t| &t.publication.0).clone(),
-                        sha256: second.map_or_else(
-                            || {
-                                source
+                    let doc = overlay.filter(|d| d.path == *path).or(original);
+                    let current = valid
+                        && doc.is_some_and(|d| {
+                            if b.full && !b.scope.execution_pins.is_empty() {
+                                index
+                                    .get_or_init(|| records::Records::for_edit(w).ok())
                                     .as_ref()
-                                    .map(|t| hash(t.as_bytes()))
-                                    .unwrap_or_default()
-                            },
-                            |t| t.publication.1.clone(),
-                        ),
-                        state,
-                    },
-                );
+                                    .is_some_and(|r| {
+                                        execution_pin_with(r, d, overlay, &mut digests).is_ok_and(
+                                            |pin| b.scope.execution_pins.get(path) == Some(&pin),
+                                        )
+                                    })
+                            } else {
+                                b.scope.current(d)
+                            }
+                        });
+                    let second = transition.filter(|_| *path != b.scope.item);
+                    let state = if current && b.full {
+                        EstimateState::ThreePoint
+                    } else if current && *path == b.scope.item {
+                        EstimateState::ExpectedOnly(b.scope.days)
+                    } else if current
+                        && let Some(v) = second.and_then(|t| t.expected.as_ref())
+                        && v.item == *path
+                    {
+                        EstimateState::ExpectedOnly(v.days)
+                    } else {
+                        EstimateState::Pending
+                    };
+                    let origin = b
+                        .scope
+                        .sibling
+                        .as_ref()
+                        .filter(|_| *path != b.scope.item)
+                        .map_or(key, |(other, _)| other);
+                    target
+                        .entry(path.clone())
+                        .and_modify(|existing| existing.state = EstimateState::Pending)
+                        .or_insert(Applicability {
+                            question: origin.clone(),
+                            question_hash: docs
+                                .iter()
+                                .find(|d| d.path == *origin)
+                                .map(|q| q.hash.clone())
+                                .unwrap_or_default(),
+                            source: second.map_or(asset, |t| &t.publication.0).clone(),
+                            sha256: second.map_or_else(
+                                || {
+                                    source
+                                        .as_ref()
+                                        .map(|t| hash(t.as_bytes()))
+                                        .unwrap_or_default()
+                                },
+                                |t| t.publication.1.clone(),
+                            ),
+                            state,
+                        });
+                }
             }
         }
     }
@@ -1236,11 +1268,14 @@ pub(crate) fn applicability(
                 });
                 if entry.question != question {
                     entry.state = EstimateState::Pending;
+                    if let Some(other) = edited.get_mut(path) {
+                        other.state = EstimateState::Pending;
+                    }
                 }
             }
         }
     }
-    Ok(output)
+    Ok((output, edited))
 }
 
 // Read only phase metadata for publications, never infer decisions from Chat text.

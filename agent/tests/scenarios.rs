@@ -486,3 +486,25 @@ fn p2_only_unsectioned_or_designated_estimates_reach_the_move_preview() {
         assert_eq!(before, w.read(A).unwrap());
     }
 }
+
+#[test]
+fn editor_starts_from_the_same_schedule_as_plan_and_scenario_comparison() {
+    use pm_agent::editing::{Edit, Target};
+    let (_dir, w) = fixture();
+    let plan = pm_agent::planning::run(&w, &[]).unwrap();
+    let mut edit = Edit::load(&w, "06_Delivery/People.md").unwrap();
+    edit.apply(&Target::Cell(0, 0, 4), "0.4").unwrap();
+    let preview = edit.preview(&w).unwrap();
+    assert!(preview.planning_changes.iter().any(|line| line.contains(
+        "capacity 6.00, demand 3.00, balance 3.00 → capacity 4.00, demand 3.00, balance 1.00"
+    )));
+    let comparison = save_comparison(&w, specification().path());
+    assert_eq!(comparison["current_schedule"]["forecast"], plan["forecast"]);
+    assert_eq!(plan["forecast"]["caps"][0]["capacity"], 6.0);
+    // Saving an unrelated simulation does not invalidate a reviewed edit.
+    edit.save(&w, &preview).unwrap();
+    assert_eq!(
+        pm_agent::planning::calculate(&w).unwrap().caps[0].capacity,
+        4.0
+    );
+}
