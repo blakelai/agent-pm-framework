@@ -626,6 +626,16 @@ impl Session {
         })
     }
 
+    // A later review can have an identical packet but a different judgment.
+    // Only the local execution that supplied the current receipt can take credit.
+    pub(super) fn reviewed_save<'a>(
+        &'a self,
+        w: &'a Workspace,
+        path: &str,
+    ) -> Option<&'a grounding::Observation> {
+        adoption::saves(w, self).ok()?.get(path).copied()
+    }
+
     // Rebuild from disk on every author request, including sessions saved before
     // this feature. A phase can close with unanswered siblings in the same file.
     pub fn clarification_receipts(&self, w: &Workspace) -> Result<Vec<ClarificationReceipt>> {

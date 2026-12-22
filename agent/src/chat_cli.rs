@@ -21,6 +21,9 @@ use tokio_util::sync::CancellationToken;
 #[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
+    /// Preview a single BRD applying a published decision. Choose create or revise.
+    #[arg(long,num_args=3,value_names=["ACTION","QUESTION_ID","BRD_PATH"],requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","skills","review_source"])]
+    decision_draft: Vec<String>,
     /// Review the phase conclusion, or supply its exact displayed digest to save.
     #[arg(long, num_args=0..=1, default_missing_value="preview", requires="session",conflicts_with_all=["prompt","answer","images","approve","deny","apply_draft","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
     finish_grilling: Option<String>,
@@ -41,7 +44,7 @@ pub struct ChatArgs {
     confirm_provider: Option<String>,
     #[arg(long, conflicts_with = "deny")]
     approve: bool,
-    /// Confirm the exact PRD draft preview shown by Chat.
+    /// Confirm the exact draft preview shown by Chat.
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "deny", "reconcile", "independent", "answer", "skills"])]
     apply_draft: Option<String>,
     #[arg(long)]
@@ -223,6 +226,7 @@ async fn run_chat(
 
     // A saved pause can be inspected with JSON without loading provider or MCP configuration.
     if let Some(stream) = json
+        && args.decision_draft.is_empty()
         && args.prompt.is_none()
         && args.images.is_empty()
         && !args.approve
@@ -304,7 +308,12 @@ async fn run_chat(
     if let Some(result) = &args.reconcile {
         runtime.reconcile(&mut session, result)?;
     }
-    if args.independent {
+    if !args.decision_draft.is_empty() {
+        let [action, id, path] = args.decision_draft.as_slice() else {
+            anyhow::bail!("Select exactly one decision draft");
+        };
+        runtime.decision_draft(&mut session, action, id, path)?;
+    } else if args.independent {
         runtime.continue_independent(&mut session)?;
     } else if args.prompt.is_some() || !images.is_empty() {
         let prompt = args.prompt.as_deref().unwrap_or_default();
