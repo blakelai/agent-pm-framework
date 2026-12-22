@@ -14245,7 +14245,8 @@ impl DecisionFixture<'_> {
         } else {
             self.chat(&["--discard-pending"], true).await;
         }
-        for cancel in [true, false] {
+        let recovery = before.as_ref().map(|_| "unknown");
+        for step in recovery.into_iter().chain(["cancel", "apply"]) {
             #[cfg(unix)]
             let access = if before.is_some() {
                 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -14314,7 +14315,18 @@ impl DecisionFixture<'_> {
             let reopened = self.chat(&[], true).await;
             assert_eq!(reopened["continuation"]["decision_draft"], *op);
             let apply = ["--apply-draft", token];
-            if cancel {
+            if step == "unknown" {
+                let call = &saved.pending[0];
+                store
+                    .begin_call(self.session, call.local_id(), &call.name, &call.arguments)
+                    .unwrap();
+                self.restart_discard(&store, saved, true).await;
+                self.chat(&apply, false).await;
+                assert_eq!(w.read(target).ok(), before);
+                assert_eq!(self.observed.lock().unwrap().len(), n + 2);
+                continue;
+            }
+            if step == "cancel" {
                 for file in [self.q, asset, target] {
                     let path = w.path(file).unwrap();
                     let old = w.read(file).ok();
@@ -16159,7 +16171,7 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, se
         save(brd, &draft(brd, 2, fact));
         fixture.chat(&select, false).await;
         save(brd, &original);
-        let mut prior = original;
+        let mut prior = original.clone();
         for version in [2, 3] {
             let candidate = draft(brd, version, fact);
             let args = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":candidate,"citations":[pin(src),pin(open),pin(decided)]});
@@ -16197,6 +16209,43 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, se
                 store.save(&id, &incomplete).unwrap();
                 fixture.chat(&select, false).await;
                 store.save(&id, &saved).unwrap();
+                // Losing the latest receipt must not make a restored v2 (or
+                // even the original v1) look like the tip on a fresh process.
+                let db = rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                    .unwrap();
+                let rows: Vec<i64> = db
+                    .prepare(
+                        "SELECT id FROM ledger WHERE session=?1 AND name='write_draft' ORDER BY id",
+                    )
+                    .unwrap()
+                    .query_map([&id], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                assert_eq!(rows.len(), 2);
+                let latest = rows[1];
+                db.execute("UPDATE ledger SET session='foreign' WHERE id=?1", [latest])
+                    .unwrap();
+                save(brd, &prior);
+                fixture.chat(&select, false).await;
+                save(brd, &original);
+                fixture.chat(&select, false).await;
+                db.execute(
+                    "UPDATE ledger SET session=?1 WHERE id=?2",
+                    rusqlite::params![id, latest],
+                )
+                .unwrap();
+                save(brd, &current);
+                db.execute("UPDATE ledger SET id=-id WHERE id=?1", [latest])
+                    .unwrap();
+                fixture.chat(&select, false).await;
+                db.execute("UPDATE ledger SET id=-id WHERE id=?1", [-latest])
+                    .unwrap();
+                let mut missing = saved.clone();
+                missing.history.pop();
+                store.save(&id, &missing).unwrap();
+                fixture.chat(&select, false).await;
+                store.save(&id, &saved).unwrap();
                 let mut copied = saved.clone();
                 copied.id = uuid::Uuid::new_v4().to_string();
                 store.save(&copied.id, &copied).unwrap();
@@ -16206,6 +16255,13 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, se
                 };
                 foreign.chat(&select, false).await;
             }
+            save(brd, &original);
+            let rollback = fixture.chat(&select, false).await;
+            assert!(
+                rollback.to_string().contains("latest selected save"),
+                "{rollback}"
+            );
+            assert_eq!(w.read(brd).unwrap(), original);
             save(brd, &format!("{current}\nManual edit."));
             fixture.chat(&select, false).await;
             if version == 3 {
