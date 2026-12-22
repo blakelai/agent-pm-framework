@@ -2,8 +2,10 @@
 mod ask_interruption;
 mod continuation;
 mod decision_draft;
+mod domain_policy;
 pub use continuation::Continuation;
 pub use decision_draft::{DraftChoice, DraftOptions};
+pub use domain_policy::Readiness;
 mod design_revision;
 mod discussion;
 pub(crate) use discussion::FirstDiscussion;
@@ -1469,6 +1471,13 @@ impl Runtime {
         let args: Value = serde_json::from_str(&call.arguments)?;
         if let Some(selection) = s.selection() {
             selection.check_write(&self.workspace, s, &args)?;
+            ensure!(
+                matches!(
+                    selection.assess(&self.workspace, &args),
+                    Readiness::DraftDependenciesChecked
+                ),
+                "Draft dependencies changed. Discard this preview."
+            );
         }
         if s.selection().is_some()
             || preview.scoped_prd
@@ -2111,6 +2120,15 @@ impl Runtime {
                     let path = tools::string(&args, "path")?;
                     if let Some(selection) = s.selection() {
                         selection.check_write(&self.workspace, s, &args)?;
+                        let assessment = selection.assess(&self.workspace, &args);
+                        if !matches!(assessment, Readiness::DraftDependenciesChecked) {
+                            ensure!(
+                                s.draft_preview.is_none(),
+                                "Draft dependencies changed. Discard this preview."
+                            );
+                            s.pause_decision(&call, record_tool, assessment, events);
+                            return Ok(());
+                        }
                     }
                     if s.goal.as_ref().is_some_and(|goal| !goal.allows_draft(path)) {
                         record_tool(&mut s.history, &call, &json!({"status":"blocked_by_goal_scope","error":"Draft path is outside the active task goal","path":path}).to_string());
@@ -2132,10 +2150,11 @@ impl Runtime {
                     // Scope and source_ref expansion precede repair hints. Reopening an
                     // existing preview only revalidates its original packet below.
                     let parsed = parse_note(content);
-                    if s.draft_preview.is_none()
+                    if s.selection().is_none()
+                        && s.draft_preview.is_none()
                         && let Ok((meta, _)) = &parsed
                         && let Some(feedback) =
-                            source_refs::evidence_feedback(&self.workspace, &args, meta)
+                            source_refs::evidence_feedback(&self.workspace, &args, meta, None)
                                 .unwrap_or_else(|error| Some(json!({"error":error.to_string()})))
                     {
                         record_tool(&mut s.history, &call, &feedback.to_string());
@@ -2476,6 +2495,17 @@ impl Runtime {
                         s.draft_reviews[observation_index].execution_scopes == scopes,
                         "Execution scope changed during review; discard pending draft and re-plan"
                     );
+                    if s.selection().is_some()
+                        && !matches!(review.decision, grounding::Decision::Supported)
+                    {
+                        s.pause_decision(
+                            &call,
+                            record_tool,
+                            Readiness::from_review(&review),
+                            events,
+                        );
+                        return Ok(());
+                    }
                     let repair = design_revision::repair_scope(s, &packet, &review, &scopes)
                         .filter(|scope| {
                             !s.draft_reviews
@@ -2507,7 +2537,7 @@ impl Runtime {
                         continue;
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
-                        if s.selection().is_some() || provisional_identity.is_some() {
+                        if provisional_identity.is_some() {
                             record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":review.findings,"instruction":"Keep the existing questions open. Revise the draft to contain only independently supported facts and explicitly conditional work; do not repeat open questions or infer their answers."}).to_string());
                             s.pending.remove(0);
                             self.save(s)?;
@@ -2988,6 +3018,13 @@ impl Runtime {
                     bail!(
                         "No output for the selected BRD. Inspect saved work and select explicitly to try again."
                     );
+                }
+                if s.selection().is_some()
+                    && let missing @ Readiness::NeedsPreparation { .. } =
+                        decision_draft::Selection::discovery(&self.workspace)
+                {
+                    s.pause_for_readiness(missing, events);
+                    return Ok(());
                 }
                 self.refresh_questions(s)?;
                 s.status = if s.has_pending_decision(&self.workspace)?

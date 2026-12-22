@@ -37,6 +37,8 @@ pub struct Task {
     pub id: String,
     pub objective: String,
     pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readiness: Option<Readiness>,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -70,6 +72,9 @@ impl Session {
     pub fn turn_result(&self) -> Option<TurnResult> {
         use TurnResult::*;
         let op = self.operation.as_ref()?;
+        if op.pause.is_some() {
+            return Some(Paused);
+        }
         Some(match self.status {
             Status::Failed => match op.stop {
                 Some(continuation::Stop::Empty) => Empty,
@@ -147,10 +152,15 @@ impl Session {
                 ArtifactState::Stale => State::Blocked,
                 ArtifactState::Saved => State::Suspended,
                 ArtifactState::Pending if selection.verify(w, self).is_err() => State::Blocked,
+                ArtifactState::Pending if self.operation.as_ref()?.pause.is_some() => {
+                    State::Blocked
+                }
                 ArtifactState::Pending if self.status == Status::Completed => State::Suspended,
                 ArtifactState::Pending => self.pending_state(w),
             };
             return Some(Task {
+                readiness: matches!(artifact.state, ArtifactState::Pending)
+                    .then(|| selection.readiness(w, self)),
                 kind: Kind::DecisionDraft,
                 id: format!("{}:decision:{}", self.id, self.operation.as_ref()?.start),
                 objective: format!("Apply {} to {}", selection.question_id, selection.target),
@@ -163,6 +173,7 @@ impl Session {
             && self.rewind_contexts.get(&index)?.clarification_answer == Some(false)
         {
             return Some(Task {
+                readiness: None,
                 kind: Kind::Chat,
                 id: format!("{}:chat:{index}", self.id),
                 objective: user_text(self.history.get(index)?)?.into(),
@@ -178,6 +189,7 @@ impl Session {
             goals::State::Active => self.pending_state(w),
         };
         Some(Task {
+            readiness: None,
             kind: Kind::Goal,
             id: report.id.into(),
             objective: report.criteria.objective.clone(),
@@ -222,6 +234,16 @@ impl Session {
     pub fn request_continue(&mut self) {
         match self.status {
             Status::Completed | Status::Failed | Status::Cancelled | Status::LimitReached => {
+                if self.status == Status::Completed
+                    && self.selection().is_some()
+                    && self.pending.is_empty()
+                    && self
+                        .operation
+                        .as_mut()
+                        .is_some_and(|op| op.pause.take().is_some())
+                {
+                    self.decision_dispatch = true;
+                }
                 self.status = Status::Ready;
             }
             Status::Ready

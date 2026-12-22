@@ -274,7 +274,7 @@ Use `goal status --session ID --json` offline or `/goal` in Chat. Schema 2 also 
 
 An ordinary message starts a `chat` task unless an explicit Goal is active. Answers, steering and manual continuation keep the objective. Steering corrects the work in flight and can supersede a selection. Use the existing discard or reconciliation commands for outstanding calls before switching work. An ordinary request has no machine-checkable completion criteria. It can show verified saves across turns without claiming completion.
 
-A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Ordinary Continue archives the selection and grants no repeat dispatch. The publication and review history remain available through the existing receipts.
+A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Ordinary Continue archives the selection except at a [readiness pause](#prepare-a-selected-brd). The publication and review history remain available through the existing receipts.
 
 The runtime stores only the accepted Chat input index alongside the existing session state. It reads the original input from append-only history even after compaction. Old sessions without that index retain any explicit Goal or selection and acquire no inferred objective. The provider receives current task data separately from historical messages. When repeating a Chat objective would exceed the instruction limit, the runtime verifies the complete input in the outgoing messages and points to its position. If compaction removed the input and the objective cannot fit in the instructions, Chat stops before contacting the provider. Start a new session with a shorter objective. Local status retains the original text and task ID. Task data never grants tools, approval or permission to publish, and publication does not start a new task automatically.
 
@@ -378,6 +378,22 @@ After an interruption, use `/discard-pending` or `--discard-pending` in the orig
 The operation uses the BRD Skill and Playbook for this turn. The session stage and selected Skills stay unchanged. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and propose a single BRD. Saving ends the operation without another model call.
 
 In JSON, `continuation.saved_drafts` lists verified saves. The separate `continuation.decision_draft` reports the original selection and stays `pending` unless the saved draft has a matching automated review unit applying this decision. `adopted` conveys no human approval. Check the current receipts again after any external edit.
+
+#### Prepare a selected BRD
+
+The picker verifies eligibility against the publication and draft history. The optional JSON field `task.readiness` describes a pending selection. Before a candidate exists, the absence of an entire required record type is actionable. Records elsewhere in the Vault cannot prove applicability.
+
+| State | Next action |
+| --- | --- |
+| `unknown` | Inspect applicable sources, glossary and EVD records. A reply alone establishes no support. |
+| `needs_preparation` | Check the listed gaps. Link actual contexts and EVD records and pin each glossary, EVD and supporting original. |
+| `unsupported` | Check original versions or revise unsupported claims. |
+| `needs_decision` | Review the material question flagged by grounding. Preserve it as open or use normal clarification separately. The finding records no answer. |
+| `stale` | Inspect changed inputs. Discard a stale preview before selecting again. |
+| `draft_dependencies_checked` | Inspect the proposed diff and cited sources. These checks alone establish neither semantic support nor formal approval. |
+
+A readiness pause has `turn_result: paused`, a blocked task and no pending write. Use read-only discovery within the selected scope. If preparation requires writing a glossary or EVD, authorize and review it separately in another session. Then use `pm-agent chat --session SESSION-ID --json` or `/continue` in the original session. This explicitly resumes the same operation and rechecks the original selection. A new message starts separate work. No tool is replayed, and a fresh candidate still requires grounding, preview and confirmation. Draft-grade records may have outstanding review warnings. Approved records retain their stricter validation.
+
 
 ## Clarification, recovery and persistence
 

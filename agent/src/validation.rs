@@ -657,6 +657,18 @@ fn repository_root(workspace: &Workspace, repo: &Document) -> Result<PathBuf> {
     ensure!(path.is_dir(), "Repository path is not a directory");
     Ok(path)
 }
+/// Apply native provenance rules to one declared EVD, without importing
+/// unrelated findings or requiring formal source review for draft work.
+pub(crate) fn evidence_errors(records: &Records, evidence: &Document) -> Vec<Finding> {
+    let mut findings = Findings::default();
+    source(records, evidence, &mut findings);
+    findings
+        .0
+        .into_iter()
+        .filter(|f| f.level == "ERROR")
+        .collect()
+}
+
 fn source(records: &Records, d: &Document, findings: &mut Findings) {
     let w = &records.workspace;
     let m = &d.metadata;

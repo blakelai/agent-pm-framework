@@ -14099,6 +14099,31 @@ async fn decision_draft_greenfield_edit_before_question() {
     .await;
 }
 
+async fn decision_dependencies(w: &Workspace, args: &mut Value, review: &mut Value) {
+    let src = args["citations"][0]["path"].as_str().unwrap();
+    let evd = "01_Sources/Evidence/EVD-REG.md";
+    if !w.path(evd).unwrap().exists() {
+        fixture_evidence(w, src, &w.read(src).unwrap()).await;
+    }
+    let glossary = "02_Domain/test/CONTEXT.md";
+    std::fs::create_dir_all(w.path(glossary).unwrap().parent().unwrap()).unwrap();
+    atomic_write(&w.path(glossary).unwrap(),note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":"en","version":1,"doc_status":"draft"}),"# Test glossary").unwrap().as_bytes()).unwrap();
+    let (mut m, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+    m["contexts"] = json!(["test"]);
+    m["evidence"] = json!(["EVD-REG"]);
+    args["content"] = json!(note(m, &body).unwrap());
+    for path in [evd, glossary] {
+        args["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())}));
+        review["checked_sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(path));
+    }
+}
+
 struct DecisionFixture<'a> {
     w: &'a Workspace,
     session: &'a str,
@@ -14182,14 +14207,77 @@ impl DecisionFixture<'_> {
         closed
     }
 
-    async fn confirm_once(&self, protocol: Protocol, args: Value, review: Value, state: &str) {
-        let path = args["path"].as_str().unwrap();
+    async fn confirm_once(
+        &self,
+        protocol: Protocol,
+        mut args: Value,
+        mut review: Value,
+        state: &str,
+    ) {
+        let target = args["path"].as_str().unwrap().to_string();
+        let path = target.as_str();
         let before = self.w.read(path).ok();
         let action = if before.is_some() { "revise" } else { "create" };
         let q = workspace::parse_note(&self.w.read(self.q).unwrap())
             .unwrap()
             .0;
         let select = ["--decision-draft", action, q["id"].as_str().unwrap(), path];
+        let mut incomplete = args.clone();
+        let (mut meta, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+        meta["contexts"] = json!(["missing"]);
+        meta["evidence"] = json!([]);
+        incomplete["content"] = json!(note(meta, &body).unwrap());
+        self.queue.lock().unwrap().push_back(fixture_reply(
+            &protocol,
+            "",
+            vec![call(0, "incomplete", "write_draft", incomplete)],
+        ));
+        let paused = self.chat(&select, true).await;
+        assert_eq!(
+            paused["task"]["readiness"]["state"], "needs_preparation",
+            "{paused}"
+        );
+        assert_eq!(paused["task"]["state"], "blocked");
+        assert_eq!(
+            paused["task"]["readiness"]["gaps"],
+            json!(["context missing", "evidence (EVD)"])
+        );
+        assert_eq!(paused["continuation"]["saved_drafts"], json!([]));
+        if before.is_none() {
+            // No candidate and no active prerequisites. A text answer cannot
+            // complete the task or prove that another record is relevant.
+            self.queue
+                .lock()
+                .unwrap()
+                .push_back(fixture_reply(&protocol, "No draft yet.", vec![]));
+            let empty = self.chat(&[], true).await;
+            assert_eq!(empty["task"]["id"], paused["task"]["id"]);
+            assert_eq!(
+                empty["task"]["readiness"]["gaps"],
+                json!(["no active glossary", "no active EVD"])
+            );
+            assert_eq!(empty["turn_result"], "paused");
+        }
+        decision_dependencies(self.w, &mut args, &mut review).await;
+        if before.is_none() {
+            let unrelated = "04_Requirements/BRD-UNRELATED.md";
+            let gap=note(json!({"id":"BRD-UNRELATED","type":"brd","title":"Separate work","language":"en","version":1,"contexts":["absent"],"doc_status":"draft"}),"# Separate work").unwrap();
+            atomic_write(&self.w.path(unrelated).unwrap(), gap.as_bytes()).unwrap();
+            let mut stale = args.clone();
+            stale["citations"][0]["sha256"] = json!("0".repeat(64));
+            self.queue.lock().unwrap().push_back(fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "stale", "write_draft", stale)],
+            ));
+            let unsupported = self.chat(&[], true).await;
+            assert_eq!(
+                unsupported["task"]["readiness"]["state"], "unsupported",
+                "{unsupported}"
+            );
+            assert_eq!(unsupported["task"]["id"], paused["task"]["id"]);
+        }
+        assert_eq!(self.w.read(path).ok(), before);
         let n = self.observed.lock().unwrap().len();
         self.queue.lock().unwrap().extend([
             fixture_reply(
@@ -14203,9 +14291,15 @@ impl DecisionFixture<'_> {
                 vec![call(0, "review", "submit_grounding_review", review)],
             ),
         ]);
-        let preview = self.chat(&select, true).await;
+        let preview = self.chat(&[], true).await;
+        assert_eq!(preview["task"]["id"], paused["task"]["id"]);
+        assert_eq!(
+            preview["task"]["readiness"]["state"], "draft_dependencies_checked",
+            "{preview}"
+        );
         assert_eq!(self.w.read(path).ok(), before);
         let pins = &preview["continuation"]["decision_draft"]["selection"];
+        assert_eq!(pins, &paused["continuation"]["decision_draft"]["selection"]);
         assert_eq!(pins["expected_hash"], args["expected_hash"]);
         assert_eq!(pins["action"], action);
         {
@@ -14218,6 +14312,33 @@ impl DecisionFixture<'_> {
             };
             let system = system.as_str().unwrap();
             assert!(system.contains("Operator-selected BRD operation"));
+            assert!(
+                system.contains("query_documents_v2")
+                    && system.contains("Applicability requires a candidate")
+            );
+            let mut tools = author["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    t["name"]
+                        .as_str()
+                        .or_else(|| t["function"]["name"].as_str())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            tools.sort();
+            assert_eq!(
+                tools,
+                [
+                    "list_source_files",
+                    "query_context",
+                    "query_documents_v2",
+                    "read_document",
+                    "system_context",
+                    "write_draft"
+                ]
+            );
             if let Some(hash) = args["expected_hash"].as_str() {
                 assert!(system.contains(hash));
             }
@@ -14233,6 +14354,12 @@ impl DecisionFixture<'_> {
             *pins
         );
         let token = preview["pending"]["preview_id"].as_str().unwrap();
+        let source = args["citations"][0]["path"].as_str().unwrap();
+        let original = self.w.read(source).unwrap();
+        atomic_write(&self.w.path(source).unwrap(), b"Changed source").unwrap();
+        self.chat(&["--apply-draft", token], false).await;
+        assert_eq!(self.w.read(path).ok(), before);
+        atomic_write(&self.w.path(source).unwrap(), original.as_bytes()).unwrap();
         let end = self.chat(&["--apply-draft", token], true).await;
         assert_eq!(
             end["continuation"]["decision_draft"]["state"], state,
@@ -14245,7 +14372,8 @@ impl DecisionFixture<'_> {
         assert_eq!(self.observed.lock().unwrap().len(), n + 2);
     }
 
-    async fn attempt(&self, args: Value, review: Value, applied: bool) {
+    async fn attempt(&self, mut args: Value, mut review: Value, applied: bool) {
+        decision_dependencies(self.w, &mut args, &mut review).await;
         let w = self.w;
         let target = args["path"].as_str().unwrap();
         let before = w.read(target).ok();
@@ -14382,6 +14510,31 @@ impl DecisionFixture<'_> {
             );
         } else {
             self.chat(&["--discard-pending"], true).await;
+        }
+        if before.is_none() && applied {
+            let mut conflict = review.clone();
+            conflict["decision"] = json!("needs_clarification");
+            conflict["decision_impact"] = json!("decision");
+            conflict["question"] = json!("Should reprints require manager authorization?");
+            conflict["body"] = json!("This changes who may print a duplicate receipt.");
+            conflict["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"No authorization rule.","evidence":[]});
+            conflict["findings"] =
+                json!([{"unit_id":2,"reason":"Reprint permissions change the behavior."}]);
+            self.queue.lock().unwrap().extend([
+                chat("", vec![call(0, "proposal", "write_draft", args.clone())]),
+                chat(
+                    "",
+                    vec![call(0, "review", "submit_grounding_review", conflict)],
+                ),
+            ]);
+            let stopped = self.chat(&select, true).await;
+            assert_eq!(
+                stopped["task"]["readiness"]["state"], "needs_decision",
+                "{stopped}"
+            );
+            assert_eq!(w.read(target).ok(), before);
+            assert_eq!(w.read(self.q).unwrap(), question);
+            assert_eq!(w.read(asset).unwrap(), published);
         }
         let recovery = before.as_ref().map(|_| "unknown");
         for step in recovery.into_iter().chain(["cancel", "apply"]) {

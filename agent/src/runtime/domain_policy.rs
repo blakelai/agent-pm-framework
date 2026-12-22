@@ -1,0 +1,224 @@
+//! Readiness for a single selected BRD. Never a grant or a grounding verdict.
+use super::*;
+use crate::{
+    records::{self, Records},
+    validation,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum Readiness {
+    Unknown { next: String },
+    NeedsPreparation { gaps: Vec<String>, next: String },
+    Unsupported { next: String },
+    NeedsDecision { question: String, next: String },
+    Stale { next: String },
+    DraftDependenciesChecked,
+}
+
+impl Readiness {
+    pub(super) fn next(&self) -> &str {
+        match self {
+            Self::Unknown { next }
+            | Self::NeedsPreparation { next, .. }
+            | Self::Unsupported { next }
+            | Self::NeedsDecision { next, .. }
+            | Self::Stale { next } => next,
+            Self::DraftDependenciesChecked => {
+                "Inspect the exact preview. Draft checks confer no approval."
+            }
+        }
+    }
+
+    fn prepare(gaps: Vec<String>) -> Self {
+        Self::NeedsPreparation {
+            next: format!(
+                "Inspect and pin applicable records ({}). If missing, prepare them separately with explicit scope and review, then continue this session. Do not invent evidence.",
+                gaps.join(", ")
+            ),
+            gaps,
+        }
+    }
+
+    pub(super) fn from_review(review: &grounding::Review) -> Self {
+        if matches!(review.decision, grounding::Decision::NeedsClarification)
+            && review.decision_impact.as_deref() == Some("decision")
+            && !review.question.trim().is_empty()
+        {
+            Self::NeedsDecision {
+                question: review.question.clone(),
+                next: format!(
+                    "Review the material choice with the operator through the normal clarification process, or leave dependent claims open. No answer was recorded. {}",
+                    review.question
+                ),
+            }
+        } else {
+            Self::unsupported(format!(
+                "Revise unsupported claims and preserve open decisions. {}",
+                serde_json::json!(review.findings)
+            ))
+        }
+    }
+
+    fn unsupported(reason: impl std::fmt::Display) -> Self {
+        Self::Unsupported {
+            next: format!("Check original evidence and current pins before continuing. {reason}"),
+        }
+    }
+}
+
+impl decision_draft::Selection {
+    pub(super) fn readiness(&self, w: &Workspace, s: &Session) -> Readiness {
+        if self.verify(w, s).is_err() {
+            return Readiness::Stale {
+                next: "Check the publication and target again. Do not reuse a changed selection."
+                    .into(),
+            };
+        }
+        if let Some(stop) = s.operation.as_ref().and_then(|op| op.pause.clone()) {
+            return stop;
+        }
+        if let Some(preview) = &s.draft_preview
+            && let Some(call) = s.pending.first()
+            && let Ok(args) = serde_json::from_str::<Value>(&call.arguments)
+            && self.check_write(w, s, &args).is_ok()
+        {
+            if !s.draft_reviews.iter().any(|r| {
+                r.execution_id.as_deref() == Some(call.local_id())
+                    && r.packet_sha256 == preview.packet_sha256
+                    && grilling::adoption::current_pins(w, r)
+            }) {
+                return Readiness::Stale {
+                    next: "Discard the preview and inspect current sources before selecting again."
+                        .into(),
+                };
+            }
+            return self.assess(w, &args);
+        }
+        Self::discovery(w)
+    }
+
+    // Absence of an entire required class is actionable. Presence never
+    // establishes applicability. Avoid disclosing unrelated paths or titles.
+    pub(super) fn discovery(w: &Workspace) -> Readiness {
+        if let Ok(records) = Records::load(w) {
+            let mut gaps = vec![];
+            for (kind, label) in [
+                ("glossary", "no active glossary"),
+                ("evidence", "no active EVD"),
+            ] {
+                if !records.active.iter().any(|d| d.kind == kind) {
+                    gaps.push(label.into());
+                }
+            }
+            if !gaps.is_empty() {
+                return Readiness::prepare(gaps);
+            }
+        }
+        Readiness::Unknown {
+            next: "Discover applicable glossary and EVD records with query_documents_v2 and read_document. Applicability requires a candidate.".into(),
+        }
+    }
+
+    pub(super) fn assess(&self, w: &Workspace, args: &Value) -> Readiness {
+        self.dependencies(w, args)
+            .unwrap_or_else(Readiness::unsupported)
+    }
+
+    fn dependencies(&self, w: &Workspace, args: &Value) -> Result<Readiness> {
+        let records = Records::for_edit(w)?;
+        let candidate = records::parse_document(&self.target, tools::string(args, "content")?)?;
+        let m = &candidate.metadata;
+        let pins = args["citations"].as_array().context("Missing citations")?;
+        let mut gaps = vec![];
+        let names = m["contexts"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if names.is_empty() {
+            gaps.push("contexts".into());
+        }
+        for name in names {
+            let name = name
+                .as_str()
+                .filter(|n| !n.trim().is_empty())
+                .context("Invalid glossary context")?;
+            let matching = |d: &&crate::workspace::Document| {
+                d.kind == "glossary" && d.metadata["context"] == name
+            };
+            let mut found = records.active.iter().filter(matching);
+            let first = found.next();
+            ensure!(
+                found.next().is_none()
+                    && !records.invalid.iter().map(|(d, _)| d).any(|d| matching(&d)),
+                "Ambiguous or invalid glossary {name}"
+            );
+            let Some(doc) = first else {
+                gaps.push(format!("context {name}"));
+                continue;
+            };
+            records.require_usable(&doc.path)?;
+            let mut supplied = pins.iter().filter(|p| p["path"] == doc.path).peekable();
+            ensure!(
+                !supplied.clone().any(|p| p["sha256"] != doc.hash),
+                "Glossary changed: {}",
+                doc.path
+            );
+            if supplied.peek().is_none() {
+                gaps.push(format!("glossary citation {}", doc.path));
+            }
+        }
+        if records::evidence_links("brd", m).is_err() {
+            gaps.push("evidence (EVD)".into());
+        } else {
+            for doc in records.targets(m.get("evidence"), &["evidence"])? {
+                if let Some(f) = validation::evidence_errors(&records, &doc).first() {
+                    bail!("{} {} {}", doc.path, f.code, f.message);
+                }
+            }
+            if let Some(feedback) = source_refs::evidence_feedback(w, args, m, Some(&records))? {
+                if ["unverified_original_indices", "stale_citations"]
+                    .iter()
+                    .any(|key| feedback[*key].as_array().is_some_and(|v| !v.is_empty()))
+                {
+                    return Ok(Readiness::unsupported(feedback));
+                }
+                gaps.push(feedback.to_string());
+            }
+        }
+        Ok(if gaps.is_empty() {
+            Readiness::DraftDependenciesChecked
+        } else {
+            Readiness::prepare(gaps)
+        })
+    }
+}
+
+impl Session {
+    pub(super) fn pause_decision(
+        &mut self,
+        call: &Call,
+        record_tool: impl FnOnce(&mut Vec<Value>, &Call, &str),
+        outcome: Readiness,
+        events: &UnboundedSender<Event>,
+    ) {
+        record_tool(
+            &mut self.history,
+            call,
+            &json!({"readiness":outcome}).to_string(),
+        );
+        self.pending.remove(0);
+        self.pause_for_readiness(outcome, events);
+    }
+
+    pub(super) fn pause_for_readiness(
+        &mut self,
+        outcome: Readiness,
+        events: &UnboundedSender<Event>,
+    ) {
+        self.last_output = outcome.next().into();
+        self.operation.as_mut().unwrap().pause = Some(outcome);
+        self.status = Status::Completed;
+        let _ = events.send(Event::Notice(self.last_output.clone()));
+    }
+}

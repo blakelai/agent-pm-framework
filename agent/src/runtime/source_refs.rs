@@ -101,6 +101,7 @@ pub(super) fn evidence_feedback(
     w: &Workspace,
     args: &Value,
     meta: &Value,
+    selected: Option<&crate::records::Records>,
 ) -> Result<Option<Value>> {
     let Some(refs) = meta["evidence"].as_array() else {
         return Ok(None);
@@ -118,9 +119,15 @@ pub(super) fn evidence_feedback(
     use crate::{records, source_navigation};
     let target = tools::string(args, "path")?;
     let citations = args["citations"].as_array().context("Missing citations")?;
-    let records = records::Records::for_edit(w).context(
-        "Cannot establish project evidence scope. Check pm validate before resubmitting.",
-    )?;
+    let loaded;
+    let records = if let Some(index) = selected {
+        index
+    } else {
+        loaded = records::Records::for_edit(w).context(
+            "Cannot establish project evidence scope. Check pm validate before resubmitting.",
+        )?;
+        &loaded
+    };
     let mut missing = Vec::new();
     let mut stale = Vec::new();
     let mut invalid = Vec::new();
@@ -138,9 +145,8 @@ pub(super) fn evidence_feedback(
             stale.push(pin);
         }
     };
-    let evidence_at = |path: &str| {
-        source_navigation::active_evidence(&records, path).filter(|d| d.path != target)
-    };
+    let evidence_at =
+        |path: &str| source_navigation::active_evidence(records, path).filter(|d| d.path != target);
     for (index, reference) in refs.iter().enumerate() {
         let Some(link) = reference.as_str() else {
             invalid.push(index);
@@ -164,7 +170,7 @@ pub(super) fn evidence_feedback(
             continue;
         }
         check_pin(&doc.path, &doc.hash);
-        match source_navigation::evidence_originals(&records, doc, citations) {
+        match source_navigation::evidence_originals(records, doc, citations) {
             Ok(pins) => {
                 if let [(asset, sha), (text, text_sha)] = pins.as_slice()
                     && crate::sources::document_archive(asset)
@@ -191,8 +197,13 @@ pub(super) fn evidence_feedback(
         }
         check_pin(&path, &sha);
     }
-    // Keep the normal source hash mismatch diagnostic for stale-only submissions.
-    if missing.is_empty() && invalid.is_empty() && unverified.is_empty() {
+    // Ordinary drafts retain the packet hash mismatch diagnostic. A selected
+    // operation needs the exact stale pins before deciding how to pause.
+    if missing.is_empty()
+        && invalid.is_empty()
+        && unverified.is_empty()
+        && (selected.is_none() || stale.is_empty())
+    {
         return Ok(None);
     }
     Ok(Some(json!({
