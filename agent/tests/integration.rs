@@ -17000,3 +17000,143 @@ async fn legacy_preview_apply_reports_only_the_confirmed_execution() {
     assert_eq!(requests.lock().unwrap().len(), 8);
     task.abort();
 }
+
+#[tokio::test]
+async fn chat_objective_must_reach_the_provider_after_answer_and_reopen() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        // Calibrate with an actual post-answer request, including the fixture
+        // governance and clarification receipts. The limit is strictly below 180000.
+        let measured = answer_with_objective(&protocol, 16_000, true, false).await;
+        let boundary = 16_000 + (180_000 - measured);
+        assert_eq!(
+            answer_with_objective(&protocol, boundary - 1, true, false).await,
+            179_999
+        );
+        answer_with_objective(&protocol, boundary, true, true).await;
+        answer_with_objective(&protocol, 190_000, true, true).await;
+        answer_with_objective(&protocol, 190_000, false, false).await;
+    }
+}
+
+async fn answer_with_objective(
+    protocol: &Protocol,
+    bytes: usize,
+    compact_on_answer: bool,
+    blocked: bool,
+) -> usize {
+    let (_dir, w) = fixture();
+    let ask = fixture_reply(
+        protocol,
+        "",
+        vec![call(
+            0,
+            "owner",
+            "ask_clarification",
+            json!({"question":"Who owns review?","body":"A named reviewer is required."}),
+        )],
+    );
+    let reply = context_reply(protocol);
+    let (url, _, requests, server) = server(vec![ask, reply.clone(), reply]).await;
+    let mut cfg = config(url, protocol.clone());
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&cfg).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut session = Session::new(&cfg, "workflow").unwrap();
+    const CONDITION: &str = "Preserve delivery condition ALPHA-371.";
+    let half = bytes / 2;
+    let objective = format!(
+        "{}{CONDITION}{}",
+        "a".repeat(half),
+        "b".repeat(bytes - half - CONDITION.len())
+    );
+    // Exercise compaction on either side of the original input.
+    let pressure = |s: &mut Session| {
+        compact_fixture_exchange(
+            &mut s.history,
+            protocol,
+            "large",
+            Some(json!({"content":"x".repeat(710_000)})),
+        )
+    };
+    if !compact_on_answer {
+        pressure(&mut session);
+    }
+    rt.input(&mut session, &objective).unwrap();
+    let resume = || {
+        let mut cmd = json_chat(&w);
+        cmd.args(["--session", &session.id]);
+        cmd
+    };
+    let first = chat_json_output(resume().output().await.unwrap(), 0, "waiting_clarification");
+    let paused = first.last().unwrap();
+    let path = paused["pending"]["questions"][0].as_str().unwrap();
+    let mut saved: Session = rt.store.load(&session.id).unwrap();
+    if compact_on_answer {
+        pressure(&mut saved);
+        rt.store.save(&session.id, &saved).unwrap();
+    } else {
+        assert!(first.iter().any(|e| e["type"] == "context.compacted"));
+        // Changing the model on the same endpoint uses portable replay.
+        cfg.providers.get_mut("fixture").unwrap().model = "fixture-second".into();
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&cfg).unwrap().as_bytes(),
+        )
+        .unwrap();
+    }
+    let output = resume()
+        .args(["--answer", path, "Operations owns the review."])
+        .output()
+        .await
+        .unwrap();
+    let second = if blocked {
+        chat_json_output(output, 2, "failed")
+    } else {
+        chat_json_output(output, 0, "waiting_clarification")
+    };
+    assert_eq!(
+        second.iter().any(|e| e["type"] == "context.compacted"),
+        compact_on_answer
+    );
+    let end = second.last().unwrap();
+    assert_eq!(end["task"]["id"], paused["task"]["id"]);
+    assert!(end["task"]["objective"] == objective);
+    if blocked {
+        assert!(
+            end["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("full task objective")
+        );
+        let reopened = chat_json_output(resume().output().await.unwrap(), 2, "failed");
+        assert!(reopened.last().unwrap()["task"]["objective"] == objective);
+        let stored: Session = rt.store.load(&session.id).unwrap();
+        assert_eq!(stored.request_ledger.unwrap().requests.len(), 1);
+    }
+    let outbound = requests.lock().unwrap();
+    assert_eq!(outbound.len(), if blocked { 1 } else { 2 });
+    let mut last_size = 0;
+    for request in outbound.iter() {
+        let (system, messages) = match protocol {
+            Protocol::ChatCompletions => (&request["messages"][0]["content"], &request["messages"]),
+            Protocol::Responses => (&request["instructions"], &request["input"]),
+        };
+        last_size = system.as_str().unwrap().len();
+        assert!(
+            system.as_str().unwrap().contains(&objective)
+                || messages
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["role"] == "user" && m["content"] == objective)
+        );
+    }
+    if !compact_on_answer {
+        assert_eq!(outbound[1]["model"], "fixture-second");
+    }
+    server.abort();
+    last_size
+}

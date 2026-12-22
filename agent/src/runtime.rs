@@ -2871,16 +2871,16 @@ impl Runtime {
                 s.portable_history
             };
             let window = crate::compaction::prepare(&self.workspace, s)?;
-            let prefix = portable.saturating_sub(window.archived_items);
+            let archived_items = window.archived_items;
+            let prefix = portable.saturating_sub(archived_items);
             let mut wire_history = if prefix > 0 {
                 // A compacted window prepends one protocol-neutral digest message.
-                let cutoff = prefix + usize::from(window.archived_items > 0);
+                let cutoff = prefix + usize::from(archived_items > 0);
                 let historical = window
                     .history
                     .get(..cutoff)
                     .context("Provider replay boundary is outside the saved history")?;
-                let mut wire =
-                    replay::encode_portable(historical, protocol, window.archived_items)?;
+                let mut wire = replay::encode_portable(historical, protocol, archived_items)?;
                 wire.extend_from_slice(&window.history[cutoff..]);
                 crate::chat_images::hydrate(&self.workspace, &wire, protocol)?
             } else {
@@ -2911,7 +2911,13 @@ impl Runtime {
             );
             const MAX_INSTRUCTIONS: usize = 180_000;
             let available = MAX_INSTRUCTIONS.saturating_sub(system.len() + evidence.len());
-            let task = s.task_instructions(&self.workspace, &receipts, available)?;
+            let task = s.task_instructions(
+                &self.workspace,
+                &receipts,
+                available,
+                &wire_history,
+                archived_items,
+            )?;
             let system = format!("{system}{task}{evidence}");
             ensure!(
                 system.len() < MAX_INSTRUCTIONS,
