@@ -13985,7 +13985,27 @@ async fn decision_draft_greenfield_revise() {
     check_greenfield_context(
         "07_Decisions/Intake/Login.md",
         Some("01_Sources/Assets/G3.md"),
-        true,
+        Greenfield::Selected,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn decision_draft_greenfield_implicit_version() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::ChatBaseline,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn decision_draft_greenfield_inherited_version() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::ChatEdit,
     )
     .await;
 }
@@ -15951,19 +15971,29 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
     check_greenfield_context(
         "07_Decisions/Intake/Login.md",
         Some("01_Sources/Assets/G3.md"),
-        false,
+        Greenfield::Independent,
     )
     .await;
 }
 
 #[tokio::test]
 async fn greenfield_open_question_alone_cannot_support_adoption() {
-    check_greenfield_context("07_Decisions/Intake/Login.md", None, false).await;
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        None,
+        Greenfield::Independent,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn greenfield_question_in_requirements_cannot_support_adoption() {
-    check_greenfield_context("04_Requirements/Intake/Login.md", None, false).await;
+    check_greenfield_context(
+        "04_Requirements/Intake/Login.md",
+        None,
+        Greenfield::Independent,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -15971,12 +16001,21 @@ async fn greenfield_managed_source_supports_adoption_alongside_question() {
     check_greenfield_context(
         "04_Requirements/Intake/Login.md",
         Some("04_Requirements/Intake/Policy.md"),
-        false,
+        Greenfield::Independent,
     )
     .await;
 }
 
-async fn check_greenfield_context(open: &str, published_source: Option<&str>, selected: bool) {
+enum Greenfield {
+    Independent,
+    Selected,
+    ChatBaseline,
+    ChatEdit,
+}
+
+async fn check_greenfield_context(open: &str, published_source: Option<&str>, mode: Greenfield) {
+    let selected = !matches!(mode, Greenfield::Independent);
+    let chat_baseline = matches!(mode, Greenfield::ChatBaseline | Greenfield::ChatEdit);
     // Fixed judgments based on participant/greenfield G2 and G3 at 5bad6f8.
     let protocol = Protocol::ChatCompletions;
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
@@ -16011,9 +16050,10 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, se
     };
     let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
     for path in [brd, plan, other] {
-        save(path, &draft(path, 1, "Waitlist policy pending."));
+        if path != brd || !chat_baseline {
+            save(path, &draft(path, 1, "Waitlist policy pending."));
+        }
     }
-    let prior = [pin(brd), pin(plan)];
     std::fs::create_dir_all(w.path(open).unwrap().parent().unwrap()).unwrap();
     save(open,&note(json!({"type":"question","id":"QUESTION-AUTH","title":"Authentication","language":"en","workflow_status":"open","clarification_schema":"clarification-v1","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"],"affected_ids":[]}),"# Authentication\n\nWhich login?").unwrap());
     let mut context = format!("Login remains pending in [[{open}]].");
@@ -16061,10 +16101,52 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, se
             String::from_utf8(o.stdout).unwrap()
         }
     };
-    run(vec!["Review course signup."]).await;
+    if chat_baseline {
+        let ordinary = |path: &str, title: &str| {
+            let (mut metadata, body) = workspace::parse_note(&draft(path, 1, fact)).unwrap();
+            metadata.as_object_mut().unwrap().remove("version");
+            metadata["title"] = json!(title);
+            let content = note(metadata, &body).unwrap();
+            let expected = w.read(path).ok().map(|bytes| hash(bytes.as_bytes()));
+            let args = json!({"path":path,"expected_hash":expected,"content":content,"citations":[pin(src)]});
+            let mut replies = queue.lock().unwrap();
+            replies.push_front(supported_review(src, &content, fact));
+            replies.push_front(reply("", vec![call(0, "ordinary", "write_draft", args)]));
+        };
+        if matches!(mode, Greenfield::ChatEdit) {
+            queue.lock().unwrap().push_front(reply("Saved.", vec![]));
+            ordinary(brd, "Initial signup");
+            run(vec!["Draft course signup."]).await;
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let before = pin(brd);
+            // Same wire ID on another BRD, then a same-version edit to this
+            // one. Both rely on the writer to inherit the existing version.
+            ordinary(brd, "Course signup");
+            ordinary(other, "Other signup");
+            run(vec![
+                "--session",
+                &id,
+                "Update both drafts and review course signup.",
+            ])
+            .await;
+            assert_ne!(pin(brd), before);
+        } else {
+            ordinary(brd, "Course signup");
+            run(vec!["Draft and review course signup."]).await;
+        }
+    } else {
+        run(vec!["Review course signup."]).await;
+    }
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let id = store.sessions().unwrap()[0].0.clone();
     let start = store.load::<Session>(&id).unwrap();
+    let prior = [pin(brd), pin(plan)];
+    if chat_baseline {
+        let persisted = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+        assert_eq!(persisted["version"], 1);
+        assert_eq!(persisted["sources"][0]["sha256"], pin(src)["sha256"]);
+    }
     let decided = &start.questions[0].path;
     let held = &start.questions[1].path;
     let before = w.read(held).unwrap();
@@ -16167,6 +16249,49 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, se
             .unwrap()
             .0;
         assert_eq!(sibling["answer_path"], asset);
+        if chat_baseline {
+            let count = _observed.lock().unwrap().len();
+            let ordinary = store
+                .calls(&id)
+                .unwrap()
+                .into_iter()
+                .rfind(|c| c.name == "write_draft")
+                .unwrap();
+            let output = ordinary.result.unwrap();
+            let mut receipt: Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(receipt["sha256"], prior[0]["sha256"]);
+            assert!(receipt["applied_preview"].is_null());
+            receipt["sha256"] = prior[1]["sha256"].clone();
+            store
+                .finish_call(&id, &ordinary.call_id, "completed", &receipt.to_string())
+                .unwrap();
+            let rejected = fixture.chat(&select, false).await;
+            assert!(
+                rejected
+                    .to_string()
+                    .contains("inconsistent BRD save history"),
+                "{rejected}"
+            );
+            store
+                .finish_call(&id, &ordinary.call_id, "completed", &output)
+                .unwrap();
+            let saved = store.load::<Session>(&id).unwrap();
+            let mut damaged = saved.clone();
+            let review = damaged
+                .draft_reviews
+                .iter_mut()
+                .rfind(|r| r.packet.path == brd)
+                .unwrap();
+            review.packet.candidate.push_str("tampered");
+            store.save(&id, &damaged).unwrap();
+            let rejected = fixture.chat(&select, false).await;
+            assert!(
+                rejected.to_string().contains("Missing verified BRD review"),
+                "{rejected}"
+            );
+            store.save(&id, &saved).unwrap();
+            assert_eq!(_observed.lock().unwrap().len(), count);
+        }
         let original = w.read(brd).unwrap();
         save(brd, &draft(brd, 2, fact));
         fixture.chat(&select, false).await;
@@ -16184,6 +16309,13 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, se
                 workspace::parse_note(&current).unwrap().0["version"],
                 version
             );
+            if chat_baseline {
+                assert_eq!(version, 2);
+                assert_eq!(w.read(decided).unwrap(), question);
+                assert_eq!(w.read(asset).unwrap(), published);
+                server.abort();
+                return;
+            }
             let count = _observed.lock().unwrap().len();
             let other_question = [
                 "--decision-draft",

@@ -187,6 +187,12 @@ impl Selection {
     // History can expose a missing or reordered ledger entry, but cannot
     // authorize a revision. Match local executions, not reusable wire IDs.
     fn saved_outputs<'a>(&self, s: &'a Session) -> Result<Vec<(&'a str, &'a str)>> {
+        let reviewed: std::collections::BTreeSet<_> = s
+            .draft_reviews
+            .iter()
+            .filter(|r| r.packet.path == self.target)
+            .filter_map(|r| r.execution_id.as_deref())
+            .collect();
         let mut saves = Vec::new();
         for (index, item) in s.history.iter().enumerate() {
             let Some(wire) = replay::result_id(item)? else {
@@ -198,11 +204,16 @@ impl Selection {
             let Ok(result) = serde_json::from_str::<Value>(output) else {
                 continue;
             };
-            if result["status"] == "draft_saved" && result["applied_preview"]["path"] == self.target
+            if result["status"] != "draft_saved" {
+                continue;
+            }
+            let execution = s.tool_execution_at(index, wire);
+            // Ordinary BRDs can be saved without a preview. Their isolated
+            // review identifies the target even if the ledger row is missing.
+            if result["applied_preview"]["path"] == self.target
+                || execution.is_some_and(|id| reviewed.contains(id))
             {
-                let id = s
-                    .tool_execution_at(index, wire)
-                    .context("Missing BRD execution")?;
+                let id = execution.context("Missing BRD execution")?;
                 saves.push((id, output));
             }
         }
@@ -222,6 +233,7 @@ impl Selection {
         };
         let mut outputs = self.saved_outputs(s)?.into_iter();
         let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut baseline = None;
         let mut last = None;
         for call in store.calls(&s.id)? {
             if call.name != "write_draft" {
@@ -251,37 +263,45 @@ impl Selection {
             if args["path"] != self.target {
                 continue;
             }
-            let preview = &result["applied_preview"];
-            if !preview.is_null() {
-                ensure!(
-                    outputs.next() == Some((call.call_id.as_str(), output)),
-                    "Missing or inconsistent BRD save history"
-                );
-            }
-            // Ordinary drafting may have created the publication baseline.
-            // It can never advance the cursor or reset an established chain.
-            let previous = s.selection_for_execution(&call.call_id);
-            let proposed = parse_note(tools::string(&args, "content")?)?.0;
-            let version = records::positive_version(&proposed)?;
-            if last.is_none()
-                && version <= initial
-                && previous.is_none_or(|p| p.question_sha256 != self.question_sha256)
-            {
-                continue;
-            }
             ensure!(
-                previous == Some(&cursor) && args["expected_hash"] == json!(cursor.expected_hash),
-                "BRD save belongs to a different decision or target"
+                outputs.next() == Some((call.call_id.as_str(), output)),
+                "Missing or inconsistent BRD save history"
             );
             let review =
                 grilling::adoption::verified_review(s, &call.call_id, &self.target, &result)?
                     .context("Missing verified BRD review")?;
+            // The ordinary writer supplies the initial version, inherits
+            // omitted versions on edit, and renders provenance. The verified
+            // packet contains those persisted bytes. Raw input may not.
+            let meta = parse_note(&review.packet.candidate)?.0;
+            let version = records::positive_version(&meta)?;
             ensure!(
                 review.execution_id.as_ref() == Some(&call.call_id)
-                    && review
-                        .review
-                        .as_ref()
-                        .is_some_and(|r| matches!(r.decision, grounding::Decision::Supported))
+                    && meta["id"] == cursor.target_id
+                    && meta["type"] == cursor.kind
+                    && meta["doc_status"] == "draft",
+                "Invalid BRD save identity"
+            );
+            let previous = s.selection_for_execution(&call.call_id);
+            if last.is_none()
+                && version <= initial
+                && previous.is_none_or(|p| p.question_sha256 != self.question_sha256)
+            {
+                // Several ordinary edits may share the publication version.
+                // Only their final output can match the anchor. None advances it.
+                baseline = Some(&review.candidate_sha256);
+                continue;
+            }
+            ensure!(
+                previous == Some(&cursor) && cursor.proposed_version(&args)? == version,
+                "BRD save belongs to a different decision or target"
+            );
+            let preview = &result["applied_preview"];
+            ensure!(
+                review
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.decision, grounding::Decision::Supported))
                     && preview["id"].is_string()
                     && preview["path"] == self.target
                     && preview["confirmed_at"].is_string()
@@ -289,19 +309,14 @@ impl Selection {
                     && grilling::adoption::current_pins(w, review),
                 "BRD or its reviewed evidence changed since the selected save"
             );
-            let meta = parse_note(&review.packet.candidate)?.0;
-            ensure!(
-                records::positive_version(&meta)? == version
-                    && meta["id"] == cursor.target_id
-                    && meta["type"] == cursor.kind
-                    && meta["doc_status"] == "draft"
-                    && Some(version) > cursor.version,
-                "Invalid BRD revision identity or version"
-            );
             cursor.expected_hash = Some(review.candidate_sha256.clone());
             cursor.version = Some(version);
             last = Some(call.call_id);
         }
+        ensure!(
+            baseline.is_none_or(|digest| anchor["sha256"] == *digest),
+            "BRD save differs from the published draft context"
+        );
         ensure!(outputs.next().is_none(), "Missing BRD save receipt");
         if let Some(id) = last {
             ensure!(
@@ -336,6 +351,12 @@ impl Selection {
 
     pub(super) fn check_write(&self, w: &Workspace, s: &Session, args: &Value) -> Result<()> {
         self.verify(w, s)?;
+        self.proposed_version(args).map(|_| ())
+    }
+
+    // Explicit operations require a supplied, advancing version both at
+    // dispatch and when verifying a successor. Ordinary writes need not.
+    fn proposed_version(&self, args: &Value) -> Result<i64> {
         let m = parse_note(tools::string(args, "content")?)?.0;
         let v = records::positive_version(&m)?;
         ensure!(
@@ -349,7 +370,7 @@ impl Selection {
                     .any(|p| p["path"] == self.question && p["sha256"] == self.question_sha256)),
             "Draft does not match selected BRD, version, expected hash or Question citation"
         );
-        Ok(())
+        Ok(v)
     }
 
     pub(super) fn apply(
