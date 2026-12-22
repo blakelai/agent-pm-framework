@@ -799,6 +799,15 @@ fn semantic_pin(d: &Document) -> Result<String> {
 // Preserve all scope prose, original estimates, roles and dependency metadata.
 // Only progress fields and a parsed remaining-effort table may vary.
 fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
+    execution_pin_with(records, d, None, &mut BTreeMap::new())
+}
+
+fn execution_pin_with(
+    records: &records::Records,
+    d: &Document,
+    overlay: Option<&Document>,
+    digests: &mut BTreeMap<String, Result<String>>,
+) -> Result<String> {
     use crate::planning::{ESTIMATE, REMAINING, effort, estimate_range, estimate_rows};
     let m = &d.metadata;
     let state = records::string(m, "delivery_status")?;
@@ -831,6 +840,10 @@ fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
     let mut inputs = BTreeMap::new();
     for key in ["parents", "satisfies", "origins", "evidence"] {
         for target in records.targets(m.get(key).filter(|v| !v.is_null()), &[])? {
+            let target = overlay
+                .filter(|edit| edit.path == target.path)
+                .cloned()
+                .unwrap_or(target);
             inputs.insert(target.path.clone(), target);
         }
     }
@@ -873,10 +886,19 @@ fn execution_pin(records: &records::Records, d: &Document) -> Result<String> {
                     docs.values()
                         .any(|v| v["path"] == path && v["file_sha256"] == pinned)
                 });
-            ensure!(
-                snapshot || crate::sources::citation_digest(&records.workspace, &path)? == pinned,
-                "Estimate source changed: {path}"
-            );
+            if snapshot {
+                continue;
+            }
+            let digest = if let Some(edit) = overlay.filter(|edit| edit.path == path) {
+                &edit.hash
+            } else {
+                digests
+                    .entry(path.clone())
+                    .or_insert_with(|| crate::sources::citation_digest(&records.workspace, &path))
+                    .as_ref()
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?
+            };
+            ensure!(digest == &pinned, "Estimate source changed: {path}");
         }
     }
     let mut body = d.body.clone();
@@ -1049,13 +1071,14 @@ pub(crate) fn applicability(w: &Workspace, docs: &[Document]) -> Result<Decision
     Ok(applicability_for_edit(w, docs, None)?.0)
 }
 
-// Verify each publication once. Only the edited package can have a different
-// scope or execution pin; the Question, receipt and sibling evidence are shared.
+// Verify each publication once. An edit may affect its own package and
+// any package that pins the edited document as evidence.
 pub(crate) fn applicability_for_edit(
     w: &Workspace,
     docs: &[Document],
     candidate: Option<&Document>,
-) -> Result<(Decisions, Option<Applicability>)> {
+) -> Result<(Decisions, Decisions)> {
+    let mut digests = BTreeMap::new();
     let mut output = Decisions::new();
     let mut edited = Decisions::new();
     let index = std::cell::OnceCell::new();
@@ -1130,10 +1153,10 @@ pub(crate) fn applicability_for_edit(
             });
             for path in b.scope.packages() {
                 let original = docs.iter().find(|d| d.path == *path);
-                let replacement = candidate.filter(|d| d.path == *path);
-                for (doc, target) in std::iter::once((original, &mut output))
-                    .chain(replacement.map(|d| (Some(d), &mut edited)))
+                for (overlay, target) in std::iter::once((None, &mut output))
+                    .chain(candidate.map(|edit| (Some(edit), &mut edited)))
                 {
+                    let doc = overlay.filter(|d| d.path == *path).or(original);
                     let current = valid
                         && doc.is_some_and(|d| {
                             if b.full && !b.scope.execution_pins.is_empty() {
@@ -1141,9 +1164,9 @@ pub(crate) fn applicability_for_edit(
                                     .get_or_init(|| records::Records::for_edit(w).ok())
                                     .as_ref()
                                     .is_some_and(|r| {
-                                        execution_pin(r, d).is_ok_and(|pin| {
-                                            b.scope.execution_pins.get(path) == Some(&pin)
-                                        })
+                                        execution_pin_with(r, d, overlay, &mut digests).is_ok_and(
+                                            |pin| b.scope.execution_pins.get(path) == Some(&pin),
+                                        )
                                     })
                             } else {
                                 b.scope.current(d)
@@ -1252,7 +1275,7 @@ pub(crate) fn applicability_for_edit(
             }
         }
     }
-    Ok((output, edited.into_values().next()))
+    Ok((output, edited))
 }
 
 // Read only phase metadata for publications, never infer decisions from Chat text.

@@ -919,3 +919,54 @@ fn interrupted_application_blocks_planning_preview_and_save() {
     assert!(edit.save(&w, &preview).is_err());
     assert!(planning::calculate(&w).is_err());
 }
+
+#[test]
+fn unconfigured_periods_allow_pbi_edits_but_recheck_missing_planning_note() {
+    let (_dir, w) = fixture();
+    let path = "05_Backlog/PBI-1.md";
+    let mut edit = Edit::load(&w, path).unwrap();
+    set(&mut edit, "title", "Changed during setup");
+    let config = w.read(schedule::PLANNING).unwrap();
+    std::fs::remove_file(w.path(schedule::PLANNING).unwrap()).unwrap();
+    // Configured periods still require a readable Planning note.
+    assert!(format!("{:#}", edit.preview(&w).unwrap_err()).contains("Planning.md"));
+    for note in [schedule::PEOPLE, schedule::ITERATIONS] {
+        let empty = w
+            .read(note)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.contains("Fixture person") && !line.contains("Synthetic goal"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        workspace::atomic_write(&w.path(note).unwrap(), empty.as_bytes()).unwrap();
+    }
+    let reviewed = edit.preview(&w).unwrap();
+    let blocked = planning::run(&w, &[]).unwrap();
+    assert_eq!(blocked["successful"], false);
+    assert_eq!(blocked["reports"], json!([]));
+    assert!(
+        planning::calculate(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("add periods")
+    );
+    assert!(
+        reviewed
+            .warnings
+            .iter()
+            .any(|s| s.contains("Forecast unavailable") && s.contains("add periods"))
+    );
+    workspace::atomic_write(&w.path(schedule::PLANNING).unwrap(), config.as_bytes()).unwrap();
+    let present = edit.preview(&w).unwrap();
+    assert_eq!(present.warnings, reviewed.warnings);
+    assert_ne!(
+        present.fingerprint().unwrap(),
+        reviewed.fingerprint().unwrap()
+    );
+    assert!(edit.save(&w, &reviewed).is_err());
+    std::fs::remove_file(w.path(schedule::PLANNING).unwrap()).unwrap();
+    assert!(edit.save(&w, &present).is_err());
+    let fresh = edit.preview(&w).unwrap();
+    edit.save(&w, &fresh).unwrap();
+    assert!(w.read(path).unwrap().contains("Changed during setup"));
+}

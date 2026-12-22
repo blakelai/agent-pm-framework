@@ -10543,12 +10543,12 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 
 #[tokio::test]
 async fn partial_estimate_review_whole_history_and_split_round() {
-    estimate_rounds(false).await;
+    estimate_rounds(EstimateFixture::History).await;
 }
 
 #[tokio::test]
 async fn source_review_recovers_published_decision_and_tracks_adoption() {
-    estimate_rounds(true).await;
+    estimate_rounds(EstimateFixture::Decision).await;
 }
 
 // Reconstruct the 0.1.10 wire contract independently of Packet::fingerprint.
@@ -10570,7 +10570,20 @@ fn legacy_source_digest(request: &Value, packet: &pm_agent::grounding::Packet) -
     hash(&serde_json::to_vec(&contract).unwrap())
 }
 
-async fn estimate_rounds(decision_case: bool) {
+#[tokio::test]
+async fn published_sources_follow_editor_overlays() {
+    estimate_rounds(EstimateFixture::PinnedSources).await;
+}
+
+enum EstimateFixture {
+    History,
+    Decision,
+    PinnedSources,
+}
+
+async fn estimate_rounds(case_kind: EstimateFixture) {
+    let decision_case = matches!(case_kind, EstimateFixture::Decision);
+    let pinned_sources = matches!(case_kind, EstimateFixture::PinnedSources);
     let invalid = [
         ("workflow_status", json!("open")),
         ("workflow_status", json!("approved")),
@@ -12617,6 +12630,19 @@ async fn estimate_rounds(decision_case: bool) {
         );
         blocked_assignment(other);
         std::fs::remove_file(w.path(other).unwrap()).unwrap();
+        if pinned_sources {
+            let (mut m, body) = workspace::parse_note(&w.read(qa).unwrap()).unwrap();
+            m["sources"] = json!(
+                [
+                    "06_Delivery/People.md",
+                    "06_Delivery/Iterations.md",
+                    "06_Delivery/Planning.md",
+                    dev
+                ]
+                .map(|path| json!({"resource":path,"sha256":pin(path)["sha256"]}))
+            );
+            save(qa, &note(m, &body).unwrap());
+        }
         // A separate synthetic control explicitly confirms both whole tables.
         let both = "The existing Dev 1/2/3 and QA 0.5/1/1.5 apply to the full current scope.";
         queue.lock().unwrap().extend([
@@ -12671,6 +12697,53 @@ async fn estimate_rounds(decision_case: bool) {
                 .status
                 .success()
         );
+        if pinned_sources {
+            use pm_agent::editing::{Edit, Target};
+            for (path, target, value) in [
+                ("06_Delivery/People.md", Target::Cell(0, 0, 4), "0.5"),
+                (
+                    "06_Delivery/Iterations.md",
+                    Target::Cell(0, 0, 3),
+                    "Revised goal",
+                ),
+                (
+                    "06_Delivery/Planning.md",
+                    Target::Property("as_of".into()),
+                    "2027-01-04",
+                ),
+                (dev, Target::Property("owner".into()), "New owner"),
+            ] {
+                let before = w.read(path).unwrap();
+                let mut edit = Edit::load(&w, path).unwrap();
+                edit.apply(&target, value).unwrap();
+                let preview = edit.preview(&w).unwrap();
+                assert_eq!(w.read(path).unwrap(), before);
+                let pending = |line: &&String| line.contains("Effort pending");
+                let warnings: Vec<_> = preview.warnings.iter().filter(pending).collect();
+                assert_eq!(warnings.len(), 1, "{path}: {:?}", preview.warnings);
+                assert!(warnings[0].contains("PBI-QA"));
+                edit.save(&w, &preview).unwrap();
+                let after = calculate();
+                let forecast = &after["forecast"];
+                assert!(
+                    forecast["messages"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(warnings[0]))
+                );
+                assert_eq!(
+                    forecast["items"][0]["applicability"]["state"],
+                    "three_point"
+                );
+                assert_eq!(forecast["items"][0]["remaining"], 2.);
+                assert_eq!(forecast["items"][1]["applicability"]["state"], "pending");
+                assert!(forecast["items"][1]["remaining"].is_null());
+                save(path, &before);
+                assert_eq!(calculate()["totals"]["total_remaining"], 3.);
+            }
+            server.abort();
+            return;
+        }
         {
             use pm_agent::editing::{Edit, Target};
             let mut effort = Edit::load(&w, dev).unwrap();
