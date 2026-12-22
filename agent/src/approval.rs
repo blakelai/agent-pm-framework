@@ -163,11 +163,44 @@ pub fn deny(
     )
 }
 
+/// CLI recovery holds the exclusive writer lock from load through discard.
+pub fn discard_reopened(
+    workspace: &crate::workspace::Workspace,
+    lock: &crate::workspace::WorkspaceLock,
+    store: &crate::store::Store,
+    id: &str,
+) -> Result<crate::runtime::Session> {
+    lock.verify(workspace)?;
+    discard_idle_session(workspace, store, id)
+}
+
+// The TUI holds the writer lock for its lifetime and checks that its worker
+// has stopped. Reload under that lock, never reclassify a live Session.
+pub(crate) fn discard_idle_session(
+    workspace: &crate::workspace::Workspace,
+    store: &crate::store::Store,
+    id: &str,
+) -> Result<crate::runtime::Session> {
+    let mut saved: crate::runtime::Session = store.load(id)?;
+    let interrupted = saved.interrupted_decision_draft();
+    discard_queue(workspace, store, &mut saved, interrupted)?;
+    Ok(saved)
+}
+
 /// Close an obsolete queue locally while preserving any actual tool results.
 pub fn discard_pending(
     workspace: &crate::workspace::Workspace,
     store: &crate::store::Store,
     session: &mut crate::runtime::Session,
+) -> Result<()> {
+    discard_queue(workspace, store, session, false)
+}
+
+fn discard_queue(
+    workspace: &crate::workspace::Workspace,
+    store: &crate::store::Store,
+    session: &mut crate::runtime::Session,
+    interrupted_decision: bool,
 ) -> Result<()> {
     use crate::runtime::Status;
     crate::runtime::protect_question_intent(store, session)?;
@@ -192,7 +225,7 @@ pub fn discard_pending(
                 | Status::Failed
                 | Status::Cancelled
                 | Status::LimitReached
-        ),
+        ) || interrupted_decision,
         "Stop the active turn before discarding pending tools"
     );
     let saved = session

@@ -97,6 +97,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/rewind",
         "Choose an earlier user message to edit and branch",
     ),
+    (
+        "/decision-draft",
+        "Preview a BRD: create|revise QUESTION_ID BRD_PATH",
+    ),
     ("/continue", "Continue a paused session"),
     ("/steer", "Correct the active Chat turn: /steer TEXT"),
     (

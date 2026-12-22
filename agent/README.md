@@ -155,6 +155,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/pm materials [SRC-ID]` | Read the material catalog or explicitly inspect original/extraction/evidence without a model |
 | `/answer QUESTION-ID TEXT` | Associate actual input with one open question; resume its originating session first |
 | `/questionnaire export PATH`, `/questionnaire import PATH` | Edit the current clarification round as Markdown and review the answers in Chat. [Questionnaire workflow](Clarification.md#edit-a-markdown-questionnaire) |
+| `/decision-draft ACTION QUESTION_ID BRD_PATH` | Preview one BRD using a published decision. Choose `create` or `revise`. |
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
 | `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
 | `/resume [ID]` | Choose a saved conversation or load it directly by ID |
@@ -331,6 +332,32 @@ Names are case-sensitive; `*` is not a wildcard. The model sees names such as `m
 Upgrade note: earlier versions treated an omitted `allowed_tools` as an empty list. Set `allowed_tools = []` explicitly to retain that behavior. Existing explicit lists keep their meaning. Restart PM Agent after changing the configuration.
 
 Every model-requested MCP invocation is checked against user tool permissions, including when the discovery allowlist is omitted. Without a matching permission, execution pauses with the exact pending tool and arguments available in the transcript. Discovery does not authorize execution. Schemas are checked locally; external schema references are rejected. Tool descriptions/results remain untrusted data. Remote credentials use an environment variable. OAuth discovery, interactive OAuth login, server-requested sampling and elicitation are not implemented in this milestone.
+
+## Apply a published decision to one BRD
+
+In the originating Chat, choose a pending target from the published Question. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
+
+After a confirmed save that leaves adoption pending, select `revise` again in the same session for the same Question and path. Each revision needs a fresh review and confirmation. The application follows confirmed saves from the published version and requires the exact bytes of the latest revision. Restoring an earlier version, including the original published draft, blocks another revision. External edits or unrelated saves to that BRD after publication block the handoff, as does missing evidence. Finish or clear an active Goal separately before starting.
+
+```text
+/decision-draft create QUESTION-ID 04_Requirements/BRD-PRINT.md
+/decision-draft revise QUESTION-ID 04_Requirements/BRD-CLASS-SIGNUP.md
+```
+
+The CLI equivalent takes the same three arguments. Substitute the actual session, Question and path. Run only the selected action.
+
+```sh
+pm-agent chat --session SESSION-ID --decision-draft revise QUESTION-ID 04_Requirements/BRD-CLASS-SIGNUP.md --json
+pm-agent chat --session SESSION-ID --apply-draft PREVIEW-ID --json
+```
+
+Review the diff and citations before confirming once. Use `/deny` or `--deny` to decline. A changed Question, publication, source or draft invalidates the preview. Revisions preserve the file mode and Unix ownership. If extended access rules cannot be preserved, the original file stays in place.
+
+After an interruption, use `/discard-pending` or `--discard-pending` in the originating session. This closes undispatched tools and keeps completed results. If a tool started without recording its outcome, inspect the actual file and supply the observation with `/reconcile TEXT` or `--reconcile TEXT`. Neither recovery step retries the write or calls the model.
+
+The operation uses the BRD Skill and Playbook for this turn. The session stage and selected Skills stay unchanged. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and propose a single BRD. Saving ends the operation without another model call.
+
+In JSON, `continuation.saved_drafts` lists verified saves. The separate `continuation.decision_draft` reports the original selection and stays `pending` unless the saved draft has a matching automated review unit applying this decision. `adopted` conveys no human approval. Check the current receipts again after any external edit.
 
 ## Clarification, recovery and persistence
 

@@ -61,6 +61,7 @@ enum Action {
     Message(String),
     Continue,
     Independent,
+    DecisionDraft(String, String, String),
     ResumeRound,
     Answer(String, String),
     Reconcile(String),
@@ -1143,6 +1144,7 @@ fn dispatch(
             input.as_str(),
             "/rewind" | "/continue" | "/continue-independent" | "/approve"
         )
+        && !input.starts_with("/decision-draft ")
         && !input.starts_with("/answer ")
         && reconcile.is_none()
     {
@@ -1302,8 +1304,7 @@ fn dispatch(
     if input == "/discard-pending" {
         anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
         let id = &app.session.as_ref().context("No saved session")?.id;
-        let mut session: Session = store.load(id)?;
-        crate::approval::discard_pending(workspace, store, &mut session)?;
+        let session = crate::approval::discard_idle_session(workspace, store, id)?;
         let message = if session.status == Status::NeedsReconciliation {
             "Record the interrupted tool's actual outcome with /reconcile before continuing."
         } else {
@@ -1613,6 +1614,20 @@ fn dispatch(
     let submitted_text = input.clone();
     let action = match input.as_str() {
         "/continue" => Action::Continue,
+        _ if input == "/decision-draft" || input.starts_with("/decision-draft ") => {
+            anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+            app.session
+                .as_ref()
+                .context("Resume the originating session")?;
+            let mut fields = input.splitn(4, ' ');
+            fields.next();
+            let (Some(action), Some(id), Some(path)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                bail!("Use /decision-draft create|revise QUESTION_ID BRD_PATH")
+            };
+            Action::DecisionDraft(action.into(), id.into(), path.into())
+        }
         "/continue-independent" => Action::Independent,
         _ => {
             if let Some(answer) = input.strip_prefix("/answer ") {
@@ -1705,6 +1720,9 @@ fn dispatch_inference(
             match action {
                 Action::Message(input) => {
                     runtime.chat_instruction(&mut session, &input, &images)?
+                }
+                Action::DecisionDraft(action, id, path) => {
+                    runtime.decision_draft(&mut session, &action, &id, &path)?
                 }
                 Action::Independent => runtime.continue_independent(&mut session)?,
                 Action::Answer(id, text) => {
@@ -3122,6 +3140,34 @@ mod tests {
         );
         assert!(events.try_recv().is_err());
         assert!(outcomes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn decision_draft_requires_a_published_question_in_the_open_chat() {
+        use crate::session_contract::{config, fixture};
+        let (_dir, w) = fixture();
+        let cfg = config(
+            "http://127.0.0.1:9/v1".into(),
+            crate::config::Protocol::ChatCompletions,
+        );
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let store = Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut app = App::new(vec![]);
+        let (tx, _) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let command = "/decision-draft create Q-MISSING 04_Requirements/BRD-NEXT.md";
+        assert!(dispatch(&w, &path, &mut app, &store, command.into(), &tx, &done).is_err());
+        app.session = Some(Session::new(&cfg, "workflow").unwrap());
+        dispatch(&w, &path, &mut app, &store, command.into(), &tx, &done)
+            .unwrap()
+            .unwrap();
+        let Some(Outcome::Error(message)) = outcomes.recv().await else {
+            panic!("Expected local rejection")
+        };
+        assert!(message.contains("Q-MISSING"), "{message}");
+        assert!(store.sessions().unwrap().is_empty());
+        assert!(!w.path("04_Requirements/BRD-NEXT.md").unwrap().exists());
     }
 
     #[tokio::test]

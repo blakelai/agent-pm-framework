@@ -13517,24 +13517,34 @@ fn response_message(text: &str) -> Value {
 
 #[tokio::test]
 async fn responses_empty_after_publication_requires_manual_continue() {
-    publication_reply(false, false).await;
+    publication_reply(false, false, false).await;
 }
 
 #[tokio::test]
 async fn responses_repeated_publication_request_reports_pending_draft() {
     for compact in [false, true] {
-        publication_reply(true, compact).await;
+        publication_reply(true, compact, false).await;
     }
 }
 
-async fn publication_reply(repeated: bool, compact: bool) {
+#[tokio::test]
+async fn decision_draft_compaction_and_blank() {
+    publication_reply(false, true, true).await;
+}
+
+async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
+    let target = if selected {
+        "04_Requirements/BRD-ROOM.md"
+    } else {
+        "04_Requirements/REQ-ROOM.md"
+    };
     let (_dir, w) = fixture();
     let tool = |name: &str, args: Value| {
         response_items(
             json!([{"type":"function_call","call_id":name,"name":name,"arguments":args.to_string()}]),
         )
     };
-    let (url,queue,requests,task)=server(vec![tool("ask_clarification",json!({"question":"Which room is in scope?","body":"Room choice affects the booking scope.","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/REQ-ROOM.md"]}))]).await;
+    let (url,queue,requests,task)=server(vec![tool("ask_clarification",json!({"question":"Which room is in scope?","body":"Room choice affects the booking scope.","decision_impact":"decision","blocking_scope":"records","affected_paths":[target]}))]).await;
     let cfg = config(url, Protocol::Responses);
     let path = w.path(".pm-agent/response.toml").unwrap();
     atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
@@ -13589,6 +13599,57 @@ async fn publication_reply(repeated: bool, compact: bool) {
             .args(["chat", "--session", &s.id, "--json"]);
         cmd
     };
+    if selected {
+        let id = workspace::parse_note(&published).unwrap().0["id"].clone();
+        let events = chat_json_output(
+            resume()
+                .args(["--decision-draft", "create", id.as_str().unwrap(), target])
+                .output()
+                .await
+                .unwrap(),
+            2,
+            "failed",
+        );
+        let last = events.last().unwrap();
+        let op = &last["continuation"]["decision_draft"];
+        assert_eq!(op["state"], "pending");
+        assert_eq!(
+            op["selection"]["question_sha256"],
+            hash(published.as_bytes())
+        );
+        assert_eq!(op["selection"]["action"], "create");
+        assert_eq!(op["selection"]["target"], target);
+        assert_eq!(op["selection"]["expected_hash"], Value::Null);
+        let request = requests.lock().unwrap().last().unwrap().clone();
+        assert!(
+            request["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("Operator-selected BRD operation")
+        );
+        let end: Session = rt.store.load(&s.id).unwrap();
+        assert!(end.context_checkpoint.is_some());
+        assert_eq!(
+            serde_json::to_value(end.continuation(&w).unwrap()).unwrap()["decision_draft"],
+            *op
+        );
+        let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+        assert!(
+            events.last().unwrap()["continuation"]
+                .get("decision_draft")
+                .is_none()
+        );
+        assert!(
+            !requests.lock().unwrap().last().unwrap()["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("Operator-selected BRD operation")
+        );
+        assert_eq!(w.read(&question).unwrap(), published);
+        assert!(!w.path(target).unwrap().exists());
+        task.abort();
+        return;
+    }
     if repeated {
         let before = s.history.clone();
         let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
@@ -13896,15 +13957,509 @@ async fn responses_reconcile_commentary_is_not_an_answer() {
 
 #[tokio::test]
 async fn brownfield_b_q1_tracks_reviewed_adoption() {
-    check_brownfield(Protocol::ChatCompletions).await;
+    check_brownfield(Protocol::ChatCompletions, None).await;
 }
 
 #[tokio::test]
 async fn strict_responses_published_decision() {
-    check_brownfield(Protocol::Responses).await;
+    check_brownfield(Protocol::Responses, None).await;
 }
 
-async fn check_brownfield(protocol: Protocol) {
+#[tokio::test]
+async fn decision_draft_brownfield_create() {
+    check_brownfield(Protocol::ChatCompletions, Some(true)).await;
+}
+
+#[tokio::test]
+async fn decision_draft_responses_create() {
+    check_brownfield(Protocol::Responses, Some(true)).await;
+}
+
+#[tokio::test]
+async fn decision_draft_save_without_applied_unit_stays_pending() {
+    check_brownfield(Protocol::ChatCompletions, Some(false)).await;
+}
+
+#[tokio::test]
+async fn decision_draft_greenfield_revise() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::Selected,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn decision_draft_greenfield_implicit_version() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::ChatBaseline,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn decision_draft_greenfield_inherited_version() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::ChatEdit,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn decision_draft_greenfield_edit_before_question() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::OperatorEdit,
+    )
+    .await;
+}
+
+struct DecisionFixture<'a> {
+    w: &'a Workspace,
+    session: &'a str,
+    q: &'a str,
+    queue: &'a Queue,
+    observed: &'a Requests,
+}
+
+impl DecisionFixture<'_> {
+    async fn chat(&self, args: &[&str], ok: bool) -> Value {
+        let o = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&self.w.root)
+            .args(["chat", "--session", self.session, "--json"])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        let lines = String::from_utf8(o.stdout).unwrap();
+        assert_eq!(
+            o.status.success(),
+            ok,
+            "{lines} {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        serde_json::from_str(lines.lines().last().unwrap()).unwrap()
+    }
+
+    // Restore the last session snapshot before a crash. Keep the independently
+    // persisted ledger and the actual target on disk at the interruption point.
+    async fn restart_discard(
+        &self,
+        store: &store::Store,
+        mut snapshot: Session,
+        unknown: bool,
+    ) -> Session {
+        let requests = self.observed.lock().unwrap().len();
+        let call = snapshot.pending[0].clone();
+        let count = store.calls(self.session).unwrap().len();
+        snapshot.status = Status::Running;
+        store.save(self.session, &snapshot).unwrap();
+        let stopped = self.chat(&[], false).await;
+        assert!(
+            stopped.to_string().contains("Discard pending work"),
+            "{stopped}"
+        );
+        {
+            let _writer = workspace::WorkspaceLock::acquire(self.w).unwrap();
+            let busy = self.chat(&["--discard-pending"], false).await;
+            assert!(
+                busy.to_string().contains("Close other PM Agent processes"),
+                "{busy}"
+            );
+            assert_eq!(
+                store.load::<Session>(self.session).unwrap().status,
+                Status::Running
+            );
+        }
+        let discard = self.chat(&["--discard-pending"], !unknown).await;
+        if unknown {
+            assert_eq!(discard["status"], "needs_reconciliation", "{discard}");
+            let observation = "Checked disk, no new draft.";
+            let end = self.chat(&["--reconcile", observation], true).await;
+            assert_eq!(end["status"], "cancelled");
+            let ledger = store.calls(self.session).unwrap();
+            let entry = ledger
+                .iter()
+                .find(|e| e.call_id == call.local_id())
+                .unwrap();
+            assert_eq!(entry.status, "reconciled");
+            assert!(entry.result.as_ref().unwrap().contains(observation));
+        } else {
+            assert_eq!(discard["status"], "cancelled");
+        }
+        let closed: Session = store.load(self.session).unwrap();
+        assert!(closed.pending.is_empty() && closed.draft_preview.is_none());
+        assert_eq!(closed.history.len(), snapshot.history.len() + 1);
+        assert_eq!(store.calls(self.session).unwrap().len(), count);
+        assert_eq!(self.observed.lock().unwrap().len(), requests);
+        closed
+    }
+
+    async fn confirm_once(&self, protocol: Protocol, args: Value, review: Value, state: &str) {
+        let path = args["path"].as_str().unwrap();
+        let before = self.w.read(path).ok();
+        let action = if before.is_some() { "revise" } else { "create" };
+        let q = workspace::parse_note(&self.w.read(self.q).unwrap())
+            .unwrap()
+            .0;
+        let select = ["--decision-draft", action, q["id"].as_str().unwrap(), path];
+        let n = self.observed.lock().unwrap().len();
+        self.queue.lock().unwrap().extend([
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "write", "write_draft", args.clone())],
+            ),
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "review", "submit_grounding_review", review)],
+            ),
+        ]);
+        let preview = self.chat(&select, true).await;
+        assert_eq!(self.w.read(path).ok(), before);
+        let pins = &preview["continuation"]["decision_draft"]["selection"];
+        assert_eq!(pins["expected_hash"], args["expected_hash"]);
+        assert_eq!(pins["action"], action);
+        {
+            let requests = self.observed.lock().unwrap();
+            let author = &requests[n];
+            let system = if protocol == Protocol::Responses {
+                &author["instructions"]
+            } else {
+                &author["messages"][0]["content"]
+            };
+            let system = system.as_str().unwrap();
+            assert!(system.contains("Operator-selected BRD operation"));
+            if let Some(hash) = args["expected_hash"].as_str() {
+                assert!(system.contains(hash));
+            }
+            assert!(
+                requests[n + 1]["tools"]
+                    .to_string()
+                    .contains("submit_grounding_review")
+            );
+        }
+        let reopened = self.chat(&[], true).await;
+        assert_eq!(
+            reopened["continuation"]["decision_draft"]["selection"],
+            *pins
+        );
+        let token = preview["pending"]["preview_id"].as_str().unwrap();
+        let end = self.chat(&["--apply-draft", token], true).await;
+        assert_eq!(
+            end["continuation"]["decision_draft"]["state"], state,
+            "{end}"
+        );
+        assert_eq!(
+            end["continuation"]["saved_drafts"][0]["sha256"],
+            hash(self.w.read(path).unwrap().as_bytes())
+        );
+        assert_eq!(self.observed.lock().unwrap().len(), n + 2);
+    }
+
+    async fn attempt(&self, args: Value, review: Value, applied: bool) {
+        let w = self.w;
+        let target = args["path"].as_str().unwrap();
+        let before = w.read(target).ok();
+        let question = w.read(self.q).unwrap();
+        let meta = workspace::parse_note(&question).unwrap().0;
+        let asset = meta["answer_path"].as_str().unwrap();
+        let published = w.read(asset).unwrap();
+        let action = if before.is_some() { "revise" } else { "create" };
+        let select = [
+            "--decision-draft",
+            action,
+            meta["id"].as_str().unwrap(),
+            target,
+        ];
+        let goal = |verb: &str| {
+            let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+            cmd.arg("--vault").arg(&w.root).args([
+                "goal",
+                verb,
+                "--session",
+                self.session,
+                "--json",
+            ]);
+            cmd
+        };
+        let set = goal("set")
+            .args([
+                "--objective",
+                "Separate goal",
+                "--draft",
+                "04_Requirements/BRD-OTHER.md",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            set.status.success(),
+            "{}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+        let rejected = self.chat(&select, false).await;
+        assert!(rejected.to_string().contains("active Goal"));
+        let retained = goal("status").output().await.unwrap();
+        assert_eq!(retained.stdout, set.stdout);
+        assert!(goal("clear").output().await.unwrap().status.success());
+        self.queue
+            .lock()
+            .unwrap()
+            .push_back(chat("I already saved it.", vec![]));
+        let status = self.chat(&select, true).await;
+        assert_eq!(status["continuation"]["decision_draft"]["state"], "pending");
+        assert_eq!(status["continuation"]["saved_drafts"], json!([]));
+        self.queue
+            .lock()
+            .unwrap()
+            .push_back(chat("Summary only.", vec![]));
+        let unrelated = self.chat(&["Summarize the inventory only."], true).await;
+        assert!(unrelated["continuation"].get("decision_draft").is_none());
+        {
+            let req = self.observed.lock().unwrap();
+            let last = req.last().unwrap();
+            assert!(
+                !last["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Operator-selected BRD operation")
+            );
+            assert!(last["tools"].to_string().contains("resolve_clarification"));
+        }
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut prior = store.load::<Session>(self.session).unwrap();
+        compact_fixture_exchange(
+            &mut prior.history,
+            &Protocol::ChatCompletions,
+            "old-material",
+            Some(json!({"content":"archive ".repeat(95000)})),
+        );
+        store.save(self.session, &prior).unwrap();
+        let mut wrong = args.clone();
+        wrong["path"] = json!("04_Requirements/BRD-WRONG.md");
+        self.queue
+            .lock()
+            .unwrap()
+            .push_back(chat("", vec![call(0, "wrong", "write_draft", wrong)]));
+        let blocked = self.chat(&select, false).await;
+        assert!(
+            blocked["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("selected BRD"),
+            "{blocked}"
+        );
+        assert!(!w.path("04_Requirements/BRD-WRONG.md").unwrap().exists());
+        let stopped = self.chat(&[], false).await;
+        assert!(stopped.to_string().contains("Discard pending work"));
+        if before.is_none() && applied {
+            let interrupted = store.load::<Session>(self.session).unwrap();
+            let closed = self.restart_discard(&store, interrupted, false).await;
+            assert!(
+                closed
+                    .history
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("discarded_before_dispatch")
+            );
+        } else {
+            self.chat(&["--discard-pending"], true).await;
+        }
+        let recovery = before.as_ref().map(|_| "unknown");
+        for step in recovery.into_iter().chain(["cancel", "apply"]) {
+            #[cfg(unix)]
+            let access = if before.is_some() {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                let path = w.path(target).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+                let m = std::fs::metadata(path).unwrap();
+                Some((m.mode() & 0o7777, m.uid(), m.gid()))
+            } else {
+                None
+            };
+            let n = self.observed.lock().unwrap().len();
+            self.queue.lock().unwrap().extend([
+                chat("", vec![call(0, "edit", "write_draft", args.clone())]),
+                chat(
+                    "",
+                    vec![call(0, "check", "submit_grounding_review", review.clone())],
+                ),
+            ]);
+            let preview = self.chat(&select, true).await;
+            let saved = store.load::<Session>(self.session).unwrap();
+            assert!(saved.context_checkpoint.is_some());
+            assert_eq!(saved.stage, prior.stage);
+            assert_eq!(saved.selected_skills, prior.selected_skills);
+            assert!(saved.skill_history.last().unwrap().skills.iter().any(|s| {
+                s.name == "pm-brd"
+                    && s.files
+                        .iter()
+                        .any(|f| f.path == "90_Agent/Playbooks/04-BRD.md")
+            }));
+            let op = &preview["continuation"]["decision_draft"];
+            assert_eq!(op["state"], "pending");
+            let pins = &op["selection"];
+            assert_eq!(pins["expected_hash"], args["expected_hash"]);
+            assert_eq!(pins["action"], action);
+            assert_eq!(pins["answer_sha256"], hash(published.as_bytes()));
+            assert_eq!(pins["section"], meta["id"]);
+            assert_eq!(pins["question_sha256"], hash(question.as_bytes()));
+            let token = preview["pending"]["preview_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{preview}"));
+            assert_eq!(w.read(target).ok(), before);
+            {
+                let req = self.observed.lock().unwrap();
+                let system = req[n]["messages"][0]["content"].as_str().unwrap();
+                assert!(
+                    system.contains("Operator-selected BRD operation")
+                        && system.contains(&pins["answer_sha256"].to_string())
+                );
+                assert!(
+                    !req[n]["tools"]
+                        .to_string()
+                        .contains("resolve_clarification")
+                );
+                assert!(
+                    req[n + 1]["tools"]
+                        .to_string()
+                        .contains("submit_grounding_review")
+                );
+                assert!(req[n + 1]["messages"].to_string().contains(asset));
+                assert!(
+                    !req[n + 1]["messages"]
+                        .to_string()
+                        .contains("Operator-selected BRD operation")
+                );
+            }
+            let reopened = self.chat(&[], true).await;
+            assert_eq!(reopened["continuation"]["decision_draft"], *op);
+            let apply = ["--apply-draft", token];
+            if step == "unknown" {
+                let call = &saved.pending[0];
+                store
+                    .begin_call(self.session, call.local_id(), &call.name, &call.arguments)
+                    .unwrap();
+                self.restart_discard(&store, saved, true).await;
+                self.chat(&apply, false).await;
+                assert_eq!(w.read(target).ok(), before);
+                assert_eq!(self.observed.lock().unwrap().len(), n + 2);
+                continue;
+            }
+            if step == "cancel" {
+                for file in [self.q, asset, target] {
+                    let path = w.path(file).unwrap();
+                    let old = w.read(file).ok();
+                    atomic_write(&path, b"Concurrent change").unwrap();
+                    self.chat(&apply, false).await;
+                    assert_eq!(w.read(file).unwrap(), "Concurrent change");
+                    if let Some(old) = old {
+                        atomic_write(&path, old.as_bytes()).unwrap()
+                    } else {
+                        std::fs::remove_file(path).unwrap()
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if before.is_some() {
+                    // A named ACL appeared after review. Preserve the original file.
+                    let file = w.path(target).unwrap();
+                    let chmod = |flag: &str| {
+                        std::process::Command::new("/bin/chmod")
+                            .args([flag, "user:_www allow read"])
+                            .arg(&file)
+                            .status()
+                            .unwrap()
+                    };
+                    assert!(chmod("+a").success());
+                    let rejected = self.chat(&apply, false).await;
+                    assert!(rejected.to_string().contains("Extended ACL"), "{rejected}");
+                    assert_eq!(w.read(target).ok(), before);
+                    assert!(chmod("-a").success());
+                    self.chat(&apply, false).await;
+                    continue;
+                }
+                if before.is_none() && applied {
+                    let call = &saved.pending[0];
+                    store
+                        .begin_call(self.session, call.local_id(), &call.name, &call.arguments)
+                        .unwrap();
+                    self.restart_discard(&store, saved, true).await;
+                } else {
+                    self.chat(&["--deny"], true).await;
+                }
+                self.chat(&apply, false).await;
+                assert_eq!(w.read(target).ok(), before);
+            } else {
+                let interrupted = saved;
+                let end = self.chat(&apply, true).await;
+                #[cfg(unix)]
+                if let Some(expected) = access {
+                    use std::os::unix::fs::MetadataExt;
+                    let m = std::fs::metadata(w.path(target).unwrap()).unwrap();
+                    assert_eq!((m.mode() & 0o7777, m.uid(), m.gid()), expected);
+                }
+                let result = &end["continuation"];
+                assert_eq!(
+                    result["saved_drafts"][0]["sha256"],
+                    hash(w.read(target).unwrap().as_bytes())
+                );
+                assert_eq!(result["decision_draft"]["selection"], *pins);
+                assert_eq!(
+                    result["decision_draft"]["state"],
+                    if applied { "adopted" } else { "pending" },
+                    "{end}"
+                );
+                assert_eq!(w.read(asset).unwrap(), published);
+                assert_eq!(w.read(self.q).unwrap(), question);
+                assert_eq!(self.observed.lock().unwrap().len(), n + 2);
+                let saved = store.load::<Session>(self.session).unwrap();
+                assert_eq!(
+                    serde_json::to_value(saved.continuation(w).unwrap()).unwrap(),
+                    *result
+                );
+                let original = w.read(target).unwrap();
+                if before.is_none() && applied {
+                    let call = store.calls(self.session).unwrap().pop().unwrap();
+                    assert_eq!(call.status, "completed");
+                    assert_eq!(call.call_id, interrupted.pending[0].local_id());
+                    let closed = self.restart_discard(&store, interrupted, false).await;
+                    assert_eq!(
+                        closed.history.last().unwrap()["content"],
+                        call.result.unwrap()
+                    );
+                    assert_eq!(w.read(target).unwrap(), original);
+                    assert_eq!(
+                        serde_json::to_value(closed.continuation(w).unwrap()).unwrap()["decision_draft"]
+                            ["state"],
+                        "adopted"
+                    );
+                }
+                atomic_write(
+                    &w.path(target).unwrap(),
+                    format!("{original}\nExternal edit.").as_bytes(),
+                )
+                .unwrap();
+                let stale = serde_json::to_value(saved.continuation(w).unwrap()).unwrap();
+                assert_eq!(stale["decision_draft"]["state"], "pending");
+                assert_eq!(stale["saved_drafts"], json!([]));
+                atomic_write(&w.path(target).unwrap(), original.as_bytes()).unwrap();
+            }
+        }
+    }
+}
+
+async fn check_brownfield(protocol: Protocol, selected_review: Option<bool>) {
+    let selected = selected_review.is_some();
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
     let (_dir, w) = fixture();
     delivery_focus(&w);
@@ -13913,7 +14468,9 @@ async fn check_brownfield(protocol: Protocol) {
         note(json!({"id":"BRD-PRINT","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Receipt printing"}), &format!("# Receipt printing\n\n{body}")).unwrap()
     };
     let original = draft("Legacy receipt policy undecided.");
-    atomic_write(&w.path(brd).unwrap(), original.as_bytes()).unwrap();
+    if !selected {
+        atomic_write(&w.path(brd).unwrap(), original.as_bytes()).unwrap();
+    }
     let ask = |title: &str, path: &str| json!({"question":title,"body":"Affects receipt delivery.","blocking_scope":"records","decision_impact":"decision","affected_paths":[path]});
     let mut first = ask("B-Q1: How should legacy receipts print?", brd);
     first["related"] = json!([
@@ -14018,7 +14575,9 @@ async fn check_brownfield(protocol: Protocol) {
     assert_eq!(initial[0]["state"], "published", "{initial}");
     assert_eq!(initial[0]["adoption"][0]["path"], brd);
     assert_eq!(initial[0]["adoption"][0]["state"], "pending");
-    assert_eq!(w.read(brd).unwrap(), original);
+    if !selected {
+        assert_eq!(w.read(brd).unwrap(), original);
+    }
     assert_eq!(initial[0]["adoption"][0]["cited"], false);
     let src = "01_Sources/Assets/receipt-brief.md";
     let fact = "Print booking receipts.";
@@ -14027,6 +14586,9 @@ async fn check_brownfield(protocol: Protocol) {
     let question_id = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["id"].clone();
     // A grounded quotation without a whole-decision judgment also stays pending.
     for (quotes, applied) in [(false, false), (true, false), (true, true)] {
+        if selected && (!quotes || Some(applied) != selected_review) {
+            continue;
+        }
         let body = if applied {
             decision
         } else if quotes {
@@ -14035,7 +14597,7 @@ async fn check_brownfield(protocol: Protocol) {
             "Print booking receipts.\n\nPolicy for old receipts remains undecided."
         };
         let candidate = draft(body);
-        let args = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":candidate,"citations":[pin(src),pin(decided)]});
+        let args = json!({"path":brd,"expected_hash":if selected {Value::Null}else{pin(brd)["sha256"].clone()},"content":candidate,"citations":[pin(src),pin(decided)]});
         let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
         if quotes {
             review["assessments"][1]["evidence"] =
@@ -14055,6 +14617,24 @@ async fn check_brownfield(protocol: Protocol) {
                     .entry("applies_decisions")
                     .or_insert(Value::Null);
             }
+        }
+        if selected {
+            let fixture = DecisionFixture {
+                w: &w,
+                session: &id,
+                q: decided,
+                queue: &queue,
+                observed: &observed,
+            };
+            if protocol == Protocol::Responses {
+                fixture
+                    .confirm_once(protocol, args, review, "adopted")
+                    .await;
+            } else {
+                fixture.attempt(args, review, applied).await;
+            }
+            server.abort();
+            return;
         }
         queue.lock().unwrap().extend([
             reply("", vec![call(0, "edit", "write_draft", args)]),
@@ -15401,18 +15981,29 @@ async fn greenfield_draft_context_survives_reviewed_revisions() {
     check_greenfield_context(
         "07_Decisions/Intake/Login.md",
         Some("01_Sources/Assets/G3.md"),
+        Greenfield::Independent,
     )
     .await;
 }
 
 #[tokio::test]
 async fn greenfield_open_question_alone_cannot_support_adoption() {
-    check_greenfield_context("07_Decisions/Intake/Login.md", None).await;
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        None,
+        Greenfield::Independent,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn greenfield_question_in_requirements_cannot_support_adoption() {
-    check_greenfield_context("04_Requirements/Intake/Login.md", None).await;
+    check_greenfield_context(
+        "04_Requirements/Intake/Login.md",
+        None,
+        Greenfield::Independent,
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -15420,11 +16011,25 @@ async fn greenfield_managed_source_supports_adoption_alongside_question() {
     check_greenfield_context(
         "04_Requirements/Intake/Login.md",
         Some("04_Requirements/Intake/Policy.md"),
+        Greenfield::Independent,
     )
     .await;
 }
 
-async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
+enum Greenfield {
+    Independent,
+    Selected,
+    ChatBaseline,
+    ChatEdit,
+    OperatorEdit,
+}
+
+async fn check_greenfield_context(open: &str, published_source: Option<&str>, mode: Greenfield) {
+    let selected = !matches!(mode, Greenfield::Independent);
+    let chat_baseline = matches!(
+        mode,
+        Greenfield::ChatBaseline | Greenfield::ChatEdit | Greenfield::OperatorEdit
+    );
     // Fixed judgments based on participant/greenfield G2 and G3 at 5bad6f8.
     let protocol = Protocol::ChatCompletions;
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
@@ -15459,19 +16064,25 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
     };
     let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
     for path in [brd, plan, other] {
-        save(path, &draft(path, 1, "Waitlist policy pending."));
+        if path != brd || !chat_baseline {
+            save(path, &draft(path, 1, "Waitlist policy pending."));
+        }
     }
-    let prior = [pin(brd), pin(plan)];
     std::fs::create_dir_all(w.path(open).unwrap().parent().unwrap()).unwrap();
     save(open,&note(json!({"type":"question","id":"QUESTION-AUTH","title":"Authentication","language":"en","workflow_status":"open","clarification_schema":"clarification-v1","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"],"affected_ids":[]}),"# Authentication\n\nWhich login?").unwrap());
     let mut context = format!("Login remains pending in [[{open}]].");
     if independent {
         context.push_str(&format!(" See [[{src}]] for the estimate assumption."));
     }
-    let first = json!({"question":"How should we backfill the waitlist?","body":context,"decision_impact":"decision","blocking_scope":"records","affected_paths":[brd,plan],"draft_context":[brd,plan],
+    let mut first = json!({"question":"How should we backfill the waitlist?","body":context,"decision_impact":"decision","blocking_scope":"records","affected_paths":[brd,plan],"draft_context":[brd,plan],
         "related":[{"question":"How should real signup authenticate?","body":"Login is unresolved.","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/PRD-LOGIN.md"]},
         {"question":"Should the initial scope change?","body":"The baseline is [[04_Requirements/BRD-CLASS-SIGNUP.md]].","decision_impact":"decision","blocking_scope":"records","affected_paths":[brd]},
         {"question":"Is the advisory plan approved?","body":"See [[09_Operations/PLAN-CLASS-SIGNUP.md]] for the exact proposal.","decision_impact":"decision","blocking_scope":"records","affected_paths":[plan],"draft_context":[plan]}]});
+    if selected {
+        // A second published Question in the same asset anchors the same v1.
+        first["related"][1]["body"] = json!(format!("See [[{src}]] for the estimate assumption."));
+        first["related"][1]["draft_context"] = json!([brd]);
+    }
     let (url, queue, _observed, server) = server(vec![reply(
         "",
         vec![call(0, "both", "ask_clarification", first)],
@@ -15504,10 +16115,61 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
             String::from_utf8(o.stdout).unwrap()
         }
     };
-    run(vec!["Review course signup."]).await;
+    if chat_baseline {
+        let ordinary = |path: &str, title: &str| {
+            let (mut metadata, body) = workspace::parse_note(&draft(path, 1, fact)).unwrap();
+            metadata.as_object_mut().unwrap().remove("version");
+            metadata["title"] = json!(title);
+            let content = note(metadata, &body).unwrap();
+            let expected = w.read(path).ok().map(|bytes| hash(bytes.as_bytes()));
+            let args = json!({"path":path,"expected_hash":expected,"content":content,"citations":[pin(src)]});
+            let mut replies = queue.lock().unwrap();
+            replies.push_front(supported_review(src, &content, fact));
+            replies.push_front(reply("", vec![call(0, "ordinary", "write_draft", args)]));
+        };
+        if matches!(mode, Greenfield::ChatEdit | Greenfield::OperatorEdit) {
+            queue.lock().unwrap().push_front(reply("Saved.", vec![]));
+            ordinary(brd, "Initial signup");
+            run(vec!["Draft course signup."]).await;
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let before = pin(brd);
+            if matches!(mode, Greenfield::OperatorEdit) {
+                let edited = w
+                    .read(brd)
+                    .unwrap()
+                    .replace("Initial signup", "Operator title");
+                save(brd, &edited);
+                run(vec!["--session", &id, "Review course signup."]).await;
+            } else {
+                // Same wire ID on another BRD, then a same-version edit to this
+                // one. Both rely on the writer to inherit the existing version.
+                ordinary(brd, "Course signup");
+                ordinary(other, "Other signup");
+                run(vec![
+                    "--session",
+                    &id,
+                    "Update both drafts and review course signup.",
+                ])
+                .await;
+            }
+            assert_ne!(pin(brd), before);
+        } else {
+            ordinary(brd, "Course signup");
+            run(vec!["Draft and review course signup."]).await;
+        }
+    } else {
+        run(vec!["Review course signup."]).await;
+    }
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let id = store.sessions().unwrap()[0].0.clone();
     let start = store.load::<Session>(&id).unwrap();
+    let prior = [pin(brd), pin(plan)];
+    if chat_baseline {
+        let persisted = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+        assert_eq!(persisted["version"], 1);
+        assert_eq!(persisted["sources"][0]["sha256"], pin(src)["sha256"]);
+    }
     let decided = &start.questions[0].path;
     let held = &start.questions[1].path;
     let before = w.read(held).unwrap();
@@ -15548,7 +16210,9 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
     }
     let token = preview.split_whitespace().last().unwrap();
     let old = w.read(plan).unwrap();
-    save(plan, &draft(plan, 2, "Unconfirmed edit."));
+    let conflict = if chat_baseline { brd } else { plan };
+    let pinned = w.read(conflict).unwrap();
+    save(conflict, &draft(conflict, 2, "Unconfirmed edit."));
     let expired = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
         .arg("--vault")
         .arg(&w.root)
@@ -15561,7 +16225,7 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
     assert!(!expired.status.success());
     assert!(String::from_utf8_lossy(&expired.stderr).contains("Draft context changed"));
     assert!(workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["answer_path"].is_null());
-    save(plan, &old);
+    save(conflict, &pinned);
     run(vec!["--session", &id, "--finish-grilling", token]).await;
     run(vec!["--session", &id, "--finish-grilling", token]).await;
     let question = w.read(decided).unwrap();
@@ -15592,6 +16256,221 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
     }
     assert_eq!(initial[2]["state"], "published");
     assert_eq!(initial[3]["state"], "published");
+    let fixture = DecisionFixture {
+        w: &w,
+        session: &id,
+        q: decided,
+        queue: &queue,
+        observed: &_observed,
+    };
+    let select = [
+        "--decision-draft",
+        "revise",
+        meta["id"].as_str().unwrap(),
+        brd,
+    ];
+    if selected {
+        let sibling = workspace::parse_note(&w.read(&start.questions[2].path).unwrap())
+            .unwrap()
+            .0;
+        assert_eq!(sibling["answer_path"], asset);
+        if chat_baseline {
+            // Older snapshots remain readable, but a missing history offset
+            // cannot turn the most recent staging result into write scope.
+            let count = _observed.lock().unwrap().len();
+            let saved = store.load::<Session>(&id).unwrap();
+            let mut legacy = serde_json::to_value(&saved).unwrap();
+            assert!(legacy["phase"].get("prior_publications").is_none());
+            legacy["phase"]
+                .as_object_mut()
+                .unwrap()
+                .remove("published_at");
+            store.save(&id, &legacy).unwrap();
+            let reopened: Session = store.load(&id).unwrap();
+            assert_eq!(
+                serde_json::to_value(reopened.clarification_receipts(&w).unwrap()).unwrap(),
+                serde_json::to_value(saved.clarification_receipts(&w).unwrap()).unwrap()
+            );
+            let rejected = fixture.chat(&select, false).await;
+            assert!(
+                rejected.to_string().contains("publication boundary"),
+                "{rejected}"
+            );
+            store.save(&id, &saved).unwrap();
+            assert_eq!(_observed.lock().unwrap().len(), count);
+        }
+        let original = w.read(brd).unwrap();
+        save(brd, &draft(brd, 2, fact));
+        fixture.chat(&select, false).await;
+        save(brd, &original);
+        let mut prior = original.clone();
+        for version in [2, 3] {
+            let candidate = draft(brd, version, fact);
+            let args = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":candidate,"citations":[pin(src),pin(open),pin(decided)]});
+            let review = json!({"decision":"supported","checked_sources":[src,open,decided,asset],"assessments":assessment_values(&candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
+            fixture
+                .confirm_once(protocol.clone(), args, review, "pending")
+                .await;
+            let current = w.read(brd).unwrap();
+            assert_eq!(
+                workspace::parse_note(&current).unwrap().0["version"],
+                version
+            );
+            if chat_baseline {
+                // Corrupt post-publication evidence must still block the next revision.
+                let count = _observed.lock().unwrap().len();
+                let successor = store
+                    .calls(&id)
+                    .unwrap()
+                    .into_iter()
+                    .rfind(|c| c.name == "write_draft")
+                    .unwrap();
+                let output = successor.result.unwrap();
+                let mut receipt: Value = serde_json::from_str(&output).unwrap();
+                assert_eq!(receipt["sha256"], pin(brd)["sha256"]);
+                assert_eq!(receipt["applied_preview"]["path"], brd);
+                receipt["sha256"] = pin(plan)["sha256"].clone();
+                store
+                    .finish_call(&id, &successor.call_id, "completed", &receipt.to_string())
+                    .unwrap();
+                let rejected = fixture.chat(&select, false).await;
+                assert!(
+                    rejected
+                        .to_string()
+                        .contains("inconsistent BRD save history"),
+                    "{rejected}"
+                );
+                store
+                    .finish_call(&id, &successor.call_id, "completed", &output)
+                    .unwrap();
+                let saved = store.load::<Session>(&id).unwrap();
+                let mut damaged = saved.clone();
+                let review = damaged
+                    .draft_reviews
+                    .iter_mut()
+                    .rfind(|r| r.packet.path == brd)
+                    .unwrap();
+                review.packet.candidate.push_str("tampered");
+                store.save(&id, &damaged).unwrap();
+                let rejected = fixture.chat(&select, false).await;
+                assert!(
+                    rejected.to_string().contains("Missing verified BRD review"),
+                    "{rejected}"
+                );
+                store.save(&id, &saved).unwrap();
+                assert_eq!(_observed.lock().unwrap().len(), count);
+                let mut shifted = serde_json::to_value(&saved).unwrap();
+                shifted["phase"]["published_at"] = json!(saved.history.len());
+                store.save(&id, &shifted).unwrap();
+                save(brd, &original);
+                let rejected = fixture.chat(&select, false).await;
+                assert!(
+                    rejected
+                        .to_string()
+                        .contains("Publication boundary conflicts"),
+                    "{rejected}"
+                );
+                store.save(&id, &saved).unwrap();
+                fixture.chat(&select, false).await;
+                save(brd, &current);
+                assert_eq!(_observed.lock().unwrap().len(), count);
+                assert_eq!(version, 2);
+                assert_eq!(w.read(decided).unwrap(), question);
+                assert_eq!(w.read(asset).unwrap(), published);
+                server.abort();
+                return;
+            }
+            let count = _observed.lock().unwrap().len();
+            let other_question = [
+                "--decision-draft",
+                "revise",
+                sibling["id"].as_str().unwrap(),
+                brd,
+            ];
+            let rejected = fixture.chat(&other_question, false).await;
+            assert!(
+                rejected.to_string().contains("selected save")
+                    || rejected.to_string().contains("different decision"),
+                "{rejected}"
+            );
+            if version == 3 {
+                // The last save still matches, but the review for the earlier
+                // link is missing. A receipt for v3 alone cannot bridge v1.
+                let saved = store.load::<Session>(&id).unwrap();
+                let mut incomplete = saved.clone();
+                incomplete
+                    .draft_reviews
+                    .retain(|r| r.candidate_sha256 != hash(prior.as_bytes()));
+                assert!(incomplete.draft_reviews.len() < saved.draft_reviews.len());
+                store.save(&id, &incomplete).unwrap();
+                fixture.chat(&select, false).await;
+                store.save(&id, &saved).unwrap();
+                // Losing the latest receipt must not make a restored v2 (or
+                // even the original v1) look like the tip on a fresh process.
+                let db = rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                    .unwrap();
+                let rows: Vec<i64> = db
+                    .prepare(
+                        "SELECT id FROM ledger WHERE session=?1 AND name='write_draft' ORDER BY id",
+                    )
+                    .unwrap()
+                    .query_map([&id], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                assert_eq!(rows.len(), 2);
+                let latest = rows[1];
+                db.execute("UPDATE ledger SET session='foreign' WHERE id=?1", [latest])
+                    .unwrap();
+                save(brd, &prior);
+                fixture.chat(&select, false).await;
+                save(brd, &original);
+                fixture.chat(&select, false).await;
+                db.execute(
+                    "UPDATE ledger SET session=?1 WHERE id=?2",
+                    rusqlite::params![id, latest],
+                )
+                .unwrap();
+                save(brd, &current);
+                db.execute("UPDATE ledger SET id=-id WHERE id=?1", [latest])
+                    .unwrap();
+                fixture.chat(&select, false).await;
+                db.execute("UPDATE ledger SET id=-id WHERE id=?1", [-latest])
+                    .unwrap();
+                let mut missing = saved.clone();
+                missing.history.pop();
+                store.save(&id, &missing).unwrap();
+                fixture.chat(&select, false).await;
+                store.save(&id, &saved).unwrap();
+                let mut copied = saved.clone();
+                copied.id = uuid::Uuid::new_v4().to_string();
+                store.save(&copied.id, &copied).unwrap();
+                let foreign = DecisionFixture {
+                    session: &copied.id,
+                    ..fixture
+                };
+                foreign.chat(&select, false).await;
+            }
+            save(brd, &original);
+            let rollback = fixture.chat(&select, false).await;
+            assert!(
+                rollback.to_string().contains("latest selected save"),
+                "{rollback}"
+            );
+            assert_eq!(w.read(brd).unwrap(), original);
+            save(brd, &format!("{current}\nManual edit."));
+            fixture.chat(&select, false).await;
+            if version == 3 {
+                save(brd, &prior);
+                fixture.chat(&select, false).await;
+            }
+            assert_eq!(_observed.lock().unwrap().len(), count);
+            save(brd, &current);
+            prior = current;
+            assert_eq!(w.read(decided).unwrap(), question);
+            assert_eq!(w.read(asset).unwrap(), published);
+        }
+    }
     for (path, body, applied, original) in [
         (other, decision, true, true),
         (brd, fact, false, true),
@@ -15599,7 +16478,10 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
         (brd, decision, true, true),
         (plan, decision, true, true),
     ] {
-        let candidate = draft(path, 2, body);
+        if selected && (path != brd || !applied || !original) {
+            continue;
+        }
+        let candidate = draft(path, if selected { 4 } else { 2 }, body);
         let citations = if original {
             vec![pin(src), pin(open), pin(decided)]
         } else {
@@ -15614,6 +16496,14 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
             review["assessments"][1]["evidence"] =
                 json!([{"path":asset,"line":fixture_line(&published,decision)}]);
             review["assessments"][1]["applies_decisions"] = json!([meta["id"]]);
+        }
+        if selected {
+            fixture.attempt(args, review, applied).await;
+            assert_eq!(w.read(decided).unwrap(), question);
+            assert_eq!(w.read(asset).unwrap(), published);
+            assert_eq!(w.read(plan).unwrap(), old);
+            server.abort();
+            return;
         }
         queue.lock().unwrap().extend([
             reply("", vec![call(0, "edit", "write_draft", args)]),
@@ -15631,6 +16521,12 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>) {
         assert_eq!(last["clarification_receipts"][0]["adoption"], *targets);
         let saves = &last["continuation"]["saved_drafts"];
         assert_eq!(saves.as_array().unwrap().len(), 1, "{out}");
+        if path == brd && !applied && independent {
+            // A real save from ordinary independent work is not a selected successor.
+            let n = _observed.lock().unwrap().len();
+            fixture.chat(&select, false).await;
+            assert_eq!(_observed.lock().unwrap().len(), n);
+        }
         assert_eq!(saves[0]["path"], path);
         assert_eq!(saves[0]["sha256"], pin(path)["sha256"]);
         assert_ne!(last["continuation"]["outcome"], "waiting_for_user");

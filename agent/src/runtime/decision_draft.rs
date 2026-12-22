@@ -1,0 +1,450 @@
+//! A single operator selection, independent of retained Skills and conversation text.
+use super::*;
+use crate::{
+    records::{self, Records},
+    workspace,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    Create,
+    Revise,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Selection {
+    action: Action,
+    question_id: String,
+    question: String,
+    question_sha256: String,
+    question_version: Value,
+    answer_path: String,
+    answer_sha256: String,
+    section: String,
+    pub(super) target: String,
+    kind: String,
+    target_id: String,
+    version: Option<i64>,
+    expected_hash: Option<String>,
+}
+
+impl Runtime {
+    pub fn decision_draft(
+        &self,
+        s: &mut Session,
+        action: &str,
+        id: &str,
+        target: &str,
+    ) -> Result<()> {
+        ensure!(
+            self.preview_prd_drafts
+                && s.pending.is_empty()
+                && s.draft_preview.is_none()
+                && !matches!(
+                    s.status,
+                    Status::Running
+                        | Status::WaitingApproval
+                        | Status::WaitingDraftReview
+                        | Status::NeedsReconciliation
+                ),
+            "Finish or discard pending work before selecting a BRD"
+        );
+        self.check_provider(s)?;
+        self.refresh_questions(s)?;
+        let selection = Selection::resolve(&self.workspace, s, id, target)?;
+        ensure!(
+            matches!(
+                (action, &selection.action),
+                ("create", Action::Create) | ("revise", Action::Revise)
+            ),
+            "Use create for an absent BRD or revise for an existing draft"
+        );
+        // Audit the choice without replaying a command as ordinary conversational intent.
+        s.history.push(json!({"role":"user","content":"[Operator selected a single BRD operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
+        s.status = Status::Ready;
+        s.last_output.clear();
+        s.begin_operation();
+        s.operation.as_mut().unwrap().selection = Some(selection);
+        s.decision_dispatch = true;
+        self.save(s)
+    }
+}
+
+impl Session {
+    pub(crate) fn interrupted_decision_draft(&self) -> bool {
+        self.status == Status::Running && self.selection().is_some() && !self.pending.is_empty()
+    }
+
+    pub(super) fn selection(&self) -> Option<&Selection> {
+        self.operation.as_ref()?.selection.as_ref()
+    }
+}
+
+impl Selection {
+    fn resolve(w: &Workspace, s: &Session, id: &str, target: &str) -> Result<Self> {
+        ensure!(
+            !s.goal.as_ref().is_some_and(Goal::is_active),
+            "Finish or clear the active Goal before selecting a decision draft"
+        );
+        let records = Records::load(w)?;
+        let q = records.by_id(id)?;
+        ensure!(
+            target.starts_with("04_Requirements/")
+                && target.ends_with(".md")
+                && !target.contains('\\')
+                && !target.chars().any(char::is_control)
+                && records.scope_path(target)? == target,
+            "Expected an exact managed BRD path"
+        );
+        records.require_usable(target)?;
+        let receipts = s.clarification_receipts(w)?;
+        for receipt in receipts {
+            let ClarificationReceipt::Published {
+                question,
+                question_id,
+                question_sha256,
+                answer_path,
+                answer_sha256,
+                section,
+                adoption,
+                ..
+            } = receipt
+            else {
+                continue;
+            };
+            if question_id != id || q.path != question || q.hash != question_sha256 {
+                continue;
+            }
+            let row = adoption
+                .iter()
+                .find(|r| r["path"] == target && r["state"] == "pending")
+                .context("Select a pending affected target of this published decision")?;
+            let anchor = &q.metadata["draft_context"][target];
+            let (action, target_id, version, expected_hash) = if w.path(target)?.try_exists()? {
+                let d = records
+                    .active
+                    .iter()
+                    .find(|d| d.path == target)
+                    .context("Expected an active draft")?;
+                let name = records::string(&d.metadata, "id")?;
+                ensure!(
+                    records.by_id(&name)?.path == target
+                        && d.kind == "brd"
+                        && d.metadata["doc_status"] == "draft"
+                        && d.metadata["baseline_id"].is_null()
+                        && row["sha256"] == d.hash,
+                    "BRD differs from the published draft context or is not editable"
+                );
+                (
+                    Action::Revise,
+                    name,
+                    Some(records::positive_version(&d.metadata)?),
+                    Some(d.hash.clone()),
+                )
+            } else {
+                let name = std::path::Path::new(target)
+                    .file_stem()
+                    .and_then(|x| x.to_str())
+                    .context("Missing BRD ID")?;
+                records::identifier(name)?;
+                ensure!(
+                    anchor.is_null()
+                        && row["sha256"].is_null()
+                        && name.starts_with("BRD-")
+                        && !records.active.iter().any(|d| d.id.as_deref() == Some(name))
+                        && !records
+                            .invalid
+                            .iter()
+                            .any(|(d, _)| d.id.as_deref() == Some(name)),
+                    "Expected an absent BRD with a new BRD- ID"
+                );
+                (Action::Create, name.to_owned(), None, None)
+            };
+            let selection = Self {
+                action,
+                question_id,
+                question,
+                question_sha256,
+                question_version: q.metadata["version"].clone(),
+                answer_path,
+                answer_sha256,
+                section,
+                target: target.into(),
+                kind: "brd".into(),
+                target_id,
+                version,
+                expected_hash,
+            };
+            let at = s
+                .phase
+                .publication_boundary(&selection.answer_path, &selection.answer_sha256)
+                .filter(|at| *at > 0 && *at <= s.history.len())
+                .context("Missing or invalid publication boundary for this decision")?;
+            if !anchor.is_null() {
+                selection.verify_tip(w, s, anchor, at)?;
+            }
+            return Ok(selection);
+        }
+        bail!("No current published decision for this Question in the session")
+    }
+
+    // History can expose a missing or reordered ledger entry, but cannot
+    // authorize a revision. Match local executions, not reusable wire IDs.
+    fn saved_outputs<'a>(&self, s: &'a Session, at: usize) -> Result<Vec<(&'a str, &'a str)>> {
+        let reviewed: std::collections::BTreeSet<_> = s
+            .draft_reviews
+            .iter()
+            .filter(|r| r.packet.path == self.target)
+            .filter_map(|r| r.execution_id.as_deref())
+            .collect();
+        let mut saves = Vec::new();
+        for (index, item) in s.history.iter().enumerate().skip(at) {
+            let Some(wire) = replay::result_id(item)? else {
+                continue;
+            };
+            let Some(output) = item["output"].as_str().or_else(|| item["content"].as_str()) else {
+                continue;
+            };
+            let Ok(result) = serde_json::from_str::<Value>(output) else {
+                continue;
+            };
+            if result["status"] != "draft_saved" {
+                continue;
+            }
+            let execution = s.tool_execution_at(index, wire);
+            // Ordinary BRDs can be saved without a preview. Their isolated
+            // review identifies the target even if the ledger row is missing.
+            if result["applied_preview"]["path"] == self.target
+                || execution.is_some_and(|id| reviewed.contains(id))
+            {
+                let id = execution.context("Missing BRD execution")?;
+                saves.push((id, output));
+            }
+        }
+        Ok(saves)
+    }
+
+    // Start from the immutable publication even when disk matches it. Only
+    // compare disk after consuming every confirmed successor in journal order.
+    fn verify_tip(&self, w: &Workspace, s: &Session, anchor: &Value, at: usize) -> Result<()> {
+        let initial = records::positive_version(anchor)?;
+        let mut cursor = Self {
+            version: Some(initial),
+            expected_hash: Some(tools::string(anchor, "sha256")?.to_owned()),
+            target_id: tools::string(anchor, "id")?.to_owned(),
+            kind: tools::string(anchor, "kind")?.to_owned(),
+            ..self.clone()
+        };
+        // Use the same native history ordinals as the operation archive.
+        // A pre-publication save says nothing about the confirmed snapshot.
+        let mut executions = std::collections::BTreeMap::new();
+        for (&index, calls) in &s.tool_executions {
+            for id in calls.values() {
+                ensure!(
+                    executions.insert(id, index).is_none(),
+                    "Ambiguous tool execution"
+                );
+            }
+        }
+        let mut outputs = self.saved_outputs(s, at)?.into_iter();
+        let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut last = None;
+        for call in store.calls(&s.id)? {
+            if call.name != "write_draft" {
+                continue;
+            }
+            let item = executions.get(&call.call_id).copied();
+            let operation = item.and_then(|i| s.selection_at(i));
+            if item.is_some_and(|i| i < at) {
+                ensure!(
+                    operation
+                        .is_none_or(|(_, prior)| prior.question_sha256 != self.question_sha256),
+                    "Publication boundary conflicts with an earlier selected operation"
+                );
+                continue;
+            }
+            // Apply revalidates after begin_call. Only the current pending
+            // execution may still be in flight for this target.
+            if call.status == "started" {
+                let args: Value = serde_json::from_str(&call.arguments)?;
+                ensure!(
+                    args["path"] != self.target
+                        || s.pending
+                            .first()
+                            .is_some_and(|p| p.local_id() == call.call_id),
+                    "Unresolved BRD write in the tool ledger"
+                );
+            }
+            if call.status != "completed" {
+                continue;
+            }
+            let output = call.result.as_deref().context("Missing draft receipt")?;
+            let result: Value = serde_json::from_str(output)?;
+            if result["status"] != "draft_saved" {
+                continue;
+            }
+            let args: Value = serde_json::from_str(&call.arguments)?;
+            if args["path"] != self.target {
+                continue;
+            }
+            ensure!(
+                outputs.next() == Some((call.call_id.as_str(), output)),
+                "Missing or inconsistent BRD save history"
+            );
+            let review =
+                grilling::adoption::verified_review(s, &call.call_id, &self.target, &result)?
+                    .context("Missing verified BRD review")?;
+            let meta = parse_note(&review.packet.candidate)?.0;
+            let version = records::positive_version(&meta)?;
+            ensure!(
+                review.execution_id.as_ref() == Some(&call.call_id)
+                    && meta["id"] == cursor.target_id
+                    && meta["type"] == cursor.kind
+                    && meta["doc_status"] == "draft",
+                "Invalid BRD save identity"
+            );
+            ensure!(
+                operation.is_some_and(|(start, previous)| start >= at && previous == &cursor)
+                    && cursor.proposed_version(&args)? == version,
+                "BRD save belongs to a different decision or target"
+            );
+            let preview = &result["applied_preview"];
+            ensure!(
+                review
+                    .review
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.decision, grounding::Decision::Supported))
+                    && preview["id"].is_string()
+                    && preview["path"] == self.target
+                    && preview["confirmed_at"].is_string()
+                    && review.packet.resolved_answers.contains_key(&self.question)
+                    && grilling::adoption::current_pins(w, review),
+                "BRD or its reviewed evidence changed since the selected save"
+            );
+            cursor.expected_hash = Some(review.candidate_sha256.clone());
+            cursor.version = Some(version);
+            last = Some(call.call_id);
+        }
+        ensure!(outputs.next().is_none(), "Missing BRD save receipt");
+        if let Some(id) = last {
+            ensure!(
+                s.reviewed_save(w, &self.target)
+                    .and_then(|r| r.execution_id.as_ref())
+                    == Some(&id),
+                "Missing verified BRD save"
+            );
+        }
+        ensure!(
+            self == &cursor,
+            "BRD differs from the published draft context or latest selected save"
+        );
+        Ok(())
+    }
+
+    pub(super) fn verify(&self, w: &Workspace, s: &Session) -> Result<()> {
+        ensure!(
+            &Self::resolve(w, s, &self.question_id, &self.target)? == self,
+            "Decision or target changed. Discard pending work and select again"
+        );
+        Ok(())
+    }
+
+    pub(super) fn instructions(&self, w: &Workspace, s: &Session) -> Result<String> {
+        self.verify(w, s)?;
+        Ok(format!(
+            "\nOperator-selected BRD operation (one preview only). Apply the published decision in write_draft. Read the pinned Question, its answer section and original evidence. Cite the Question and independent evidence. For create the target must be absent, set expected_hash to null and use version 1. For revise read and preserve the pinned draft's unrelated content, use its exact expected_hash and advance version. Pin other applicable published and held Questions, preserving each unresolved issue as a separate linked unknown. If evidence or glossary records are missing, report the blocker. Do not republish, stage decisions or infer approval. Selection data: {}\n",
+            serde_json::to_string(self)?
+        ))
+    }
+
+    pub(super) fn check_write(&self, w: &Workspace, s: &Session, args: &Value) -> Result<()> {
+        self.verify(w, s)?;
+        self.proposed_version(args).map(|_| ())
+    }
+
+    // Explicit operations require a supplied, advancing version both at
+    // dispatch and when verifying a successor. Ordinary writes need not.
+    fn proposed_version(&self, args: &Value) -> Result<i64> {
+        let m = parse_note(tools::string(args, "content")?)?.0;
+        let v = records::positive_version(&m)?;
+        ensure!(
+            args["path"] == self.target
+                && args["expected_hash"] == json!(self.expected_hash)
+                && m["type"] == self.kind
+                && m["id"] == self.target_id
+                && self.version.map_or(v == 1, |old| v > old)
+                && args["citations"].as_array().is_some_and(|pins| pins
+                    .iter()
+                    .any(|p| p["path"] == self.question && p["sha256"] == self.question_sha256)),
+            "Draft does not match selected BRD, version, expected hash or Question citation"
+        );
+        Ok(v)
+    }
+
+    pub(super) fn apply(
+        &self,
+        rt: &Runtime,
+        s: &Session,
+        call: &Call,
+        args: &Value,
+    ) -> Result<Value> {
+        let preview = s
+            .draft_preview
+            .as_ref()
+            .filter(|p| p.confirmed_at.is_some())
+            .context("Confirm this decision draft preview")?;
+        let packet = preview.ensure_current(rt, call, args, s)?;
+        let path = rt.workspace.path(&self.target)?;
+        let check = |_: &std::fs::File| self.check_write(&rt.workspace, s, args);
+        match self.action {
+            Action::Create => {
+                workspace::atomic_create_with(&path, packet.candidate.as_bytes(), check)?
+            }
+            Action::Revise => {
+                workspace::atomic_write_with(&path, packet.candidate.as_bytes(), |staged| {
+                    crate::vault::preserve_replacement_access(&path, staged)?;
+                    check(staged)
+                })?
+            }
+        }
+        Ok(
+            json!({"status":"draft_saved","sha256":packet.candidate_sha256,"semantic_review":"required"}),
+        )
+    }
+
+    pub(super) fn reflected(
+        &self,
+        receipts: &[ClarificationReceipt],
+        sha: &str,
+        packet: &str,
+    ) -> bool {
+        receipts.iter().any(|receipt| {
+            let ClarificationReceipt::Published {
+                question,
+                question_id,
+                question_sha256,
+                answer_path,
+                answer_sha256,
+                section,
+                adoption,
+                ..
+            } = receipt
+            else {
+                return false;
+            };
+            question == &self.question
+                && question_id == &self.question_id
+                && question_sha256 == &self.question_sha256
+                && answer_path == &self.answer_path
+                && answer_sha256 == &self.answer_sha256
+                && section == &self.section
+                && adoption.iter().any(|row| {
+                    row["path"] == self.target
+                        && row["sha256"] == sha
+                        && row["state"] == "reflected"
+                        && row["review"]["packet_sha256"] == packet
+                })
+        })
+    }
+}

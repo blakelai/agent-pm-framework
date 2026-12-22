@@ -11,6 +11,16 @@ use clap::Subcommand;
 use serde_json::{Value, json};
 use std::path::Path;
 
+/// Keep the existing access rules or leave the original in place. Extended
+/// ACLs cannot be represented by the mode and owner alone.
+pub(crate) fn preserve_replacement_access(path: &Path, staged: &std::fs::File) -> Result<()> {
+    acl::verify_change(path, true)?;
+    let current = access::Access::capture(&std::fs::metadata(path)?);
+    current.apply(staged)?;
+    acl::require_plain(staged, path)?;
+    acl::verify_existing(path)
+}
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Publish a clean starter to a missing or empty directory.

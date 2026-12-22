@@ -6,6 +6,8 @@ use super::*;
 /// without a new user message. Pending tools retain their original execution IDs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Operation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) selection: Option<decision_draft::Selection>,
     start: usize,
     stop: Option<Stop>,
     // A legacy pause can resume calls issued before the first known boundary.
@@ -21,10 +23,18 @@ pub(super) enum Stop {
 
 #[derive(Serialize)]
 pub struct Continuation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decision_draft: Option<DecisionProgress>,
     outcome: Outcome,
     saved_drafts: Vec<SavedDraft>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     review_published_targets: Vec<PendingTarget>,
+}
+
+#[derive(Serialize)]
+struct DecisionProgress {
+    selection: decision_draft::Selection,
+    state: &'static str,
 }
 
 #[derive(Serialize)]
@@ -41,7 +51,42 @@ struct SavedDraft {
     sha256: String,
 }
 
+// Keep the original operation boundary when another turn starts. Historical
+// selections without an execution range remain readable but cannot prove a save.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct ArchivedSelection {
+    #[serde(flatten)]
+    selection: decision_draft::Selection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_range: Option<std::ops::Range<usize>>,
+}
+
 impl Session {
+    pub(super) fn archive_selection(&mut self) {
+        if let Some(op) = &mut self.operation
+            && let Some(selection) = op.selection.take()
+        {
+            self.past_decision_drafts.push(ArchivedSelection {
+                selection,
+                history_range: Some(op.start..self.history.len()),
+            });
+        }
+    }
+
+    pub(super) fn selection_at(&self, item: usize) -> Option<(usize, &decision_draft::Selection)> {
+        if let Some(op) = &self.operation
+            && item >= op.start
+        {
+            return Some((op.start, op.selection.as_ref()?));
+        }
+        self.past_decision_drafts.iter().rev().find_map(|old| {
+            let range = old.history_range.as_ref()?;
+            range
+                .contains(&item)
+                .then_some((range.start, &old.selection))
+        })
+    }
+
     pub(super) fn begin_operation(&mut self) {
         let resuming = !self.pending.is_empty() || self.status == Status::Running;
         if resuming && self.operation.is_some() {
@@ -64,7 +109,9 @@ impl Session {
         if resuming && resumed_drafts.is_empty() {
             return;
         }
+        self.archive_selection();
         self.operation = Some(Operation {
+            selection: None,
             start: self.history.len(),
             stop: None,
             resumed_drafts,
@@ -97,7 +144,11 @@ impl Session {
         let Some(op) = &self.operation else {
             return Ok(None);
         };
+        let saved_drafts = self.current_saves(w, op)?;
         let outcome = match self.status {
+            Status::Completed if op.selection.is_some() && !saved_drafts.is_empty() => {
+                Outcome::DraftSaved
+            }
             Status::WaitingClarification if self.awaiting_answer(w) => Outcome::WaitingForUser,
             Status::WaitingClarification => Outcome::ClarificationPending,
             Status::Failed => match op.stop {
@@ -109,7 +160,6 @@ impl Session {
             Status::Completed => Outcome::Reply,
             _ => Outcome::Paused,
         };
-        let saved_drafts = self.current_saves(w, op)?;
         let mut review_published_targets = Vec::new();
         if matches!(outcome, Outcome::Reply) && saved_drafts.is_empty() {
             for receipt in receipts {
@@ -136,7 +186,23 @@ impl Session {
                 }
             }
         }
+        let decision_draft = op.selection.as_ref().map(|selection| {
+            let adopted = saved_drafts.iter().any(|d| {
+                d.path == selection.target
+                    && d.kind == "brd"
+                    && self.reviewed_save(w, &d.path).is_some_and(|r| {
+                        r.execution_id.as_ref() == Some(&d.execution_id)
+                            && r.candidate_sha256 == d.sha256
+                            && selection.reflected(receipts, &d.sha256, &r.packet_sha256)
+                    })
+            });
+            DecisionProgress {
+                selection: selection.clone(),
+                state: if adopted { "adopted" } else { "pending" },
+            }
+        });
         Ok(Some(Continuation {
+            decision_draft,
             review_published_targets,
             outcome,
             saved_drafts,
@@ -204,6 +270,7 @@ impl Session {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Outcome {
+    DraftSaved,
     WaitingForUser,
     ClarificationPending,
     NoOutput,
@@ -215,10 +282,23 @@ enum Outcome {
 
 impl Continuation {
     pub fn summary(&self) -> Option<String> {
+        if let Some(d) = &self.decision_draft {
+            let saved = self
+                .saved_drafts
+                .iter()
+                .find(|s| s.path == d.selection.target)
+                .map(|s| format!("Draft saved · SHA256 {}", s.sha256))
+                .unwrap_or_else(|| "No current save verified".into());
+            return Some(format!(
+                "{} · {saved} · decision adoption {}",
+                d.selection.target, d.state
+            ));
+        }
         let label = match self.outcome {
             Outcome::WaitingForUser => "Waiting for an answer",
             Outcome::ClarificationPending => "Clarification still open",
             Outcome::Reply => "Reply received",
+            Outcome::DraftSaved => "Draft saved",
             Outcome::NoOutput => "No output from the provider",
             Outcome::Refused => "Provider refused",
             Outcome::Failed => "Failed",
