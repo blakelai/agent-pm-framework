@@ -23,6 +23,14 @@ pub(super) enum Stop {
 pub struct Continuation {
     outcome: Outcome,
     saved_drafts: Vec<SavedDraft>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    review_published_targets: Vec<PendingTarget>,
+}
+
+#[derive(Serialize)]
+struct PendingTarget {
+    question_id: String,
+    path: String,
 }
 
 #[derive(Serialize)]
@@ -70,6 +78,22 @@ impl Session {
     }
 
     pub fn continuation(&self, w: &Workspace) -> Result<Option<Continuation>> {
+        Ok(self.continuation_and_receipts(w)?.0)
+    }
+
+    pub fn continuation_and_receipts(
+        &self,
+        w: &Workspace,
+    ) -> Result<(Option<Continuation>, Vec<ClarificationReceipt>)> {
+        let receipts = self.clarification_receipts(w)?;
+        Ok((self.continuation_with_receipts(w, &receipts)?, receipts))
+    }
+
+    fn continuation_with_receipts(
+        &self,
+        w: &Workspace,
+        receipts: &[ClarificationReceipt],
+    ) -> Result<Option<Continuation>> {
         let Some(op) = &self.operation else {
             return Ok(None);
         };
@@ -86,7 +110,34 @@ impl Session {
             _ => Outcome::Paused,
         };
         let saved_drafts = self.current_saves(w, op)?;
+        let mut review_published_targets = Vec::new();
+        if matches!(outcome, Outcome::Reply) && saved_drafts.is_empty() {
+            for receipt in receipts {
+                if let ClarificationReceipt::Published {
+                    question_id,
+                    question,
+                    answer_path,
+                    answer_sha256,
+                    adoption,
+                    ..
+                } = receipt
+                    && self.continues_publication(op.start, question, answer_path, answer_sha256)
+                {
+                    for target in adoption {
+                        if target["state"] == "pending"
+                            && let Some(path) = target["path"].as_str()
+                        {
+                            review_published_targets.push(PendingTarget {
+                                question_id: question_id.clone(),
+                                path: path.into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
         Ok(Some(Continuation {
+            review_published_targets,
             outcome,
             saved_drafts,
         }))
@@ -175,7 +226,14 @@ impl Continuation {
         };
         if self.saved_drafts.is_empty() {
             return match self.outcome {
-                Outcome::Reply => Some("Reply received · no draft save verified this turn".into()),
+                Outcome::Reply => {
+                    let mut lines =
+                        vec!["Reply received · no draft save verified this turn".to_owned()];
+                    for target in &self.review_published_targets {
+                        lines.push(format!("{} already published · adoption pending in {} · review the target against the published decision before continuing. No repeat publication needed.", target.question_id, target.path));
+                    }
+                    Some(lines.join("\n"))
+                }
                 Outcome::Paused | Outcome::Failed => None,
                 _ => Some(label.into()),
             };

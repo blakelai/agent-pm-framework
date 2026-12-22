@@ -9461,7 +9461,15 @@ async fn first_provisional_pair_rejects_dependent_claims_and_stale_inputs() {
     review_discussion(Discussion::ChallengePair, false, false, false).await;
 }
 
+#[tokio::test]
+async fn first_provisional_pair_rejects_unrelated_unknown_for_equivalent_links() {
+    for alternate in [false, true] {
+        review_discussion(Discussion::UnrelatedUnknown(alternate), false, false, false).await;
+    }
+}
+
 enum Discussion {
+    UnrelatedUnknown(bool),
     Existing,
     Standalone,
     FirstPair,
@@ -9470,7 +9478,10 @@ enum Discussion {
 
 async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, narrative: bool) {
     let new = matches!(mode, Discussion::Standalone);
-    let first_pair = matches!(mode, Discussion::FirstPair | Discussion::ChallengePair);
+    let first_pair = matches!(
+        mode,
+        Discussion::FirstPair | Discussion::ChallengePair | Discussion::UnrelatedUnknown(_)
+    );
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let brd = "04_Requirements/BRD-CLASS.md";
@@ -9642,8 +9653,16 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
             } else {
                 "Conditional milestone: rehearse status checks with synthetic data."
             };
+            let link = if matches!(
+                mode,
+                Discussion::ChallengePair | Discussion::UnrelatedUnknown(true)
+            ) {
+                held.replace("07_Decisions/", "07_Decisions/./")
+            } else {
+                held.clone()
+            };
             let prose = format!(
-                "# Discussion\n\n{body}\n\nProduction login and live data authorization pending."
+                "# Discussion\n\n{body}\n\n[Production login](../{link}) and live data authorization pending."
             );
             let candidate = note(meta.clone(), &prose).unwrap();
             let args =
@@ -9654,6 +9673,48 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}));
+            if matches!(mode, Discussion::UnrelatedUnknown(_)) {
+                let mut wrong = args.clone();
+                wrong["content"] = json!(format!("{candidate}\nNotifications remain open.\n"));
+                let mut unrelated = review["assessments"][2].clone();
+                unrelated["unit_id"] = json!(4);
+                review["assessments"][2] = review["assessments"][1].clone();
+                review["assessments"][2]["unit_id"] = json!(3);
+                review["assessments"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(unrelated);
+                queue.lock().unwrap().extend([
+                    chat("", vec![call(0, key, "write_draft", wrong)]),
+                    chat(
+                        "",
+                        vec![call(0, "review", "submit_grounding_review", review)],
+                    ),
+                ]);
+                let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                    .arg("--vault")
+                    .arg(&w.root)
+                    .arg("--config")
+                    .arg(&cfg)
+                    .args(["chat", "--session", &id, "--independent", "--json"])
+                    .output()
+                    .await
+                    .unwrap();
+                let events = chat_json_output(out, 2, "failed");
+                let last = events.last().unwrap();
+                assert!(
+                    last["diagnostic"]
+                        .as_str()
+                        .unwrap()
+                        .contains("candidate units [3]"),
+                    "{last}"
+                );
+                assert_eq!(last["continuation"]["saved_drafts"], json!([]));
+                assert!(load().draft_preview.is_none() && !w.path(path).unwrap().exists());
+                assert_eq!(w.read(held).unwrap(), before);
+                server.abort();
+                return;
+            }
             if matches!(mode, Discussion::ChallengePair) {
                 for index in 0..citations.len() {
                     let mut unpinned = args.clone();
@@ -13456,6 +13517,17 @@ fn response_message(text: &str) -> Value {
 
 #[tokio::test]
 async fn responses_empty_after_publication_requires_manual_continue() {
+    publication_reply(false, false).await;
+}
+
+#[tokio::test]
+async fn responses_repeated_publication_request_reports_pending_draft() {
+    for compact in [false, true] {
+        publication_reply(true, compact).await;
+    }
+}
+
+async fn publication_reply(repeated: bool, compact: bool) {
     let (_dir, w) = fixture();
     let tool = |name: &str, args: Value| {
         response_items(
@@ -13468,6 +13540,15 @@ async fn responses_empty_after_publication_requires_manual_continue() {
     atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
     let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
     let mut s = Session::new(&cfg, "workflow").unwrap();
+    if compact {
+        rt.input(&mut s, "Read prior context.").unwrap();
+        compact_fixture_exchange(
+            &mut s.history,
+            &Protocol::Responses,
+            "old",
+            Some(json!({"content":"prior ".repeat(120_000)})),
+        );
+    }
     rt.input(&mut s, "Confirm room scope.").unwrap();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
@@ -13475,6 +13556,7 @@ async fn responses_empty_after_publication_requires_manual_continue() {
     assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.error);
     let question = s.questions[0].path.clone();
     rt.answer(&mut s, &question, "Room A only.").unwrap();
+    let staged = "Room A staged. Please run /finish-grilling.";
     queue.lock().unwrap().extend([
         tool(
             "resolve_clarification",
@@ -13482,10 +13564,14 @@ async fn responses_empty_after_publication_requires_manual_continue() {
         ),
         format!(
             "data: {}\n\n{}",
-            json!({"type":"response.output_text.delta","delta":"Staged."}),
-            response_items(json!([response_message("Staged.")]))
+            json!({"type":"response.output_text.delta","delta":staged}),
+            response_items(json!([response_message(staged)]))
         ),
-        response_items(json!([{"type":"reasoning","summary":[]},response_message("   ")])),
+        if repeated {
+            response_items(json!([response_message(staged)]))
+        } else {
+            response_items(json!([{"type":"reasoning","summary":[]},response_message("   ")]))
+        },
         response_items(json!([response_message("Recovered.")])),
     ]);
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
@@ -13503,6 +13589,89 @@ async fn responses_empty_after_publication_requires_manual_continue() {
             .args(["chat", "--session", &s.id, "--json"]);
         cmd
     };
+    if repeated {
+        let before = s.history.clone();
+        let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+        let last = events.last().unwrap();
+        let receipt = &last["clarification_receipts"][0];
+        let id = workspace::parse_note(&published).unwrap().0["id"].clone();
+        assert_eq!(receipt["question_id"], id);
+        assert_eq!(receipt["section"], id);
+        assert_eq!(receipt["question_sha256"], hash(published.as_bytes()));
+        let asset = receipt["answer_path"].as_str().unwrap();
+        assert_eq!(
+            receipt["answer_sha256"],
+            hash(w.read(asset).unwrap().as_bytes())
+        );
+        assert_eq!(receipt["state"], "published");
+        let request = requests.lock().unwrap().last().unwrap().clone();
+        let system = request["instructions"].as_str().unwrap();
+        assert!(system.contains("Do not ask again"));
+        assert!(
+            system
+                .contains(&serde_json::to_string(&s.clarification_receipts(&w).unwrap()).unwrap())
+        );
+        assert!(
+            !request["input"]
+                .to_string()
+                .contains("staged_for_phase_review")
+        );
+        assert_eq!(
+            request["input"].as_array().unwrap().last().unwrap(),
+            &response_message(staged)
+        );
+        let end: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(end.context_checkpoint.is_some(), compact);
+        assert_eq!(&end.history[..before.len()], before);
+        assert_eq!(end.last_output, staged);
+        assert_eq!(w.read(&question).unwrap(), published);
+        assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        assert_eq!(last["continuation"]["outcome"], "reply");
+        assert_eq!(last["continuation"]["saved_drafts"], json!([]));
+        assert_eq!(
+            last["continuation"]["review_published_targets"],
+            json!([{"question_id":id,"path":"04_Requirements/REQ-ROOM.md"}])
+        );
+        let summary = end.continuation(&w).unwrap().unwrap().summary().unwrap();
+        assert!(summary.contains("already published") && summary.contains("adoption pending"));
+        let legacy = |session: &Session| {
+            let mut saved = serde_json::to_value(session).unwrap();
+            saved["phase"]
+                .as_object_mut()
+                .unwrap()
+                .remove("published_at");
+            let prior: Session = serde_json::from_value(saved).unwrap();
+            serde_json::to_value(prior.continuation(&w).unwrap()).unwrap()
+        };
+        assert_eq!(legacy(&end), last["continuation"]);
+        let mut unrelated = resume();
+        unrelated.arg("Summarize the inventory only.");
+        let events = chat_json_output(unrelated.output().await.unwrap(), 0, "completed");
+        let next = events.last().unwrap();
+        assert_eq!(
+            next["clarification_receipts"],
+            last["clarification_receipts"]
+        );
+        assert_eq!(
+            next["continuation"],
+            json!({"outcome":"reply","saved_drafts":[]})
+        );
+        let reopened: Session = rt.store.load(&s.id).unwrap();
+        assert_eq!(legacy(&reopened), next["continuation"]);
+        assert_eq!(
+            serde_json::to_value(reopened.continuation(&w).unwrap()).unwrap(),
+            next["continuation"]
+        );
+        assert_eq!(w.read(&question).unwrap(), published);
+        assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        atomic_write(&w.path(asset).unwrap(), b"changed").unwrap();
+        let stale = serde_json::to_value(end.continuation(&w).unwrap()).unwrap();
+        assert!(stale.get("review_published_targets").is_none());
+        task.abort();
+        return;
+    }
     let events = chat_json_output(resume().output().await.unwrap(), 2, "failed");
     let last = events.last().unwrap();
     let message = last["diagnostic"].as_str().unwrap();

@@ -161,6 +161,26 @@ pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
     );
     Ok(units)
 }
+fn local_link(parent: &std::path::Path, dest: &str, wiki: bool) -> Option<(String, String, bool)> {
+    use std::path::Path;
+    let raw = crate::okf::decode(dest.split('#').next().unwrap_or_default());
+    if raw.is_empty() || raw.starts_with("//") || reqwest::Url::parse(&raw).is_ok() {
+        return None;
+    }
+    let path = Path::new(raw.trim_start_matches('/'));
+    let rooted = raw.starts_with('/') || path.starts_with("07_Decisions");
+    let search_by_suffix = wiki && !rooted && !raw.starts_with("./") && !raw.starts_with("../");
+    let local = if rooted || search_by_suffix {
+        path.to_owned()
+    } else {
+        parent.join(path)
+    };
+    let Ok(lookup) = crate::okf::normalized(&local) else {
+        return None;
+    };
+    Some((raw, lookup.to_str()?.to_owned(), search_by_suffix))
+}
+
 /// Links identify local records but do not pin their bytes for the evidence reviewer.
 fn check_question_links(
     w: &Workspace,
@@ -190,24 +210,10 @@ fn check_question_links(
             }) => (dest_url, true),
             _ => continue,
         };
-        let raw = crate::okf::decode(dest.split('#').next().unwrap_or_default());
-        if raw.is_empty() || raw.starts_with("//") || reqwest::Url::parse(&raw).is_ok() {
-            continue;
-        }
-        let path = Path::new(raw.trim_start_matches('/'));
-        let rooted = raw.starts_with('/') || path.starts_with("07_Decisions");
-        let search_by_suffix = wiki && !rooted && !raw.starts_with("./") && !raw.starts_with("../");
-        let local = if rooted || search_by_suffix {
-            path.to_owned()
-        } else {
-            parent.join(path)
-        };
-        let Ok(lookup) = crate::okf::normalized(&local) else {
+        let Some((raw, lookup, search_by_suffix)) = local_link(parent, &dest, wiki) else {
             continue;
         };
-        let Some(lookup) = lookup.to_str() else {
-            continue;
-        };
+        let lookup = lookup.as_str();
         if !wiki && (!lookup.ends_with(".md") || !w.path(lookup)?.is_file()) {
             continue;
         }
@@ -1794,6 +1800,93 @@ fn parse_calls(
     format.decode(packet, value)
 }
 
+// Only explicit local links can narrow the existing unknown-unit guard.
+// A link identifies a candidate line for review. It never proves the claim.
+fn check_deferred_units(
+    packet: &Packet,
+    metadata: &Value,
+    body: &str,
+    review: &Review,
+) -> Result<()> {
+    use pulldown_cmark::{Event, Tag};
+    let parent = std::path::Path::new(&packet.path)
+        .parent()
+        .context("Draft has no parent directory")?;
+    let prose = crate::markdown::Prose::new(body);
+    // review_units numbers nonempty body lines, including headings.
+    let mut offset = 0;
+    let mut starts = Vec::new();
+    for line in body.split_inclusive('\n') {
+        if !line.trim().is_empty() {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    let mut linked = BTreeMap::<String, BTreeSet<usize>>::new();
+    for (event, range) in prose.parser().into_offset_iter() {
+        let Event::Start(Tag::Link {
+            dest_url,
+            link_type,
+            ..
+        }) = event
+        else {
+            continue;
+        };
+        let Some(span) = prose.source_range(range) else {
+            continue;
+        };
+        if body[span.clone()].contains('\n') {
+            continue;
+        }
+        let wiki = matches!(link_type, pulldown_cmark::LinkType::WikiLink { .. });
+        let Some((_, mut path, false)) = local_link(parent, &dest_url, wiki) else {
+            continue;
+        };
+        if wiki && !path.ends_with(".md") {
+            path.push_str(".md");
+        }
+        let unit = starts.partition_point(|offset| *offset <= span.start);
+        linked.entry(path).or_default().insert(unit);
+    }
+    let unknown: BTreeSet<_> = review
+        .assessments
+        .iter()
+        .filter(|a| a.classification == Classification::Unknown)
+        .map(|a| a.unit_id)
+        .collect();
+    for pending in metadata["pending_decisions"]
+        .as_array()
+        .context("Missing deferred decisions")?
+    {
+        let id = pending["id"]
+            .as_str()
+            .context("Missing deferred Question ID")?;
+        let source = packet
+            .sources
+            .iter()
+            .find(|source| {
+                source.sha256 == pending["question_sha256"]
+                    && source.question_context()
+                    && parse_note(&source.content)
+                        .is_ok_and(|(meta, _)| meta["id"] == id && meta["type"] == "question")
+            })
+            .context("Missing pinned deferred Question")?;
+        if let Some(units) = linked.get(&source.path) {
+            ensure!(
+                !units.is_disjoint(&unknown),
+                "Explicitly retain the outstanding decision as unknown. {id} is linked from candidate units {:?}. Review those units and separate the open decision onto its own linked line if mixed with supported claims. Do not assume the answer.",
+                units.iter().collect::<Vec<_>>()
+            );
+        } else {
+            ensure!(
+                !unknown.is_empty(),
+                "Explicitly retain the outstanding decision as unknown. Review {id} and put the open decision on its own linked line."
+            );
+        }
+    }
+    Ok(())
+}
+
 fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     let mut blanks = vec![];
     let bad_roster = decode_sources(packet, &mut value, &mut blanks)?;
@@ -1824,7 +1917,7 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
-    let (metadata, _) = parse_note(&packet.candidate)?;
+    let (metadata, body) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
     let mut short_span = None;
     if let Some(path) = metadata["capacity_source"].as_str()
@@ -2150,6 +2243,9 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
         !(advisory || standalone) || cites_decision,
         "Ground a conditional premise in the verified published decision section for the affected work"
     );
+    if first {
+        check_deferred_units(packet, &metadata, &body, &review)?;
+    }
     ensure!(
         !(standalone || first)
             || review
@@ -2467,4 +2563,61 @@ pub struct Observation {
     #[serde(default)]
     pub response: Option<Value>,
     pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod first_discussion_replay {
+    use super::*;
+
+    fn recorded() -> (Packet, Value) {
+        let mut fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/first-discussion.json")).unwrap();
+        let packet: Packet = serde_json::from_value(fixture["packet"].take()).unwrap();
+        assert!(
+            packet
+                .policy()
+                .contains("an explicit unknown unit for the deferred decision")
+        );
+        (packet, fixture["review"].take())
+    }
+
+    #[test]
+    fn request_51_identifies_the_mixed_units_without_reclassifying_them() {
+        let (packet, review) = recorded();
+        let error = WireFormat::ResponsesStrictV1
+            .decode(&packet, review)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e")
+                && error.contains("[7, 12]"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn first_discussion_unknown_must_address_the_linked_question() {
+        for prefix in ["../07_Decisions/", "../07_Decisions/./"] {
+            for (line, valid) in [
+                ("通知方式尚未決定。", false),
+                (
+                    "[正式登入方式](../07_Decisions/QUESTION-adc8d50e-1f1c-4505-b8d6-880c3f95943e.md)仍未決定。",
+                    true,
+                ),
+            ] {
+                let (mut packet, mut review) = recorded();
+                packet.candidate.push_str(&format!("\n\n{line}\n"));
+                packet.candidate = packet.candidate.replace("../07_Decisions/", prefix);
+                packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+                packet.units = review_units(&packet.candidate).unwrap();
+                review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":13,"classification":"unknown","evidence":[],"rationale":"Decision still open.","applies_decisions":null}));
+                let result = WireFormat::ResponsesStrictV1.decode(&packet, review);
+                if valid {
+                    result.unwrap();
+                } else {
+                    assert!(result.unwrap_err().to_string().contains("[7, 12]"));
+                }
+            }
+        }
+    }
 }

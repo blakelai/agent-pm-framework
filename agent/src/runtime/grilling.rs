@@ -153,6 +153,8 @@ pub(super) struct Phase {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     held: BTreeMap<String, Reply>,
     last: Option<(String, String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    published_at: Option<usize>,
     #[serde(default)]
     publishing: Option<Publication>,
 }
@@ -304,6 +306,30 @@ impl ClarificationReceipt {
     }
 }
 
+fn resolution_path(call: &Value) -> Option<String> {
+    let function = call.get("function").unwrap_or(call);
+    if function["name"] != "resolve_clarification" {
+        return None;
+    }
+    let args: Value = serde_json::from_str(function["arguments"].as_str()?).ok()?;
+    Some(args["path"].as_str()?.to_owned())
+}
+
+fn result_key(item: &Value) -> &'static str {
+    if item["role"] == "tool" {
+        "content"
+    } else {
+        "output"
+    }
+}
+
+fn is_staging_notice(item: &Value, path: &str) -> bool {
+    item[result_key(item)]
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        == Some(staging_notice(path))
+}
+
 // Project only the app's exact staging result for a matching resolution call
 // into the outgoing copy. Never rewrite saved history, prose or other tools.
 pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) -> Result<String> {
@@ -317,40 +343,24 @@ pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) 
                 continue;
             };
             pending.remove(id);
-            let function = call.get("function").unwrap_or(call);
-            if function["name"] != "resolve_clarification" {
-                continue;
-            }
-            let args = function["arguments"]
-                .as_str()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok());
-            let Some(path) = args.as_ref().and_then(|args| args["path"].as_str()) else {
+            let Some(path) = resolution_path(call) else {
                 continue;
             };
             if let Some(row) = rows.iter().find(|row| {
                 matches!(row,
-                    ClarificationReceipt::Published { question, .. } if question == path
+                    ClarificationReceipt::Published { question, .. } if question == &path
                 )
             }) {
-                pending.insert(id.to_owned(), (path.to_owned(), row));
+                pending.insert(id.to_owned(), (path, row));
             }
         }
         if let Ok(Some(id)) = replay::result_id(item)
             && let Some((path, row)) = pending.remove(id)
+            && is_staging_notice(item, &path)
         {
-            let key = if item["role"] == "tool" {
-                "content"
-            } else {
-                "output"
-            };
-            if item[key]
-                .as_str()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                == Some(staging_notice(&path))
-            {
-                item[key] =
-                    json!(json!({"historical_action":"staged","current_receipt":row}).to_string());
-            }
+            let key = result_key(item);
+            item[key] =
+                json!(json!({"historical_action":"staged","current_receipt":row}).to_string());
         }
     }
     Ok(format!(
@@ -569,6 +579,51 @@ impl Session {
                 + &citations.into_iter().collect::<Vec<_>>().join("\n")
         );
         Ok(section)
+    }
+
+    // A confirmed publication starts a continuation chain. A new user
+    // message ends it, even when the old target still awaits adoption.
+    pub(super) fn continues_publication(
+        &self,
+        start: usize,
+        question: &str,
+        path: &str,
+        sha: &str,
+    ) -> bool {
+        let Some((_, latest, digest)) = &self.phase.last else {
+            return false;
+        };
+        if latest != path || digest != sha || start > self.history.len() {
+            return false;
+        }
+        if let Some(at) = self.phase.published_at {
+            return at <= start && !self.history[at..].iter().any(|item| item["role"] == "user");
+        }
+        // Older sessions lack the boundary. Require an exact native staging
+        // result for this published Question since the most recent input.
+        let mut pending = BTreeMap::new();
+        let after_input = self
+            .history
+            .iter()
+            .rposition(|item| item["role"] == "user")
+            .map_or(0, |index| index + 1);
+        let Some(history) = self.history.get(after_input..start) else {
+            return false;
+        };
+        history.iter().any(|item| {
+            for call in replay::calls(item) {
+                if let Ok(id) = replay::call_id(call) {
+                    pending.insert(
+                        id.to_owned(),
+                        resolution_path(call).as_deref() == Some(question),
+                    );
+                }
+            }
+            let Ok(Some(id)) = replay::result_id(item) else {
+                return false;
+            };
+            pending.remove(id) == Some(true) && is_staging_notice(item, question)
+        })
     }
 
     // Rebuild from disk on every author request, including sessions saved before
@@ -1081,6 +1136,7 @@ impl Session {
             }
         }
         self.phase.last = Some((digest.into(), p.path.clone(), hash(p.text.as_bytes())));
+        self.phase.published_at = Some(self.history.len());
     }
 }
 
