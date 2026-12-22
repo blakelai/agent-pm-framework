@@ -41,8 +41,9 @@ impl Readiness {
     }
 
     pub(super) fn from_review(review: &grounding::Review) -> Self {
+        // Grounding already normalized incidental findings to ReviseDraft.
+        // Full-mode reviews have no top-level decision_impact.
         if matches!(review.decision, grounding::Decision::NeedsClarification)
-            && review.decision_impact.as_deref() == Some("decision")
             && !review.question.trim().is_empty()
         {
             Self::NeedsDecision {

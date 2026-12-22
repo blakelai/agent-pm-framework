@@ -2392,6 +2392,13 @@ impl Runtime {
                                 matches!(review.decision, grounding::Decision::ReviseDraft)
                             })
                     }) {
+                        if s.selection().is_some()
+                            && let Some(review) = &prior.review
+                        {
+                            let outcome = Readiness::from_review(review);
+                            s.pause_decision(&call, record_tool, outcome, events);
+                            return Ok(());
+                        }
                         let instruction = "This exact draft and its evidence already received a revision request. Revise the draft against the recorded findings before resubmitting.";
                         let result = json!({"status":"revision_required","instruction":instruction,"findings":prior.review.as_ref().map(|r| &r.findings)});
                         record_tool(&mut s.history, &call, &result.to_string());

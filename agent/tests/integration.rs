@@ -14108,6 +14108,12 @@ async fn decision_dependencies(w: &Workspace, args: &mut Value, review: &mut Val
     let glossary = "02_Domain/test/CONTEXT.md";
     std::fs::create_dir_all(w.path(glossary).unwrap().parent().unwrap()).unwrap();
     atomic_write(&w.path(glossary).unwrap(),note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":"en","version":1,"doc_status":"draft"}),"# Test glossary").unwrap().as_bytes()).unwrap();
+    link_decision_dependencies(w, args, review);
+}
+
+fn link_decision_dependencies(w: &Workspace, args: &mut Value, review: &mut Value) {
+    let evd = "01_Sources/Evidence/EVD-REG.md";
+    let glossary = "02_Domain/test/CONTEXT.md";
     let (mut m, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
     m["contexts"] = json!(["test"]);
     m["evidence"] = json!(["EVD-REG"]);
@@ -14207,6 +14213,62 @@ impl DecisionFixture<'_> {
         closed
     }
 
+    async fn prepare_in_separate_chat(&self, protocol: &Protocol, source: &str) {
+        let w = self.w;
+        let facts = w.read(source).unwrap();
+        let glossary = "02_Domain/test/CONTEXT.md";
+        let content = note(
+            json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":w.language().unwrap(),"version":1,"doc_status":"draft"}),
+            &format!("# Test glossary\n\n{facts}"),
+        ).unwrap();
+        let pin = json!({"path":source,"sha256":hash(facts.as_bytes())});
+        let evidence = json!({"command":"evidence","args":["--id","EVD-REG","--source","SRC-REG","--locator","line 1","--claim",facts]});
+        let draft =
+            json!({"path":glossary,"expected_hash":null,"content":content,"citations":[pin]});
+        let review = json!({"decision":"supported","decision_impact":null,"checked_sources":[source],"assessments":assessment_values(&content,source,&facts),"findings":[],"question":"","body":""});
+        let reply = |id, name, args| fixture_reply(protocol, "", vec![call(0, id, name, args)]);
+        self.queue.lock().unwrap().extend([
+            reply("capture", "pm", evidence),
+            reply("terms", "write_draft", draft),
+            reply("verify", "submit_grounding_review", review),
+            fixture_reply(protocol, "Prepared.", vec![]),
+        ]);
+        let scope = "Use SRC-REG line 1 to capture EVD-REG and draft only 02_Domain/test/CONTEXT.md. Do not change any BRD or Question.";
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["chat", "--json", scope])
+            .output()
+            .await
+            .unwrap();
+        let events = chat_json_output(output, 0, "completed");
+        let end = events.last().unwrap();
+        assert_ne!(end["session_id"], self.session);
+        assert_eq!(end["task"]["kind"], "chat");
+        assert_eq!(end["task"]["objective"], scope);
+        assert_eq!(
+            end["continuation"]["saved_drafts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(end["continuation"].get("decision_draft").is_none());
+        assert_eq!(
+            end["continuation"]["saved_drafts"][0]["path"], glossary,
+            "{events:?}"
+        );
+        assert!(
+            w.read("01_Sources/Evidence/EVD-REG.md")
+                .unwrap()
+                .contains(&facts)
+        );
+        assert_eq!(
+            workspace::parse_note(&w.read(glossary).unwrap()).unwrap().0["doc_status"],
+            "draft"
+        );
+    }
+
     async fn confirm_once(
         &self,
         protocol: Protocol,
@@ -14222,6 +14284,9 @@ impl DecisionFixture<'_> {
             .unwrap()
             .0;
         let select = ["--decision-draft", action, q["id"].as_str().unwrap(), path];
+        if before.is_none() {
+            register_fixture_source(self.w, args["citations"][0]["path"].as_str().unwrap());
+        }
         let mut incomplete = args.clone();
         let (mut meta, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
         meta["contexts"] = json!(["missing"]);
@@ -14258,7 +14323,16 @@ impl DecisionFixture<'_> {
             );
             assert_eq!(empty["turn_result"], "paused");
         }
-        decision_dependencies(self.w, &mut args, &mut review).await;
+        if before.is_none() {
+            self.prepare_in_separate_chat(
+                &protocol,
+                args["citations"][0]["path"].as_str().unwrap(),
+            )
+            .await;
+            link_decision_dependencies(self.w, &mut args, &mut review);
+        } else {
+            decision_dependencies(self.w, &mut args, &mut review).await;
+        }
         if before.is_none() {
             let unrelated = "04_Requirements/BRD-UNRELATED.md";
             let gap=note(json!({"id":"BRD-UNRELATED","type":"brd","title":"Separate work","language":"en","version":1,"contexts":["absent"],"doc_status":"draft"}),"# Separate work").unwrap();
@@ -14512,29 +14586,97 @@ impl DecisionFixture<'_> {
             self.chat(&["--discard-pending"], true).await;
         }
         if before.is_none() && applied {
-            let mut conflict = review.clone();
-            conflict["decision"] = json!("needs_clarification");
-            conflict["decision_impact"] = json!("decision");
-            conflict["question"] = json!("Should reprints require manager authorization?");
-            conflict["body"] = json!("This changes who may print a duplicate receipt.");
-            conflict["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"No authorization rule.","evidence":[]});
-            conflict["findings"] =
-                json!([{"unit_id":2,"reason":"Reprint permissions change the behavior."}]);
-            self.queue.lock().unwrap().extend([
-                chat("", vec![call(0, "proposal", "write_draft", args.clone())]),
-                chat(
-                    "",
-                    vec![call(0, "review", "submit_grounding_review", conflict)],
-                ),
-            ]);
-            let stopped = self.chat(&select, true).await;
-            assert_eq!(
-                stopped["task"]["readiness"]["state"], "needs_decision",
-                "{stopped}"
-            );
-            assert_eq!(w.read(target).ok(), before);
-            assert_eq!(w.read(self.q).unwrap(), question);
-            assert_eq!(w.read(asset).unwrap(), published);
+            let focused = w.delivery_focused().unwrap();
+            let prior = store.load::<Session>(self.session).unwrap();
+            let receipts = serde_json::to_value(prior.clarification_receipts(w).unwrap()).unwrap();
+            for impact in if focused {
+                vec![Some("decision"), Some("incidental_management")]
+            } else {
+                vec![None]
+            } {
+                let incidental = impact == Some("incidental_management");
+                let (claim, question_text, reason) = if incidental {
+                    (
+                        "Operations tracks a weekly internal KPI.",
+                        "Who tracks the weekly internal KPI?",
+                        "Only an incidental administrative detail is missing.",
+                    )
+                } else {
+                    (
+                        "All reprints require manager authorization.",
+                        "Should reprints require manager authorization?",
+                        "This changes who may print a duplicate receipt.",
+                    )
+                };
+                let mut proposal = args.clone();
+                let (properties, _) =
+                    workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+                proposal["content"] =
+                    json!(note(properties, &format!("# Receipt printing\n\n{claim}")).unwrap());
+                let mut conflict = review.clone();
+                conflict["decision"] = json!("needs_clarification");
+                if let Some(value) = impact {
+                    conflict["decision_impact"] = json!(value);
+                }
+                conflict["question"] = json!(question_text);
+                conflict["body"] = json!(reason);
+                conflict["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":reason,"evidence":[]});
+                conflict["findings"] = json!([{"unit_id":2,"reason":reason}]);
+                self.queue.lock().unwrap().extend([
+                    chat(
+                        "",
+                        vec![call(0, "proposal", "write_draft", proposal.clone())],
+                    ),
+                    chat(
+                        "",
+                        vec![call(0, "review", "submit_grounding_review", conflict)],
+                    ),
+                ]);
+                let stopped = self.chat(&select, true).await;
+                let readiness = &stopped["task"]["readiness"];
+                if incidental {
+                    assert_eq!(readiness["state"], "unsupported", "{stopped}");
+                    assert!(readiness.get("question").is_none());
+                } else {
+                    assert_eq!(readiness["state"], "needs_decision", "{stopped}");
+                    assert_eq!(readiness["question"], question_text);
+                    assert!(readiness["next"].as_str().unwrap().contains(question_text));
+                }
+                assert_eq!(stopped["turn_result"], "paused");
+                assert_eq!(stopped["continuation"]["saved_drafts"], json!([]));
+                let reopened = store.load::<Session>(self.session).unwrap();
+                assert_eq!(
+                    serde_json::to_value(reopened.task_status(w).unwrap()).unwrap(),
+                    stopped["task"]
+                );
+                assert!(reopened.pending.is_empty() && reopened.draft_preview.is_none());
+                assert_eq!(
+                    serde_json::to_value(reopened.clarification_receipts(w).unwrap()).unwrap(),
+                    receipts
+                );
+                {
+                    let requests = self.observed.lock().unwrap();
+                    let properties = &requests.last().unwrap()["tools"][0]["function"]["parameters"]
+                        ["properties"];
+                    assert!(properties.get("question").is_some());
+                    assert_eq!(properties.get("decision_impact").is_some(), focused);
+                }
+                if incidental {
+                    // An identical rejected packet must retain the normalized
+                    // revision outcome without a second reviewer request.
+                    let count = self.observed.lock().unwrap().len();
+                    self.queue
+                        .lock()
+                        .unwrap()
+                        .push_back(chat("", vec![call(0, "repeat", "write_draft", proposal)]));
+                    let repeated = self.chat(&[], true).await;
+                    assert_eq!(repeated["task"], stopped["task"]);
+                    assert_eq!(self.observed.lock().unwrap().len(), count + 1);
+                }
+                assert_eq!(w.read(target).ok(), before);
+                assert_eq!(w.read(self.q).unwrap(), question);
+                assert_eq!(w.read(asset).unwrap(), published);
+            }
         }
         let recovery = before.as_ref().map(|_| "unknown");
         for step in recovery.into_iter().chain(["cancel", "apply"]) {
@@ -14568,7 +14710,10 @@ impl DecisionFixture<'_> {
                         .any(|f| f.path == "90_Agent/Playbooks/04-BRD.md")
             }));
             let op = &preview["continuation"]["decision_draft"];
-            assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
+            assert_eq!(
+                preview["task"]["state"], "waiting_for_confirmation",
+                "{preview}"
+            );
             assert_eq!(op["state"], "pending");
             let pins = &op["selection"];
             assert_eq!(pins["expected_hash"], args["expected_hash"]);
@@ -14737,11 +14882,23 @@ impl DecisionFixture<'_> {
     }
 }
 
+#[tokio::test]
+async fn decision_draft_full_mode_preserves_material_question() {
+    brownfield_in_mode(Protocol::ChatCompletions, Some(true), false).await;
+}
+
 async fn check_brownfield(protocol: Protocol, selected_review: Option<bool>) {
+    brownfield_in_mode(protocol, selected_review, true).await;
+}
+
+async fn brownfield_in_mode(protocol: Protocol, selected_review: Option<bool>, focused: bool) {
     let selected = selected_review.is_some();
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
     let (_dir, w) = fixture();
-    delivery_focus(&w);
+    if focused {
+        delivery_focus(&w);
+    }
+    assert_eq!(w.delivery_focused().unwrap(), focused);
     let brd = "04_Requirements/BRD-PRINT.md";
     let draft = |body: &str| {
         note(json!({"id":"BRD-PRINT","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Receipt printing"}), &format!("# Receipt printing\n\n{body}")).unwrap()
@@ -16232,13 +16389,17 @@ async fn requirement_evidence_precedes_review_and_dependent_writes() {
     task.abort();
 }
 
-async fn fixture_evidence(w: &Workspace, src: &str, facts: &str) -> &'static str {
+fn register_fixture_source(w: &Workspace, src: &str) {
     let source=note(json!({"type":"source","id":"SRC-REG","title":"Brief","asset":src,"sha256":hash(w.read(src).unwrap().as_bytes())}),"# Brief").unwrap();
     atomic_write(
         &w.path("01_Sources/Notes/SRC-REG.md").unwrap(),
         source.as_bytes(),
     )
     .unwrap();
+}
+
+async fn fixture_evidence(w: &Workspace, src: &str, facts: &str) -> &'static str {
+    register_fixture_source(w, src);
     let args = [
         "--id",
         "EVD-REG",
