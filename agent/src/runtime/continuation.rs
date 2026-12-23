@@ -9,6 +9,11 @@ pub(super) struct Operation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) selection: Option<decision_draft::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) guidance_sha256: Option<String>,
+    // A clean stop before consuming a selected review, never a write grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) guidance_pause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pause: Option<Readiness>,
     // Old selections retained only the last negative review context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +147,8 @@ impl Session {
             pause: None,
             paused_review: None,
             negative_reviews: vec![],
+            guidance_sha256: None,
+            guidance_pause: None,
             selection: None,
             start: self.history.len(),
             stop: None,

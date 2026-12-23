@@ -1475,8 +1475,22 @@ async fn server_with_hook(
     let requests = Arc::new(Mutex::new(vec![]));
     async fn handler(
         State((q, r, hook)): State<(Queue, Requests, Hook)>,
-        Json(input): Json<Value>,
+        body: axum::body::Bytes,
     ) -> impl IntoResponse {
+        let input: Value = serde_json::from_slice(&body).unwrap();
+        if std::env::var_os("PM_AGENT_MEASURE_FIXTURE_BYTES").is_some() {
+            let instructions = input["instructions"]
+                .as_str()
+                .or_else(|| input["messages"][0]["content"].as_str())
+                .unwrap_or("");
+            eprintln!(
+                "WIRE {} {} {} {}",
+                body.len(),
+                instructions.len(),
+                input["tools"].to_string().len(),
+                input["messages"].is_null()
+            );
+        }
         r.lock().unwrap().push(input);
         let data = q
             .lock()
@@ -14050,15 +14064,49 @@ async fn decision_draft_save_without_applied_unit_stays_pending() {
 
 #[tokio::test]
 async fn decision_draft_greenfield_create_after_revision() {
-    greenfield_create(false).await;
+    greenfield_create(RevisionFixture::Normal).await;
 }
 
 #[tokio::test]
 async fn decision_draft_token_limit_preserves_revision_and_repair() {
-    greenfield_create(true).await;
+    greenfield_create(RevisionFixture::Budget).await;
 }
 
-async fn greenfield_create(limited: bool) {
+#[tokio::test]
+async fn changed_playbook_stops_the_inner_revision_before_resampling() {
+    greenfield_create(RevisionFixture::ChangedPlaybook).await;
+}
+
+#[tokio::test]
+async fn changed_guidance_blocks_repair_and_preview() {
+    for case in [
+        RevisionFixture::BeforeRepair,
+        RevisionFixture::DuringRepair,
+        RevisionFixture::Supported,
+    ] {
+        greenfield_create(case).await;
+    }
+}
+
+#[tokio::test]
+async fn selected_confirmation_preserves_preview_when_guidance_changes() {
+    greenfield_create(RevisionFixture::Confirmation).await;
+}
+
+#[derive(Clone, Copy)]
+enum RevisionFixture {
+    Confirmation,
+    BeforeRepair,
+    DuringRepair,
+    Supported,
+    Normal,
+    Budget,
+    ChangedPlaybook,
+}
+
+async fn greenfield_create(case: RevisionFixture) {
+    let limited = matches!(case, RevisionFixture::Budget);
+    let interrupt = matches!(case, RevisionFixture::ChangedPlaybook);
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
         let (_dir, w) = fixture();
         delivery_focus(&w);
@@ -14073,8 +14121,23 @@ async fn greenfield_create(limited: bool) {
             Protocol::Responses => fixture_reply(&protocol, text, calls),
         };
         let tool = |id, name, args| reply("", vec![call(0, id, name, args)]);
+        let guide = "90_Agent/Playbooks/04-BRD.md";
+        let original_guide = w.read(guide).unwrap();
+        let file = w.path(guide).unwrap();
         let (url, queue, observed, server) =
-            server(vec![tool("ask", "ask_clarification", ask)]).await;
+            server_with_hook(vec![tool("ask", "ask_clarification", ask)], move |reply| {
+                if match case {
+                    RevisionFixture::BeforeRepair => reply.contains("unit_id_extra"),
+                    RevisionFixture::DuringRepair => reply.contains("repair-final"),
+                    RevisionFixture::Supported => reply.contains("support-final"),
+                    _ => interrupt && reply.contains("Remove unsupported phase two schedule."),
+                } {
+                    let mut changed = std::fs::read(&file).unwrap();
+                    changed.extend_from_slice(b"\nChanged while reviewing.\n");
+                    atomic_write(&file, &changed).unwrap();
+                }
+            })
+            .await;
         let cfg = config(url, protocol.clone());
         atomic_write(
             &w.path(".pm-agent/config.toml").unwrap(),
@@ -14134,6 +14197,55 @@ async fn greenfield_create(limited: bool) {
         decision_dependencies(&w, &mut args, &mut review).await;
         let n = observed.lock().unwrap().len();
         let select = ["--decision-draft", "create", id, target];
+        if matches!(
+            case,
+            RevisionFixture::BeforeRepair
+                | RevisionFixture::DuringRepair
+                | RevisionFixture::Supported
+        ) {
+            let repair = !matches!(case, RevisionFixture::Supported);
+            let mut script = vec![tool("candidate", "write_draft", args)];
+            if repair {
+                let mut malformed = review.clone();
+                malformed["assessments"][1]["unit_id_extra"] = json!(true);
+                script.push(tool("malformed", "submit_grounding_review", malformed));
+            }
+            script.push(tool(
+                if repair {
+                    "repair-final"
+                } else {
+                    "support-final"
+                },
+                "submit_grounding_review",
+                review,
+            ));
+            queue.lock().unwrap().extend(script);
+            let expected = n + 2 + usize::from(matches!(case, RevisionFixture::DuringRepair));
+            let blocked = fixture.chat(&select, false).await;
+            assert!(blocked.to_string().contains("Skills changed"));
+            for retry in [false, true] {
+                if retry {
+                    let still_blocked = fixture.chat(&[], false).await;
+                    assert!(still_blocked.to_string().contains("Skills changed"));
+                }
+                let saved = rt.store.load::<Session>(&s.id).unwrap();
+                assert_eq!(observed.lock().unwrap().len(), expected);
+                assert_eq!(
+                    saved.request_ledger.as_ref().unwrap().requests.len(),
+                    expected
+                );
+                assert!(saved.draft_preview.is_none() && !w.path(target).unwrap().exists());
+            }
+            atomic_write(&w.path(guide).unwrap(), original_guide.as_bytes()).unwrap();
+            let ready = fixture.chat(&[], true).await;
+            assert_eq!(ready["task"]["id"], blocked["task"]["id"]);
+            assert_eq!(ready["task"]["state"], "waiting_for_confirmation");
+            assert_eq!(observed.lock().unwrap().len(), n + 2 + usize::from(repair));
+            assert!(!w.path(target).unwrap().exists());
+            assert!(queue.lock().unwrap().is_empty());
+            server.abort();
+            continue;
+        }
         let preview = if limited {
             // A blank locator plus a wording-only rejection can request
             // correction, but never supplies evidence or a supported receipt.
@@ -14212,6 +14324,24 @@ async fn greenfield_create(limited: bool) {
                 Some(json!({"content":"archive ".repeat(95000)})),
             );
             rt.store.save(&s.id, &saved).unwrap();
+            // Fork the paused operation with a higher ceiling. Each changed
+            // input must stop before consuming the queued corrected proposal.
+            cap(6);
+            for changed in ["90_Agent/Playbooks/04-BRD.md", schedule, asset] {
+                let path = w.path(changed).unwrap();
+                let original = std::fs::read(&path).unwrap();
+                atomic_write(
+                    &path,
+                    &[original.as_slice(), b"\nChanged after review.\n"].concat(),
+                )
+                .unwrap();
+                let blocked = fixture.chat(&[], false).await;
+                assert_eq!(blocked["task"]["id"], paused["task"]["id"]);
+                assert_eq!(observed.lock().unwrap().len(), n + 2, "{changed}");
+                assert!(!w.path(target).unwrap().exists());
+                atomic_write(&path, &original).unwrap();
+                rt.store.save(&s.id, &saved).unwrap();
+            }
             // Reopen at the same ceiling, then stop after the corrected
             // proposal, the repairable response and the supported receipt.
             for attempts in [2, 3, 4, 5] {
@@ -14258,13 +14388,156 @@ async fn greenfield_create(limited: bool) {
                 tool("correct", "write_draft", args),
                 tool("check", "submit_grounding_review", review),
             ]);
-            let ready = fixture.chat(&select, true).await;
+            let ready = if interrupt {
+                let stopped = fixture.chat(&select, false).await;
+                assert_eq!(observed.lock().unwrap().len(), n + 2);
+                assert_eq!(
+                    rt.store.load::<Session>(&s.id).unwrap().draft_reviews.len(),
+                    1
+                );
+                assert!(!w.path(target).unwrap().exists());
+                atomic_write(&w.path(guide).unwrap(), original_guide.as_bytes()).unwrap();
+                let resumed = fixture.chat(&[], true).await;
+                assert_eq!(resumed["task"]["id"], stopped["task"]["id"]);
+                resumed
+            } else {
+                fixture.chat(&select, true).await
+            };
             fixture.assert_revision(n + 2);
             ready
         };
+        {
+            let requests = observed.lock().unwrap();
+            let corrected = requests[n + 2].to_string();
+            assert!(
+                corrected.contains("Last revision evidence")
+                    && corrected.contains("Remove unsupported phase two schedule.")
+            );
+            assert_eq!(requests[n]["tools"], requests[n + 2]["tools"]);
+            assert!(
+                !requests[n + 1]
+                    .to_string()
+                    .contains("Current application task")
+            );
+            assert!(
+                requests
+                    .iter()
+                    .all(|request| request.get("previous_response_id").is_none())
+            );
+        }
         assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
         assert!(!w.path(target).unwrap().exists());
         let token = preview["pending"]["preview_id"].as_str().unwrap();
+        if matches!(case, RevisionFixture::Confirmation) {
+            let path = w.path(guide).unwrap();
+            let change = || {
+                atomic_write(
+                    &path,
+                    format!("{original_guide}\nChanged before publication.").as_bytes(),
+                )
+                .unwrap()
+            };
+            let restore = || atomic_write(&path, original_guide.as_bytes()).unwrap();
+            let load = || rt.store.load::<Session>(&s.id).unwrap();
+            let original = load();
+            let calls = rt.store.calls(&s.id).unwrap().len();
+            let check = || {
+                let current = load();
+                let preview_json = serde_json::to_value(&current.draft_preview).unwrap();
+                assert_eq!(current.status, Status::WaitingDraftReview);
+                assert_eq!(preview_json["id"], token);
+                assert!(preview_json["confirmed_at"].is_null());
+                assert_eq!(current.pending, original.pending);
+                assert_eq!(
+                    current.task_status(&w).unwrap().unwrap().id,
+                    preview["task"]["id"]
+                );
+                assert_eq!(rt.store.calls(&s.id).unwrap().len(), calls);
+                assert_eq!(observed.lock().unwrap().len(), n + 4);
+                assert!(!w.path(target).unwrap().exists());
+            };
+            let configure = |requests, tokens| {
+                let mut profile = cfg.clone();
+                profile.session_limits.max_requests = requests;
+                profile.session_limits.max_total_tokens = tokens;
+                atomic_write(
+                    &w.path(".pm-agent/config.toml").unwrap(),
+                    toml::to_string(&profile).unwrap().as_bytes(),
+                )
+                .unwrap();
+            };
+            configure(None, Some(1));
+            let blocked = fixture.chat(&["--apply-draft", token], false).await;
+            assert!(blocked.to_string().contains("token limit"));
+            check();
+            configure(None, None);
+            let resumed = fixture.chat(&[], true).await;
+            assert_eq!(resumed["pending"]["preview_id"], token);
+            check();
+            fixture
+                .chat(&["--apply-draft", "invalid-preview"], false)
+                .await;
+            check();
+            change();
+            fixture.chat(&["--apply-draft", token], false).await;
+            check();
+            restore();
+            let reopened = fixture.chat(&[], true).await;
+            assert_eq!(reopened["pending"]["preview_id"], token);
+            check();
+            // Change the input between the CLI's confirmation and dispatch.
+            let chat = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+            // A legacy limit pause persisted a timestamp but no dispatch.
+            let mut legacy = load();
+            chat.confirm_draft(&mut legacy, token).unwrap();
+            legacy.status = Status::LimitReached;
+            rt.store.save(&s.id, &legacy).unwrap();
+            let recovered = fixture.chat(&[], true).await;
+            assert_eq!(recovered["pending"]["preview_id"], token);
+            check();
+
+            // A second runtime can also enforce a stricter limit between
+            // confirmation and dispatch.
+            let mut reduced = cfg.clone();
+            reduced.session_limits.max_total_tokens = Some(1);
+            let guarded = Runtime::open_chat(w.clone(), reduced).await.unwrap();
+            let mut paused = load();
+            chat.confirm_draft(&mut paused, token).unwrap();
+            guarded
+                .run(&mut paused, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            check();
+
+            let mut cancelled = load();
+            chat.confirm_draft(&mut cancelled, token).unwrap();
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            chat.run(&mut cancelled, None, &events().0, &cancel)
+                .await
+                .unwrap();
+            check();
+            for input in [guide, src] {
+                let mut pending = load();
+                chat.confirm_draft(&mut pending, token).unwrap();
+                check();
+                let file = w.path(input).unwrap();
+                let original = std::fs::read(&file).unwrap();
+                atomic_write(
+                    &file,
+                    &[original.as_slice(), b"\nChanged after confirmation.\n"].concat(),
+                )
+                .unwrap();
+                chat.run(&mut pending, None, &events().0, &CancellationToken::new())
+                    .await
+                    .unwrap();
+                check();
+                atomic_write(&file, &original).unwrap();
+                check();
+            }
+            // Legacy request-count limits are ignored for interactive Chat.
+            configure(Some(0), None);
+        }
         let saved = fixture.chat(&["--apply-draft", token], true).await;
         assert_eq!(saved["task"]["id"], preview["task"]["id"]);
         assert_eq!(saved["continuation"]["decision_draft"]["state"], "adopted");
@@ -15321,8 +15594,13 @@ impl DecisionFixture<'_> {
                         .lock()
                         .unwrap()
                         .push_back(chat("Only one preview.", vec![]));
-                    let revised = self.chat(&[], true).await;
-                    assert_eq!(revised["task"]["id"], stopped["task"]["id"]);
+                    let blocked = self.chat(&[], false).await;
+                    assert!(blocked.to_string().contains("Selected guidance changed"));
+                    assert_eq!(self.observed.lock().unwrap().len(), count);
+                    assert_eq!(w.read(target).ok(), before);
+                    // Only explicit reselection may adopt the new Playbook.
+                    let revised = self.chat(&select, true).await;
+                    assert_ne!(revised["task"]["id"], stopped["task"]["id"]);
                     assert_eq!(revised["task"]["readiness"]["state"], "revise_required");
                     assert!(
                         revised["task"]["readiness"]["findings"]
@@ -15336,11 +15614,18 @@ impl DecisionFixture<'_> {
                     let bytes = std::fs::read(&source).unwrap();
                     atomic_write(&source, b"Changed during revision").unwrap();
                     let stale = self.chat(&[], false).await;
-                    assert_eq!(stale["task"]["id"], stopped["task"]["id"]);
+                    assert_eq!(stale["task"]["id"], revised["task"]["id"]);
                     assert_eq!(stale["task"]["readiness"]["state"], "stale");
                     assert_eq!(self.observed.lock().unwrap().len(), count + 3);
                     atomic_write(&source, &bytes).unwrap();
                     self.reject_later_phase(&Protocol::ChatCompletions, &args, &review);
+                    // A fresh selection has its own three-request correction budget.
+                    self.reject_schedule(
+                        &Protocol::ChatCompletions,
+                        &args,
+                        &review,
+                        "Phase two is scheduled for April.",
+                    );
                     let exhausted = self.chat(&[], true).await;
                     assert_eq!(exhausted["task"]["readiness"]["state"], "no_progress");
                     assert!(
@@ -15351,7 +15636,7 @@ impl DecisionFixture<'_> {
                     );
                     let reopened = self.chat(&[], true).await;
                     assert_eq!(reopened["task"], exhausted["task"]);
-                    assert_eq!(self.observed.lock().unwrap().len(), count + 5);
+                    assert_eq!(self.observed.lock().unwrap().len(), count + 7);
                     atomic_write(&path, old.as_bytes()).unwrap();
                 }
                 if !incidental {
@@ -18186,14 +18471,27 @@ async fn answer_with_objective(
                 .contains(&w.read("90_Agent/Playbooks/08-Review.md").unwrap())
         );
         last_size = system.as_str().unwrap().len();
-        assert!(
-            system.as_str().unwrap().contains(&objective)
-                || messages
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|m| m["role"] == "user" && m["content"] == objective)
-        );
+        if !system.as_str().unwrap().contains(&objective) {
+            let ordinal: usize = system
+                .as_str()
+                .unwrap()
+                .split_once("The complete objective is in user message ")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let actual = messages
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "user")
+                .nth(ordinal - 1)
+                .unwrap();
+            assert_eq!(actual["content"], objective);
+        }
     }
     if !compact_on_answer {
         assert_eq!(outbound[1]["model"], "fixture-second");
@@ -18414,6 +18712,115 @@ async fn explicit_cli_skills_accumulate_on_continue_and_answer() {
                     j <= i
                 );
             }
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn author_snapshot_keeps_one_exact_read_per_request_across_goal_reopen() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let path = "01_Sources/Assets/step.txt";
+        let old = "original-marker ".repeat(40);
+        let new = "changed-marker ".repeat(40);
+        atomic_write(&w.path(path).unwrap(), old.as_bytes()).unwrap();
+        let read = || {
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "reused", "read_document", json!({"path":path}))],
+            )
+        };
+        let (url, queue, requests, server) = server(vec![
+            read(),
+            read(),
+            context_reply(&protocol),
+            read(),
+            context_reply(&protocol),
+        ])
+        .await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol)).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let objective = "Compare versions without publishing.";
+        let set = goal_output(goal_command(&w).args([
+            "set",
+            "--stage",
+            "review",
+            "--objective",
+            objective,
+            "--draft",
+            "04_Requirements/GOAL-REFERENCE.md",
+            "--json",
+        ]))
+        .await;
+        let id = set["session_id"].as_str().unwrap();
+        for expected in [3, 5] {
+            let result = chat_json_output(
+                json_chat(&w)
+                    .args(["--session", id])
+                    .output()
+                    .await
+                    .unwrap(),
+                0,
+                "completed",
+            );
+            assert_eq!(result.last().unwrap()["task"]["id"], set["task"]["id"]);
+            assert_eq!(requests.lock().unwrap().len(), expected);
+            atomic_write(&w.path(path).unwrap(), new.as_bytes()).unwrap();
+        }
+        let saved: Session = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+            .unwrap()
+            .load(id)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_string(&saved.history)
+                .unwrap()
+                .matches(&old)
+                .count(),
+            2
+        );
+        assert!(queue.lock().unwrap().is_empty());
+        let wire = requests.lock().unwrap();
+        for (i, request) in wire.iter().enumerate() {
+            let text = request.to_string();
+            assert!(
+                text.contains(objective) && text.contains("Never infer missing business facts")
+            );
+            assert_eq!(text.matches(&old).count(), usize::from(i >= 1));
+            assert_eq!(text.matches(&new).count(), usize::from(i == 4));
+            assert_eq!(text.contains("identical_to_read_document_result"), i >= 2);
+            if i >= 2 {
+                let items = request
+                    .get("input")
+                    .unwrap_or(&request["messages"])
+                    .as_array()
+                    .unwrap();
+                let results = items
+                    .iter()
+                    .filter(|m| m["role"] == "tool" || m["type"] == "function_call_output")
+                    .map(|m| {
+                        serde_json::from_str::<Value>(
+                            m.get("output").unwrap_or(&m["content"]).as_str().unwrap(),
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let pointer = &results[1];
+                let ordinal =
+                    pointer["identical_to_read_document_result_in_this_request_counting_from_one"]
+                        .as_u64()
+                        .unwrap() as usize;
+                assert_eq!(ordinal, 1);
+                let full = &results[ordinal - 1];
+                assert_eq!(full["content"], old);
+                assert_eq!(pointer["path"], full["path"]);
+                assert_eq!(pointer["sha256"], full["sha256"]);
+            }
+            assert_eq!(request["tools"], wire[0]["tools"]);
         }
         server.abort();
     }

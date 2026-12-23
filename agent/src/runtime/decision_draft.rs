@@ -512,6 +512,7 @@ impl Selection {
         s: &Session,
         call: &Call,
         args: &Value,
+        begin: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
         let preview = s
             .draft_preview
@@ -529,7 +530,11 @@ impl Selection {
                 ),
                 "Draft dependencies changed"
             );
-            Ok(())
+            // Rebuild the preview and its guidance with the candidate staged.
+            // Register dispatch only after all checks, before the atomic rename.
+            preview.ensure_current(rt, call, args, s)?;
+            rt.validate_selected_guidance(s)?;
+            begin()
         };
         match self.action {
             Action::Create => {
@@ -537,8 +542,12 @@ impl Selection {
             }
             Action::Revise => {
                 workspace::atomic_write_with(&path, packet.candidate.as_bytes(), |staged| {
-                    crate::vault::preserve_replacement_access(&path, staged)?;
-                    check(staged)
+                    // A changed ACL is a terminal write rejection, even if
+                    // permissions are restored later. Validate the inputs before
+                    // recording that outcome, just as for a successful write.
+                    let access = crate::vault::preserve_replacement_access(&path, staged);
+                    check(staged)?;
+                    access
                 })?
             }
         }

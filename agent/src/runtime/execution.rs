@@ -63,7 +63,8 @@ impl Session {
         })
     }
 
-    pub(super) fn check_revision_pins(&self, w: &Workspace) -> Result<()> {
+    pub(super) fn check_revision_pins(&self, w: &Workspace) -> Result<Option<&grounding::Packet>> {
+        let mut latest = None;
         for revision in self
             .operation
             .as_ref()
@@ -80,8 +81,9 @@ impl Session {
                 grilling::adoption::current_pins(w, observation),
                 "Revision evidence changed. Check original sources and select again."
             );
+            latest = Some(&observation.packet);
         }
-        Ok(())
+        Ok(latest)
     }
 
     pub(super) fn advance(&mut self, step: Step, events: &UnboundedSender<Event>) -> Flow {

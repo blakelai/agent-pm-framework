@@ -395,21 +395,21 @@ pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) 
             let Some(path) = resolution_path(call) else {
                 continue;
             };
-            if let Some(row) = rows.iter().find(|row| {
+            if rows.iter().any(|row| {
                 matches!(row,
                     ClarificationReceipt::Published { question, .. } if question == &path
                 )
             }) {
-                pending.insert(id.to_owned(), (path, row));
+                pending.insert(id.to_owned(), path);
             }
         }
         if let Ok(Some(id)) = replay::result_id(item)
-            && let Some((path, row)) = pending.remove(id)
+            && let Some(path) = pending.remove(id)
             && is_staging_notice(item, &path)
         {
             let key = result_key(item);
             item[key] =
-                json!(json!({"historical_action":"staged","current_receipt":row}).to_string());
+                json!(json!({"historical_action":"staged","current_receipt":{"question":path,"see":"Current application clarification receipts"}}).to_string());
         }
     }
     Ok(format!(
@@ -1259,6 +1259,7 @@ mod tests {
         assert_eq!(wire[..8], before[..8]);
         assert_eq!(wire[8]["call_id"], "one");
         let output: Value = serde_json::from_str(wire[8]["output"].as_str().unwrap()).unwrap();
-        assert_eq!(output["current_receipt"], json!(rows[0]));
+        assert_eq!(output["current_receipt"]["question"], q);
+        assert!(output["current_receipt"].get("resolution").is_none());
     }
 }

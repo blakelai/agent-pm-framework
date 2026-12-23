@@ -309,6 +309,19 @@ In version 2, the applied receipt uses the event's `session_id` and `receipt.his
 
 The runtime stops obsolete model work, withdraws undispatched calls and superseded previews, and retains recorded tool results. A tool whose outcome is unknown pauses for reconciliation. The `deferred` event and the saved pause's `pending.deferred_correction_id` identify the saved correction. Continue with `--reconcile` or `/reconcile` using the observed outcome. Existing clarification, approval, draft review and session limits still apply. [Terminal controls](Interaction.md#correct-a-running-turn)
 
+## What reaches each author request
+
+Chat Completions and Responses both receive a self-contained request, including after Continue, a clarification answer, a review correction, restart, provider change or compaction. The runtime rebuilds a temporary context snapshot from four inputs.
+
+- Stable instructions carry governance, security, languages and the bounded Skill catalog.
+- The current task supplies identity, objective, progress and scope. Selected operations retain the exact decision and target. An oversized Chat objective may point to the full user message in this same request. An excerpt cannot satisfy that check.
+- Each step uses the active Skills and their references, current clarification receipts, applicable constraints and the exact tool schemas. A selected revision checks the original evidence again and includes the latest revision pins. Previous findings and next actions survive a checkpoint as historical guidance. Live readiness and review gates still apply.
+- Conversation history keeps the order of user, assistant and tool messages. In the outgoing copy only, a published staging result points to its current receipt by Question path. A repeated large read_document result can point to an earlier byte-identical result still present in the same request. The complete saved messages remain available for inspection.
+
+Each selected BRD operation pins a digest of effective core and method instructions at first preparation. Changing them blocks continuation until restored or explicitly reselected. Older sessions use their saved Skill activations when available and acquire the digest on first preparation. If guidance changes during grounding review, the runtime keeps the spent request and stops before a repair or preview. Restore the exact guidance and Continue to reuse the completed review or send the one remaining eligible repair. To use changed guidance, discard pending work and reselect. Confirmation also rechecks guidance. If inputs change before dispatch, the original preview stays unconfirmed. Restore the reviewed inputs and confirm that preview explicitly, or discard it and select again. An unrelated catalog edit can refresh the catalog without changing review identity. The runtime still checks the review packet, operation, provider and steering separately. The reviewer receives its own scoped packet and tools.
+
+The snapshot is never a permission, provider cache or incremental transport. Full governance, active guidance, applicable task data and tools repeat on every author request. The runtime assumes no remote checkpoint or previous response ID. Publishing a decision does not prove its adoption or approve a draft.
+
 ## Continue a long Chat session
 
 When serialized conversation replay reaches 700,000 bytes, Chat automatically creates or extends a local context checkpoint. It sends selected verbatim excerpts, exact recorded version references, current unresolved questions and recent complete tool exchanges. It keeps the original conversation, including older provider items, in the session database. The same session and checkpoint can be resumed after restart.
