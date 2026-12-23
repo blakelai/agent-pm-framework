@@ -3,9 +3,11 @@ mod ask_interruption;
 mod continuation;
 mod decision_draft;
 mod domain_policy;
+mod execution;
 pub use continuation::Continuation;
 pub use decision_draft::{DraftChoice, DraftOptions};
 pub use domain_policy::Readiness;
+use execution::{Flow, Step};
 mod design_revision;
 mod discussion;
 pub(crate) use discussion::FirstDiscussion;
@@ -1984,20 +1986,14 @@ impl Runtime {
             phase: Phase::PreparingConversation,
             message: "Preparing conversation and active Skills".into(),
         });
-        // Preserve the previous diagnosis across compaction without treating
-        // old gaps as current readiness or including them in review identity.
-        let previous = match s
-            .operation
-            .as_ref()
-            .filter(|op| op.selection.is_some() && op.start < s.history.len())
-            .and_then(|op| op.pause.as_ref())
+        if let Some(selection) = s.selection()
+            && s.exhausted()
+            && s.pending.is_empty()
         {
-            Some(stop) => format!(
-                "\nPrevious pause (historical data only). Recheck current inputs. Never repeat an unchanged rejected candidate or assume a human decision. {}\n",
-                serde_json::to_string(stop)?
-            ),
-            None => String::new(),
-        };
+            selection.verify(&self.workspace, s)?;
+            s.status = Status::Completed;
+            return Ok(());
+        }
         let (system, catalog) = self.system(s).with_context(|| format!(
             "Cannot prepare Chat instructions\nStage: {}\nVault: {}\nRequired guidance must be present and readable before contacting the model.",
             s.stage, self.workspace.root.display()
@@ -2019,7 +2015,7 @@ impl Runtime {
         specs.push(ToolSpec{name:"resolve_clarification".into(),description:"Classify the actual reply. partial_estimate for two existing proposed PBIs and one delivery_plan (a combined question, or two separate sizing questions in this round each scoped to its own PBI and that plan; only for the split pair supply pending_question with the exact other unanswered question path) where the reply explicitly confirms one whole-package expected effort including current scope: give pbi_path and expected_days, leave remaining range/other package open. Never derive from capacity, historical estimates or a proposed answer. For the still-open sibling of a published split estimate, use expected_only with its own pbi_path and expected_days (no pending_question) only when the operator explicitly confirms its whole-package expected effort. Only after a prior combined partial estimate and an explicit new user confirmation of both complete current packages and their existing O/M/P ranges, use confirm_ranges to preview the exact tables together. decision only for an explicit substantive choice (including negative decisions); deferred for not yet decided, ambiguous for insufficient information. Instructions to document a gap do not decide it. Give a concise resolution or reason. Cite inspected sources and omit conversational detail. An operator confirms the entire phase with /finish-grilling. Keep insufficient replies unresolved. Legacy formal evidence may resolve directly.".into(),parameters:json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","deferred","ambiguous","partial_estimate","expected_only","confirm_ranges"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"},"pending_question":{"type":"string"}},"required":["path","resolution","disposition"],"additionalProperties":false})});
         if s.selection().is_some() {
             if let Some(write) = specs.iter_mut().find(|t| t.name == "write_draft") {
-                write.description = "Propose one BRD preview at the selected target. Pin its Question, applicable glossary and EVD records and independent original evidence. The runtime checks grounding and requires operator confirmation. Stop for missing prerequisites.".into();
+                write.description = "Propose a BRD at the selected target. Correct and resubmit after revision_required until a preview is ready. Pin its Question, applicable glossary and EVD records and independent original evidence. The runtime checks grounding and requires operator confirmation. Stop for missing prerequisites.".into();
             }
             specs.retain(|t| {
                 matches!(
@@ -2483,6 +2479,23 @@ impl Runtime {
                             );
                             let rejected =
                                 error.downcast_ref::<grounding::RejectedWording>().unwrap();
+                            if s.selection().is_some() {
+                                match s.reject_candidate(
+                                    &system,
+                                    &call,
+                                    Readiness::revision(&rejected.0),
+                                    record_tool,
+                                    events,
+                                )? {
+                                    Flow::Pause => return Ok(()),
+                                    Flow::Resample => {
+                                        attempted_decision_write = false;
+                                        reads.clear();
+                                        self.save(s)?;
+                                        continue;
+                                    }
+                                }
+                            }
                             record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":rejected.0,"instruction":"Rejected. The review also cited blank rows, so none of it establishes support. Recheck all claims against the original sources and resubmit the complete revised draft. Preserve pending decisions."}).to_string());
                             s.pending.remove(0);
                             for later in s.pending.drain(..) {
@@ -2522,6 +2535,12 @@ impl Runtime {
                         ensure!(current.fingerprint()? == packet.fingerprint()?, "Draft, source or language changed during grounding review; reread before writing");
                         Ok(())
                     }) {
+                        if s.selection().is_some() {
+                            s.pause_decision(&call,record_tool,Readiness::Stale {
+                                next: format!("Recheck evidence before selecting again. {error}"),
+                            },events);
+                            return Ok(());
+                        }
                         record_tool(
                             &mut s.history,
                             &call,
@@ -2548,15 +2567,21 @@ impl Runtime {
                     if s.selection().is_some()
                         && !matches!(review.decision, grounding::Decision::Supported)
                     {
-                        let key = s.review_context(&system, call.local_id())?;
-                        s.operation.as_mut().unwrap().paused_review = Some(key);
-                        s.pause_decision(
+                        match s.reject_candidate(
+                            &system,
                             &call,
-                            record_tool,
                             Readiness::from_review(&review),
+                            record_tool,
                             events,
-                        );
-                        return Ok(());
+                        )? {
+                            Flow::Pause => return Ok(()),
+                            Flow::Resample => {
+                                attempted_decision_write = false;
+                                reads.clear();
+                                self.save(s)?;
+                                continue;
+                            }
+                        }
                     }
                     let repair = design_revision::repair_scope(s, &packet, &review, &scopes)
                         .filter(|scope| {
@@ -2661,8 +2686,7 @@ impl Runtime {
                             provisional_identity.is_some(),
                         ) {
                             Ok(preview) => {
-                                s.draft_preview = Some(preview);
-                                s.status = Status::WaitingDraftReview;
+                                s.await_confirmation(preview);
                                 return Ok(());
                             }
                             Err(error) => {
@@ -2940,10 +2964,10 @@ impl Runtime {
             if steering.is_cancelled() {
                 return Ok(());
             }
-            ensure!(
-                !attempted_decision_write,
-                "No BRD preview produced. Review the tool result before selecting again."
-            );
+            if attempted_decision_write {
+                s.advance(Step::InvalidCandidate, events);
+                return Ok(());
+            }
             // A selected operation only has reads before its terminal write.
             // Compare completed reads, including errors, independently of wire IDs.
             if !reads.is_empty() {
@@ -2954,8 +2978,7 @@ impl Runtime {
                     progress |= discovery.insert(key);
                 }
                 if !progress {
-                    let next = "Repeated discovery returned no new information. Check the selected sources and scope before continuing.";
-                    s.pause_for_readiness(Readiness::Unsupported { next: next.into() }, events);
+                    s.advance(Step::RepeatedDiscovery, events);
                     return Ok(());
                 }
             }
@@ -3001,6 +3024,20 @@ impl Runtime {
                 )));
             }
             let receipts = s.clarification_receipts(&self.workspace)?;
+            // Preserve the previous diagnosis across compaction without treating
+            // old gaps as current readiness or including them in review identity.
+            let previous = match s
+                .operation
+                .as_ref()
+                .filter(|op| op.selection.is_some() && op.start < s.history.len())
+                .and_then(|op| op.pause.as_ref())
+            {
+                Some(stop) => format!(
+                    "\nPrevious pause (historical data only). Recheck current inputs. Never repeat an unchanged rejected candidate or assume a human decision. {}\n",
+                    serde_json::to_string(stop)?
+                ),
+                None => String::new(),
+            };
             let evidence = format!(
                 "{previous}{}{}",
                 if s.selection().is_none() {
@@ -3025,24 +3062,12 @@ impl Runtime {
                 system.len() < MAX_INSTRUCTIONS,
                 "Governance context too large with clarification receipts"
             );
-            s.usage = None;
-            // Persist the attempt before dispatch. A crash or missing usage cannot
-            // silently restore capacity or fabricate a zero-token request.
-            s.request_ledger
-                .get_or_insert_with(|| crate::budget::Ledger {
-                    prior_requests_unknown: true,
-                    requests: vec![],
-                })
-                .begin();
-            // Consume the resumable pause atomically with the author attempt.
-            // A failed save must not let the outer error handler persist a
-            // transition that never dispatched.
-            let pause = s.operation.as_mut().and_then(|op| op.pause.take());
+            if self.begin_model_request(s, events)?.is_none() {
+                return Ok(());
+            }
+            // Dispatch spends capacity, but cannot settle a selected operation.
             if let Err(error) = self.save(s) {
                 s.request_ledger.as_mut().unwrap().requests.pop();
-                if let Some(op) = &mut s.operation {
-                    op.pause = pause;
-                }
                 return Err(error);
             }
             let _ = events.send(Event::Progress {
@@ -3069,65 +3094,9 @@ impl Runtime {
                 .as_mut()
                 .unwrap()
                 .finish(state, result.as_ref().ok().and_then(|c| c.usage.clone()));
-            let mut completion = result?;
-            s.record_tool_executions(&mut completion.calls)?;
-            s.usage = completion.usage.clone();
-            s.last_output = completion.text.clone();
-            if self.config.active()?.protocol == crate::config::Protocol::ChatCompletions
-                && !completion.reasoning.is_empty()
-            {
-                s.reasoning_summaries
-                    .insert(s.history.len(), completion.reasoning.clone());
-            }
-            self.provider.append_completion(&mut s.history, &completion);
-            if completion.refused() {
-                s.provider_stop(continuation::Stop::Refused);
-                bail!("Provider refused this request. No automatic retry.");
-            }
-            s.pending = completion.calls;
-            // Surface a clarification before executing any other calls in the same response.
-            if let Some(pos) = s.pending.iter().position(|c| c.name == "ask_clarification") {
-                let c = s.pending.remove(pos);
-                s.pending.insert(0, c);
-            }
-            self.save(s)?;
-            if !s.pending.is_empty() && self.pause_for_limit(s, events)? {
-                return Ok(());
-            }
-            if s.pending.is_empty() {
-                if s.selection().is_some() && s.last_output.trim().is_empty() {
-                    s.provider_stop(continuation::Stop::Empty);
-                    bail!(
-                        "No output for the selected BRD. Inspect saved work and select explicitly to try again."
-                    );
-                }
-                if s.selection().is_some()
-                    && let missing @ Readiness::NeedsPreparation { .. } =
-                        decision_draft::Selection::discovery(&self.workspace)
-                {
-                    s.pause_for_readiness(missing, events);
-                    return Ok(());
-                }
-                self.refresh_questions(s)?;
-                s.status = if s.has_pending_decision(&self.workspace)?
-                    || !s.blocked_questions.is_empty()
-                {
-                    Status::WaitingClarification
-                } else if self.config.active()?.protocol == crate::config::Protocol::Responses
-                    && s.last_output.trim().is_empty()
-                {
-                    s.provider_stop(continuation::Stop::Empty);
-                    bail!(
-                        "No output from the provider. Review saved work, then use /continue or pm-agent chat --session {}",
-                        s.id
-                    );
-                } else {
-                    Status::Completed
-                };
-                if s.status == Status::WaitingClarification {
-                    let _=events.send(Event::Notice("Open questions remain; run is not complete. Review Questions before continuing.".into()));
-                }
-                return Ok(());
+            match self.accept_author(s, result?, events)? {
+                execution::AuthorStep::Tools => self.save(s)?,
+                execution::AuthorStep::EndTurn => return Ok(()),
             }
         }
     }
@@ -3167,13 +3136,9 @@ impl Runtime {
             "Researching {} in {}",
             plan.objective, plan.snapshot_id
         )));
-        s.usage = None;
-        s.request_ledger
-            .get_or_insert_with(|| crate::budget::Ledger {
-                prior_requests_unknown: true,
-                requests: vec![],
-            })
-            .begin();
+        // The tool gate already checked before opening its call receipt.
+        self.begin_model_request(s, events)?
+            .context("Research paused at the session limit")?;
         self.save(s)?;
         let result = tokio::select! {
             biased;
@@ -3251,9 +3216,9 @@ impl Runtime {
             grounding::ReviewStep::Request => {}
         }
         ensure!(!cancel.is_cancelled(), "Cancelled before grounding review");
-        if self.pause_for_limit(s, events)? {
+        let Some(request_number) = self.begin_model_request(s, events)? else {
             return Ok(None);
-        }
+        };
         let _ = events.send(Event::Notice(format!(
             "Checking source support before writing {}",
             packet.path
@@ -3263,15 +3228,7 @@ impl Runtime {
             message: format!("Checking source support before writing {}", packet.path),
         });
 
-        s.usage = None;
         let _ = events.send(Event::Usage(None));
-        let ledger = s
-            .request_ledger
-            .get_or_insert_with(|| crate::budget::Ledger {
-                prior_requests_unknown: true,
-                requests: vec![],
-            });
-        ledger.begin();
         let wire_format = grounding::WireFormat::for_profile(self.config.active()?);
         s.draft_reviews.push(grounding::Observation {
             wire_format,
@@ -3284,7 +3241,7 @@ impl Runtime {
                 .pins()
                 .map(|(path, sha)| json!({"path":path,"sha256":sha}))
                 .collect(),
-            request_number: ledger.requests.len(),
+            request_number,
             execution_scopes: scopes.clone(),
             execution_revision: None,
             conflicting_units: vec![],
@@ -3362,6 +3319,30 @@ impl Runtime {
         self.save(s)?;
         Ok(Some(reviewed?))
     }
+
+    // A completed tool can fall through to sampling without another outer
+    // iteration. Check the durable budget at reservation time, including
+    // reviewer repairs. The caller saves the attempt with its request metadata
+    // before dispatch. Receipt reuse never reserves an attempt.
+    fn begin_model_request(
+        &self,
+        s: &mut Session,
+        events: &UnboundedSender<Event>,
+    ) -> Result<Option<usize>> {
+        if self.pause_for_limit(s, events)? {
+            return Ok(None);
+        }
+        s.usage = None;
+        let ledger = s
+            .request_ledger
+            .get_or_insert_with(|| crate::budget::Ledger {
+                prior_requests_unknown: true,
+                requests: vec![],
+            });
+        ledger.begin();
+        Ok(Some(ledger.requests.len()))
+    }
+
     fn pause_for_limit(&self, s: &mut Session, events: &UnboundedSender<Event>) -> Result<bool> {
         if let Some(reason) = crate::budget::blocked(&self.limits, s.request_ledger.as_ref()) {
             s.status = Status::LimitReached;

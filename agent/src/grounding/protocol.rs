@@ -203,6 +203,16 @@ impl Packet {
 }
 
 impl Observation {
+    // Restricted reviews with blank evidence may still request a wording
+    // correction. Replay only this precise failure, never a generic error.
+    pub(crate) fn replays_rejected_wording(&self, packet: &Packet) -> Result<bool> {
+        Ok(self.state == "failed"
+            && self.outcome == Some(ReviewOutcome::InvalidResponse)
+            && self.review.is_none()
+            && parse_calls(packet, &self.saved_calls()?, self.wire_format)
+                .is_err_and(|error| error.is::<RejectedWording>()))
+    }
+
     pub(crate) fn replay(&self, packet: &Packet) -> Result<&Review> {
         let review = self.review.as_ref().context("Missing completed review")?;
         let replay = parse_calls(packet, &self.saved_calls()?, self.wire_format).map_err(|_| {

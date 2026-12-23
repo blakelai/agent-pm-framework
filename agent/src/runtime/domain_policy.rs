@@ -8,18 +8,39 @@ use crate::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum Readiness {
-    Unknown { next: String },
-    NeedsPreparation { gaps: Vec<String>, next: String },
-    Unsupported { next: String },
-    NeedsDecision { question: String, next: String },
-    Stale { next: String },
+    ReviseRequired {
+        findings: Vec<grounding::Finding>,
+        next: String,
+    },
+    NoProgress {
+        next: String,
+    },
+    Unknown {
+        next: String,
+    },
+    NeedsPreparation {
+        gaps: Vec<String>,
+        next: String,
+    },
+    Unsupported {
+        next: String,
+    },
+    NeedsDecision {
+        question: String,
+        next: String,
+    },
+    Stale {
+        next: String,
+    },
     DraftDependenciesChecked,
 }
 
 impl Readiness {
     pub(super) fn next(&self) -> &str {
         match self {
-            Self::Unknown { next }
+            Self::ReviseRequired { next, .. }
+            | Self::Unknown { next }
+            | Self::NoProgress { next }
             | Self::NeedsPreparation { next, .. }
             | Self::Unsupported { next }
             | Self::NeedsDecision { next, .. }
@@ -40,7 +61,17 @@ impl Readiness {
         }
     }
 
+    pub(super) fn revision(findings: &[grounding::Finding]) -> Self {
+        Self::ReviseRequired {
+            findings: findings.to_vec(),
+            next: "Remove or qualify the rejected claims using original evidence. Preserve open decisions and all selection pins. Resubmit the changed full draft with write_draft for fresh review. If paused, use /continue after checking the findings.".into(),
+        }
+    }
+
     pub(super) fn from_review(review: &grounding::Review) -> Self {
+        if matches!(review.decision, grounding::Decision::ReviseDraft) {
+            return Self::revision(&review.findings);
+        }
         // Grounding already normalized incidental findings to ReviseDraft.
         // Full-mode reviews have no top-level decision_impact.
         if matches!(review.decision, grounding::Decision::NeedsClarification)
@@ -200,7 +231,7 @@ impl decision_draft::Selection {
 }
 
 impl Session {
-    // Bind the last negative review to this operation, including the effective
+    // Bind each negative review to this operation, including the effective
     // instructions, not the changing conversation or a provider's wire call ID.
     pub(super) fn review_context(&self, system: &str, execution: &str) -> Result<String> {
         let op = self
@@ -228,31 +259,41 @@ impl Session {
         fingerprint: &str,
         scopes: &[Value],
     ) -> Result<Option<Readiness>> {
-        let Some(key) = self
+        let op = self
             .operation
             .as_ref()
-            .and_then(|op| op.paused_review.as_ref())
-        else {
-            return Ok(None);
-        };
-        let Some(last) = self.draft_reviews.last() else {
-            return Ok(None);
-        };
-        let Some(execution) = last.execution_id.as_deref() else {
-            return Ok(None);
-        };
-        if last.state != "completed"
-            || last.packet_sha256 != fingerprint
-            || last.execution_scopes != scopes
-            || last.candidate_sha256 != packet.candidate_sha256
-            || self.review_context(system, execution)? != *key
-            || last.packet.fingerprint()? != fingerprint
-        {
-            return Ok(None);
+            .context("Missing decision operation")?;
+        for saved in self.draft_reviews.iter().rev() {
+            let Some(execution) = saved.execution_id.as_deref() else {
+                continue;
+            };
+            if saved.packet_sha256 != fingerprint
+                || saved.execution_scopes != scopes
+                || saved.candidate_sha256 != packet.candidate_sha256
+                || !op.rejected(execution, &self.review_context(system, execution)?)
+                || saved.packet.fingerprint()? != fingerprint
+            {
+                continue;
+            }
+            // Recompute the disposition from the original wire response. A
+            // reference alone can neither establish a decision nor grant support.
+            if saved.state == "completed" {
+                let review = saved.replay(packet)?;
+                match review.decision {
+                    grounding::Decision::Supported => return Ok(None),
+                    grounding::Decision::NeedsClarification => {
+                        return Ok(Some(Readiness::from_review(review)));
+                    }
+                    grounding::Decision::ReviseDraft => {}
+                }
+            } else if !saved.replays_rejected_wording(packet)? {
+                continue;
+            }
+            return Ok(Some(Readiness::NoProgress {
+                next: "Unchanged rejected packet. Correct the candidate or supply relevant evidence before continuing.".into(),
+            }));
         }
-        let review = last.replay(packet)?;
-        Ok((!matches!(review.decision, grounding::Decision::Supported))
-            .then(|| Readiness::from_review(review)))
+        Ok(None)
     }
 
     pub(super) fn pause_decision(

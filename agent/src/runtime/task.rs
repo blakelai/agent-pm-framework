@@ -249,8 +249,10 @@ impl Session {
     /// Prepare an explicit continuation of the current conversation. Pending
     /// decisions and uncertain tool outcomes require their own runtime actions.
     pub fn request_continue(&mut self) {
-        // A pause survives every preflight save, including a crash while
-        // Running. Only explicit Continue can retry it. Cancellation ends it.
+        // During a limit pause the queue is intact and may contain an
+        // unreviewed proposal, repair or saved review. A crash with pending
+        // tools still requires recovery before any selected operation.
+        let budget_pause = self.status == Status::LimitReached && self.draft_preview.is_none();
         if matches!(
             self.status,
             Status::Completed
@@ -259,7 +261,7 @@ impl Session {
                 | Status::Running
                 | Status::Ready
         ) && self.selection().is_some()
-            && self.pending.is_empty()
+            && (self.pending.is_empty() || budget_pause)
             && self.operation.as_ref().is_some_and(|op| op.pause.is_some())
         {
             self.decision_dispatch = true;
@@ -311,7 +313,11 @@ impl Session {
     }
 
     pub(super) fn start_task_turn(&mut self) -> Result<()> {
-        if !std::mem::take(&mut self.decision_dispatch) {
+        if std::mem::take(&mut self.decision_dispatch) {
+            if let Some(op) = &mut self.operation {
+                op.stop = None;
+            }
+        } else {
             ensure!(
                 self.selection().is_none() || self.pending.is_empty(),
                 "Interrupted decision draft. Discard pending work with /discard-pending (CLI --discard-pending) before selecting again"
