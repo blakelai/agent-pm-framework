@@ -14456,6 +14456,28 @@ async fn greenfield_create(case: RevisionFixture) {
                 assert_eq!(observed.lock().unwrap().len(), n + 4);
                 assert!(!w.path(target).unwrap().exists());
             };
+            let configure = |requests, tokens| {
+                let mut profile = cfg.clone();
+                profile.session_limits.max_requests = requests;
+                profile.session_limits.max_total_tokens = tokens;
+                atomic_write(
+                    &w.path(".pm-agent/config.toml").unwrap(),
+                    toml::to_string(&profile).unwrap().as_bytes(),
+                )
+                .unwrap();
+            };
+            configure(None, Some(1));
+            let blocked = fixture.chat(&["--apply-draft", token], false).await;
+            assert!(blocked.to_string().contains("token limit"));
+            check();
+            configure(None, None);
+            let resumed = fixture.chat(&[], true).await;
+            assert_eq!(resumed["pending"]["preview_id"], token);
+            check();
+            fixture
+                .chat(&["--apply-draft", "invalid-preview"], false)
+                .await;
+            check();
             change();
             fixture.chat(&["--apply-draft", token], false).await;
             check();
@@ -14465,6 +14487,36 @@ async fn greenfield_create(case: RevisionFixture) {
             check();
             // Change the input between the CLI's confirmation and dispatch.
             let chat = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+            // A legacy limit pause persisted a timestamp but no dispatch.
+            let mut legacy = load();
+            chat.confirm_draft(&mut legacy, token).unwrap();
+            legacy.status = Status::LimitReached;
+            rt.store.save(&s.id, &legacy).unwrap();
+            let recovered = fixture.chat(&[], true).await;
+            assert_eq!(recovered["pending"]["preview_id"], token);
+            check();
+
+            // A second runtime can also enforce a stricter limit between
+            // confirmation and dispatch.
+            let mut reduced = cfg.clone();
+            reduced.session_limits.max_total_tokens = Some(1);
+            let guarded = Runtime::open_chat(w.clone(), reduced).await.unwrap();
+            let mut paused = load();
+            chat.confirm_draft(&mut paused, token).unwrap();
+            guarded
+                .run(&mut paused, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            check();
+
+            let mut cancelled = load();
+            chat.confirm_draft(&mut cancelled, token).unwrap();
+            let cancel = CancellationToken::new();
+            cancel.cancel();
+            chat.run(&mut cancelled, None, &events().0, &cancel)
+                .await
+                .unwrap();
+            check();
             for input in [guide, src] {
                 let mut pending = load();
                 chat.confirm_draft(&mut pending, token).unwrap();
@@ -14483,6 +14535,8 @@ async fn greenfield_create(case: RevisionFixture) {
                 atomic_write(&file, &original).unwrap();
                 check();
             }
+            // Legacy request-count limits are ignored for interactive Chat.
+            configure(Some(0), None);
         }
         let saved = fixture.chat(&["--apply-draft", token], true).await;
         assert_eq!(saved["task"]["id"], preview["task"]["id"]);
@@ -18739,6 +18793,33 @@ async fn author_snapshot_keeps_one_exact_read_per_request_across_goal_reopen() {
             assert_eq!(text.matches(&old).count(), usize::from(i >= 1));
             assert_eq!(text.matches(&new).count(), usize::from(i == 4));
             assert_eq!(text.contains("identical_to_read_document_result"), i >= 2);
+            if i >= 2 {
+                let items = request
+                    .get("input")
+                    .unwrap_or(&request["messages"])
+                    .as_array()
+                    .unwrap();
+                let results = items
+                    .iter()
+                    .filter(|m| m["role"] == "tool" || m["type"] == "function_call_output")
+                    .map(|m| {
+                        serde_json::from_str::<Value>(
+                            m.get("output").unwrap_or(&m["content"]).as_str().unwrap(),
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let pointer = &results[1];
+                let ordinal =
+                    pointer["identical_to_read_document_result_in_this_request_counting_from_one"]
+                        .as_u64()
+                        .unwrap() as usize;
+                assert_eq!(ordinal, 1);
+                let full = &results[ordinal - 1];
+                assert_eq!(full["content"], old);
+                assert_eq!(pointer["path"], full["path"]);
+                assert_eq!(pointer["sha256"], full["sha256"]);
+            }
             assert_eq!(request["tools"], wire[0]["tools"]);
         }
         server.abort();

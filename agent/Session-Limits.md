@@ -25,6 +25,8 @@ Each request attempt is saved before dispatch, including failed, cancelled and i
 
 If an explicitly enabled token guard cannot determine a complete total, or its threshold is reached, it records LimitReached before the next request or pending tool. A final response may complete without another request. An in-flight request can exceed the threshold; this is not a cost cap. There is no automatic retry, context-window estimate or cost conversion. Provider timeouts, local context-size bounds and tool integrity checks remain effective.
 
+A selected BRD preview is a pending write. If the guard blocks confirmation, Chat leaves the preview unconfirmed and reports the reason. Restore capacity and explicitly apply the same preview ID after reviewing the inputs. Continue alone cannot apply it. Cancellation before dispatch also leaves the preview awaiting confirmation. A dispatched write still follows normal receipt and reconciliation rules.
+
 ## Cancellation, continuation and recovery
 
 Cancellation preserves the session and known tool outcomes. A provider may continue an already dispatched request. Cancellation during a tool may leave an uncertain outcome requiring reconciliation; continuation never blindly repeats it. Clarification, exact external-call approval and changed-Skill checks remain effective.

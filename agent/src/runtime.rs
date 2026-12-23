@@ -1487,8 +1487,31 @@ impl Runtime {
         )
         .map(|_| ())
     }
+    // A clean stop before dispatch returns the selected preview to its
+    // operator. Never rearm a started, uncertain or completed write.
+    fn restore_unstarted_preview(&self, s: &mut Session) -> Result<()> {
+        if (matches!(
+            s.status,
+            Status::Failed | Status::Cancelled | Status::LimitReached
+        ) || (s.status == Status::Ready && !s.decision_dispatch))
+            && s.selection().is_some()
+            && let Some(preview) = s.draft_preview.as_mut()
+            && let [call] = s.pending.as_slice()
+            && call.name == "write_draft"
+            && self.store.call_result(&s.id, call.local_id())?.is_none()
+        {
+            preview.confirmed_at = None;
+            s.decision_dispatch = false;
+            s.status = Status::WaitingDraftReview;
+        }
+        Ok(())
+    }
+
     pub fn confirm_draft(&self, s: &mut Session, preview_id: &str) -> Result<()> {
         self.check_provider(s)?;
+        if s.status == Status::LimitReached {
+            self.restore_unstarted_preview(s)?;
+        }
         let preview = s
             .draft_preview
             .as_ref()
@@ -1521,6 +1544,13 @@ impl Runtime {
         }
         if s.selection().is_some() {
             self.validate_selected_guidance(s)?;
+            // The reported-token guard also covers pending tools. Fail before
+            // accepting confirmation, even when the write needs no new sample.
+            if let Some(reason) = crate::budget::blocked(&self.limits, s.request_ledger.as_ref()) {
+                bail!(
+                    "{reason} Preview remains unconfirmed. Review the budget and explicitly confirm the same preview after restoring capacity."
+                );
+            }
         }
         s.decision_dispatch = s.selection().is_some();
         s.draft_preview.as_mut().unwrap().confirmed_at = Some(chrono::Utc::now().to_rfc3339());
@@ -1691,6 +1721,12 @@ impl Runtime {
             matches!(s.status, Status::Ready | Status::Running),
             "This session is paused; answer, approve or reconcile its pending item first"
         );
+        // Older limit pauses could persist a confirmation without dispatch.
+        // Continue can recover the preview, never the one-shot permission.
+        self.restore_unstarted_preview(s)?;
+        if s.status == Status::WaitingDraftReview {
+            return self.save(s);
+        }
         s.start_task_turn()?;
         s.status = Status::Running;
         s.error = None;
@@ -1723,18 +1759,7 @@ impl Runtime {
                         Status::Failed
                     };
                 }
-                // A rejected preflight cannot spend a selected confirmation.
-                // A started or uncertain write still requires normal recovery.
-                if s.status == Status::Failed
-                    && s.selection().is_some()
-                    && let [call] = s.pending.as_slice()
-                    && call.name == "write_draft"
-                    && self.store.call_result(&s.id, call.local_id())?.is_none()
-                    && let Some(preview) = s.draft_preview.as_mut()
-                {
-                    preview.confirmed_at = None;
-                    s.status = Status::WaitingDraftReview;
-                }
+                self.restore_unstarted_preview(s)?;
                 if let Some(call) = s.pending.first() {
                     let _ = events.send(Event::Tool {
                         call: call.clone(),
@@ -3219,6 +3244,7 @@ impl Runtime {
     fn pause_for_limit(&self, s: &mut Session, events: &UnboundedSender<Event>) -> Result<bool> {
         if let Some(reason) = crate::budget::blocked(&self.limits, s.request_ledger.as_ref()) {
             s.status = Status::LimitReached;
+            self.restore_unstarted_preview(s)?;
             s.error = Some(reason.clone());
             self.save(s)?;
             let _ = events.send(Event::Notice(format!(
