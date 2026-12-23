@@ -1519,11 +1519,20 @@ impl Runtime {
                 .ensure_current(self, call, &args, s)
                 .context("Draft preview is stale; discard it and request a new review")?;
         }
+        if s.selection().is_some() {
+            self.validate_selected_guidance(s)?;
+        }
         s.decision_dispatch = s.selection().is_some();
         s.draft_preview.as_mut().unwrap().confirmed_at = Some(chrono::Utc::now().to_rfc3339());
         s.status = Status::Ready;
         s.error = None;
-        self.save(s)
+        // A selected confirmation belongs to this dispatch only. Until run
+        // starts, a restart must still show the unconfirmed preview.
+        if s.decision_dispatch {
+            Ok(())
+        } else {
+            self.save(s)
+        }
     }
     fn approval_grant(&self, call: &Call) -> Result<Grant> {
         let args: Value = serde_json::from_str(&call.arguments)?;
@@ -1713,6 +1722,18 @@ impl Runtime {
                     } else {
                         Status::Failed
                     };
+                }
+                // A rejected preflight cannot spend a selected confirmation.
+                // A started or uncertain write still requires normal recovery.
+                if s.status == Status::Failed
+                    && s.selection().is_some()
+                    && let [call] = s.pending.as_slice()
+                    && call.name == "write_draft"
+                    && self.store.call_result(&s.id, call.local_id())?.is_none()
+                    && let Some(preview) = s.draft_preview.as_mut()
+                {
+                    preview.confirmed_at = None;
+                    s.status = Status::WaitingDraftReview;
                 }
                 if let Some(call) = s.pending.first() {
                     let _ = events.send(Event::Tool {
@@ -2222,6 +2243,10 @@ impl Runtime {
                     );
                 }
                 if let Some(gate) = gate {
+                    ensure!(
+                        s.selection().is_none() || s.draft_preview.is_none(),
+                        "Selected preview blocked by changed prerequisites: {gate}"
+                    );
                     record_tool(&mut s.history, &call, &gate.to_string());
                     s.pending.remove(0);
                     s.draft_preview = None;
@@ -2233,6 +2258,9 @@ impl Runtime {
                 if let Some(preview) = &s.draft_preview {
                     let current = match preview.ensure_current(self, &call, &args, s) {
                         Ok(packet) => packet,
+                        Err(error) if s.selection().is_some() => {
+                            return Err(error.context("Selected preview inputs changed"));
+                        }
                         Err(error) => {
                             let message = format!(
                                 "Draft preview is stale. Reread the current inputs and generate a new preview. {}",
@@ -2696,19 +2724,34 @@ impl Runtime {
                     .and_then(|goal| goal.validation_inputs(&self.workspace, &call, &args));
                 let mut dispatched = false;
                 let operation = async {
-                    self.store
-                        .begin_call(&s.id, call.local_id(), &call.name, &call.arguments)?;
-                    dispatched = true;
-                    let _ = events.send(Event::Tool {
-                        call: call.clone(),
-                        state: ToolState::Running,
-                        result: None,
-                    });
-                    let result = if call.name == "write_draft"
+                    let mut begin = || -> Result<()> {
+                        self.store.begin_call(
+                            &s.id,
+                            call.local_id(),
+                            &call.name,
+                            &call.arguments,
+                        )?;
+                        dispatched = true;
+                        let _ = events.send(Event::Tool {
+                            call: call.clone(),
+                            state: ToolState::Running,
+                            result: None,
+                        });
+                        Ok(())
+                    };
+                    if call.name == "write_draft"
                         && let Some(selection) = s.selection()
                     {
-                        selection.apply(self, s, &call, &args)
-                    } else if let (Some(packet), Some(identity)) =
+                        let result = selection.apply(self, s, &call, &args, &mut begin);
+                        return match result {
+                            Err(error) if !dispatched => {
+                                Err(error.context("Selected draft stopped before publication"))
+                            }
+                            outcome => Ok(outcome),
+                        };
+                    }
+                    begin()?;
+                    let result = if let (Some(packet), Some(identity)) =
                         (&provisional_write, &provisional_identity)
                     {
                         (|| {

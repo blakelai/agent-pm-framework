@@ -170,7 +170,7 @@ impl Runtime {
 }
 
 impl Runtime {
-    fn checked_guidance(&self, s: &mut Session) -> Result<(Guidance, bool)> {
+    fn checked_guidance(&self, s: &Session) -> Result<(Guidance, bool)> {
         let g=self.guidance(s).with_context(|| format!(
             "Cannot prepare Chat instructions\nStage: {}\nVault: {}\nRequired guidance must be present and readable before contacting the model.",
             s.stage, self.workspace.root.display()
@@ -183,7 +183,7 @@ impl Runtime {
             s.pending.is_empty() || !changed,
             "Skills changed while a tool is pending; restore the recorded versions or use /discard-pending (CLI --discard-pending) before continuing"
         );
-        if let Some(op) = s.operation.as_mut().filter(|op| op.selection.is_some()) {
+        if let Some(op) = s.operation.as_ref().filter(|op| op.selection.is_some()) {
             let digest = hash(g.review_basis().as_bytes());
             if let Some(pin) = &op.guidance_sha256 {
                 ensure!(
@@ -196,11 +196,14 @@ impl Runtime {
                     op.start >= s.history.len() || !changed,
                     "Selected Skills changed. Restore the recorded versions or select again."
                 );
-                op.guidance_sha256 = Some(digest);
             }
         }
 
         Ok((g, changed))
+    }
+
+    pub(super) fn validate_selected_guidance(&self, s: &Session) -> Result<()> {
+        self.checked_guidance(s).map(|_| ())
     }
 
     // No activation, repinning or request reservation at a review checkpoint.
@@ -213,7 +216,7 @@ impl Runtime {
                     .is_some(),
                 "Missing selected guidance pin"
             );
-            if let Err(error) = self.checked_guidance(s) {
+            if let Err(error) = self.validate_selected_guidance(s) {
                 if let Some(op) = s.operation.as_mut() {
                     op.guidance_pause = Some(call.local_id().to_owned());
                 }
@@ -233,6 +236,9 @@ impl AuthorContext {
     ) -> Result<Guidance> {
         let (g, changed) = runtime.checked_guidance(s)?;
         if let Some(op) = s.operation.as_mut() {
+            if op.selection.is_some() && op.guidance_sha256.is_none() {
+                op.guidance_sha256 = Some(hash(g.review_basis().as_bytes()));
+            }
             op.guidance_pause = None;
         }
         if !self.announced || changed {

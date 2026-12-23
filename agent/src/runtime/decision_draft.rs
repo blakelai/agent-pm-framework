@@ -512,6 +512,7 @@ impl Selection {
         s: &Session,
         call: &Call,
         args: &Value,
+        begin: impl FnOnce() -> Result<()>,
     ) -> Result<Value> {
         let preview = s
             .draft_preview
@@ -529,7 +530,11 @@ impl Selection {
                 ),
                 "Draft dependencies changed"
             );
-            Ok(())
+            // Rebuild the preview and its guidance with the candidate staged.
+            // Register dispatch only after all checks, before the atomic rename.
+            preview.ensure_current(rt, call, args, s)?;
+            rt.validate_selected_guidance(s)?;
+            begin()
         };
         match self.action {
             Action::Create => {

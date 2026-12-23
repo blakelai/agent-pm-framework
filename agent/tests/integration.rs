@@ -14088,8 +14088,14 @@ async fn changed_guidance_blocks_repair_and_preview() {
     }
 }
 
+#[tokio::test]
+async fn selected_confirmation_preserves_preview_when_guidance_changes() {
+    greenfield_create(RevisionFixture::Confirmation).await;
+}
+
 #[derive(Clone, Copy)]
 enum RevisionFixture {
+    Confirmation,
     BeforeRepair,
     DuringRepair,
     Supported,
@@ -14422,6 +14428,62 @@ async fn greenfield_create(case: RevisionFixture) {
         assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
         assert!(!w.path(target).unwrap().exists());
         let token = preview["pending"]["preview_id"].as_str().unwrap();
+        if matches!(case, RevisionFixture::Confirmation) {
+            let path = w.path(guide).unwrap();
+            let change = || {
+                atomic_write(
+                    &path,
+                    format!("{original_guide}\nChanged before publication.").as_bytes(),
+                )
+                .unwrap()
+            };
+            let restore = || atomic_write(&path, original_guide.as_bytes()).unwrap();
+            let load = || rt.store.load::<Session>(&s.id).unwrap();
+            let original = load();
+            let calls = rt.store.calls(&s.id).unwrap().len();
+            let check = || {
+                let current = load();
+                let preview_json = serde_json::to_value(&current.draft_preview).unwrap();
+                assert_eq!(current.status, Status::WaitingDraftReview);
+                assert_eq!(preview_json["id"], token);
+                assert!(preview_json["confirmed_at"].is_null());
+                assert_eq!(current.pending, original.pending);
+                assert_eq!(
+                    current.task_status(&w).unwrap().unwrap().id,
+                    preview["task"]["id"]
+                );
+                assert_eq!(rt.store.calls(&s.id).unwrap().len(), calls);
+                assert_eq!(observed.lock().unwrap().len(), n + 4);
+                assert!(!w.path(target).unwrap().exists());
+            };
+            change();
+            fixture.chat(&["--apply-draft", token], false).await;
+            check();
+            restore();
+            let reopened = fixture.chat(&[], true).await;
+            assert_eq!(reopened["pending"]["preview_id"], token);
+            check();
+            // Change the input between the CLI's confirmation and dispatch.
+            let chat = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+            for input in [guide, src] {
+                let mut pending = load();
+                chat.confirm_draft(&mut pending, token).unwrap();
+                check();
+                let file = w.path(input).unwrap();
+                let original = std::fs::read(&file).unwrap();
+                atomic_write(
+                    &file,
+                    &[original.as_slice(), b"\nChanged after confirmation.\n"].concat(),
+                )
+                .unwrap();
+                chat.run(&mut pending, None, &events().0, &CancellationToken::new())
+                    .await
+                    .unwrap();
+                check();
+                atomic_write(&file, &original).unwrap();
+                check();
+            }
+        }
         let saved = fixture.chat(&["--apply-draft", token], true).await;
         assert_eq!(saved["task"]["id"], preview["task"]["id"]);
         assert_eq!(saved["continuation"]["decision_draft"]["state"], "adopted");
