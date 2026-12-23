@@ -3062,15 +3062,9 @@ impl Runtime {
                 system.len() < MAX_INSTRUCTIONS,
                 "Governance context too large with clarification receipts"
             );
-            s.usage = None;
-            // Persist the attempt before dispatch. A crash or missing usage cannot
-            // silently restore capacity or fabricate a zero-token request.
-            s.request_ledger
-                .get_or_insert_with(|| crate::budget::Ledger {
-                    prior_requests_unknown: true,
-                    requests: vec![],
-                })
-                .begin();
+            if self.begin_model_request(s, events)?.is_none() {
+                return Ok(());
+            }
             // Dispatch spends capacity, but cannot settle a selected operation.
             if let Err(error) = self.save(s) {
                 s.request_ledger.as_mut().unwrap().requests.pop();
@@ -3142,13 +3136,9 @@ impl Runtime {
             "Researching {} in {}",
             plan.objective, plan.snapshot_id
         )));
-        s.usage = None;
-        s.request_ledger
-            .get_or_insert_with(|| crate::budget::Ledger {
-                prior_requests_unknown: true,
-                requests: vec![],
-            })
-            .begin();
+        // The tool gate already checked before opening its call receipt.
+        self.begin_model_request(s, events)?
+            .context("Research paused at the session limit")?;
         self.save(s)?;
         let result = tokio::select! {
             biased;
@@ -3226,9 +3216,9 @@ impl Runtime {
             grounding::ReviewStep::Request => {}
         }
         ensure!(!cancel.is_cancelled(), "Cancelled before grounding review");
-        if self.pause_for_limit(s, events)? {
+        let Some(request_number) = self.begin_model_request(s, events)? else {
             return Ok(None);
-        }
+        };
         let _ = events.send(Event::Notice(format!(
             "Checking source support before writing {}",
             packet.path
@@ -3238,15 +3228,7 @@ impl Runtime {
             message: format!("Checking source support before writing {}", packet.path),
         });
 
-        s.usage = None;
         let _ = events.send(Event::Usage(None));
-        let ledger = s
-            .request_ledger
-            .get_or_insert_with(|| crate::budget::Ledger {
-                prior_requests_unknown: true,
-                requests: vec![],
-            });
-        ledger.begin();
         let wire_format = grounding::WireFormat::for_profile(self.config.active()?);
         s.draft_reviews.push(grounding::Observation {
             wire_format,
@@ -3259,7 +3241,7 @@ impl Runtime {
                 .pins()
                 .map(|(path, sha)| json!({"path":path,"sha256":sha}))
                 .collect(),
-            request_number: ledger.requests.len(),
+            request_number,
             execution_scopes: scopes.clone(),
             execution_revision: None,
             conflicting_units: vec![],
@@ -3337,6 +3319,30 @@ impl Runtime {
         self.save(s)?;
         Ok(Some(reviewed?))
     }
+
+    // A completed tool can fall through to sampling without another outer
+    // iteration. Check the durable budget at reservation time, including
+    // reviewer repairs. The caller saves the attempt with its request metadata
+    // before dispatch. Receipt reuse never reserves an attempt.
+    fn begin_model_request(
+        &self,
+        s: &mut Session,
+        events: &UnboundedSender<Event>,
+    ) -> Result<Option<usize>> {
+        if self.pause_for_limit(s, events)? {
+            return Ok(None);
+        }
+        s.usage = None;
+        let ledger = s
+            .request_ledger
+            .get_or_insert_with(|| crate::budget::Ledger {
+                prior_requests_unknown: true,
+                requests: vec![],
+            });
+        ledger.begin();
+        Ok(Some(ledger.requests.len()))
+    }
+
     fn pause_for_limit(&self, s: &mut Session, events: &UnboundedSender<Event>) -> Result<bool> {
         if let Some(reason) = crate::budget::blocked(&self.limits, s.request_ledger.as_ref()) {
             s.status = Status::LimitReached;

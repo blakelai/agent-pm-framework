@@ -1041,3 +1041,34 @@ fn fixed_observation_does_not_credit_an_empty_vault_or_a_generated_forecast() {
         assert!(result["native"]["validate"]["exit_code"].is_number());
     }
 }
+
+#[tokio::test]
+async fn final_request_wording_rejection_stops_before_author_resampling() {
+    let (_dir, path) = prepare("draft-stages", "en").await;
+    let w = Workspace::open(&path.join("vault")).unwrap();
+    let source = "01_Sources/Assets/interview.txt";
+    let interview = w.read(source).unwrap();
+    assert_eq!(interview.lines().nth(1), Some(""));
+    let target = "02_Domain/LANG-EVAL.md";
+    let content=pm_agent::workspace::note(json!({"id":"LANG-EVAL","type":"glossary","title":"Access","language":"en","version":1,"doc_status":"draft","context":"Access"}),"# Access\n\nEmployees request access.\nNo tests have ever run.").unwrap();
+    let draft = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(interview.as_bytes())}]});
+    let rejection = json!({"decision":"revise_draft","checked_sources":[1],"question":"","body":"","findings":[{"unit_id":3,"decision_impact":"wording","reason":"Remove unsupported test claim."}],"assessments":[
+        {"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},
+        {"unit_id":2,"classification":"supported","rationale":"Access","evidence":[{"source_id":1,"start_line":2,"end_line":2}]},
+        {"unit_id":3,"classification":"needs_clarification","rationale":"Unsupported absence","evidence":[]}]});
+    let (cfg, requests, task) = server(vec![
+        message(vec![call("candidate", "write_draft", draft)]),
+        message(vec![call("review", "submit_grounding_review", rejection)]),
+    ])
+    .await;
+    let r = run(&path, cfg, 2).await;
+    assert_eq!(requests.lock().unwrap().1.len(), 2);
+    assert_eq!(r.report.stages[0].status, Status::LimitReached);
+    assert_eq!(r.report.stages[0].usage.recorded_attempts, 2);
+    let session: Value =
+        serde_json::from_slice(&std::fs::read(path.join("stages/glossary/Session.json")).unwrap())
+            .unwrap();
+    assert!(session["history"].to_string().contains("revision_required"));
+    assert!(!w.path(target).unwrap().exists());
+    task.abort();
+}

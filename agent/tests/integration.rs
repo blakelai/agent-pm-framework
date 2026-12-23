@@ -14050,6 +14050,15 @@ async fn decision_draft_save_without_applied_unit_stays_pending() {
 
 #[tokio::test]
 async fn decision_draft_greenfield_create_after_revision() {
+    greenfield_create(false).await;
+}
+
+#[tokio::test]
+async fn decision_draft_token_limit_preserves_revision_and_repair() {
+    greenfield_create(true).await;
+}
+
+async fn greenfield_create(limited: bool) {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
         let (_dir, w) = fixture();
         delivery_focus(&w);
@@ -14059,7 +14068,11 @@ async fn decision_draft_greenfield_create_after_revision() {
         atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
         let decision = "Use manual backfill for the initial waitlist.";
         let ask = json!({"question":"G-Q2: How should the first waitlist be filled?","body":"Affects signup.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target],"related":[{"question":"Which login is required?","body":"Formal login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]}]});
-        let tool = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
+        let reply = |text: &str, calls| match protocol {
+            Protocol::ChatCompletions => budget_chat(text, calls, json!({"total_tokens":12})),
+            Protocol::Responses => fixture_reply(&protocol, text, calls),
+        };
+        let tool = |id, name, args| reply("", vec![call(0, id, name, args)]);
         let (url, queue, observed, server) =
             server(vec![tool("ask", "ask_clarification", ask)]).await;
         let cfg = config(url, protocol.clone());
@@ -14088,7 +14101,7 @@ async fn decision_draft_greenfield_create_after_revision() {
                     "resolve_clarification",
                     json!({"path":path,"disposition":disposition,"resolution":answer}),
                 ),
-                fixture_reply(&protocol, "Recorded.", vec![]),
+                reply("Recorded.", vec![]),
             ]);
             rt.run(&mut s, None, &events().0, &CancellationToken::new())
                 .await
@@ -14120,15 +14133,135 @@ async fn decision_draft_greenfield_create_after_revision() {
         }
         decision_dependencies(&w, &mut args, &mut review).await;
         let n = observed.lock().unwrap().len();
-        fixture.reject_later_phase(&protocol, &args, &review);
-        queue.lock().unwrap().extend([
-            tool("correct", "write_draft", args),
-            tool("check", "submit_grounding_review", review),
-        ]);
-        let preview = fixture
-            .chat(&["--decision-draft", "create", id, target], true)
-            .await;
-        fixture.assert_revision(n + 2);
+        let select = ["--decision-draft", "create", id, target];
+        let preview = if limited {
+            // A blank locator plus a wording-only rejection can request
+            // correction, but never supplies evidence or a supported receipt.
+            let mut first = args.clone();
+            let (metadata, _) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+            first["content"] = json!(
+                note(
+                    metadata,
+                    &format!("# Course signup\n\n{decision}\nPhase two is scheduled.")
+                )
+                .unwrap()
+            );
+            let schedule = "01_Sources/Assets/schedule.txt";
+            atomic_write(&w.path(schedule).unwrap(), b"Waitlist\n\nManual backfill").unwrap();
+            first["citations"]
+                .as_array_mut()
+                .unwrap()
+                .push(pin(schedule));
+            let mut rejected = review.clone();
+            rejected["decision"] = json!("revise_draft");
+            rejected["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(schedule));
+            rejected["assessments"][1]["evidence"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"path":schedule,"line":2}));
+            let mut extra = json!({"unit_id":3,"classification":"needs_clarification","rationale":"Unsupported schedule","evidence":[]});
+            let mut finding = json!({"unit_id":3,"decision_impact":"wording","reason":"Remove unsupported phase two schedule."});
+            if protocol == Protocol::Responses {
+                extra["applies_decisions"] = Value::Null;
+                for key in ["question", "suggestion", "deferred_until"] {
+                    finding[key] = Value::Null;
+                }
+            }
+            rejected["assessments"].as_array_mut().unwrap().push(extra);
+            rejected["findings"] = json!([finding]);
+            let mut malformed = review.clone();
+            malformed["assessments"][1]["unit_id_extra"] = json!(true);
+            queue.lock().unwrap().extend([
+                tool("phase", "write_draft", first),
+                tool("reject", "submit_grounding_review", rejected),
+                tool("correct", "write_draft", args),
+                tool("malformed", "submit_grounding_review", malformed),
+                tool("repair", "submit_grounding_review", review),
+            ]);
+            let cap = |attempts: usize| {
+                let mut profile = cfg.clone();
+                profile.session_limits.max_total_tokens = Some((n + attempts) as u64 * 12);
+                atomic_write(
+                    &w.path(".pm-agent/config.toml").unwrap(),
+                    toml::to_string(&profile).unwrap().as_bytes(),
+                )
+                .unwrap();
+            };
+            cap(2);
+            let paused = fixture.chat(&select, false).await;
+            assert_eq!(paused["status"], "limit_reached", "{paused}");
+            assert_eq!(
+                paused["task"]["readiness"]["state"], "revise_required",
+                "{paused}"
+            );
+            let mut saved = rt.store.load::<Session>(&s.id).unwrap();
+            assert_eq!(saved.draft_reviews.len(), 1);
+            assert!(saved.pending.is_empty() && saved.draft_preview.is_none());
+            assert!(
+                serde_json::to_string(&saved.history)
+                    .unwrap()
+                    .contains("revision_required")
+            );
+            compact_fixture_exchange(
+                &mut saved.history,
+                &protocol,
+                "budget-history",
+                Some(json!({"content":"archive ".repeat(95000)})),
+            );
+            rt.store.save(&s.id, &saved).unwrap();
+            // Reopen at the same ceiling, then stop after the corrected
+            // proposal, the repairable response and the supported receipt.
+            for attempts in [2, 3, 4, 5] {
+                cap(attempts);
+                let stopped = fixture.chat(&[], false).await;
+                assert_eq!(stopped["status"], "limit_reached", "{stopped}");
+                assert_eq!(stopped["task"]["id"], paused["task"]["id"]);
+                assert_eq!(stopped["continuation"], paused["continuation"]);
+                let reopened = rt.store.load::<Session>(&s.id).unwrap();
+                assert_eq!(
+                    reopened.request_ledger.as_ref().unwrap().requests.len(),
+                    n + attempts
+                );
+                assert_eq!(
+                    reopened.draft_reviews.len(),
+                    attempts.saturating_sub(2).max(1)
+                );
+                assert_eq!(
+                    pm_agent::budget::summary(reopened.request_ledger.as_ref())
+                        .complete_total_tokens,
+                    Some((n + attempts) as u64 * 12)
+                );
+                if attempts == 5 {
+                    assert_eq!(
+                        reopened.draft_reviews.last().unwrap().outcome,
+                        Some(pm_agent::grounding::ReviewOutcome::Supported)
+                    );
+                }
+                assert_eq!(observed.lock().unwrap().len(), n + attempts);
+                assert!(!w.path(target).unwrap().exists());
+                assert!(reopened.draft_preview.is_none());
+                if attempts > 2 {
+                    assert!(reopened.context_checkpoint.is_some());
+                }
+            }
+            cap(6);
+            let ready = fixture.chat(&[], true).await;
+            assert_eq!(ready["task"]["id"], paused["task"]["id"]);
+            assert_eq!(observed.lock().unwrap().len(), n + 5);
+            ready
+        } else {
+            fixture.reject_later_phase(&protocol, &args, &review);
+            queue.lock().unwrap().extend([
+                tool("correct", "write_draft", args),
+                tool("check", "submit_grounding_review", review),
+            ]);
+            let ready = fixture.chat(&select, true).await;
+            fixture.assert_revision(n + 2);
+            ready
+        };
         assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
         assert!(!w.path(target).unwrap().exists());
         let token = preview["pending"]["preview_id"].as_str().unwrap();
@@ -14144,7 +14277,7 @@ async fn decision_draft_greenfield_create_after_revision() {
         assert_eq!(w.read(&q).unwrap(), published);
         assert_eq!(w.read(asset).unwrap(), answer);
         assert_eq!(w.read(&login).unwrap(), open);
-        assert_eq!(observed.lock().unwrap().len(), n + 4);
+        assert_eq!(observed.lock().unwrap().len(), n + 4 + usize::from(limited));
         server.abort();
     }
 }
