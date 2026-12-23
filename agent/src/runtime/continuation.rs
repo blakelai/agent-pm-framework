@@ -13,6 +13,8 @@ pub(super) struct Operation {
     // Only a completed review that actually stopped this selection can be reused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) paused_review: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) revisions: Vec<execution::Revision>,
     pub(super) start: usize,
     pub(super) stop: Option<Stop>,
     // A legacy pause can resume calls issued before the first known boundary.
@@ -89,6 +91,9 @@ impl Session {
         if let Some(op) = &mut self.operation
             && let Some(selection) = op.selection.take()
         {
+            op.pause = None;
+            op.paused_review = None;
+            op.revisions.clear();
             self.past_decision_drafts.push(ArchivedSelection {
                 selection,
                 history_range: Some(op.start..self.history.len()),
@@ -136,6 +141,7 @@ impl Session {
         self.operation = Some(Operation {
             pause: None,
             paused_review: None,
+            revisions: vec![],
             selection: None,
             start: self.history.len(),
             stop: None,

@@ -13701,13 +13701,12 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
             *op
         );
         let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+        let resumed = events.last().unwrap();
+        assert_eq!(resumed["continuation"]["decision_draft"], *op);
+        assert_eq!(resumed["task"]["id"], last["task"]["id"]);
+        assert_eq!(resumed["turn_result"], "paused");
         assert!(
-            events.last().unwrap()["continuation"]
-                .get("decision_draft")
-                .is_none()
-        );
-        assert!(
-            !requests.lock().unwrap().last().unwrap()["instructions"]
+            requests.lock().unwrap().last().unwrap()["instructions"]
                 .as_str()
                 .unwrap()
                 .contains("Operator-selected BRD operation")
@@ -14050,6 +14049,107 @@ async fn decision_draft_save_without_applied_unit_stays_pending() {
 }
 
 #[tokio::test]
+async fn decision_draft_greenfield_create_after_revision() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let target = "04_Requirements/BRD-CLASS-SIGNUP.md";
+        let src = "01_Sources/Assets/G3.md";
+        let fact = "Initial waitlist planning assumes manual backfill.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let decision = "Use manual backfill for the initial waitlist.";
+        let ask = json!({"question":"G-Q2: How should the first waitlist be filled?","body":"Affects signup.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target],"related":[{"question":"Which login is required?","body":"Formal login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]}]});
+        let tool = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
+        let (url, queue, observed, server) =
+            server(vec![tool("ask", "ask_clarification", ask)]).await;
+        let cfg = config(url, protocol.clone());
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&cfg).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "workflow").unwrap();
+        rt.input(&mut s, "Review course signup.").unwrap();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        let q = s.questions[0].path.clone();
+        let login = s.questions[1].path.clone();
+        let open = w.read(&login).unwrap();
+        for (path, answer, disposition) in [
+            (&q, decision, "decision"),
+            (&login, "Login pending", "deferred"),
+        ] {
+            rt.answer(&mut s, path, answer).unwrap();
+            queue.lock().unwrap().extend([
+                tool(
+                    disposition,
+                    "resolve_clarification",
+                    json!({"path":path,"disposition":disposition,"resolution":answer}),
+                ),
+                fixture_reply(&protocol, "Recorded.", vec![]),
+            ]);
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+        }
+        confirm_phase(&w, &rt.store, &mut s);
+        let published = w.read(&q).unwrap();
+        let meta = workspace::parse_note(&published).unwrap().0;
+        let asset = meta["answer_path"].as_str().unwrap();
+        let answer = w.read(asset).unwrap();
+        let id = meta["id"].as_str().unwrap();
+        let fixture = DecisionFixture {
+            w: &w,
+            session: &s.id,
+            q: &q,
+            queue: &queue,
+            observed: &observed,
+        };
+        let content=note(json!({"id":"BRD-CLASS-SIGNUP","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Course signup"}),&format!("# Course signup\n\n{decision}")).unwrap();
+        let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
+        let mut args = json!({"path":target,"expected_hash":null,"content":content,"citations":[pin(src),pin(&q)]});
+        let mut review = json!({"decision":"supported","checked_sources":[src,q,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        review["assessments"][1]["evidence"] =
+            json!([{"path":asset,"line":fixture_line(&answer,decision)}]);
+        review["assessments"][1]["applies_decisions"] = json!([id]);
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            review["assessments"][0]["applies_decisions"] = Value::Null;
+        }
+        decision_dependencies(&w, &mut args, &mut review).await;
+        let n = observed.lock().unwrap().len();
+        fixture.reject_later_phase(&protocol, &args, &review);
+        queue.lock().unwrap().extend([
+            tool("correct", "write_draft", args),
+            tool("check", "submit_grounding_review", review),
+        ]);
+        let preview = fixture
+            .chat(&["--decision-draft", "create", id, target], true)
+            .await;
+        fixture.assert_revision(n + 2);
+        assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
+        assert!(!w.path(target).unwrap().exists());
+        let token = preview["pending"]["preview_id"].as_str().unwrap();
+        let saved = fixture.chat(&["--apply-draft", token], true).await;
+        assert_eq!(saved["task"]["id"], preview["task"]["id"]);
+        assert_eq!(saved["continuation"]["decision_draft"]["state"], "adopted");
+        let bytes = w.read(target).unwrap();
+        assert!(bytes.contains(decision) && !bytes.contains("Phase two"));
+        assert_eq!(
+            saved["continuation"]["saved_drafts"][0]["sha256"],
+            hash(bytes.as_bytes())
+        );
+        assert_eq!(w.read(&q).unwrap(), published);
+        assert_eq!(w.read(asset).unwrap(), answer);
+        assert_eq!(w.read(&login).unwrap(), open);
+        assert_eq!(observed.lock().unwrap().len(), n + 4);
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn decision_draft_greenfield_revise() {
     check_greenfield_context(
         "07_Decisions/Intake/Login.md",
@@ -14308,6 +14408,60 @@ impl DecisionFixture<'_> {
         );
     }
 
+    fn reject_later_phase(&self, protocol: &Protocol, args: &Value, review: &Value) {
+        let mut proposal = args.clone();
+        let (meta, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+        proposal["content"] = json!(
+            note(
+                meta,
+                &format!(
+                    "{}\n\nPhase two is scheduled.",
+                    body.lines().next().unwrap()
+                )
+            )
+            .unwrap()
+        );
+        let mut rejected = review.clone();
+        rejected["decision"] = json!("revise_draft");
+        rejected["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"No approved schedule.","evidence":[],"applies_decisions":null});
+        rejected["findings"] = json!([{"unit_id":2,"reason":"Remove unsupported phase two schedule.","decision_impact":"wording","question":null,"suggestion":null,"deferred_until":null}]);
+        if *protocol == Protocol::ChatCompletions {
+            rejected["assessments"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("applies_decisions");
+            rejected["findings"][0]
+                .as_object_mut()
+                .unwrap()
+                .retain(|_, v| !v.is_null());
+        }
+        self.queue.lock().unwrap().extend([
+            fixture_reply(
+                protocol,
+                "",
+                vec![call(0, "phase", "write_draft", proposal)],
+            ),
+            fixture_reply(
+                protocol,
+                "",
+                vec![call(0, "reject", "submit_grounding_review", rejected)],
+            ),
+        ]);
+    }
+
+    fn assert_revision(&self, n: usize) {
+        let requests = self.observed.lock().unwrap();
+        assert_eq!(requests.len(), n + 2);
+        assert_eq!(requests[n - 2]["tools"], requests[n]["tools"]);
+        assert_eq!(requests[n]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(requests[n - 1]["tools"].as_array().unwrap().len(), 1);
+        let wire = requests[n].to_string();
+        assert!(
+            wire.contains("revision_required")
+                && wire.contains("Remove unsupported phase two schedule.")
+        );
+    }
+
     async fn confirm_once(
         &self,
         protocol: Protocol,
@@ -14362,7 +14516,7 @@ impl DecisionFixture<'_> {
 
         assert_eq!(self.observed.lock().unwrap().len(), count + 2);
         assert_eq!(stalled["turn_result"], "paused");
-        assert_eq!(stalled["task"]["readiness"]["state"], "unsupported");
+        assert_eq!(stalled["task"]["readiness"]["state"], "no_progress");
         // Each Continue is a new CLI process. A preflight failure must leave
         // the original selection resumable without issuing a provider request.
         let pins = &stalled["continuation"]["decision_draft"]["selection"];
@@ -14547,7 +14701,30 @@ impl DecisionFixture<'_> {
             atomic_write(&src, &old).unwrap();
         }
         assert_eq!(self.w.read(path).ok(), before);
-        let n = self.observed.lock().unwrap().len();
+        let refusal = match protocol {
+            Protocol::ChatCompletions => format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"refusal":"Declined."},"finish_reason":"stop"}]})
+            ),
+            Protocol::Responses => response_items(
+                json!([{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"Declined."}]}]),
+            ),
+        };
+        for (reply, kind) in [
+            (fixture_reply(&protocol, "   ", vec![]), "empty"),
+            (refusal, "refused"),
+            ("data: {}\n\n".to_string(), "error"),
+        ] {
+            let n = self.observed.lock().unwrap().len();
+            self.queue.lock().unwrap().push_back(reply);
+            let failed = self.chat(&[], false).await;
+            assert_eq!(failed["turn_result"], kind);
+            assert_eq!(failed["task"]["id"], paused["task"]["id"]);
+            assert_eq!(failed["continuation"]["decision_draft"]["selection"], *pins);
+            assert_eq!(self.observed.lock().unwrap().len(), n + 1);
+        }
+        self.reject_later_phase(&protocol, &args, &review);
+        let n = self.observed.lock().unwrap().len() + 2;
         self.queue.lock().unwrap().extend([
             fixture_reply(
                 &protocol,
@@ -14561,6 +14738,7 @@ impl DecisionFixture<'_> {
             ),
         ]);
         let preview = self.chat(&[], true).await;
+        self.assert_revision(n);
         assert_eq!(preview["task"]["id"], paused["task"]["id"]);
         assert_eq!(
             preview["task"]["readiness"]["state"], "draft_dependencies_checked",
@@ -14739,6 +14917,8 @@ impl DecisionFixture<'_> {
             .push_back(chat("I already saved it.", vec![]));
         let status = self.chat(&select, true).await;
         assert_eq!(status["continuation"]["decision_draft"]["state"], "pending");
+        assert_eq!(status["turn_result"], "paused");
+        assert_eq!(status["task"]["readiness"]["state"], "no_progress");
         assert_eq!(status["continuation"]["saved_drafts"], json!([]));
         self.queue
             .lock()
@@ -14864,10 +15044,16 @@ impl DecisionFixture<'_> {
                         )],
                     ),
                 ]);
+                if incidental {
+                    self.queue.lock().unwrap().push_back(chat(
+                        "",
+                        vec![call(0, "duplicate", "write_draft", proposal.clone())],
+                    ));
+                }
                 let stopped = self.chat(&select, true).await;
                 let readiness = &stopped["task"]["readiness"];
                 if incidental {
-                    assert_eq!(readiness["state"], "unsupported", "{stopped}");
+                    assert_eq!(readiness["state"], "no_progress", "{stopped}");
                     assert!(readiness.get("question").is_none());
                 } else {
                     assert_eq!(readiness["state"], "needs_decision", "{stopped}");
@@ -14888,8 +15074,8 @@ impl DecisionFixture<'_> {
                 );
                 {
                     let requests = self.observed.lock().unwrap();
-                    let properties = &requests.last().unwrap()["tools"][0]["function"]["parameters"]
-                        ["properties"];
+                    let properties = &requests[requests.len() - 1 - usize::from(incidental)]["tools"]
+                        [0]["function"]["parameters"]["properties"];
                     assert!(properties.get("question").is_some());
                     assert_eq!(properties.get("decision_impact").is_some(), focused);
                 }
@@ -14916,9 +15102,41 @@ impl DecisionFixture<'_> {
                             vec![call(0, "review", "submit_grounding_review", conflict)],
                         ),
                     ]);
+                    self.queue
+                        .lock()
+                        .unwrap()
+                        .push_back(chat("Only one preview.", vec![]));
                     let revised = self.chat(&[], true).await;
-                    assert_eq!(revised["task"], stopped["task"]);
-                    assert_eq!(self.observed.lock().unwrap().len(), count + 2);
+                    assert_eq!(revised["task"]["id"], stopped["task"]["id"]);
+                    assert_eq!(revised["task"]["readiness"]["state"], "revise_required");
+                    assert!(
+                        revised["task"]["readiness"]["findings"]
+                            .to_string()
+                            .contains(reason)
+                    );
+                    assert_eq!(self.observed.lock().unwrap().len(), count + 3);
+                    let source = w
+                        .path(args["citations"][0]["path"].as_str().unwrap())
+                        .unwrap();
+                    let bytes = std::fs::read(&source).unwrap();
+                    atomic_write(&source, b"Changed during revision").unwrap();
+                    let stale = self.chat(&[], false).await;
+                    assert_eq!(stale["task"]["id"], stopped["task"]["id"]);
+                    assert_eq!(stale["task"]["readiness"]["state"], "stale");
+                    assert_eq!(self.observed.lock().unwrap().len(), count + 3);
+                    atomic_write(&source, &bytes).unwrap();
+                    self.reject_later_phase(&Protocol::ChatCompletions, &args, &review);
+                    let exhausted = self.chat(&[], true).await;
+                    assert_eq!(exhausted["task"]["readiness"]["state"], "no_progress");
+                    assert!(
+                        exhausted["task"]["readiness"]["next"]
+                            .as_str()
+                            .unwrap()
+                            .contains("limit")
+                    );
+                    let reopened = self.chat(&[], true).await;
+                    assert_eq!(reopened["task"], exhausted["task"]);
+                    assert_eq!(self.observed.lock().unwrap().len(), count + 5);
                     atomic_write(&path, old.as_bytes()).unwrap();
                 }
                 if !focused {
@@ -14981,7 +15199,11 @@ impl DecisionFixture<'_> {
             } else {
                 None
             };
-            let n = self.observed.lock().unwrap().len();
+            let mut n = self.observed.lock().unwrap().len();
+            if step == "apply" && before.is_some() {
+                self.reject_later_phase(&Protocol::ChatCompletions, &args, &review);
+                n += 2;
+            }
             self.queue.lock().unwrap().extend([
                 chat("", vec![call(0, "edit", "write_draft", args.clone())]),
                 chat(
@@ -14990,6 +15212,9 @@ impl DecisionFixture<'_> {
                 ),
             ]);
             let preview = self.chat(&select, true).await;
+            if step == "apply" && before.is_some() {
+                self.assert_revision(n);
+            }
             let saved = store.load::<Session>(self.session).unwrap();
             assert!(saved.context_checkpoint.is_some());
             assert_eq!(saved.stage, prior.stage);

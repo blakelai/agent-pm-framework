@@ -311,7 +311,11 @@ impl Session {
     }
 
     pub(super) fn start_task_turn(&mut self) -> Result<()> {
-        if !std::mem::take(&mut self.decision_dispatch) {
+        if std::mem::take(&mut self.decision_dispatch) {
+            if let Some(op) = &mut self.operation {
+                op.stop = None;
+            }
+        } else {
             ensure!(
                 self.selection().is_none() || self.pending.is_empty(),
                 "Interrupted decision draft. Discard pending work with /discard-pending (CLI --discard-pending) before selecting again"

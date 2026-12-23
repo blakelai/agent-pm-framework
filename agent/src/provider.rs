@@ -574,6 +574,16 @@ impl Decoder {
                     self.usage = Some(usage);
                 }
                 if let Some(choice) = event["choices"].as_array().and_then(|a| a.first()) {
+                    if !self.refusal_seen
+                        && choice["delta"]["refusal"]
+                            .as_str()
+                            .is_some_and(|v| !v.is_empty())
+                    {
+                        // Normalize the signal for Completion::refused. Chat replay
+                        // uses the assistant text, never these Responses items.
+                        self.refusal_seen = true;
+                        self.items.push(json!({"type":"message","role":"assistant","content":[{"type":"refusal"}]}));
+                    }
                     delta = choice["delta"]["content"].as_str().unwrap_or("").into();
                     self.reasoning_delta = choice["delta"]["reasoning_content"]
                         .as_str()
@@ -619,6 +629,10 @@ impl Decoder {
             "Provider stream ended before completion; partial output is not accepted"
         );
         if self.protocol == Protocol::ChatCompletions {
+            ensure!(
+                !self.refusal_seen || self.calls.is_empty(),
+                "Provider refused the request alongside tool calls. No tools were executed."
+            );
             ensure!(
                 matches!(self.finish_reason.as_deref(), Some("stop" | "tool_calls")),
                 "Provider stopped without a successful finish reason"

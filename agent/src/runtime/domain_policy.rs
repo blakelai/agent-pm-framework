@@ -8,18 +8,39 @@ use crate::{
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum Readiness {
-    Unknown { next: String },
-    NeedsPreparation { gaps: Vec<String>, next: String },
-    Unsupported { next: String },
-    NeedsDecision { question: String, next: String },
-    Stale { next: String },
+    ReviseRequired {
+        findings: Vec<grounding::Finding>,
+        next: String,
+    },
+    NoProgress {
+        next: String,
+    },
+    Unknown {
+        next: String,
+    },
+    NeedsPreparation {
+        gaps: Vec<String>,
+        next: String,
+    },
+    Unsupported {
+        next: String,
+    },
+    NeedsDecision {
+        question: String,
+        next: String,
+    },
+    Stale {
+        next: String,
+    },
     DraftDependenciesChecked,
 }
 
 impl Readiness {
     pub(super) fn next(&self) -> &str {
         match self {
-            Self::Unknown { next }
+            Self::ReviseRequired { next, .. }
+            | Self::Unknown { next }
+            | Self::NoProgress { next }
             | Self::NeedsPreparation { next, .. }
             | Self::Unsupported { next }
             | Self::NeedsDecision { next, .. }
@@ -40,7 +61,17 @@ impl Readiness {
         }
     }
 
+    pub(super) fn revision(findings: &[grounding::Finding]) -> Self {
+        Self::ReviseRequired {
+            findings: findings.to_vec(),
+            next: "Remove or qualify the rejected claims using original evidence. Preserve open decisions and all selection pins. Resubmit the changed full draft with write_draft for fresh review. If paused, use /continue after checking the findings.".into(),
+        }
+    }
+
     pub(super) fn from_review(review: &grounding::Review) -> Self {
+        if matches!(review.decision, grounding::Decision::ReviseDraft) {
+            return Self::revision(&review.findings);
+        }
         // Grounding already normalized incidental findings to ReviseDraft.
         // Full-mode reviews have no top-level decision_impact.
         if matches!(review.decision, grounding::Decision::NeedsClarification)
@@ -228,6 +259,11 @@ impl Session {
         fingerprint: &str,
         scopes: &[Value],
     ) -> Result<Option<Readiness>> {
+        if self.repeated_revision(system, fingerprint, scopes)? {
+            return Ok(Some(Readiness::NoProgress {
+                next: "Unchanged rejected packet. Correct the candidate or supply relevant evidence before continuing.".into(),
+            }));
+        }
         let Some(key) = self
             .operation
             .as_ref()
