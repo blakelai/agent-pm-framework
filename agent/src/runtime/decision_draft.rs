@@ -542,8 +542,12 @@ impl Selection {
             }
             Action::Revise => {
                 workspace::atomic_write_with(&path, packet.candidate.as_bytes(), |staged| {
-                    crate::vault::preserve_replacement_access(&path, staged)?;
-                    check(staged)
+                    // A changed ACL is a terminal write rejection, even if
+                    // permissions are restored later. Validate the inputs before
+                    // recording that outcome, just as for a successful write.
+                    let access = crate::vault::preserve_replacement_access(&path, staged);
+                    check(staged)?;
+                    access
                 })?
             }
         }
