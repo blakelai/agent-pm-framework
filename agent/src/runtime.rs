@@ -2581,6 +2581,7 @@ impl Runtime {
                             provisional_identity.is_some(),
                         ) {
                             Ok(preview) => {
+                                self.check_review_guidance(s, &call)?;
                                 s.await_confirmation(preview);
                                 return Ok(());
                             }
@@ -3020,6 +3021,7 @@ impl Runtime {
         if let Some(selection) = s.selection() {
             selection.check_write(&self.workspace, s, &serde_json::from_str(&call.arguments)?)?;
         }
+        self.check_review_guidance(s, call)?;
         let digest = packet.fingerprint()?;
         let scopes = self.design_bindings(s, packet, &serde_json::from_str(&call.arguments)?)?;
         let reviewed_after = s
@@ -3136,6 +3138,15 @@ impl Runtime {
             error.context(message)
         });
         self.save(s)?;
+        // Account for the completed request even if its guidance went stale.
+        // Only a reusable review or a verified repair can resume here. Terminal
+        // errors retain their normal recovery and cannot gain a retry.
+        if !cancel.is_cancelled()
+            && !steering.is_cancelled()
+            && reviewed.as_ref().err().is_none_or(grounding::repairable)
+        {
+            self.check_review_guidance(s, call)?;
+        }
         Ok(Some(reviewed?))
     }
 

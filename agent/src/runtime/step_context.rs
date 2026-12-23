@@ -169,16 +169,11 @@ impl Runtime {
     }
 }
 
-impl AuthorContext {
-    pub(super) fn guidance(
-        &mut self,
-        runtime: &Runtime,
-        s: &mut Session,
-        events: &UnboundedSender<Event>,
-    ) -> Result<Guidance> {
-        let g=runtime.guidance(s).with_context(|| format!(
+impl Runtime {
+    fn checked_guidance(&self, s: &mut Session) -> Result<(Guidance, bool)> {
+        let g=self.guidance(s).with_context(|| format!(
             "Cannot prepare Chat instructions\nStage: {}\nVault: {}\nRequired guidance must be present and readable before contacting the model.",
-            s.stage, runtime.workspace.root.display()
+            s.stage, self.workspace.root.display()
         ))?;
         let changed = s
             .skill_history
@@ -203,6 +198,42 @@ impl AuthorContext {
                 );
                 op.guidance_sha256 = Some(digest);
             }
+        }
+
+        Ok((g, changed))
+    }
+
+    // No activation, repinning or request reservation at a review checkpoint.
+    pub(super) fn check_review_guidance(&self, s: &mut Session, call: &Call) -> Result<()> {
+        if s.selection().is_some() {
+            ensure!(
+                s.operation
+                    .as_ref()
+                    .and_then(|op| op.guidance_sha256.as_ref())
+                    .is_some(),
+                "Missing selected guidance pin"
+            );
+            if let Err(error) = self.checked_guidance(s) {
+                if let Some(op) = s.operation.as_mut() {
+                    op.guidance_pause = Some(call.local_id().to_owned());
+                }
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl AuthorContext {
+    pub(super) fn guidance(
+        &mut self,
+        runtime: &Runtime,
+        s: &mut Session,
+        events: &UnboundedSender<Event>,
+    ) -> Result<Guidance> {
+        let (g, changed) = runtime.checked_guidance(s)?;
+        if let Some(op) = s.operation.as_mut() {
+            op.guidance_pause = None;
         }
         if !self.announced || changed {
             let active = g

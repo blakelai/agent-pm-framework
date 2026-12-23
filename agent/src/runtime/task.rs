@@ -252,6 +252,12 @@ impl Session {
         // During a limit pause the queue is intact and may contain an
         // unreviewed proposal, repair or saved review. A crash with pending
         // tools still requires recovery before any selected operation.
+        let guidance_pause = self.status == Status::Failed
+            && self.draft_preview.is_none()
+            && matches!(self.pending.as_slice(), [call]
+                if call.name == "write_draft"
+                    && self.operation.as_ref().and_then(|op| op.guidance_pause.as_deref())
+                        == Some(call.local_id()));
         let budget_pause = self.status == Status::LimitReached && self.draft_preview.is_none();
         if matches!(
             self.status,
@@ -261,7 +267,7 @@ impl Session {
                 | Status::Running
                 | Status::Ready
         ) && self.selection().is_some()
-            && (self.pending.is_empty() || budget_pause)
+            && (self.pending.is_empty() || budget_pause || guidance_pause)
             && self.operation.as_ref().is_some_and(|op| op.pause.is_some())
         {
             self.decision_dispatch = true;

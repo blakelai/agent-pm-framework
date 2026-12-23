@@ -14077,7 +14077,22 @@ async fn changed_playbook_stops_the_inner_revision_before_resampling() {
     greenfield_create(RevisionFixture::ChangedPlaybook).await;
 }
 
+#[tokio::test]
+async fn changed_guidance_blocks_repair_and_preview() {
+    for case in [
+        RevisionFixture::BeforeRepair,
+        RevisionFixture::DuringRepair,
+        RevisionFixture::Supported,
+    ] {
+        greenfield_create(case).await;
+    }
+}
+
+#[derive(Clone, Copy)]
 enum RevisionFixture {
+    BeforeRepair,
+    DuringRepair,
+    Supported,
     Normal,
     Budget,
     ChangedPlaybook,
@@ -14105,7 +14120,12 @@ async fn greenfield_create(case: RevisionFixture) {
         let file = w.path(guide).unwrap();
         let (url, queue, observed, server) =
             server_with_hook(vec![tool("ask", "ask_clarification", ask)], move |reply| {
-                if interrupt && reply.contains("Remove unsupported phase two schedule.") {
+                if match case {
+                    RevisionFixture::BeforeRepair => reply.contains("unit_id_extra"),
+                    RevisionFixture::DuringRepair => reply.contains("repair-final"),
+                    RevisionFixture::Supported => reply.contains("support-final"),
+                    _ => interrupt && reply.contains("Remove unsupported phase two schedule."),
+                } {
                     let mut changed = std::fs::read(&file).unwrap();
                     changed.extend_from_slice(b"\nChanged while reviewing.\n");
                     atomic_write(&file, &changed).unwrap();
@@ -14171,6 +14191,55 @@ async fn greenfield_create(case: RevisionFixture) {
         decision_dependencies(&w, &mut args, &mut review).await;
         let n = observed.lock().unwrap().len();
         let select = ["--decision-draft", "create", id, target];
+        if matches!(
+            case,
+            RevisionFixture::BeforeRepair
+                | RevisionFixture::DuringRepair
+                | RevisionFixture::Supported
+        ) {
+            let repair = !matches!(case, RevisionFixture::Supported);
+            let mut script = vec![tool("candidate", "write_draft", args)];
+            if repair {
+                let mut malformed = review.clone();
+                malformed["assessments"][1]["unit_id_extra"] = json!(true);
+                script.push(tool("malformed", "submit_grounding_review", malformed));
+            }
+            script.push(tool(
+                if repair {
+                    "repair-final"
+                } else {
+                    "support-final"
+                },
+                "submit_grounding_review",
+                review,
+            ));
+            queue.lock().unwrap().extend(script);
+            let expected = n + 2 + usize::from(matches!(case, RevisionFixture::DuringRepair));
+            let blocked = fixture.chat(&select, false).await;
+            assert!(blocked.to_string().contains("Skills changed"));
+            for retry in [false, true] {
+                if retry {
+                    let still_blocked = fixture.chat(&[], false).await;
+                    assert!(still_blocked.to_string().contains("Skills changed"));
+                }
+                let saved = rt.store.load::<Session>(&s.id).unwrap();
+                assert_eq!(observed.lock().unwrap().len(), expected);
+                assert_eq!(
+                    saved.request_ledger.as_ref().unwrap().requests.len(),
+                    expected
+                );
+                assert!(saved.draft_preview.is_none() && !w.path(target).unwrap().exists());
+            }
+            atomic_write(&w.path(guide).unwrap(), original_guide.as_bytes()).unwrap();
+            let ready = fixture.chat(&[], true).await;
+            assert_eq!(ready["task"]["id"], blocked["task"]["id"]);
+            assert_eq!(ready["task"]["state"], "waiting_for_confirmation");
+            assert_eq!(observed.lock().unwrap().len(), n + 2 + usize::from(repair));
+            assert!(!w.path(target).unwrap().exists());
+            assert!(queue.lock().unwrap().is_empty());
+            server.abort();
+            continue;
+        }
         let preview = if limited {
             // A blank locator plus a wording-only rejection can request
             // correction, but never supplies evidence or a supported receipt.
