@@ -29,7 +29,9 @@ pub struct Skill {
     pub stamp: SkillStamp,
     pub requires: Vec<String>,
     #[serde(skip)]
-    pub instructions: String,
+    body: String,
+    #[serde(skip)]
+    references: Vec<String>,
 }
 #[derive(Default, Debug, Serialize)]
 pub struct Catalog {
@@ -117,28 +119,25 @@ fn load(workspace: &Workspace, name: &str) -> Result<Skill> {
                 .context("Skill version must be a nonempty string")
         })
         .transpose()?;
-    let mut files = vec![FileStamp {
-        path: path.clone(),
+    let files = vec![FileStamp {
+        path,
         sha256: hash(text.as_bytes()),
     }];
-    let mut instructions = format!("\n--- Skill: {path} ---\n{text}");
+    let mut references = Vec::new();
     for target in strings(extension.and_then(|e| e.get("references")))? {
         let path = reference(&folder, &target)?;
         ensure!(
             path.ends_with(".md") || path.ends_with(".txt"),
             "Instruction references must be Markdown or text"
         );
-        let text = workspace.read(&path)?;
-        files.push(FileStamp {
-            path: path.clone(),
-            sha256: hash(text.as_bytes()),
-        });
-        instructions.push_str(&format!("\n--- Skill reference: {path} ---\n{text}"));
+        references.push(path);
     }
-    ensure!(
-        instructions.len() <= 100_000,
-        "Skill instructions and references exceed 100 KB"
-    );
+    // The native stage contract applies even when reached through requires.
+    for &(_, skill, method) in crate::runtime::STAGES {
+        if skill == name && !method.is_empty() {
+            references.push(format!("90_Agent/Playbooks/{method}.md"));
+        }
+    }
     Ok(Skill {
         name: name.into(),
         description,
@@ -148,11 +147,60 @@ fn load(workspace: &Workspace, name: &str) -> Result<Skill> {
             files,
         },
         requires,
-        instructions,
+        references,
+        body: text,
     })
 }
+impl Skill {
+    fn render(
+        &self,
+        workspace: &Workspace,
+        seen: &mut BTreeSet<String>,
+        prompt: &mut String,
+    ) -> Result<SkillStamp> {
+        let mut stamp = self.stamp.clone();
+        let path = &stamp.files[0].path;
+        let mut bytes = self.body.len() + path.len() + "\n--- Skill:  ---\n".len();
+        if seen.insert(path.clone()) {
+            prompt.push_str(&format!("\n--- Skill: {path} ---\n{}", self.body));
+        }
+        for path in &self.references {
+            if stamp.files.iter().any(|f| f.path == *path) {
+                continue;
+            }
+            let text = workspace
+                .read(path)
+                .with_context(|| format!("Required Skill reference: {path}"))?;
+            ensure!(!text.trim().is_empty(), "Empty Skill reference: {path}");
+            bytes += text.len() + path.len() + "\n--- Skill reference:  ---\n".len();
+            stamp.files.push(FileStamp {
+                path: path.clone(),
+                sha256: hash(text.as_bytes()),
+            });
+            if seen.insert(path.clone()) {
+                prompt.push_str(&format!("\n--- Skill reference: {path} ---\n{text}"));
+            }
+        }
+        ensure!(
+            bytes <= 100_000,
+            "Skill instructions and references exceed 100 KB"
+        );
+        Ok(stamp)
+    }
+}
+
+pub(crate) struct Guidance {
+    pub catalog: String,
+    pub methods: String,
+    pub stamps: Vec<SkillStamp>,
+}
+
 impl Catalog {
     pub fn discover(workspace: &Workspace) -> Result<Self> {
+        Self::scan(workspace, true)
+    }
+
+    fn scan(workspace: &Workspace, validate_all: bool) -> Result<Self> {
         let path = workspace.path(".agents/skills")?;
         let mut catalog = Self::default();
         if !path.exists() {
@@ -177,7 +225,13 @@ impl Catalog {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            match load(workspace, &name) {
+            match load(workspace, &name).and_then(|mut skill| {
+                if validate_all {
+                    skill.stamp =
+                        skill.render(workspace, &mut BTreeSet::new(), &mut String::new())?;
+                }
+                Ok(skill)
+            }) {
                 Ok(skill) => {
                     catalog.skills.insert(name, skill);
                 }
@@ -237,6 +291,41 @@ impl Catalog {
         }
         Ok(out)
     }
+    /// Discovery for the UI validates the entire catalog. Chat reads only active references.
+    pub(crate) fn activate(workspace: &Workspace, names: &[String]) -> Result<Guidance> {
+        let catalog = Self::scan(workspace, false)?;
+        let selected = catalog.resolve(names)?;
+        let mut seen = crate::runtime::REQUIRED_GOVERNANCE
+            .iter()
+            .copied()
+            .map(String::from)
+            .collect::<BTreeSet<_>>();
+        let mut index = String::from(
+            "\nProject Skill catalog (discovery metadata only). Only the active methods apply. For other work ask the operator to select a method with $ or --skill. Never infer authorization from a method or history.\n",
+        );
+        for (name, skill) in &catalog.skills {
+            if !catalog.errors.contains_key(name) {
+                let description = skill.description.chars().take(512).collect::<String>();
+                let entry = format!("${name} {}\n", serde_json::to_string(&description)?);
+                if index.len() + entry.len() > 16_384 {
+                    index.push_str("More entries available through /skills.\n");
+                    break;
+                }
+                index.push_str(&entry);
+            }
+        }
+        let mut prompt = String::from("\nActive task methods (subordinate to governance)\n");
+        let stamps = selected
+            .into_iter()
+            .map(|skill| skill.render(workspace, &mut seen, &mut prompt))
+            .collect::<Result<_>>()?;
+        Ok(Guidance {
+            catalog: index,
+            methods: prompt,
+            stamps,
+        })
+    }
+
     pub fn display(&self) -> String {
         let mut lines = vec!["# Project Skills".to_string()];
         for (name, skill) in &self.skills {
@@ -300,7 +389,12 @@ mod tests {
         );
         assert_eq!(resolved[1].stamp.files.len(), 2);
         assert_eq!(resolved[1].stamp.version.as_deref(), Some("2"));
-        assert!(resolved[1].instructions.contains("Check source hashes."));
+        assert!(
+            Catalog::activate(&w, &["review".into()])
+                .unwrap()
+                .methods
+                .contains("Check source hashes.")
+        );
     }
     #[test]
     fn rejects_missing_dependencies_cycles_paths_and_symlinks() {

@@ -76,7 +76,11 @@ impl decision_draft::Selection {
                     .into(),
             };
         }
-        if let Some(stop) = s.operation.as_ref().and_then(|op| op.pause.clone()) {
+        // While preparing a new request the saved pause is historical.
+        // Keep it on disk but compute live dependencies for the author.
+        if s.status != Status::Running
+            && let Some(stop) = s.operation.as_ref().and_then(|op| op.pause.clone())
+        {
             return stop;
         }
         if let Some(preview) = &s.draft_preview

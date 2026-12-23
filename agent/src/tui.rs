@@ -1414,7 +1414,7 @@ fn dispatch(
             s.selected_skills.clear();
             store.save(&s.id, s)?;
         }
-        app.status = "Custom Skills cleared; the stage Skill remains active".into();
+        app.status = "Task selection cleared. The stage supplies the default.".into();
         return Ok(None);
     }
     if input == "/language" || input.starts_with("/language ") {
@@ -3500,7 +3500,7 @@ mod tests {
         let key = |app: &mut App, code| app.event(InputEvent::Key(KeyEvent::from(code)));
         key(&mut app, KeyCode::F(2));
         resume_session(&w, &mut app, store, &session.id).unwrap();
-        let text = "Draft awaiting destination confirmation";
+        let text = "$pm-language Draft awaiting destination confirmation";
         let image = chat_images::Image::from_rgba(1, 1, &[255; 4]).unwrap();
         app.input.insert(text);
         app.attachments.push(image.clone());
@@ -3559,7 +3559,15 @@ mod tests {
         assert_eq!(shown.matches("[Image 1 · 1×1 PNG]").count(), 1);
         assert!(shown.find(text).unwrap() < shown.find("Accepted model reply").unwrap());
         assert_eq!(saved.history[1]["role"], "user");
-        let request = received.try_recv().unwrap().to_string();
+        let request = received.try_recv().unwrap();
+        let method = w.read("90_Agent/Playbooks/03-Language.md").unwrap();
+        assert!(
+            request["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(&method)
+        );
+        let request = request.to_string();
         assert!(request.contains(text) && request.contains("data:image/png;base64,"));
         assert!(received.try_recv().is_err());
         app.busy = false;
@@ -3587,6 +3595,13 @@ mod tests {
             app.provider_event(event);
         }
         assert!(accepted_text_only);
+        let request = received.try_recv().unwrap();
+        assert!(
+            !request["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(&method)
+        );
         assert_eq!(transcript_text(&app).matches(text_only).count(), 1);
         server.abort();
     }

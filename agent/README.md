@@ -171,7 +171,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/new` | Start a separate session, retaining the previous one |
 | `/exit`, `/quit` | Exit Chat, waiting for active work to stop and record its outcome |
 
-Stages are `workflow`, `intake`, `system`, `language`, `brd`, `prd`, `backlog`, `estimate` and `review`. The runtime loads the corresponding existing Skill and Playbook. Additional [custom project Skills](Skills.md) can be explicitly selected with a leading `$skill-name` or CLI `chat --skill NAME`; use `pm-agent --vault . skills` to inspect the catalog. In Chat, quote a `/pm` argument containing spaces as a JSON string, for example `/pm ingest "00_Inbox/classroom brief.md"`. You can also type `@` in a file-argument position and select a path from the file picker; it inserts the path in the format that command expects. Do not send secrets through either interface.
+Stages are `workflow`, `intake`, `system`, `language`, `brd`, `prd`, `backlog`, `estimate` and `review`. The stage provides a default Skill and Playbook. Select [project Skills](Skills.md) for a specific task with a leading `$skill-name` or CLI `chat --skill NAME`; use `pm-agent --vault . skills` to inspect the catalog. In Chat, quote a `/pm` argument containing spaces as a JSON string, for example `/pm ingest "00_Inbox/classroom brief.md"`. You can also type `@` in a file-argument position and select a path from the file picker; it inserts the path in the format that command expects. Do not send secrets through either interface.
 
 ## Built-in project operations
 
@@ -375,7 +375,7 @@ Review the diff and citations before confirming once. Use `/deny` or `--deny` to
 
 After an interruption, use `/discard-pending` or `--discard-pending` in the originating session. This closes undispatched tools and keeps completed results. If a tool started without recording its outcome, inspect the actual file and supply the observation with `/reconcile TEXT` or `--reconcile TEXT`. Neither recovery step retries the write or calls the model.
 
-The operation uses the BRD Skill and Playbook for this turn. The session stage and selected Skills stay unchanged. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and propose a single BRD. Saving ends the operation without another model call.
+The operation uses the BRD Skill and Playbook for this turn. The session stage stays unchanged. Other selected Skills are inactive during this operation. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and propose a single BRD. Saving ends the operation without another model call.
 
 In JSON, `continuation.saved_drafts` lists verified saves. The separate `continuation.decision_draft` reports the original selection and stays `pending` unless the saved draft has a matching automated review unit applying this decision. `adopted` conveys no human approval. Check the current receipts again after any external edit.
 
@@ -391,6 +391,8 @@ The picker verifies eligibility against the publication and draft history. The o
 | `needs_decision` | Review the material question flagged by grounding. Preserve it as open or use normal clarification separately. The finding records no answer. |
 | `stale` | Inspect changed inputs. Discard a stale preview before selecting again. |
 | `draft_dependencies_checked` | Inspect the proposed diff and cited sources. These checks alone establish neither semantic support nor formal approval. |
+
+If required guidance is unavailable before the author request, restore the missing file and use Continue in the original session. The failed attempt preserves the selected task and its tool restrictions. Continue rechecks the original Question, publication and target. Changed pins stop the request. Cancellation and a new ordinary message end the retry path.
 
 A readiness pause has `turn_result: paused`, a blocked task and no pending write. Use read-only discovery within the selected scope. If preparation requires writing a glossary or EVD, authorize and review it separately in another session. Then use `pm-agent chat --session SESSION-ID --json` or `/continue` in the original session. This explicitly resumes the same operation and rechecks the original selection. A new message starts separate work. Continue requests a new author turn. If it resubmits the same candidate with the same current evidence, decisions, scope and instructions, the application can restore the last verified question or revision request without another reviewer call. A changed proposal or newly cited evidence goes through fresh checks. This reuse cannot authorize a preview or save. No tool is replayed, and a fresh candidate still requires grounding, preview and confirmation. Draft-grade records may have outstanding review warnings. Approved records retain their stricter validation.
 
