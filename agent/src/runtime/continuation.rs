@@ -10,11 +10,11 @@ pub(super) struct Operation {
     pub(super) selection: Option<decision_draft::Selection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pause: Option<Readiness>,
-    // Only a completed review that actually stopped this selection can be reused.
+    // Old selections retained only the last negative review context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) paused_review: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) revisions: Vec<execution::Revision>,
+    #[serde(default, alias = "revisions", skip_serializing_if = "Vec::is_empty")]
+    pub(super) negative_reviews: Vec<execution::NegativeReview>,
     pub(super) start: usize,
     pub(super) stop: Option<Stop>,
     // A legacy pause can resume calls issued before the first known boundary.
@@ -93,7 +93,7 @@ impl Session {
         {
             op.pause = None;
             op.paused_review = None;
-            op.revisions.clear();
+            op.negative_reviews.clear();
             self.past_decision_drafts.push(ArchivedSelection {
                 selection,
                 history_range: Some(op.start..self.history.len()),
@@ -141,7 +141,7 @@ impl Session {
         self.operation = Some(Operation {
             pause: None,
             paused_review: None,
-            revisions: vec![],
+            negative_reviews: vec![],
             selection: None,
             start: self.history.len(),
             stop: None,

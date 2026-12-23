@@ -2,12 +2,38 @@
 //! to rejected attempts here. The native observations own packets and evidence.
 use super::*;
 
-const MAX_REJECTIONS: usize = 3;
+const MAX_REVISION_REQUESTS: usize = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct Revision {
+pub(super) struct NegativeReview {
     execution: String,
     context: String,
+    // Every entry in the old revisions list was a correction request.
+    #[serde(default)]
+    disposition: Disposition,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+enum Disposition {
+    #[default]
+    Revision,
+    Blocked,
+}
+
+impl continuation::Operation {
+    fn revisions(&self) -> impl Iterator<Item = &NegativeReview> {
+        self.negative_reviews
+            .iter()
+            .filter(|r| matches!(r.disposition, Disposition::Revision))
+    }
+
+    pub(super) fn rejected(&self, execution: &str, context: &str) -> bool {
+        self.paused_review.as_deref() == Some(context)
+            || self
+                .negative_reviews
+                .iter()
+                .any(|r| r.execution == execution && r.context == context)
+    }
 }
 
 pub(super) enum Step {
@@ -32,17 +58,17 @@ impl Session {
     }
 
     pub(super) fn exhausted(&self) -> bool {
-        self.operation
-            .as_ref()
-            .is_some_and(|op| op.selection.is_some() && op.revisions.len() >= MAX_REJECTIONS)
+        self.operation.as_ref().is_some_and(|op| {
+            op.selection.is_some() && op.revisions().count() >= MAX_REVISION_REQUESTS
+        })
     }
 
     pub(super) fn check_revision_pins(&self, w: &Workspace) -> Result<()> {
-        for revision in &self
+        for revision in self
             .operation
             .as_ref()
             .context("Missing operation")?
-            .revisions
+            .revisions()
         {
             let observation = self
                 .draft_reviews
@@ -56,31 +82,6 @@ impl Session {
             );
         }
         Ok(())
-    }
-
-    pub(super) fn repeated_revision(
-        &self,
-        system: &str,
-        fingerprint: &str,
-        scopes: &[Value],
-    ) -> Result<bool> {
-        for revision in &self
-            .operation
-            .as_ref()
-            .context("Missing operation")?
-            .revisions
-        {
-            if self.review_context(system, &revision.execution)? == revision.context
-                && self.draft_reviews.iter().any(|r| {
-                    r.execution_id.as_ref() == Some(&revision.execution)
-                        && r.packet_sha256 == fingerprint
-                        && r.execution_scopes == scopes
-                })
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     pub(super) fn advance(&mut self, step: Step, events: &UnboundedSender<Event>) -> Flow {
@@ -123,16 +124,18 @@ impl Session {
     ) -> Result<Flow> {
         let context = self.review_context(system, call.local_id())?;
         let op = self.operation.as_mut().unwrap();
-        op.paused_review = Some(context.clone());
-        let result = if let Readiness::ReviseRequired { findings, next } = &outcome {
-            op.revisions.push(Revision {
-                execution: call.local_id().into(),
-                context,
-            });
-            json!({"status":"revision_required","findings":findings,"instruction":next})
-        } else {
-            json!({"readiness":outcome})
+        let (disposition, result) = match &outcome {
+            Readiness::ReviseRequired { findings, next } => (
+                Disposition::Revision,
+                json!({"status":"revision_required","findings":findings,"instruction":next}),
+            ),
+            _ => (Disposition::Blocked, json!({"readiness":outcome})),
         };
+        op.negative_reviews.push(NegativeReview {
+            execution: call.local_id().into(),
+            context,
+            disposition,
+        });
         record(&mut self.history, call, &result.to_string());
         self.pending.remove(0);
         Ok(self.advance(Step::Rejected(outcome), events))

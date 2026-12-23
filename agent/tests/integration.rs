@@ -14409,15 +14409,94 @@ impl DecisionFixture<'_> {
     }
 
     fn reject_later_phase(&self, protocol: &Protocol, args: &Value, review: &Value) {
+        self.reject_schedule(protocol, args, review, "Phase two is scheduled.");
+    }
+
+    async fn interleaved_decision(
+        &self,
+        protocol: &Protocol,
+        proposal: &Value,
+        review: &Value,
+        stopped: &Value,
+    ) {
+        let target = proposal["path"].as_str().unwrap();
+        let before = self.w.read(target).ok();
+        let q = self.w.read(self.q).unwrap();
+        let meta = workspace::parse_note(&q).unwrap().0;
+        let asset = meta["answer_path"].as_str().unwrap();
+        let published = self.w.read(asset).unwrap();
+        let count = self.observed.lock().unwrap().len();
+        let revision = self.reject_schedule(
+            protocol,
+            proposal,
+            review,
+            "Phase two is scheduled for May.",
+        );
+        self.queue.lock().unwrap().push_back(fixture_reply(
+            protocol,
+            "",
+            vec![call(0, "proposal", "write_draft", proposal.clone())],
+        ));
+        let repeated = self.chat(&[], true).await;
+        assert_eq!(self.observed.lock().unwrap().len(), count + 3);
+        assert_eq!(repeated["task"], stopped["task"]);
+        assert_eq!(repeated["continuation"], stopped["continuation"]);
+        assert_eq!(
+            repeated["clarification_receipts"],
+            stopped["clarification_receipts"]
+        );
+        assert_eq!(repeated["turn_result"], "paused");
+        assert_eq!(self.w.read(target).ok(), before);
+        assert_eq!(self.w.read(self.q).unwrap(), q);
+        assert_eq!(self.w.read(asset).unwrap(), published);
+        // Compact past both reviews, then retry B and A in separate processes.
+        // Neither cache hit spends a correction or creates a preview.
+        let store = store::Store::open(&self.w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let mut saved = store.load::<Session>(self.session).unwrap();
+        let boundary = saved.history.len();
+        compact_fixture_exchange(
+            &mut saved.history,
+            protocol,
+            "after-reviews",
+            Some(json!({"content":"archive ".repeat(95000)})),
+        );
+        store.save(self.session, &saved).unwrap();
+        self.queue.lock().unwrap().push_back(fixture_reply(
+            protocol,
+            "",
+            vec![call(0, "phase", "write_draft", revision)],
+        ));
+        let blocked = self.chat(&[], true).await;
+        assert_eq!(blocked["task"]["readiness"]["state"], "no_progress");
+        assert_eq!(blocked["continuation"], stopped["continuation"]);
+        assert_eq!(self.observed.lock().unwrap().len(), count + 4);
+        let checkpoint = store
+            .load::<Session>(self.session)
+            .unwrap()
+            .context_checkpoint
+            .unwrap();
+        assert!(
+            serde_json::to_value(checkpoint).unwrap()["archived_items"]
+                .as_u64()
+                .unwrap()
+                >= boundary as u64
+        );
+        self.retry_unchanged(protocol, proposal, stopped).await;
+    }
+
+    fn reject_schedule(
+        &self,
+        protocol: &Protocol,
+        args: &Value,
+        review: &Value,
+        claim: &str,
+    ) -> Value {
         let mut proposal = args.clone();
         let (meta, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
         proposal["content"] = json!(
             note(
                 meta,
-                &format!(
-                    "{}\n\nPhase two is scheduled.",
-                    body.lines().next().unwrap()
-                )
+                &format!("{}\n\n{claim}", body.lines().next().unwrap())
             )
             .unwrap()
         );
@@ -14439,7 +14518,7 @@ impl DecisionFixture<'_> {
             fixture_reply(
                 protocol,
                 "",
-                vec![call(0, "phase", "write_draft", proposal)],
+                vec![call(0, "phase", "write_draft", proposal.clone())],
             ),
             fixture_reply(
                 protocol,
@@ -14447,6 +14526,7 @@ impl DecisionFixture<'_> {
                 vec![call(0, "reject", "submit_grounding_review", rejected)],
             ),
         ]);
+        proposal
     }
 
     fn assert_revision(&self, n: usize) {
@@ -14690,7 +14770,7 @@ impl DecisionFixture<'_> {
             self.queue.lock().unwrap().push_back(fixture_reply(
                 &protocol,
                 "",
-                vec![call(0, "stale-retry", "write_draft", proposal)],
+                vec![call(0, "stale-retry", "write_draft", proposal.clone())],
             ));
             let stale = self.chat(&[], true).await;
             assert_eq!(
@@ -14699,6 +14779,8 @@ impl DecisionFixture<'_> {
             );
             assert_eq!(self.observed.lock().unwrap().len(), count + 4);
             atomic_write(&src, &old).unwrap();
+            self.interleaved_decision(&protocol, &proposal, &review, &stopped)
+                .await;
         }
         assert_eq!(self.w.read(path).ok(), before);
         let refusal = match protocol {
@@ -15138,6 +15220,15 @@ impl DecisionFixture<'_> {
                     assert_eq!(reopened["task"], exhausted["task"]);
                     assert_eq!(self.observed.lock().unwrap().len(), count + 5);
                     atomic_write(&path, old.as_bytes()).unwrap();
+                }
+                if !incidental {
+                    self.interleaved_decision(
+                        &Protocol::ChatCompletions,
+                        &proposal,
+                        &review,
+                        &stopped,
+                    )
+                    .await;
                 }
                 if !focused {
                     // A newly cited original addresses the precise business
