@@ -99,8 +99,16 @@ fn pinned_ranges_preserve_original_bytes_and_legacy_readability() {
     assert_eq!(ev[1].start_line, Some(1));
     assert_eq!(ev[1].end_line, Some(3));
     assert_eq!(ev[1].sha256.as_ref(), Some(&packet.sources[0].sha256));
-    for bad in [
+    for valid in [
         json!([span(1, 1), span(1, 1)]),
+        json!([span(3, 3), span(1, 3), span(1, 3)]),
+    ] {
+        assert_eq!(run(valid).unwrap().assessments[1].evidence.len(), 1);
+    }
+    for bad in [
+        json!([span(1, 3), span(2, 2)]),
+        json!([span(1, 3), span(3, 4), span(1, 4)]),
+        json!(vec![span(1, 1); 17]),
         json!([span(1, 3), span(3, 4)]),
         json!([span(2, 2)]),
         json!([span(4, 5)]),
@@ -317,7 +325,10 @@ fn source_ids_are_packet_local_and_never_replace_quote_validation() {
     packet.sources.push(other);
     review["checked_sources"] = json!([2, 1]);
     review["assessments"][1]["evidence"][0]["source_id"] = json!(2);
+    review["assessments"][1]["evidence"] = json!([{"source_id":2,"start_line":1,"end_line":1},{"source_id":1,"start_line":1,"end_line":1},{"source_id":2,"start_line":1,"end_line":1}]);
     let parsed = parse(&packet, review.clone()).unwrap();
+    assert_eq!(parsed.assessments[1].evidence.len(), 2);
+    assert_eq!(parsed.assessments[1].evidence[1].path, "interview.txt");
     assert_eq!(parsed.checked_sources, ["other.txt", "interview.txt"]);
     assert_eq!(parsed.assessments[1].evidence[0].path, "other.txt");
     for ids in [
