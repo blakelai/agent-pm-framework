@@ -410,36 +410,12 @@ impl Selection {
                 outputs.next() == Some((call.call_id.as_str(), output)),
                 "Missing or inconsistent BRD save history"
             );
-            let review =
-                grilling::adoption::verified_review(s, &call.call_id, &self.target, &result)?
-                    .context("Missing verified BRD review")?;
-            let meta = parse_note(&review.packet.candidate)?.0;
-            let version = records::positive_version(&meta)?;
             ensure!(
-                review.execution_id.as_ref() == Some(&call.call_id)
-                    && meta["id"] == cursor.target_id
-                    && meta["type"] == cursor.kind
-                    && meta["doc_status"] == "draft",
-                "Invalid BRD save identity"
-            );
-            ensure!(
-                operation.is_some_and(|(start, previous)| start >= at && previous == &cursor)
-                    && cursor.proposed_version(&args)? == version,
+                operation.is_some_and(|(start, previous)| start >= at && previous == &cursor),
                 "BRD save belongs to a different decision or target"
             );
-            let preview = &result["applied_preview"];
-            ensure!(
-                review
-                    .review
-                    .as_ref()
-                    .is_some_and(|r| matches!(r.decision, grounding::Decision::Supported))
-                    && preview["id"].is_string()
-                    && preview["path"] == self.target
-                    && preview["confirmed_at"].is_string()
-                    && review.packet.resolved_answers.contains_key(&self.question)
-                    && grilling::adoption::current_pins(w, review),
-                "BRD or its reviewed evidence changed since the selected save"
-            );
+            let (review, version) =
+                cursor.confirmed_revision(w, s, &call.call_id, &args, &result)?;
             cursor.expected_hash = Some(review.candidate_sha256.clone());
             cursor.version = Some(version);
             last = Some(call.call_id);
@@ -457,6 +433,87 @@ impl Selection {
             self == &cursor,
             "BRD differs from the published draft context or latest selected save"
         );
+        Ok(())
+    }
+
+    fn confirmed_revision<'a>(
+        &self,
+        w: &Workspace,
+        s: &'a Session,
+        id: &str,
+        args: &Value,
+        result: &Value,
+    ) -> Result<(&'a grounding::Observation, i64)> {
+        let review = grilling::adoption::verified_review(s, id, &self.target, result)?
+            .context("Missing verified BRD review")?;
+        let meta = parse_note(&review.packet.candidate)?.0;
+        let version = records::positive_version(&meta)?;
+        ensure!(
+            review.execution_id.as_deref() == Some(id)
+                && meta["id"] == self.target_id
+                && meta["type"] == self.kind
+                && meta["doc_status"] == "draft",
+            "Invalid BRD save identity"
+        );
+        ensure!(
+            self.proposed_version(args)? == version,
+            "BRD save belongs to a different decision or target"
+        );
+        let preview = &result["applied_preview"];
+        ensure!(
+            review
+                .review
+                .as_ref()
+                .is_some_and(|r| matches!(r.decision, grounding::Decision::Supported))
+                && preview["id"].is_string()
+                && preview["path"] == self.target
+                && preview["confirmed_at"].is_string()
+                && review.packet.resolved_answers.contains_key(&self.question)
+                && grilling::adoption::current_pins(w, review),
+            "BRD or its reviewed evidence changed since the selected save"
+        );
+        Ok((review, version))
+    }
+
+    // Historical credit belongs to the execution in this operation. The
+    // current packet must separately reflect the same pinned decision.
+    pub(super) fn archived_revision(
+        &self,
+        w: &Workspace,
+        s: &Session,
+        save: &continuation::DraftSave,
+        prior: &continuation::DraftSave,
+        adopted: bool,
+    ) -> Result<()> {
+        let (review, _) =
+            self.confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?;
+        let before = grilling::adoption::verified_review(
+            s,
+            &prior.execution_id,
+            &self.target,
+            &prior.result,
+        )?
+        .context("Missing predecessor review")?;
+        let meta = parse_note(&before.packet.candidate)?.0;
+        ensure!(
+            self.expected_hash.as_ref() == Some(&before.candidate_sha256)
+                && meta["id"] == self.target_id
+                && meta["type"] == self.kind
+                && self.version == Some(records::positive_version(&meta)?),
+            "Broken revision lineage"
+        );
+        if adopted {
+            let q = records::read(w, &self.question)?;
+            ensure!(
+                q.hash == self.question_sha256
+                    && review
+                        .review
+                        .as_ref()
+                        .and_then(|r| review.packet.applied_unit(r, &q))
+                        .is_some(),
+                "Missing original adoption"
+            );
+        }
         Ok(())
     }
 

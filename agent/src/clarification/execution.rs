@@ -5,7 +5,7 @@ mod estimate;
 use crate::workspace::{WorkspaceLock, atomic_write, hash};
 use std::io::{BufReader, Write};
 
-fn kind(target: &str) -> Option<&'static str> {
+pub(super) fn kind(target: &str) -> Option<&'static str> {
     let (dir, file) = target.rsplit_once('/')?;
     let id = file.strip_suffix(".md")?;
     records::identifier(id).ok()?;
@@ -17,13 +17,31 @@ fn kind(target: &str) -> Option<&'static str> {
     }
 }
 
-fn receipt(w: &Workspace, q: &Document, target: &str, evidence: &str, sha: &str) -> Result<Value> {
-    let prior = w
-        .path(target)?
-        .try_exists()?
-        .then(|| w.read(target))
-        .transpose()?
-        .map(|text| hash(text.as_bytes()));
+// A scope receipt binds the target *before* the write. Only the read-only
+// projection of a completed native write may use its historical preimage.
+#[derive(Clone, Copy)]
+pub(super) enum Target<'a> {
+    Live,
+    BeforeSave(Option<&'a str>),
+}
+
+fn receipt(
+    w: &Workspace,
+    q: &Document,
+    target: &str,
+    evidence: &str,
+    sha: &str,
+    version: Target<'_>,
+) -> Result<Value> {
+    let prior = match version {
+        Target::BeforeSave(sha) => sha.map(str::to_owned),
+        Target::Live => w
+            .path(target)?
+            .try_exists()?
+            .then(|| w.read(target))
+            .transpose()?
+            .map(|text| hash(text.as_bytes())),
+    };
     Ok(
         json!({"target_before_sha256":prior,"version":1,"classification":"execution_only","question":q.path,"question_sha256":q.hash,
            "target":target,"kind":kind(target),"evidence":evidence,"evidence_sha256":sha}),
@@ -82,7 +100,7 @@ fn snapshot(w: &Workspace, question: &str, target: &str, evidence: &str) -> Resu
     super::affected(&records, &q)?;
     let (sha, text) = evidence_text(w, evidence)?;
     Ok(
-        json!({"scope":receipt(w,&q,target,evidence,&sha)?,"question_note":w.read(question)?,"behavior_evidence":text}),
+        json!({"scope":receipt(w,&q,target,evidence,&sha,Target::Live)?,"question_note":w.read(question)?,"behavior_evidence":text}),
     )
 }
 
@@ -271,6 +289,17 @@ pub(super) fn permits(
     content: &str,
     citations: &[Value],
 ) -> Result<bool> {
+    permits_at(w, q, target, content, citations, Target::Live)
+}
+
+pub(super) fn permits_at(
+    w: &Workspace,
+    q: &Document,
+    target: &str,
+    content: &str,
+    citations: &[Value],
+    version: Target<'_>,
+) -> Result<bool> {
     let Some(kind) = kind(target) else {
         return Ok(false);
     };
@@ -293,7 +322,7 @@ pub(super) fn permits(
         let (Some(path), Some(sha)) = (c["path"].as_str(), c["sha256"].as_str()) else {
             continue;
         };
-        let expected = receipt(w, q, target, path, sha)?;
+        let expected = receipt(w, q, target, path, sha, version)?;
         let dest = location(w, &expected)?;
         if let Some(bytes) = receipt_bytes(&dest)? {
             let saved: Value = serde_json::from_slice(&bytes)

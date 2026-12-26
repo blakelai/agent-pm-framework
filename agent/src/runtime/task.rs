@@ -143,12 +143,15 @@ impl Session {
             && matches!(chat.kind, Kind::Chat)
             && let Some(start) = self.chat_objective
         {
-            for (path, (execution_id, sha256)) in self.draft_saves(w, start, &[])? {
-                let current = crate::records::read(w, &path).is_ok_and(|d| d.hash == sha256);
+            let history = self.draft_history(w, start, &[])?;
+            for (path, saves) in &history {
+                let save = saves.last().context("Missing draft history")?;
+                let sha256 = tools::string(&save.result, "sha256")?;
+                let current = crate::records::read(w, path).is_ok_and(|d| d.hash == sha256);
                 chat.artifacts.push(Artifact {
-                    path,
-                    execution_id: Some(execution_id),
-                    sha256: Some(sha256),
+                    path: path.clone(),
+                    execution_id: Some(save.execution_id.clone()),
+                    sha256: Some(sha256.to_owned()),
                     state: if current {
                         ArtifactState::Saved
                     } else {
@@ -156,7 +159,7 @@ impl Session {
                     },
                 });
             }
-            self.project_workflow(w, chat)?;
+            self.project_workflow(w, chat, &history)?;
         }
         Ok(task)
     }

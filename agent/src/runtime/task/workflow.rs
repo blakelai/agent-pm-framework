@@ -1,6 +1,8 @@
 //! Project ordered deliverables from the accepted input and current local saves.
 //! The input index and the existing operation archive survive history compaction.
 use super::*;
+use continuation::{ArchivedSelection, DraftSave};
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub struct Progress {
@@ -37,17 +39,82 @@ fn requested(objective: &str) -> Option<Vec<&'static str>> {
 }
 
 impl Session {
-    pub(super) fn project_workflow(&self, w: &Workspace, task: &mut Task) -> Result<()> {
+    // Follow ledger order from the first linked revision. Each subsequent
+    // save must be a confirmed selection against the preceding exact bytes.
+    // Unadopted retries can be intermediate saves, never the final tip.
+    fn reviewed_lineage(
+        &self,
+        w: &Workspace,
+        saves: &[DraftSave],
+        operations: &[&ArchivedSelection],
+    ) -> bool {
+        let mut required = operations.iter().copied().peekable();
+        let mut started = false;
+        let mut adopted = false;
+        for pair in saves.windows(2) {
+            let save = &pair[1];
+            let mut locations = self
+                .tool_executions
+                .iter()
+                .filter(|(_, calls)| calls.values().any(|id| id == &save.execution_id));
+            let Some((&index, _)) = locations.next() else {
+                return false;
+            };
+            if locations.next().is_some() {
+                return false;
+            }
+            let child = required.next_if(|child| {
+                child
+                    .history_range
+                    .as_ref()
+                    .is_some_and(|r| r.contains(&index) && r.end <= self.history.len())
+            });
+            started |= child.is_some();
+            if !started {
+                continue;
+            }
+            let Some((start, selection)) = self.selection_at(index) else {
+                return false;
+            };
+            if let Some(child) = child
+                && (&child.selection != selection
+                    || child.history_range.as_ref().map(|r| r.start) != Some(start))
+            {
+                return false;
+            }
+            adopted = child.is_some();
+            if selection
+                .archived_revision(w, self, save, &pair[0], adopted)
+                .is_err()
+            {
+                return false;
+            }
+        }
+        adopted && required.next().is_none()
+    }
+
+    pub(super) fn project_workflow(
+        &self,
+        w: &Workspace,
+        task: &mut Task,
+        history: &BTreeMap<String, Vec<DraftSave>>,
+    ) -> Result<()> {
         let Some(start) = self.chat_objective else {
             return Ok(());
         };
-        let mut children = self
+        let mut children = BTreeMap::<&str, Vec<&ArchivedSelection>>::new();
+        for child in self
             .past_decision_drafts
             .iter()
-            .filter(|child| child.workflow == Some(start))
-            .peekable();
+            .filter(|c| c.workflow == Some(start))
+        {
+            children
+                .entry(&child.selection.target)
+                .or_default()
+                .push(child);
+        }
         let order = requested(&task.objective);
-        if order.is_none() && children.peek().is_none() {
+        if order.is_none() && children.is_empty() {
             return Ok(());
         }
         let requested = order.unwrap_or_default();
@@ -57,34 +124,21 @@ impl Session {
         let receipts = self.clarification_receipts(w)?;
         let reviews = grilling::adoption::saves(w, self)?;
         let (findings, records, freshness) = crate::validation::inspect_inventory(w)?;
-        for child in children {
-            let selection = &child.selection;
-            let reflected = task
-                .artifacts
-                .iter_mut()
-                .find(|a| a.path == selection.target)
-                .filter(|a| matches!(a.state, ArtifactState::Saved))
-                .filter(|a| {
-                    let Some(review) = reviews.get(&a.path) else {
-                        return false;
-                    };
-                    let Some(range) = &child.history_range else {
-                        return false;
-                    };
-                    range.start < range.end
-                        && range.end <= self.history.len()
-                        && review.execution_id == a.execution_id
-                        && a.sha256.as_ref() == Some(&review.candidate_sha256)
-                        && self.tool_executions.range(range.clone()).any(|(_, calls)| {
-                            calls.values().any(|id| Some(id) == a.execution_id.as_ref())
-                        })
-                        && selection.reflected(
-                            &receipts,
-                            &review.candidate_sha256,
-                            &review.packet_sha256,
-                        )
-                });
-            if let Some(a) = reflected {
+        for (&path, operations) in &children {
+            if let Some(a) = task.artifacts.iter_mut().find(|a| a.path == path)
+                && matches!(a.state, ArtifactState::Saved)
+                && let Some(review) = reviews.get(path)
+                && review.execution_id == a.execution_id
+                && a.sha256.as_ref() == Some(&review.candidate_sha256)
+                && operations.iter().all(|child| {
+                    child.selection.reflected(
+                        &receipts,
+                        &review.candidate_sha256,
+                        &review.packet_sha256,
+                    )
+                })
+                && self.reviewed_lineage(w, &history[path], operations)
+            {
                 a.state = ArtifactState::Reflected;
             } else {
                 task.state = State::Blocked;
@@ -101,18 +155,24 @@ impl Session {
                     artifact.state,
                     ArtifactState::Saved | ArtifactState::Reflected
                 )
+                && (!children.contains_key(path.as_str())
+                    || matches!(artifact.state, ArtifactState::Reflected))
                 && d.metadata["doc_status"] == "draft"
-                && reviews.get(path).is_some_and(|r| {
-                    r.execution_id == artifact.execution_id
-                        && d.hash == r.candidate_sha256
-                        && grilling::adoption::current_pins(w, r)
-                })
+                && let Some(review) = reviews.get(path)
+                && review.execution_id == artifact.execution_id
+                && d.hash == review.candidate_sha256
+                && grilling::adoption::current_pins(w, review)
+                && let Some(save) = history[path].last()
                 && !pending
                 && freshness.upstream(d).is_empty()
                 && !findings
                     .iter()
                     .any(|f| f.file == *path && f.level == "ERROR")
-                && clarification::blockers_in(&records, path, None, &[])?.is_empty()
+                && clarification::saved_design_clear(
+                    &records,
+                    &review.packet,
+                    save.args["expected_hash"].as_str(),
+                )?
             {
                 if !verified.contains(&d.kind) {
                     verified.push(d.kind.clone());

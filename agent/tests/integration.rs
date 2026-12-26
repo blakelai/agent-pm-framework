@@ -15910,21 +15910,43 @@ impl DecisionFixture<'_> {
 #[tokio::test]
 async fn workflow_resume_after_brownfield_adoption() {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
-        workflow_replay(protocol, false, false).await;
+        workflow_replay(protocol, WorkflowCase::Design).await;
     }
 }
 
 #[tokio::test]
 async fn workflow_resume_requires_linked_confirmation() {
-    workflow_replay(Protocol::ChatCompletions, true, false).await;
+    workflow_replay(Protocol::ChatCompletions, WorkflowCase::Standalone).await;
 }
 
 #[tokio::test]
 async fn workflow_resume_stops_at_requested_drafts() {
-    workflow_replay(Protocol::ChatCompletions, false, true).await;
+    workflow_replay(Protocol::ChatCompletions, WorkflowCase::Short).await;
 }
 
-async fn workflow_replay(protocol: Protocol, standalone: bool, short: bool) {
+#[tokio::test]
+async fn workflow_resume_after_two_decisions_on_one_brd() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, WorkflowCase::Successor).await;
+    }
+}
+
+#[tokio::test]
+async fn workflow_resume_blocks_dropped_decision() {
+    workflow_replay(Protocol::ChatCompletions, WorkflowCase::Dropped).await;
+}
+
+enum WorkflowCase {
+    Design,
+    Short,
+    Standalone,
+    Successor,
+    Dropped,
+}
+
+async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
+    let short = matches!(case, WorkflowCase::Short);
+    let standalone = matches!(case, WorkflowCase::Standalone);
     let objective = match protocol {
         _ if short => "$pm-workflow Deliver receipt printing.\nDeliverables: BRD -> PRD",
         Protocol::ChatCompletions => {
@@ -15942,8 +15964,9 @@ async fn workflow_replay(protocol: Protocol, standalone: bool, short: bool) {
     let draft = |body: &str| {
         note(json!({"id":"BRD-PRINT","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Receipt printing"}), &format!("# Receipt printing\n\n{body}")).unwrap()
     };
-    let src = "01_Sources/Assets/receipt-brief.md";
     let fact = "Print booking receipts.";
+    let src = format!("01_Sources/Assets/{}.md", hash(fact.as_bytes()));
+    let src = src.as_str();
     atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
     let first = json!({"question":"B-Q1: How should legacy receipts print?", "body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});
     let (url, queue, observed, server) = server(vec![reply(
@@ -16231,6 +16254,126 @@ async fn workflow_replay(protocol: Protocol, standalone: bool, short: bool) {
         assert!(!system.contains("Operator-selected BRD operation"));
         assert!(requests[n + 3].to_string().contains("validate"));
     }
+    if matches!(case, WorkflowCase::Successor | WorkflowCase::Dropped) {
+        let ask = json!({"question":"B-Q2: What should a reprint show?", "body":format!("Reprints per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});
+        queue.lock().unwrap().push_back(reply(
+            "",
+            vec![call(0, "ask-two", "ask_clarification", ask)],
+        ));
+        fixture.chat(&[], true).await;
+        let session = store.load::<Session>(&id).unwrap();
+        let q2 = &session.questions[1].path;
+        let second = "Reprints show the original receipt date.";
+        queue.lock().unwrap().extend([
+            reply(
+                "",
+                vec![call(
+                    0,
+                    "resolve-two",
+                    "resolve_clarification",
+                    json!({"path":q2,"disposition":"decision","resolution":second}),
+                )],
+            ),
+            reply("Recorded.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--answer", q2, second]).await;
+        let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+        run(vec![
+            "--session",
+            &id,
+            "--finish-grilling",
+            preview.split_whitespace().last().unwrap(),
+        ])
+        .await;
+        let meta = workspace::parse_note(&w.read(q2).unwrap()).unwrap().0;
+        let asset2 = meta["answer_path"].as_str().unwrap();
+        let (mut m, _) = workspace::parse_note(&draft(fact)).unwrap();
+        m["version"] = json!(3);
+        let keep = matches!(case, WorkflowCase::Successor);
+        let mut body = format!("# Receipt printing\n\n{second}");
+        if keep {
+            body.push_str(&format!("\n\n{decision}"));
+        }
+        let content = note(m, &body).unwrap();
+        let mut proposal = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":content,"citations":[pin(src),pin(decided),pin(q2)]});
+        let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset,q2,asset2],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        review["assessments"][1]["evidence"] =
+            json!([{"path":asset2,"line":fixture_line(&w.read(asset2).unwrap(),second)}]);
+        review["assessments"][1]["applies_decisions"] = json!([meta["id"]]);
+        if keep {
+            review["assessments"][2]["evidence"] =
+                json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}]);
+            review["assessments"][2]["applies_decisions"] = json!([question_id]);
+        }
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            review["assessments"][0]["applies_decisions"] = Value::Null;
+        }
+        link_decision_dependencies(&w, &mut proposal, &mut review);
+        queue.lock().unwrap().extend([
+            reply("", vec![call(0, "revision-three", "write_draft", proposal)]),
+            reply(
+                "",
+                vec![call(0, "third-review", "submit_grounding_review", review)],
+            ),
+        ]);
+        let preview = fixture
+            .chat(
+                &[
+                    "--decision-draft",
+                    "revise",
+                    meta["id"].as_str().unwrap(),
+                    brd,
+                ],
+                true,
+            )
+            .await;
+        assert_eq!(preview["task"]["parent_id"], task["id"]);
+        let end = fixture
+            .chat(
+                &[
+                    "--apply-draft",
+                    preview["pending"]["preview_id"].as_str().unwrap(),
+                ],
+                true,
+            )
+            .await;
+        assert_eq!(end["continuation"]["decision_draft"]["state"], "adopted");
+        assert_eq!(
+            end["clarification_receipts"][0]["adoption"][0]["state"],
+            if keep { "reflected" } else { "pending" }
+        );
+        let third = w.read(brd).unwrap();
+        assert_eq!(workspace::parse_note(&third).unwrap().0["version"], 3);
+        let count = observed.lock().unwrap().len();
+        queue.lock().unwrap().push_back(reply("Next.", vec![]));
+        let continued = fixture.chat(&[], keep).await;
+        assert_eq!(observed.lock().unwrap().len(), count + usize::from(keep));
+        if keep {
+            assert_eq!(continued["task"]["id"], task["id"]);
+            assert_eq!(continued["task"]["workflow"]["next"], "prd");
+            assert_eq!(continued["task"]["artifacts"], end["task"]["artifacts"]);
+            let reopened = store.load::<Session>(&id).unwrap();
+            for stale in [bytes.clone(), format!("{third}\nManual edit.")] {
+                atomic_write(&w.path(brd).unwrap(), stale.as_bytes()).unwrap();
+                assert_eq!(
+                    serde_json::to_value(reopened.task_status(&w).unwrap()).unwrap()["state"],
+                    "blocked"
+                );
+            }
+            atomic_write(&w.path(brd).unwrap(), third.as_bytes()).unwrap();
+            let mut missing = reopened.clone();
+            missing.draft_reviews.retain(|r| {
+                json!(r.execution_id) != resumed["task"]["artifacts"][0]["execution_id"]
+            });
+            assert_eq!(
+                serde_json::to_value(missing.task_status(&w).unwrap()).unwrap()["state"],
+                "blocked"
+            );
+        }
+        server.abort();
+        return;
+    }
     let prd = "04_Requirements/PRD-PRINT.md";
     let content = note(json!({"id":"PRD-PRINT","type":"prd","title":"Receipt printing","language":w.language().unwrap(),"parents":["BRD-PRINT"],"version":1,"doc_status":"draft"}),"# Receipt printing\n\nPrint booking receipts.").unwrap();
     let mut proposal = json!({"path":prd,"expected_hash":null,"content":content,"citations":[pin(src),pin(brd),pin(decided)]});
@@ -16270,6 +16413,112 @@ async fn workflow_replay(protocol: Protocol, standalone: bool, short: bool) {
     }
     assert_eq!(saved["task"]["artifacts"][1]["sha256"], pin(prd)["sha256"]);
     assert_eq!(w.read(brd).unwrap(), bytes);
+    if !short {
+        let req = "04_Requirements/REQ-PRINT.md";
+        let ask = json!({"question":"Where can QA obtain an old booking?", "body":"A sample is needed for execution.","blocking_scope":"records","decision_impact":"decision","affected_paths":[req]});
+        queue.lock().unwrap().push_back(reply(
+            "",
+            vec![call(0, "ask-sample", "ask_clarification", ask)],
+        ));
+        fixture.chat(&[], true).await;
+        let session = store.load::<Session>(&id).unwrap();
+        let q = &session.questions[1].path;
+        let original = w.read(q).unwrap();
+        let cmd = [
+            "questions",
+            "execution-scope",
+            q,
+            "--target",
+            req,
+            "--evidence",
+            src,
+        ];
+        let bin = env!("CARGO_BIN_EXE_pm-agent");
+        let preview = tokio::process::Command::new(bin)
+            .arg("--vault")
+            .arg(&w.root)
+            .args(cmd)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            preview.status.success(),
+            "{}",
+            String::from_utf8_lossy(&preview.stderr)
+        );
+        let preview: Value = serde_json::from_slice(&preview.stdout).unwrap();
+        let confirmed = std::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/reviews/execution_scope_pty.py"
+            ))
+            .arg(bin)
+            .arg("--vault")
+            .arg(&w.root)
+            .args(cmd)
+            .args(["--expect", preview["review_sha256"].as_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            confirmed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&confirmed.stderr)
+        );
+        let content=note(json!({"id":"REQ-PRINT","type":"requirement","requirement_kind":"FR","title":"Receipt printing","language":w.language().unwrap(),"parents":["PRD-PRINT"],"version":1,"doc_status":"draft"}),"# Receipt printing\n\nPrint booking receipts.").unwrap();
+        let mut proposal = json!({"path":req,"expected_hash":null,"content":content,"citations":[pin(src),pin(prd),pin(brd),pin(decided)]});
+        let mut check = json!({"decision":"supported","checked_sources":[src,prd,brd,decided,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        link_decision_dependencies(&w, &mut proposal, &mut check);
+        if protocol == Protocol::Responses {
+            check["decision_impact"] = Value::Null;
+            for unit in check["assessments"].as_array_mut().unwrap() {
+                unit["applies_decisions"] = Value::Null;
+            }
+        }
+        queue.lock().unwrap().extend([
+            reply("", vec![call(0, "design", "write_draft", proposal)]),
+            reply(
+                "",
+                vec![call(0, "design-review", "submit_grounding_review", check)],
+            ),
+            reply("Designed only.", vec![]),
+        ]);
+        let saved = fixture.chat(&["--independent"], true).await;
+        assert!(w.path(req).unwrap().exists(), "{saved}");
+        assert_eq!(w.read(q).unwrap(), original);
+        assert_eq!(
+            saved["task"]["workflow"]["next"], "pbi",
+            "{}",
+            saved["task"]
+        );
+        assert_eq!(
+            saved["task"]["workflow"]["verified"],
+            json!(["brd", "prd", "requirement"])
+        );
+        assert_eq!(saved["task"]["state"], "waiting_for_answer");
+        assert!(
+            !pm_agent::clarification::blockers(&w, req, None, &[])
+                .unwrap()
+                .is_empty()
+        );
+        let reopened = store.load::<Session>(&id).unwrap();
+        atomic_write(
+            &w.path(q).unwrap(),
+            format!("{original}\nChanged scope.").as_bytes(),
+        )
+        .unwrap();
+        let stale = serde_json::to_value(reopened.task_status(&w).unwrap()).unwrap();
+        assert_eq!(stale["workflow"]["next"], "requirement");
+        atomic_write(&w.path(q).unwrap(), original.as_bytes()).unwrap();
+        atomic_write(&w.path(src).unwrap(), b"Replaced original.").unwrap();
+        let stale = serde_json::to_value(reopened.task_status(&w).unwrap()).unwrap();
+        assert!(
+            !stale["workflow"]["verified"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("requirement"))
+        );
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+    }
     // After handoff the archived selection must still match the current
     // execution. An external edit also revokes a completed short checklist.
     atomic_write(

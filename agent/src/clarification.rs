@@ -840,11 +840,43 @@ pub(crate) fn dependency_closure(
     Ok(visited)
 }
 
-pub(crate) fn blockers_in(
+pub(crate) fn saved_design_clear(
+    records: &Records,
+    packet: &crate::grounding::Packet,
+    before: Option<&str>,
+) -> Result<bool> {
+    if execution::kind(&packet.path).is_none() {
+        return Ok(blockers_in(records, &packet.path, None, &[])?.is_empty());
+    }
+    let citations = packet
+        .pins()
+        .map(|(path, sha)| json!({"path":path,"sha256":sha}))
+        .collect::<Vec<_>>();
+    Ok(blockers_at(
+        records,
+        &packet.path,
+        Some(&packet.candidate),
+        &citations,
+        execution::Target::BeforeSave(before),
+    )?
+    .is_empty())
+}
+
+fn blockers_in(
     records: &Records,
     path: &str,
     content: Option<&str>,
     citations: &[Value],
+) -> Result<Vec<Blocker>> {
+    blockers_at(records, path, content, citations, execution::Target::Live)
+}
+
+fn blockers_at(
+    records: &Records,
+    path: &str,
+    content: Option<&str>,
+    citations: &[Value],
+    version: execution::Target<'_>,
 ) -> Result<Vec<Blocker>> {
     let questions: Vec<_> = records
         .active
@@ -875,7 +907,14 @@ pub(crate) fn blockers_in(
                         .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}")));
                     if hit.is_some()
                         && let Some(text) = content
-                        && execution::permits(&records.workspace, q, path, text, citations)?
+                        && execution::permits_at(
+                            &records.workspace,
+                            q,
+                            path,
+                            text,
+                            citations,
+                            version,
+                        )?
                     {
                         continue;
                     }
