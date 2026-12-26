@@ -15936,7 +15936,15 @@ async fn workflow_resume_blocks_dropped_decision() {
     workflow_replay(Protocol::ChatCompletions, WorkflowCase::Dropped).await;
 }
 
+#[tokio::test]
+async fn workflow_resume_after_ordinary_brd_revisions() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, WorkflowCase::Ordinary).await;
+    }
+}
+
 enum WorkflowCase {
+    Ordinary,
     Design,
     Short,
     Standalone,
@@ -16253,6 +16261,140 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         assert!(system.contains("Deliver receipt printing") && system.contains(r#""next":"prd""#));
         assert!(!system.contains("Operator-selected BRD operation"));
         assert!(requests[n + 3].to_string().contains("validate"));
+    }
+    if matches!(case, WorkflowCase::Ordinary) {
+        for version in 3..=5 {
+            let keep = version < 5;
+            let (mut m, body) =
+                workspace::parse_note(&draft(if keep { decision } else { fact })).unwrap();
+            m["version"] = json!(version);
+            let content = note(m, &body).unwrap();
+            let mut proposal = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":content,"citations":[pin(src),pin(decided)]});
+            let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+            if protocol == Protocol::Responses {
+                review["decision_impact"] = Value::Null;
+                for unit in review["assessments"].as_array_mut().unwrap() {
+                    unit["applies_decisions"] = Value::Null;
+                }
+            }
+            if keep {
+                review["assessments"][1]["evidence"] =
+                    json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}]);
+                review["assessments"][1]["applies_decisions"] = json!([question_id]);
+            }
+            link_decision_dependencies(&w, &mut proposal, &mut review);
+            queue.lock().unwrap().extend([
+                reply("", vec![call(0, "ordinary", "write_draft", proposal)]),
+                reply(
+                    "",
+                    vec![call(0, "review", "submit_grounding_review", review)],
+                ),
+                reply("Revised.", vec![]),
+            ]);
+            let predecessor = pin(brd)["sha256"].clone();
+            let saved = fixture.chat(&[], keep).await;
+            assert_eq!(saved["task"]["id"], task["id"]);
+            let current = w.read(brd).unwrap();
+            assert_eq!(
+                workspace::parse_note(&current).unwrap().0["version"],
+                version
+            );
+            assert_eq!(
+                saved["clarification_receipts"][0]["adoption"][0]["state"],
+                if keep { "reflected" } else { "pending" }
+            );
+            assert_eq!(
+                saved["task"]["state"],
+                if keep { "active" } else { "blocked" },
+                "{}",
+                saved["task"]
+            );
+            let count = observed.lock().unwrap().len();
+            queue.lock().unwrap().push_back(reply("Next.", vec![]));
+            let continued = fixture.chat(&[], keep).await;
+            assert_eq!(observed.lock().unwrap().len(), count + usize::from(keep));
+            if keep {
+                assert_eq!(continued["task"]["id"], task["id"]);
+                assert_eq!(continued["task"]["workflow"]["next"], "prd");
+                assert_eq!(
+                    continued["task"]["artifacts"][0]["sha256"],
+                    hash(current.as_bytes())
+                );
+                assert_eq!(continued["task"]["artifacts"][0]["state"], "reflected");
+                let calls = store.calls(&id).unwrap();
+                let writes: Vec<_> = calls
+                    .iter()
+                    .filter(|c| c.name == "write_draft" && c.status == "completed")
+                    .collect();
+                assert_eq!(writes.len(), version as usize);
+                let latest = writes.last().unwrap();
+                assert_eq!(
+                    latest.call_id,
+                    continued["task"]["artifacts"][0]["execution_id"]
+                );
+                assert_eq!(
+                    serde_json::from_str::<Value>(&latest.arguments).unwrap()["expected_hash"],
+                    predecessor
+                );
+                if version == 4 {
+                    let reopened = store.load::<Session>(&id).unwrap();
+                    let state = |session: &Session| {
+                        serde_json::to_value(session.task_status(&w).unwrap()).unwrap()["state"]
+                            .clone()
+                    };
+                    for (path, replacement) in [
+                        (brd, bytes.clone()),
+                        (brd, format!("{current}\nManual edit.")),
+                        (
+                            decided.as_str(),
+                            format!("{}\nChanged.", w.read(decided).unwrap()),
+                        ),
+                        (src, format!("{fact}\nChanged.")),
+                    ] {
+                        let original = w.read(path).unwrap();
+                        atomic_write(&w.path(path).unwrap(), replacement.as_bytes()).unwrap();
+                        assert_eq!(state(&reopened), "blocked");
+                        atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+                    }
+                    let third = writes[2];
+                    let mut missing = reopened.clone();
+                    missing
+                        .draft_reviews
+                        .retain(|r| r.execution_id.as_ref() != Some(&third.call_id));
+                    assert_eq!(state(&missing), "blocked");
+                    let db =
+                        rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                            .unwrap();
+                    db.execute(
+                        "UPDATE ledger SET session='foreign' WHERE call_id=?1",
+                        [&third.call_id],
+                    )
+                    .unwrap();
+                    assert_eq!(state(&reopened), "blocked");
+                    db.execute(
+                        "UPDATE ledger SET session=?1 WHERE call_id=?2",
+                        [&id, &third.call_id],
+                    )
+                    .unwrap();
+                    let mut wrong: Value = serde_json::from_str(&latest.arguments).unwrap();
+                    wrong["expected_hash"] = json!(hash(bytes.as_bytes()));
+                    db.execute(
+                        "UPDATE ledger SET arguments=?1 WHERE call_id=?2",
+                        [&wrong.to_string(), &latest.call_id],
+                    )
+                    .unwrap();
+                    assert_eq!(state(&reopened), "blocked");
+                    db.execute(
+                        "UPDATE ledger SET arguments=?1 WHERE call_id=?2",
+                        [&latest.arguments, &latest.call_id],
+                    )
+                    .unwrap();
+                    assert_eq!(state(&reopened), "active");
+                }
+            }
+        }
+        server.abort();
+        return;
     }
     if matches!(case, WorkflowCase::Successor | WorkflowCase::Dropped) {
         let ask = json!({"question":"B-Q2: What should a reprint show?", "body":format!("Reprints per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});

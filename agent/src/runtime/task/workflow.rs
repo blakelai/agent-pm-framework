@@ -39,18 +39,32 @@ fn requested(objective: &str) -> Option<Vec<&'static str>> {
 }
 
 impl Session {
-    // Follow ledger order from the first linked revision. Each subsequent
-    // save must be a confirmed selection against the preceding exact bytes.
-    // Unadopted retries can be intermediate saves, never the final tip.
+    // Replay the workflow's completed ledger writes in order. History can
+    // disprove a missing or reordered write, never authorize one by itself.
     fn reviewed_lineage(
         &self,
         w: &Workspace,
         saves: &[DraftSave],
         operations: &[&ArchivedSelection],
     ) -> bool {
-        let mut required = operations.iter().copied().peekable();
-        let mut started = false;
-        let mut adopted = false;
+        let target = &operations[0].selection;
+        let Some(start) = self.chat_objective else {
+            return false;
+        };
+        let Ok(outputs) = target.saved_outputs(self, start) else {
+            return false;
+        };
+        if saves.len() != outputs.len()
+            || saves.iter().zip(outputs).any(|(save, (id, output))| {
+                id != save.execution_id
+                    || serde_json::from_str::<Value>(output).ok().as_ref() != Some(&save.result)
+            })
+        {
+            return false;
+        }
+
+        let mut adopted = 0;
+        let mut end = start;
         for pair in saves.windows(2) {
             let save = &pair[1];
             let mut locations = self
@@ -60,37 +74,46 @@ impl Session {
             let Some((&index, _)) = locations.next() else {
                 return false;
             };
-            if locations.next().is_some() {
+            if locations.next().is_some() || index < end || index >= self.history.len() {
                 return false;
             }
-            let child = required.next_if(|child| {
-                child
-                    .history_range
-                    .as_ref()
-                    .is_some_and(|r| r.contains(&index) && r.end <= self.history.len())
-            });
-            started |= child.is_some();
-            if !started {
+            let selected = self.selection_at(index);
+            if let Some((at, selection)) = selected {
+                let Some(child) = operations.get(adopted) else {
+                    return false;
+                };
+                let Some(range) = &child.history_range else {
+                    return false;
+                };
+                if at < end || range.end > self.history.len() {
+                    return false;
+                }
+                if range.start == at && range.contains(&index) && &child.selection == selection {
+                    end = range.end;
+                    adopted += 1;
+                } else if index >= range.start || !child.selection.same_decision(selection) {
+                    // A confirmed but unapplied attempt can precede a retry
+                    // of this exact decision. It cannot satisfy the child.
+                    return false;
+                }
+            }
+            if adopted == 0 && selected.is_none() {
                 continue;
             }
-            let Some((start, selection)) = self.selection_at(index) else {
+            let identity = selected.map_or(target, |(_, selection)| selection);
+            let Ok(review) =
+                identity.archived_revision(w, self, save, &pair[0], selected.is_some())
+            else {
                 return false;
             };
-            if let Some(child) = child
-                && (&child.selection != selection
-                    || child.history_range.as_ref().map(|r| r.start) != Some(start))
-            {
-                return false;
-            }
-            adopted = child.is_some();
-            if selection
-                .archived_revision(w, self, save, &pair[0], adopted)
-                .is_err()
+            if !operations[..adopted]
+                .iter()
+                .all(|child| child.selection.applied_in(w, review))
             {
                 return false;
             }
         }
-        adopted && required.next().is_none()
+        adopted == operations.len()
     }
 
     pub(super) fn project_workflow(

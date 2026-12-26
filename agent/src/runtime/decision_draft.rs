@@ -309,7 +309,11 @@ impl Selection {
 
     // History can expose a missing or reordered ledger entry, but cannot
     // authorize a revision. Match local executions, not reusable wire IDs.
-    fn saved_outputs<'a>(&self, s: &'a Session, at: usize) -> Result<Vec<(&'a str, &'a str)>> {
+    pub(super) fn saved_outputs<'a>(
+        &self,
+        s: &'a Session,
+        at: usize,
+    ) -> Result<Vec<(&'a str, &'a str)>> {
         let reviewed: std::collections::BTreeSet<_> = s
             .draft_reviews
             .iter()
@@ -436,12 +440,11 @@ impl Selection {
         Ok(())
     }
 
-    fn confirmed_revision<'a>(
+    fn reviewed_revision<'a>(
         &self,
         w: &Workspace,
         s: &'a Session,
         id: &str,
-        args: &Value,
         result: &Value,
     ) -> Result<(&'a grounding::Observation, i64)> {
         let review = grilling::adoption::verified_review(s, id, &self.target, result)?
@@ -456,37 +459,54 @@ impl Selection {
             "Invalid BRD save identity"
         );
         ensure!(
-            self.proposed_version(args)? == version,
-            "BRD save belongs to a different decision or target"
-        );
-        let preview = &result["applied_preview"];
-        ensure!(
             review
                 .review
                 .as_ref()
                 .is_some_and(|r| matches!(r.decision, grounding::Decision::Supported))
-                && preview["id"].is_string()
-                && preview["path"] == self.target
-                && preview["confirmed_at"].is_string()
-                && review.packet.resolved_answers.contains_key(&self.question)
                 && grilling::adoption::current_pins(w, review),
             "BRD or its reviewed evidence changed since the selected save"
         );
         Ok((review, version))
     }
 
-    // Historical credit belongs to the execution in this operation. The
-    // current packet must separately reflect the same pinned decision.
-    pub(super) fn archived_revision(
+    fn confirmed_revision<'a>(
         &self,
         w: &Workspace,
-        s: &Session,
+        s: &'a Session,
+        id: &str,
+        args: &Value,
+        result: &Value,
+    ) -> Result<(&'a grounding::Observation, i64)> {
+        let (review, version) = self.reviewed_revision(w, s, id, result)?;
+        ensure!(
+            self.proposed_version(args)? == version,
+            "BRD save belongs to a different decision or target"
+        );
+        ensure!(
+            self.confirmed_preview(result)
+                && review.packet.resolved_answers.contains_key(&self.question),
+            "Missing selected BRD confirmation or answer"
+        );
+        Ok((review, version))
+    }
+
+    fn confirmed_preview(&self, result: &Value) -> bool {
+        let preview = &result["applied_preview"];
+        preview["id"].is_string()
+            && preview["path"] == self.target
+            && preview["confirmed_at"].is_string()
+    }
+
+    // The native writer may save ordinary BRDs directly. A selected revision
+    // always needs its own explicit confirmation and pinned selection.
+    pub(super) fn archived_revision<'a>(
+        &self,
+        w: &Workspace,
+        s: &'a Session,
         save: &continuation::DraftSave,
         prior: &continuation::DraftSave,
-        adopted: bool,
-    ) -> Result<()> {
-        let (review, _) =
-            self.confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?;
+        selected: bool,
+    ) -> Result<&'a grounding::Observation> {
         let before = grilling::adoption::verified_review(
             s,
             &prior.execution_id,
@@ -495,26 +515,43 @@ impl Selection {
         )?
         .context("Missing predecessor review")?;
         let meta = parse_note(&before.packet.candidate)?.0;
+        let previous = records::positive_version(&meta)?;
         ensure!(
-            self.expected_hash.as_ref() == Some(&before.candidate_sha256)
+            save.args["expected_hash"] == before.candidate_sha256
                 && meta["id"] == self.target_id
                 && meta["type"] == self.kind
-                && self.version == Some(records::positive_version(&meta)?),
+                && meta["doc_status"] == "draft",
             "Broken revision lineage"
         );
-        if adopted {
-            let q = records::read(w, &self.question)?;
-            ensure!(
-                q.hash == self.question_sha256
-                    && review
-                        .review
-                        .as_ref()
-                        .and_then(|r| review.packet.applied_unit(r, &q))
-                        .is_some(),
-                "Missing original adoption"
-            );
+        if selected {
+            ensure!(self.version == Some(previous), "Wrong selected predecessor");
+            return Ok(self
+                .confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?
+                .0);
         }
-        Ok(())
+        let (review, version) = self.reviewed_revision(w, s, &save.execution_id, &save.result)?;
+        let proposed = parse_note(tools::string(&save.args, "content")?)?.0;
+        ensure!(
+            version > previous
+                && records::positive_version(&proposed)? == version
+                && proposed["type"] == self.kind
+                && proposed["id"] == self.target_id
+                && (save.result.get("applied_preview").is_none()
+                    || self.confirmed_preview(&save.result)),
+            "Invalid ordinary BRD successor"
+        );
+        Ok(review)
+    }
+
+    pub(super) fn applied_in(&self, w: &Workspace, review: &grounding::Observation) -> bool {
+        records::read(w, &self.question).is_ok_and(|q| {
+            q.hash == self.question_sha256
+                && review
+                    .review
+                    .as_ref()
+                    .and_then(|r| review.packet.applied_unit(r, &q))
+                    .is_some()
+        })
     }
 
     pub(super) fn verify(&self, w: &Workspace, s: &Session) -> Result<()> {
@@ -614,6 +651,13 @@ impl Selection {
         )
     }
 
+    pub(super) fn same_decision(&self, prior: &Self) -> bool {
+        prior.question_sha256 == self.question_sha256
+            && prior.answer_sha256 == self.answer_sha256
+            && prior.section == self.section
+            && prior.target == self.target
+    }
+
     // A decision in this session alone is insufficient. Require the current
     // task's own save at the exact revision tip and its later publication.
     pub(super) fn belongs_to(&self, s: &Session, w: &Workspace, start: usize) -> Result<bool> {
@@ -633,12 +677,7 @@ impl Selection {
         };
         // A confirmed save without an applied unit can require another
         // explicit revision. Keep its parent only for the same decision.
-        let retry = s.selection().is_some_and(|prior| {
-            prior.question_sha256 == self.question_sha256
-                && prior.answer_sha256 == self.answer_sha256
-                && prior.section == self.section
-                && prior.target == self.target
-        });
+        let retry = s.selection().is_some_and(|prior| self.same_decision(prior));
         Ok(expected == sha
             && (retry
                 || s.tool_executions
