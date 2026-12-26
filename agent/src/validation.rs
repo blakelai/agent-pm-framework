@@ -1112,7 +1112,7 @@ pub fn inspect(workspace: &Workspace) -> Result<Vec<Finding>> {
     Ok(inspect_inventory(workspace)?.0)
 }
 
-fn inspect_inventory(
+pub(crate) fn inspect_inventory(
     workspace: &Workspace,
 ) -> Result<(Vec<Finding>, Records, crate::freshness::Inventory)> {
     let mut findings = Findings::default();

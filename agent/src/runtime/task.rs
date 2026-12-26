@@ -1,6 +1,7 @@
 //! Current operator work. A projection over native receipts, never a grant or a journal.
 use super::*;
 use crate::goals;
+mod workflow;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +41,10 @@ pub struct Task {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readiness: Option<Readiness>,
     pub artifacts: Vec<Artifact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<workflow::Progress>,
 }
 
 #[derive(Serialize)]
@@ -134,16 +139,13 @@ impl Session {
         continuation: Option<&Continuation>,
     ) -> Result<Option<Task>> {
         let mut task = self.current_task(w, continuation);
-        if let Some(Task {
-            kind: Kind::Chat,
-            artifacts,
-            ..
-        }) = &mut task
+        if let Some(chat) = &mut task
+            && matches!(chat.kind, Kind::Chat)
             && let Some(start) = self.chat_objective
         {
             for (path, (execution_id, sha256)) in self.draft_saves(w, start, &[])? {
                 let current = crate::records::read(w, &path).is_ok_and(|d| d.hash == sha256);
-                artifacts.push(Artifact {
+                chat.artifacts.push(Artifact {
                     path,
                     execution_id: Some(execution_id),
                     sha256: Some(sha256),
@@ -154,6 +156,7 @@ impl Session {
                     },
                 });
             }
+            self.project_workflow(w, chat)?;
         }
         Ok(task)
     }
@@ -178,6 +181,8 @@ impl Session {
             return Some(Task {
                 readiness: matches!(artifact.state, ArtifactState::Pending)
                     .then(|| selection.readiness(w, self)),
+                parent_id: self.chat_objective.map(|i| format!("{}:chat:{i}", self.id)),
+                workflow: None,
                 kind: Kind::DecisionDraft,
                 id: format!("{}:decision:{}", self.id, self.operation.as_ref()?.start),
                 objective: format!("Apply {} to {}", selection.question_id, selection.target),
@@ -191,6 +196,8 @@ impl Session {
         {
             return Some(Task {
                 readiness: None,
+                parent_id: None,
+                workflow: None,
                 kind: Kind::Chat,
                 id: format!("{}:chat:{index}", self.id),
                 objective: user_text(self.history.get(index)?)?.into(),
@@ -207,6 +214,8 @@ impl Session {
         };
         Some(Task {
             readiness: None,
+            parent_id: None,
+            workflow: None,
             kind: Kind::Goal,
             id: report.id.into(),
             objective: report.criteria.objective.clone(),
@@ -301,6 +310,7 @@ impl Session {
     }
 
     fn detach_task(&mut self) {
+        self.chat_objective = None;
         if self.selection().is_some() {
             self.archive_selection();
             // End this range so selection_at can find it in the archive even
@@ -308,7 +318,6 @@ impl Session {
             self.decision_dispatch = false;
             self.operation = None;
         }
-        self.chat_objective = None;
     }
 
     pub(super) fn begin_chat_task(&mut self) {
@@ -318,7 +327,7 @@ impl Session {
         }
     }
 
-    pub(super) fn start_task_turn(&mut self) -> Result<()> {
+    pub(super) fn start_task_turn(&mut self, w: &Workspace) -> Result<()> {
         if std::mem::take(&mut self.decision_dispatch) {
             if let Some(op) = &mut self.operation {
                 op.stop = None;
@@ -328,6 +337,18 @@ impl Session {
                 self.selection().is_none() || self.pending.is_empty(),
                 "Interrupted decision draft. Discard pending work with /discard-pending (CLI --discard-pending) before selecting again"
             );
+            if self.selection().is_some() && self.chat_objective.is_some() {
+                ensure!(
+                    matches!(
+                        self.task_status(w)?,
+                        Some(Task {
+                            state: State::Done,
+                            ..
+                        })
+                    ),
+                    "Workflow paused. Review the current Question and BRD and select a draft again. Only a current reflected decision can resume this workflow."
+                );
+            }
             if self.selection().is_some() && self.status == Status::Running {
                 self.status = Status::Ready;
             }
@@ -383,6 +404,13 @@ impl Session {
             None
         };
         if let Some(task) = &mut task {
+            if task.workflow.is_some() {
+                ensure!(
+                    !matches!(task.state, State::Blocked),
+                    "The workflow decision is no longer current. Review the Question and BRD before continuing."
+                );
+                prompt.push_str("\nResume the exact workflow objective using current receipts. Work on the next unfinished requested deliverable, checking dependencies and scope first. If no explicit order is supplied, choose the next missing work from the objective. Do not rewrite reflected work or treat a reply, one artifact per kind or validation alone as completion. Stop for unresolved human decisions.\n");
+            }
             // This is a live request, unlike inspection of a persisted Running session.
             task.state = State::Active;
             if let Some(readiness) = &task.readiness {
@@ -404,7 +432,9 @@ impl Session {
             prompt.push_str(&data);
             prompt.push('\n');
         }
-        if let Some(goal) = self.goal.as_ref().filter(|goal| goal.is_active()) {
+        if self.selection().is_none()
+            && let Some(goal) = self.goal.as_ref().filter(|goal| goal.is_active())
+        {
             prompt.push_str("\nThe operator explicitly set a persistent task goal. Resume from its saved progress. Only propose draft writes at its exact target paths. Keep normal clarification and permission gates. The application uses actual tool receipts to determine completion. If validation is required, run pm validate after writing all requested drafts.\n");
             prompt.push_str(&serde_json::to_string(&goal.report(w))?);
             prompt.push('\n');
@@ -419,8 +449,16 @@ impl Runtime {
         &self,
         s: &mut Session,
         selection: decision_draft::Selection,
+        standalone: bool,
     ) -> Result<()> {
+        let parent = match s.chat_objective {
+            Some(start) if !standalone && selection.belongs_to(s, &self.workspace, start)? => {
+                Some(start)
+            }
+            _ => None,
+        };
         s.detach_task();
+        s.chat_objective = parent;
         // Audit the choice without replaying a command as ordinary conversational intent.
         s.history.push(json!({"role":"user","content":"[Operator selected a single BRD operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
         s.status = Status::Ready;

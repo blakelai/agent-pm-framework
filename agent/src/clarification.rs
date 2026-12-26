@@ -840,7 +840,7 @@ pub(crate) fn dependency_closure(
     Ok(visited)
 }
 
-fn blockers_in(
+pub(crate) fn blockers_in(
     records: &Records,
     path: &str,
     content: Option<&str>,

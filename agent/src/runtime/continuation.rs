@@ -86,9 +86,11 @@ struct SavedDraft {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct ArchivedSelection {
     #[serde(flatten)]
-    selection: decision_draft::Selection,
+    pub(super) selection: decision_draft::Selection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    history_range: Option<std::ops::Range<usize>>,
+    pub(super) workflow: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) history_range: Option<std::ops::Range<usize>>,
 }
 
 impl Session {
@@ -101,6 +103,7 @@ impl Session {
             op.negative_reviews.clear();
             self.past_decision_drafts.push(ArchivedSelection {
                 selection,
+                workflow: self.chat_objective,
                 history_range: Some(op.start..self.history.len()),
             });
         }

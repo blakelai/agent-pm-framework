@@ -15908,6 +15908,389 @@ impl DecisionFixture<'_> {
 }
 
 #[tokio::test]
+async fn workflow_resume_after_brownfield_adoption() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, false, false).await;
+    }
+}
+
+#[tokio::test]
+async fn workflow_resume_requires_linked_confirmation() {
+    workflow_replay(Protocol::ChatCompletions, true, false).await;
+}
+
+#[tokio::test]
+async fn workflow_resume_stops_at_requested_drafts() {
+    workflow_replay(Protocol::ChatCompletions, false, true).await;
+}
+
+async fn workflow_replay(protocol: Protocol, standalone: bool, short: bool) {
+    let objective = match protocol {
+        _ if short => "$pm-workflow Deliver receipt printing.\nDeliverables: BRD -> PRD",
+        Protocol::ChatCompletions => {
+            "$pm-workflow Deliver receipt printing.\nBRD -> PRD -> REQ/PBI/TC -> plan"
+        }
+        Protocol::Responses => {
+            "$pm-workflow Deliver receipt printing.\nDeliverables: BRD -> PRD -> REQ/PBI/TC -> plan"
+        }
+    };
+
+    let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let brd = "04_Requirements/BRD-PRINT.md";
+    let draft = |body: &str| {
+        note(json!({"id":"BRD-PRINT","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Receipt printing"}), &format!("# Receipt printing\n\n{body}")).unwrap()
+    };
+    let src = "01_Sources/Assets/receipt-brief.md";
+    let fact = "Print booking receipts.";
+    atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+    let first = json!({"question":"B-Q1: How should legacy receipts print?", "body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});
+    let (url, queue, observed, server) = server(vec![reply(
+        "",
+        vec![call(0, "both", "ask_clarification", first)],
+    )])
+    .await;
+    let cfg = w.path(".pm-agent/config.toml").unwrap();
+    atomic_write(
+        &cfg,
+        toml::to_string(&config(url, protocol.clone()))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+        cmd.arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(&cfg)
+            .arg("chat")
+            .args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        }
+    };
+    {
+        let content = draft(fact);
+        let args = json!({"path":brd,"expected_hash":null,"content":content,"citations":[{"path":src,"sha256":hash(fact.as_bytes())}]});
+        let mut review = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+        }
+        {
+            let mut replies = queue.lock().unwrap();
+            replies.push_front(reply(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ));
+            replies.push_front(reply("", vec![call(0, "baseline", "write_draft", args)]));
+        }
+        run(vec![objective]).await;
+        assert_eq!(
+            workspace::parse_note(&w.read(brd).unwrap()).unwrap().0["version"],
+            1
+        );
+    }
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let start = store.load::<Session>(&id).unwrap();
+    let decided = &start.questions[0].path;
+    let decision =
+        "Print 未編號 for missing numbers without backfill. Leave numbered receipts unchanged.";
+    queue.lock().unwrap().extend([
+        reply(
+            "",
+            vec![call(
+                0,
+                "resolve",
+                "resolve_clarification",
+                json!({"path":decided,"disposition":"decision","resolution":decision}),
+            )],
+        ),
+        reply("Recorded.", vec![]),
+    ]);
+    run(vec!["--session", &id, "--answer", decided, decision]).await;
+    let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
+    assert!(preview.contains(decision));
+    run(vec![
+        "--session",
+        &id,
+        "--finish-grilling",
+        preview.split_whitespace().last().unwrap(),
+    ])
+    .await;
+    let asset = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["answer_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
+    let pin = |path: &str| json!({"path":path,"sha256":hash(w.read(path).unwrap().as_bytes())});
+    let question_id = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["id"].clone();
+    let (mut m, body) = workspace::parse_note(&draft(decision)).unwrap();
+    m["version"] = json!(2);
+    let candidate = note(m, &body).unwrap();
+    let args = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":candidate,"citations":[pin(src),pin(decided)]});
+    let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
+    review["assessments"][1]["evidence"] =
+        json!([{"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}]);
+    review["assessments"][1]["applies_decisions"] = json!([question_id]);
+    if protocol == Protocol::Responses {
+        review["decision_impact"] = Value::Null;
+        review["assessments"][0]["applies_decisions"] = Value::Null;
+    }
+    let fixture = DecisionFixture {
+        w: &w,
+        session: &id,
+        q: decided,
+        queue: &queue,
+        observed: &observed,
+    };
+    let task = serde_json::to_value(start.task_status(&w).unwrap()).unwrap();
+    assert_eq!(task["objective"], objective);
+    let mut args = args;
+    decision_dependencies(&w, &mut args, &mut review).await;
+    let mut compact = store.load::<Session>(&id).unwrap();
+    compact_fixture_exchange(
+        &mut compact.history,
+        &protocol,
+        "before-revision",
+        Some(json!({"content":"archive ".repeat(95000)})),
+    );
+    store.save(&id, &compact).unwrap();
+    let revise = [
+        "--decision-draft",
+        "revise",
+        question_id.as_str().unwrap(),
+        brd,
+    ];
+    if standalone {
+        queue.lock().unwrap().extend([
+            reply("", vec![call(0, "cancelled", "write_draft", args.clone())]),
+            reply(
+                "",
+                vec![call(
+                    0,
+                    "first-review",
+                    "submit_grounding_review",
+                    review.clone(),
+                )],
+            ),
+        ]);
+        let preview = fixture.chat(&revise, true).await;
+        assert_eq!(preview["task"]["parent_id"], task["id"]);
+        fixture.chat(&["--deny"], true).await;
+        let blocked = fixture.chat(&[], false).await;
+        assert!(blocked.to_string().contains("Workflow paused"));
+    } else {
+        fixture.reject_schedule(&protocol, &args, &review, "Phase two is scheduled for May.");
+    }
+    queue.lock().unwrap().extend([
+        reply("", vec![call(0, "revision", "write_draft", args)]),
+        reply(
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+    ]);
+    let n = observed.lock().unwrap().len() + if standalone { 0 } else { 2 };
+    let mut selection = revise;
+    if standalone {
+        selection[1] = "revise-only";
+    }
+    let preview = fixture.chat(&selection, true).await;
+    if standalone {
+        assert!(preview["task"].get("parent_id").is_none());
+        let token = preview["pending"]["preview_id"].as_str().unwrap();
+        let result = fixture.chat(&["--apply-draft", token], true).await;
+        assert_eq!(result["task"]["state"], "done");
+        queue.lock().unwrap().push_back(reply("Unrelated.", vec![]));
+        let resumed = fixture.chat(&[], true).await;
+        assert!(resumed["task"].is_null());
+        server.abort();
+        return;
+    }
+    assert!(
+        observed.lock().unwrap()[n]
+            .to_string()
+            .contains("revision_required")
+    );
+    let preview_id = preview["pending"]["preview_id"].as_str().expect("preview");
+    assert_eq!(preview["task"]["parent_id"], task["id"]);
+    let instructions = |request: &Value| {
+        if protocol == Protocol::Responses {
+            request["instructions"].as_str()
+        } else {
+            request["messages"][0]["content"].as_str()
+        }
+        .unwrap()
+        .to_owned()
+    };
+    {
+        let req = observed.lock().unwrap();
+        let author = instructions(&req[n]);
+        assert!(!author.contains("Deliver receipt printing"));
+        assert!(author.contains("Operator-selected BRD operation"));
+        assert_eq!(req[n]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(req[n + 1]["tools"].as_array().unwrap().len(), 1);
+        assert!(
+            req[n + 1]["tools"]
+                .to_string()
+                .contains("submit_grounding_review")
+        );
+    }
+    let snapshot = store.load::<Session>(&id).unwrap();
+    assert!(snapshot.context_checkpoint.is_some());
+    let held = fixture.chat(&[], true).await;
+    assert_eq!(held["task"], preview["task"]);
+    assert_eq!(
+        workspace::parse_note(&w.read(brd).unwrap()).unwrap().0["version"],
+        1
+    );
+    let end = fixture.chat(&["--apply-draft", preview_id], true).await;
+    let bytes = w.read(brd).unwrap();
+    assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 2);
+    assert_eq!(end["continuation"]["decision_draft"]["state"], "adopted");
+    assert_eq!(
+        end["task"]["artifacts"][0]["sha256"],
+        hash(bytes.as_bytes())
+    );
+    assert_eq!(observed.lock().unwrap().len(), n + 2);
+    if protocol == Protocol::Responses {
+        let recovered = fixture.restart_discard(&store, snapshot, false).await;
+        assert_eq!(
+            serde_json::to_value(recovered.task_status(&w).unwrap()).unwrap()["state"],
+            "done"
+        );
+    }
+    // Simulate missing or mismatched persisted evidence. The native save
+    // remains in the ledger, but cannot release a different selection.
+    let adopted = store.load::<Value>(&id).unwrap();
+    for field in ["target", "answer_sha256", "section", "draft_reviews"] {
+        let mut corrupted = adopted.clone();
+        if field == "draft_reviews" {
+            corrupted[field] = json!([]);
+        } else {
+            corrupted["operation"]["selection"][field] = json!("04_Requirements/BRD-OTHER.md");
+        }
+        store.save(&id, &corrupted).unwrap();
+        let blocked = fixture.chat(&[], false).await;
+        assert!(blocked.to_string().contains("Workflow paused"), "{blocked}");
+    }
+    store.save(&id, &adopted).unwrap();
+    for file in [brd, asset.as_str(), decided.as_str()] {
+        let old = w.read(file).unwrap();
+        atomic_write(
+            &w.path(file).unwrap(),
+            format!("{old}\nChanged.").as_bytes(),
+        )
+        .unwrap();
+        let blocked = fixture.chat(&[], false).await;
+        assert!(blocked.to_string().contains("Workflow paused"), "{blocked}");
+        atomic_write(&w.path(file).unwrap(), old.as_bytes()).unwrap();
+    }
+    assert_eq!(observed.lock().unwrap().len(), n + 2);
+    queue.lock().unwrap().extend([
+        reply(
+            "",
+            vec![call(
+                0,
+                "validate",
+                "pm",
+                json!({"command":"validate","args":[]}),
+            )],
+        ),
+        reply("All finished.", vec![]),
+    ]);
+    let resumed = fixture.chat(&[], true).await;
+    assert_eq!(resumed["task"]["id"], task["id"], "{}", resumed["task"]);
+    assert_eq!(resumed["task"]["objective"], objective);
+    assert_eq!(resumed["task"]["state"], "active");
+    assert_eq!(resumed["task"]["workflow"]["next"], "prd");
+    assert_eq!(resumed["task"]["artifacts"][0], end["task"]["artifacts"][0]);
+    assert_eq!(
+        resumed["task"]["workflow"]["skills"],
+        json!(["pm-workflow"])
+    );
+    assert_eq!(resumed["task"]["workflow"]["verified"], json!(["brd"]));
+    assert_eq!(w.read(brd).unwrap(), bytes);
+    assert_eq!(
+        store
+            .calls(&id)
+            .unwrap()
+            .iter()
+            .filter(|c| c.name == "write_draft" && c.status == "completed")
+            .count(),
+        2
+    );
+    {
+        let requests = observed.lock().unwrap();
+        let system = instructions(&requests[n + 2]);
+        assert!(system.contains("Deliver receipt printing") && system.contains(r#""next":"prd""#));
+        assert!(!system.contains("Operator-selected BRD operation"));
+        assert!(requests[n + 3].to_string().contains("validate"));
+    }
+    let prd = "04_Requirements/PRD-PRINT.md";
+    let content = note(json!({"id":"PRD-PRINT","type":"prd","title":"Receipt printing","language":w.language().unwrap(),"parents":["BRD-PRINT"],"version":1,"doc_status":"draft"}),"# Receipt printing\n\nPrint booking receipts.").unwrap();
+    let mut proposal = json!({"path":prd,"expected_hash":null,"content":content,"citations":[pin(src),pin(brd),pin(decided)]});
+    let mut check = json!({"decision":"supported","checked_sources":[src,brd,decided,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+    link_decision_dependencies(&w, &mut proposal, &mut check);
+    if protocol == Protocol::Responses {
+        check["decision_impact"] = Value::Null;
+        for unit in check["assessments"].as_array_mut().unwrap() {
+            unit["applies_decisions"] = Value::Null;
+        }
+    }
+    queue.lock().unwrap().extend([
+        reply("", vec![call(0, "prd", "write_draft", proposal)]),
+        reply(
+            "",
+            vec![call(0, "check-prd", "submit_grounding_review", check)],
+        ),
+        reply("PRD drafted.", vec![]),
+    ]);
+    let proposed = fixture.chat(&[], true).await;
+    assert_eq!(proposed["task"]["id"], task["id"]);
+    let token = proposed["pending"]["preview_id"]
+        .as_str()
+        .expect("PRD preview");
+    assert!(!w.path(prd).unwrap().exists());
+    let saved = fixture.chat(&["--apply-draft", token], true).await;
+    if short {
+        assert_eq!(saved["task"]["state"], "done", "{}", saved["task"]);
+        assert!(saved["task"]["workflow"]["next"].is_null());
+    } else {
+        assert_eq!(saved["task"]["state"], "active");
+        assert_eq!(
+            saved["task"]["workflow"]["next"], "requirement",
+            "{}",
+            saved["task"]
+        );
+    }
+    assert_eq!(saved["task"]["artifacts"][1]["sha256"], pin(prd)["sha256"]);
+    assert_eq!(w.read(brd).unwrap(), bytes);
+    // After handoff the archived selection must still match the current
+    // execution. An external edit also revokes a completed short checklist.
+    atomic_write(
+        &w.path(brd).unwrap(),
+        format!("{bytes}\nExternal change.").as_bytes(),
+    )
+    .unwrap();
+    let stale = store.load::<Session>(&id).unwrap().task_status(&w).unwrap();
+    assert_eq!(serde_json::to_value(stale).unwrap()["state"], "blocked");
+    atomic_write(&w.path(brd).unwrap(), bytes.as_bytes()).unwrap();
+    queue.lock().unwrap().push_back(reply("New work.", vec![]));
+    let other = fixture
+        .chat(&["Summarize an unrelated inventory."], true)
+        .await;
+    assert_ne!(other["task"]["id"], task["id"]);
+    assert!(other["task"].get("workflow").is_none());
+    assert_eq!(other["task"]["artifacts"], json!([]));
+    server.abort();
+}
+
+#[tokio::test]
 async fn decision_draft_full_mode_preserves_material_question() {
     brownfield_in_mode(Protocol::ChatCompletions, Some(true), false).await;
 }

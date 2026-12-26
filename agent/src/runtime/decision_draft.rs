@@ -141,14 +141,15 @@ impl Runtime {
     ) -> Result<()> {
         self.prepare_decision(s)?;
         let selection = Selection::resolve(&self.workspace, s, id, target)?;
+        let standalone = action == "revise-only";
         ensure!(
             matches!(
                 (action, &selection.action),
-                ("create", Action::Create) | ("revise", Action::Revise)
+                ("create", Action::Create) | ("revise" | "revise-only", Action::Revise)
             ),
             "Use create for an absent BRD or revise for an existing draft"
         );
-        self.begin_decision(s, selection)
+        self.begin_decision(s, selection, standalone)
     }
 
     fn prepare_decision(&self, s: &mut Session) -> Result<()> {
@@ -165,7 +166,7 @@ impl Runtime {
             .selection
             .verify_selection(&self.workspace, s)
             .context("Selection changed or unavailable. Reopen /decision-draft")?;
-        self.begin_decision(s, choice.selection)
+        self.begin_decision(s, choice.selection, false)
     }
 }
 
@@ -554,6 +555,40 @@ impl Selection {
         Ok(
             json!({"status":"draft_saved","sha256":packet.candidate_sha256,"semantic_review":"required"}),
         )
+    }
+
+    // A decision in this session alone is insufficient. Require the current
+    // task's own save at the exact revision tip and its later publication.
+    pub(super) fn belongs_to(&self, s: &Session, w: &Workspace, start: usize) -> Result<bool> {
+        let Some(at) = s
+            .phase
+            .publication_boundary(&self.answer_path, &self.answer_sha256)
+            .filter(|at| *at > start)
+        else {
+            return Ok(false);
+        };
+        let Some(expected) = &self.expected_hash else {
+            return Ok(false);
+        };
+        let saves = s.draft_saves(w, start, &[])?;
+        let Some((id, sha)) = saves.get(&self.target) else {
+            return Ok(false);
+        };
+        // A confirmed save without an applied unit can require another
+        // explicit revision. Keep its parent only for the same decision.
+        let retry = s.selection().is_some_and(|prior| {
+            prior.question_sha256 == self.question_sha256
+                && prior.answer_sha256 == self.answer_sha256
+                && prior.section == self.section
+                && prior.target == self.target
+        });
+        Ok(expected == sha
+            && (retry
+                || s.tool_executions
+                    .range(start..at)
+                    .any(|(_, calls)| calls.values().any(|execution| execution == id)))
+            && s.reviewed_save(w, &self.target)
+                .is_some_and(|r| r.execution_id.as_ref() == Some(id) && r.candidate_sha256 == *sha))
     }
 
     pub(super) fn reflected(

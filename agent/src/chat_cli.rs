@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 #[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
-    /// Preview a single BRD applying a published decision. Choose create or revise.
+    /// Preview a single BRD applying a published decision. Choose create, revise or standalone revise-only.
     #[arg(long,num_args=3,value_names=["ACTION","QUESTION_ID","BRD_PATH"],requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","skills","review_source"])]
     decision_draft: Vec<String>,
     /// Review the phase conclusion, or supply its exact displayed digest to save.
