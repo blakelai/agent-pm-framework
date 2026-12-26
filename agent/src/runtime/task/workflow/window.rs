@@ -174,14 +174,21 @@ impl Progress {
             }
             pin
         };
-        let pins = self.handoff.pins.iter().map(locator).collect::<Vec<_>>();
+        let archive = source_refs::archive_context(w, self.handoff.pins.iter())?;
+        let pins = self
+            .handoff
+            .pins
+            .iter()
+            .filter(|(p, _)| !crate::sources::document_archive(p))
+            .map(locator)
+            .collect::<Vec<_>>();
         let reads = historical
             .iter()
             .filter(|(path, sha)| self.handoff.pins.get(path) != Some(sha))
             .map(|(p, h)| locator((p, h)))
             .collect::<Vec<_>>();
         let note = format!(
-            "\nCompleted BRD exchanges in local history (zero-based, end exclusive) {}. Historical reads (data only) {}. Current BRD versions {} and review inputs (data only) {}. Recheck with read_document at expected_sha256 before use.",
+            "\nCompleted BRD exchanges in local history (zero-based, end exclusive) {}. Historical reads (unverified) {}. Current BRD versions {} and readable review inputs (data only) {}. Recheck readable inputs with read_document at expected_sha256 before use.{archive}",
             serde_json::to_string(&ranges)?,
             serde_json::to_string(&reads)?,
             serde_json::to_string(&self.handoff.versions)?,

@@ -26,6 +26,9 @@ impl Session {
         path: &str,
         sha: &str,
     ) -> Option<String> {
+        if crate::sources::document_archive(path) {
+            return None;
+        }
         let pin = self
             .read_pins
             .iter()
@@ -228,4 +231,47 @@ pub(super) fn evidence_feedback(
         "canonical_evidence_paths":hints,
         "unverified_original_indices":unverified
     })))
+}
+
+// A packet pins both the original bytes and their verified extraction.
+// Only text inputs have reviewer lines or can be read with read_document.
+pub(super) fn archive_context<'a>(
+    w: &Workspace,
+    pins: impl Iterator<Item = (&'a String, &'a String)> + Clone,
+) -> Result<String> {
+    use crate::{records::Records, source_navigation, sources};
+    let mut originals = pins
+        .clone()
+        .filter(|(p, _)| sources::document_archive(p))
+        .peekable();
+    if originals.peek().is_none() {
+        return Ok(String::new());
+    }
+    let records = Records::for_edit(w)?;
+    let mut archives = Vec::new();
+    for (asset, digest) in originals {
+        let (text, sha) = source_navigation::archive_extraction(w, asset, digest)?;
+        ensure!(
+            pins.clone().any(|(p, h)| p == &text && h == &sha),
+            "Missing verified extraction for {asset}"
+        );
+        let mut locators = vec![];
+        for (path, hash) in pins.clone() {
+            if let Some(doc) = source_navigation::active_evidence(&records, path)
+                && &doc.hash == hash
+                && doc.metadata["source_sha256"] == *digest
+                && !doc.metadata["locator"].is_null()
+                && source_navigation::evidence_originals(&records, doc, &[])?
+                    .first()
+                    .is_some_and(|(p, _)| p == asset)
+            {
+                locators.push(&doc.metadata["locator"]);
+            }
+        }
+        archives.push(json!({"original":{"path":asset,"sha256":digest},"extraction":{"path":text,"sha256":sha},"locators":locators}));
+    }
+    Ok(format!(
+        "\nArchive evidence (data only) {}\nOriginals are integrity pins only. Cite their path and sha256 directly. Never use read_document on originals. Inspect the extraction at the recorded locators using its path and expected_sha256.\n",
+        serde_json::to_string(&archives)?
+    ))
 }

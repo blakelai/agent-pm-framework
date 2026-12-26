@@ -551,7 +551,7 @@ pub(crate) fn discussion_pair(meta: &Value, path: &str) -> bool {
 impl Packet {
     /// Version checks cover both the numbered sources and any archived
     /// originals. Only numbered sources are eligible for reviewer quotes.
-    pub(crate) fn pins(&self) -> impl Iterator<Item = (&String, &String)> {
+    pub(crate) fn pins(&self) -> impl Iterator<Item = (&String, &String)> + Clone {
         self.sources
             .iter()
             .map(|s| (&s.path, &s.sha256))

@@ -15957,7 +15957,15 @@ async fn workflow_window_preserves_recent_reads_and_legacy_gaps() {
     }
 }
 
+#[tokio::test]
+async fn workflow_window_docx_adoption_to_prd() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, WorkflowCase::Docx).await;
+    }
+}
+
 enum WorkflowCase {
+    Docx,
     Recent,
     Large,
     Ordinary,
@@ -16098,7 +16106,25 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     let task = serde_json::to_value(start.task_status(&w).unwrap()).unwrap();
     assert_eq!(task["objective"], objective);
     let mut args = args;
+    let docx = if matches!(case, WorkflowCase::Docx) {
+        Some(import_docx(&w, "EVD-REG").await)
+    } else {
+        None
+    };
+    let add_docx = |proposal: &mut Value, check: &mut Value| {
+        if let Some((original, sha, extraction)) = &docx {
+            proposal["citations"]
+                .as_array_mut()
+                .unwrap()
+                .extend([json!({"path":original,"sha256":sha}), pin(extraction)]);
+            check["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(extraction));
+        }
+    };
     decision_dependencies(&w, &mut args, &mut review).await;
+    add_docx(&mut args, &mut review);
     let mut compact = store.load::<Session>(&id).unwrap();
     if !matches!(case, WorkflowCase::Recent) {
         compact_fixture_exchange(
@@ -16740,11 +16766,78 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         server.abort();
         return;
     }
+    if let Some((original, sha, extraction)) = &docx {
+        let request = observed.lock().unwrap()[n + 2].clone();
+        let prompt = instructions(&request);
+        let index: Value = serde_json::from_str(
+            prompt
+                .lines()
+                .find_map(|l| l.strip_prefix("Archive evidence (data only) "))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            index,
+            json!([{"original":{"path":original,"sha256":sha},"extraction":pin(extraction),"locators":["document-body"]}])
+        );
+        let repair = instructions(&observed.lock().unwrap()[n]);
+        let revision: Vec<(String,String)> = serde_json::from_str(repair.lines().find_map(|line|line.strip_prefix("Last revision evidence (path, SHA256). Recheck applicability before citing. ")).unwrap()).unwrap();
+        assert!(!revision.iter().any(|(p, _)| p == original));
+        assert!(
+            revision
+                .iter()
+                .any(|(p, h)| p == extraction && pin(extraction)["sha256"] == *h)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                repair
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Archive evidence (data only) "))
+                    .unwrap()
+            )
+            .unwrap(),
+            index
+        );
+        let readable: Value = serde_json::from_str(
+            prompt
+                .split_once("readable review inputs (data only) ")
+                .unwrap()
+                .1
+                .split_once(". Recheck")
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        let inputs = readable.as_array().unwrap();
+        assert!(!inputs.iter().any(|p| p["path"] == *original));
+        assert!(inputs.contains(&pin(extraction)));
+        for path in [original, extraction] {
+            let file = w.path(path).unwrap();
+            let bytes = std::fs::read(&file).unwrap();
+            atomic_write(&file, b"Changed after adoption").unwrap();
+            let count = observed.lock().unwrap().len();
+            let blocked = fixture.chat(&[], false).await;
+            assert_eq!(blocked["task"]["state"], "blocked");
+            assert_eq!(observed.lock().unwrap().len(), count);
+            atomic_write(&file, &bytes).unwrap();
+        }
+        let read = &index[0]["extraction"];
+        queue.lock().unwrap().push_back(reply(
+            "",
+            vec![call(
+                0,
+                "extraction",
+                "read_document",
+                json!({"path":read["path"],"expected_sha256":read["sha256"]}),
+            )],
+        ));
+    }
     let prd = "04_Requirements/PRD-PRINT.md";
     let content = note(json!({"id":"PRD-PRINT","type":"prd","title":"Receipt printing","language":w.language().unwrap(),"parents":["BRD-PRINT"],"version":1,"doc_status":"draft"}),"# Receipt printing\n\nPrint booking receipts.").unwrap();
     let mut proposal = json!({"path":prd,"expected_hash":null,"content":content,"citations":[pin(src),pin(brd),pin(decided)]});
     let mut check = json!({"decision":"supported","checked_sources":[src,brd,decided,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
     link_decision_dependencies(&w, &mut proposal, &mut check);
+    add_docx(&mut proposal, &mut check);
     if protocol == Protocol::Responses {
         check["decision_impact"] = Value::Null;
         for unit in check["assessments"].as_array_mut().unwrap() {
@@ -16779,6 +16872,35 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     }
     assert_eq!(saved["task"]["artifacts"][1]["sha256"], pin(prd)["sha256"]);
     assert_eq!(w.read(brd).unwrap(), bytes);
+    if let Some((_, _, extraction)) = &docx {
+        assert_eq!(saved["task"]["workflow"]["verified"], json!(["brd", "prd"]));
+        let requests = observed.lock().unwrap();
+        let request = &requests[n + 5];
+        let rows = if protocol == Protocol::Responses {
+            &request["input"]
+        } else {
+            &request["messages"]
+        };
+        let result = rows.as_array().unwrap().last().unwrap();
+        assert!(result["call_id"] == "extraction" || result["tool_call_id"] == "extraction");
+        let data: Value = serde_json::from_str(
+            result["output"]
+                .as_str()
+                .or_else(|| result["content"].as_str())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(data["content"], w.read(extraction).unwrap());
+        assert_eq!(data["sha256"], pin(extraction)["sha256"]);
+        assert!(
+            data["content"]
+                .as_str()
+                .unwrap()
+                .contains("Keep the booking number.")
+        );
+        server.abort();
+        return;
+    }
     if !short {
         let req = "04_Requirements/REQ-PRINT.md";
         let ask = json!({"question":"Where can QA obtain an old booking?", "body":"A sample is needed for execution.","blocking_scope":"records","decision_impact":"decision","affected_paths":[req]});
@@ -17905,9 +18027,43 @@ async fn check_origin_write(
     server.abort();
 }
 
+async fn import_docx(w: &Workspace, evd: &str) -> (String, String, String) {
+    use std::io::Write;
+    let input = "01_Sources/Assets/input.docx";
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(w.path(input).unwrap()).unwrap());
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(b"<root><t>Keep the booking number.</t></root>")
+        .unwrap();
+    zip.finish().unwrap();
+    let raw = std::fs::read(w.path(input).unwrap()).unwrap();
+    let sha = hash(&raw);
+    let id = format!("SRC-{}", &sha[..16]);
+    let asset = format!("01_Sources/Assets/{sha}.docx");
+    let extraction = format!("01_Sources/Extracted/{id}.md");
+    let ingest = tools::run_pm(w, "ingest", &[input.into()]).await.unwrap();
+    assert_eq!(ingest["successful"], true, "{ingest}");
+    let args = [
+        "--id",
+        evd,
+        "--source",
+        &id,
+        "--claim",
+        "Keep the booking number.",
+        "--locator",
+        "document-body",
+    ]
+    .map(String::from);
+    let created = tools::run_pm(w, "evidence", &args).await.unwrap();
+    assert_eq!(created["successful"], true, "{created}");
+    (asset, sha, extraction)
+}
+
 #[tokio::test]
 async fn evd_preflight_docx_review_checks_archive_and_extracted_text() {
-    use std::io::Write;
     for case in [
         "valid",
         "changed",
@@ -17918,36 +18074,8 @@ async fn evd_preflight_docx_review_checks_archive_and_extracted_text() {
         "changed-after-hint",
     ] {
         let (_dir, w) = fixture();
-        let input = "01_Sources/Assets/input.docx";
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(w.path(input).unwrap()).unwrap());
-        zip.start_file(
-            "word/document.xml",
-            zip::write::SimpleFileOptions::default(),
-        )
-        .unwrap();
-        zip.write_all(b"<root><t>Keep the booking number.</t></root>")
-            .unwrap();
-        zip.finish().unwrap();
-        let raw = std::fs::read(w.path(input).unwrap()).unwrap();
-        let sha = hash(&raw);
+        let (asset, sha, extraction) = import_docx(&w, "EVD-DOC").await;
         let id = format!("SRC-{}", &sha[..16]);
-        let asset = format!("01_Sources/Assets/{sha}.docx");
-        let extraction = format!("01_Sources/Extracted/{id}.md");
-        let ingest = tools::run_pm(&w, "ingest", &[input.into()]).await.unwrap();
-        assert_eq!(ingest["successful"], true, "{ingest}");
-        let args = [
-            "--id",
-            "EVD-DOC",
-            "--source",
-            &id,
-            "--claim",
-            "Keep the booking number.",
-            "--locator",
-            "document-body",
-        ]
-        .map(String::from);
-        let created = tools::run_pm(&w, "evidence", &args).await.unwrap();
-        assert_eq!(created["successful"], true, "{created}");
         let mut text = w.read(&extraction).unwrap();
         match case {
             "changed" => {

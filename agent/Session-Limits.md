@@ -37,7 +37,7 @@ Older sessions remain readable. Missing historical counts and usage stay unknown
 
 ## Workflow handoff
 
-After you confirm a linked BRD revision and continue the workflow, Chat checks the actual save, review, published decisions and current evidence again. The next author request carries the task objective, progress, current BRD version and hashes, decision receipts and evidence locators. Use `read_document` with the recorded path and `expected_sha256` to inspect a source again. A read reference identifies a prior read and grants no permission.
+After you confirm a linked BRD revision and continue the workflow, Chat checks the actual save, review, published decisions and current evidence again. The next author request carries the task objective, progress, current BRD version and hashes, decision receipts and evidence locators. Use `read_document` with the recorded path and `expected_sha256` to inspect readable inputs. For imported DOCX, PPTX and PDF materials, keep the original as an integrity pin and read the separately verified extraction at its own hash. Historical reads may be stale. A read reference identifies a prior read and grants no permission.
 
 For the outgoing request only, Chat can replace the completed selection’s discovery and repair exchanges and later verified BRD writes with their local history ranges. User input and the active operation stay in the conversation. Parallel calls, uncertain boundaries, converted provider history and missing execution records keep the ordinary replay behavior. The original exchanges remain in the saved session for inspection and rewind. This projection changes neither the request ledger nor the checks required to apply a preview.
 
