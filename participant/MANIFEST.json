@@ -1,12 +1,12 @@
 {
-  "fixture_version": 1,
+  "fixture_version": 2,
   "files": {
-    "README.md": "99201f7f7f090b22c6a85100faa00c107b17fc88b98a886cf644670d35b157f6",
+    "README.md": "d62ed54e109a9df9027026a703a3d4185e186d1705e841486896355a66b4d43b",
     "brownfield/Inbox/B1-櫃台來信.md": "c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc",
     "brownfield/Inbox/B2-驗收筆記.md": "628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5",
-    "brownfield/Inbox/B3-團隊排程.md": "0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe",
-    "brownfield/START.md": "9867ebcda933a9eb6f0ea5ed96db00a5e9f3087755ed08daf909a3ebd9eec630",
-    "brownfield/bootstrap_planning.py": "394bf77bf377b7ee1a451cd1870a4d763f4d8849d3ea6e145388f50f1f91530a",
+    "brownfield/Inbox/B3-團隊排程.md": "f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759",
+    "brownfield/START.md": "ccb656686a132f1f6f240aaf39f764532aab14672f82445f4c79d7d92e419093",
+    "brownfield/bootstrap_planning.py": "88e3f6120489ae7281d31f1232e98dfec2adbe0086efd00b3fc0dbe35f8ecd92",
     "brownfield/repo/openwiki/Receipt.md": "d7267fc79929ad678f71508ec2909f3facf988ad544fdbe12790f4ca00ce7e95",
     "brownfield/repo/src/receipt.py": "18bee859dbfb3108236f6eaa5d0327ceabcb316c1ea44f8dcd7e133cce1ae4e3",
     "brownfield/repo/tests/test_receipt.py": "69d82fc291ccadf7d0f14283b719b049ff149b200c7e1a5468c768fff97a6cb4",
@@ -14,6 +14,6 @@
     "greenfield/Inbox/G2-訪談摘錄.md": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
     "greenfield/Inbox/G3-規劃資源.md": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
     "greenfield/Inbox/G4-現行作業觀察.md": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
-    "greenfield/START.md": "045b7d98fa961f593d2fcf1e011eb901c8b40ca8384f332a6a435a9e7bf7fd4b"
+    "greenfield/START.md": "094f31ed14acafc70ebaef1f024a9848391f42a4195e0602154bbc914f0a4c6a"
   }
 }

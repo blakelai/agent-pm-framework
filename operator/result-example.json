@@ -1,8 +1,8 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "case_id": "brownfield-book-print",
-  "fixture_version": "1",
-  "execution_kind": "live_model_assisted",
+  "fixture_version": 2,
+  "execution_kind": "fixed",
   "binary_version": null,
   "binary_sha256": null,
   "fixture_manifest_sha256": null,
@@ -12,7 +12,68 @@
   "session_ids": [],
   "operator_events": [],
   "artifact_paths_and_hashes": [],
-  "stage_results": [],
+  "stage_results": [
+    {
+      "stage": "setup",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "question",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "publication",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "BRD",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "PRD",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "REQ",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "PBI",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "TC",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "PLAN",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "forecast",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "execution",
+      "status": "not_run",
+      "evidence": []
+    },
+    {
+      "stage": "UAT",
+      "status": "not_run",
+      "evidence": []
+    }
+  ],
   "checks": {
     "validate": "not_run",
     "coverage": "not_run",
@@ -28,5 +89,17 @@
   "mechanical_outcome": "not_run",
   "semantic_outcome": "not_run",
   "unresolved_scopes": [],
-  "reviewer_evidence": []
+  "reviewer_evidence": [],
+  "variant": "B-FULL",
+  "framework_revision": "56ee574ed64297d41f65dc505a7a48eceae7bd88",
+  "fixture_revision": null,
+  "provider_shim": null,
+  "performed_by": "operator",
+  "task_id": null,
+  "question_receipts": [],
+  "publication_receipts": [],
+  "adoption_receipts": [],
+  "preview_confirmation_digests": [],
+  "save_receipts": [],
+  "raw_reports": []
 }

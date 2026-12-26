@@ -18,9 +18,10 @@ def table_edit(separator, rows):
     return block + "\n", block + "".join("| " + " | ".join(row) + " |\n" for row in rows) + "\n"
 
 
-def apply(vault):
+def apply(vault, original=False):
     source = Path(__file__).parent / "Inbox/B3-團隊排程.md"
-    if hashlib.sha256(source.read_bytes()).hexdigest() != "0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe":
+    expected = "0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe" if original else "f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759"
+    if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
         raise ValueError("B3 changed; review the fixture allocations before use")
     iterations, people = [], []
     for sprint, (label, start, end, dev, qa) in enumerate(PERIODS, start=1):
@@ -58,5 +59,6 @@ def apply(vault):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("vault", type=Path, help="freshly initialized disposable Vault")
+    parser.add_argument("--original", action="store_true", help="Use only with the original B3 input")
     args = parser.parse_args()
-    apply(args.vault.resolve(strict=True))
+    apply(args.vault.resolve(strict=True), args.original)

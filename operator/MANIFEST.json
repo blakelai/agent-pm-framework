@@ -1,8 +1,11 @@
 {
-  "fixture_version": 1,
+  "fixture_version": 2,
   "files": {
-    "OPERATOR-ONLY.md": "676adbdc407c4aef0b1468b53d4e1efd9640493637595887f842090b84f46a9d",
+    "B3-original.md": "0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe",
+    "OPERATOR-ONLY.md": "258722eb195bb5a2bb9e0af3aec18e67ea1683e042823bb31c7ac6aa4be1dba5",
     "check_brownfield_bootstrap.py": "b2ef03c0d3771a344e05d4b39208fe62b87f537cb6de7a81c80cb10e571a3b11",
-    "result-example.json": "f907ada962ca260fa53c4ffae023e6f3237b85f2da7b21107709d06448011297"
+    "check_handoff.py": "dbbcb7e8be2e412fe6396b072a4bdd2aa0777a53c1af9728459dfcfce797af1c",
+    "preflight.py": "a11764271d355987dbdd9141bb16be10000a32ed274f24b0951d636afe65b285",
+    "result-example.json": "b7ac67f8504b8e432f4378855ffb3f4fbf599d8e69e1e726c4529354d8cd477f"
   }
 }
