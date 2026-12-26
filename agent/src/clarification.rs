@@ -233,6 +233,32 @@ pub fn ask_metadata(w: &Workspace, args: &Value, id: &str, session: &str) -> Res
     }
     let records = Records::load(w)?;
     scope(&records, &meta).context(InvalidQuestionScope)?;
+    // Validate new scope only. Historical Questions remain readable.
+    for path in list(&meta, "affected_paths")? {
+        ensure!(
+            records.scope_path(&path)? == path
+                && !path.contains('\\')
+                && !path.chars().any(char::is_control),
+            InvalidQuestionScope
+        );
+        let existing = records.active.iter().find(|d| d.path == path);
+        if existing.map_or_else(
+            || {
+                path.rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.starts_with("BRD-"))
+            },
+            |d| d.kind == "brd",
+        ) {
+            records.brd_target(&path).context(InvalidQuestionScope)?;
+        }
+    }
+    for id in list(&meta, "affected_ids")? {
+        let d = records.by_id(&id)?;
+        if d.kind == "brd" {
+            records.brd_target(&d.path).context(InvalidQuestionScope)?;
+        }
+    }
     if args.get("draft_context").is_some() {
         meta["draft_context"] =
             draft_context::capture(&records, &meta, list(args, "draft_context")?)

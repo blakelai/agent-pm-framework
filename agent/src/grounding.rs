@@ -34,7 +34,7 @@ Timeout, atomicity, retry, compensation, initial states and business benefits ne
 or explicit premises and reasoning. Unknowns honestly left pending are acceptable in an independent draft.
 For AC and test-case design, check the expected behavior against its supplied source. A hypothetical precondition or proposed step does not assert that representative data, an environment, access or a time slot is available. Missing execution prerequisites alone do not require clarification or revision of a grounded design; accept them as pending execution. Challenge unsupported claims of availability, actual results or authorization. If a missing rule would change the expected result itself, identify the affected unit and decision; keep independent designs eligible.
 Check quantified claims, causes, impacts, guarantees, defaults, absence claims, and inherited assertions.
-If the only gap is an incidental claim about unavailable evidence or execution results, return revise_draft with exact findings and empty question/body. The author must remove the claim or qualify what the supplied evidence establishes, and resubmit for full review. Do not use revision for missing business premises, scope, permissions, or decisions about intended behavior. Ask only if the missing premise changes an identifiable deliverable now. Inspect the supplied existing-system evidence. For a fact irrelevant to that deliverable, omit or qualify the claim. When a candidate itself lists a question, independently test its necessity: compare plausible answers against the requested observable outcome. Uncertain correspondence between current-system artifacts, labels, or components can stay an explicit evidence limitation when the requested behavior and acceptance criteria remain identical. If the author elevated that limitation into a prerequisite, request a wording revision; do not send the question to the operator. If choosing between genuinely different requested outcomes changes scope or acceptance, ask. For material missing premises return needs_clarification with the affected
+Use decision_scope to distinguish published decisions, open limits and evidence. Compare each claim with the exact authorized behavior and its qualifications. A deferral covers only its stated issue. Deferring timing or exceptions does not authorize a feature, a promise to consider adopting it later, or an expanded pending decision. Treat unsupported or contradictory additions, invented scope, questionable citations and missing mechanical details as wording when removal or correction preserves the authorized deliverable. Return revise_draft without a question for those defects alone. Never use revision to choose between genuinely required outcomes. Ask only if the missing premise changes an identifiable deliverable now. Inspect the supplied existing-system evidence. For a fact irrelevant to that deliverable, omit or qualify the claim. When a candidate itself lists a question, independently test its necessity: compare plausible answers against the requested observable outcome. Uncertain correspondence between current-system artifacts, labels, or components can stay an explicit evidence limitation when the requested behavior and acceptance criteria remain identical. If the author elevated that limitation into a prerequisite, request a wording revision; do not send the question to the operator. If choosing between genuinely different requested outcomes changes scope or acceptance, ask. For a material choice required by current work (needs_decision), cite the exact available evidence in the affected assessment, identify the missing choice and explain its observable consequence. Return needs_clarification with the affected
 packet unit_id, explanation and specific questions/material requests. The question and body must use
 the packet's document_language. List distinct decisions in impact order with stable ties. For each decision finding, give its ready question, or set deferred_until to the exact text of a ready material question in this review. For an already-open prerequisite, restate it as a ready question with the same scope. Deferred findings cannot serve as prerequisites. Group findings about the same decision under identical question text. The top-level question summarizes the first ready decision.
 For supported or revise_draft omit top-level decision_impact. In a clarification body, name what the inspected source establishes, the precise missing premise and the affected work.
@@ -1383,9 +1383,8 @@ impl Packet {
         schema
     }
 
-    // The optional adoption annotation reports a judgment after a save. It
-    // cannot authorize one. Preserve the 0.1.10 evidence contract for all
-    // persisted packet identities, including interrupted confirmations.
+    // Adoption annotations cannot authorize a save. Keep them out of the
+    // authorization schema digest. Policy and packet changes require fresh review.
     fn authorization_spec(&self) -> ToolSpec {
         let mut schema = spec();
         if self.delivery_focused {
@@ -1406,13 +1405,58 @@ impl Packet {
     pub(crate) fn wire(&self) -> Result<Value> {
         let mut packet = serde_json::to_value(self)?;
         let bodies = self.decision_bodies();
+        let meta = parse_note(&self.candidate)?.0;
+        // Derive scope from the same pinned records as citation validation.
+        // The author cannot promote an open Question through candidate metadata.
+        let mut published = Vec::new();
+        let mut context_only = Vec::new();
+        let mut held = Vec::new();
+        for (i, source) in self
+            .sources
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.question_context())
+        {
+            let Ok((question, _)) = parse_note(&source.content) else {
+                continue;
+            };
+            let row = json!({
+                "question_source_id": i+1, "id": question["id"],
+                "scope": question["blocking_scope"], "affected_paths": question["affected_paths"],
+                "affected_ids": question["affected_ids"]
+            });
+            if self.resolved_answers.get(&source.path).is_some_and(|a| {
+                a.question_sha256 == source.sha256
+                    && bodies.iter().any(|b| b.question_id == a.question_id)
+            }) {
+                published.push(row);
+            } else {
+                if question["workflow_status"] == "open"
+                    && question["id"].is_string()
+                    && meta["pending_decisions"].as_array().is_some_and(|items| {
+                        items.iter().any(|q| {
+                            q["id"] == question["id"] && q["question_sha256"] == source.sha256
+                        })
+                    })
+                {
+                    held.push(question["id"].clone());
+                }
+                context_only.push(row);
+            }
+        }
+        packet["decision_scope"] = json!({
+            "target": self.path,
+            "kind": meta["type"],
+            "published_with_decision_bodies": published,
+            "context_only_no_authority": context_only,
+            "held_question_ids": held
+        });
         if !bodies.is_empty() {
             packet["decision_bodies"] = json!(bodies);
             packet["decision_citation_rule"] = json!(
                 "For verified decisions quote only inside the matching decision_bodies interval (inclusive). Exclude both HTML marker lines, neighboring decisions and pending text. A locator records publication only. Do not infer additional scope or approval."
             );
         }
-        let meta = parse_note(&self.candidate)?.0;
         let capacity_source = meta["capacity_source"].as_str();
         for (i, source) in packet["sources"]
             .as_array_mut()
@@ -1630,6 +1674,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 
 #[derive(Debug)]
 enum ContractConflict {
+    PartialOverlap(usize, usize),
     PlanningOnly(Vec<usize>),
     EmptySupport(Vec<usize>),
     BlankRows(Vec<(usize, usize, usize, usize)>),
@@ -1643,6 +1688,10 @@ enum ContractConflict {
 impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PartialOverlap(unit, source) => write!(
+                f,
+                "Partial overlap in unit {unit}, source {source}. Recheck the original lines and return minimal disjoint spans without expanding support. Report unsupported claims."
+            ),
             Self::PlanningOnly(ids) => write!(
                 f,
                 "Planning-only evidence for units {ids:?}. Recheck against independent original sources for each row. Cite the actual inputs to the calculation or report missing support. Do not add unrelated citations."
@@ -1740,7 +1789,7 @@ fn decode_sources(
         .context("Expected assessments")?
     {
         let unit = a["unit_id"].as_u64().context("Missing unit ID")? as usize;
-        let mut spans = Vec::new();
+
         for q in a["evidence"].as_array_mut().context("Expected evidence")? {
             let n = q["source_id"].as_u64().context("Invalid quote source")? as usize;
             let source = packet
@@ -1755,13 +1804,6 @@ fn decode_sources(
                 "Invalid source {n} lines {start}..{end} ({} lines)",
                 rows.len()
             );
-            ensure!(
-                !spans
-                    .iter()
-                    .any(|&(id, lo, hi)| id == n && start <= hi && lo <= end),
-                "Duplicate or overlapping evidence in source {n}"
-            );
-            spans.push((n, start, end));
             let quote = &source.content[rows[start - 1].start..rows[end - 1].end];
             ensure!(
                 quote.chars().count() <= 16000,
@@ -1887,7 +1929,66 @@ fn check_deferred_units(
     Ok(())
 }
 
+// Every raw locator has already been resolved against the pinned bytes.
+// Only overlapping pairs need an additional authority check. Context on
+// other units or sources keeps its role under the ordinary review rules.
+fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<ContractConflict>> {
+    let mut partial = None;
+    for assessment in &mut review.assessments {
+        let evidence = &mut assessment.evidence;
+        let mut remove = BTreeSet::new();
+        for (i, a) in evidence.iter().enumerate() {
+            for (j, b) in evidence.iter().enumerate().take(i) {
+                if a.path != b.path || a.start_line > b.end_line || b.start_line > a.end_line {
+                    continue;
+                }
+                ensure!(
+                    !a.quote.trim().is_empty()
+                        && !b.quote.trim().is_empty()
+                        && packet.independent_quote(a, false)
+                        && packet.independent_quote(b, false),
+                    "Overlapping citations must be nonblank and within verified decision scope"
+                );
+                if a.start_line >= b.start_line && a.end_line <= b.end_line {
+                    remove.insert(i);
+                } else if b.start_line >= a.start_line && b.end_line <= a.end_line {
+                    remove.insert(j);
+                } else {
+                    let source = packet
+                        .sources
+                        .iter()
+                        .position(|s| s.path == a.path)
+                        .context("Unknown evidence source")?
+                        + 1;
+                    partial = Some(ContractConflict::PartialOverlap(assessment.unit_id, source));
+                }
+            }
+        }
+        // Compare all original pairs before removing anything. Never form a union.
+        for i in remove.into_iter().rev() {
+            evidence.remove(i);
+        }
+    }
+    if partial.is_some() {
+        ensure!(
+            matches!(review.decision, Decision::Supported),
+            "Partial overlap alongside unresolved findings"
+        );
+    }
+    Ok(partial)
+}
+
 fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
+    ensure!(
+        packet
+            .sources
+            .iter()
+            .map(|s| &s.path)
+            .collect::<BTreeSet<_>>()
+            .len()
+            == packet.sources.len(),
+        "Ambiguous source inventory"
+    );
     let mut blanks = vec![];
     let bad_roster = decode_sources(packet, &mut value, &mut blanks)?;
     // Only the validated wire format crosses this boundary. Historical observations
@@ -1917,6 +2018,7 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
+    let partial_overlap = normalize_evidence(packet, &mut review)?;
     let (metadata, body) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
     let mut short_span = None;
@@ -2092,6 +2194,19 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
             ensure!(
                 source.is_some_and(|s| s.content.contains(&evidence.quote)),
                 "Grounding evidence must quote the actual supplied source"
+            );
+        }
+        for id in &assessment.applies_decisions {
+            ensure!(
+                assessment.classification == Classification::Supported
+                    && bodies.iter().any(|b| b.question_id == *id
+                        && assessment
+                            .evidence
+                            .iter()
+                            .any(|e| e.path == packet.sources[b.source_id - 1].path
+                                && e.start_line.is_some_and(|n| n >= b.start_line)
+                                && e.end_line.is_some_and(|n| n <= b.end_line))),
+                "Each applied decision requires its matching verified decision body on the supported unit"
             );
         }
         let mut marker_only = false;
@@ -2503,6 +2618,9 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     if !planning_only.is_empty() {
         return Err(ContractConflict::PlanningOnly(planning_only).into());
     }
+    if let Some(error) = partial_overlap {
+        return Err(error.into());
+    }
     Ok(review)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2582,6 +2700,86 @@ mod first_discussion_replay {
     }
 
     #[test]
+    fn published_scope_and_held_limits_require_unit_level_provenance() {
+        let (packet, mut review) = recorded();
+        let wire = packet.wire().unwrap();
+        let scope = &wire["decision_scope"];
+        let body = &wire["decision_bodies"][0];
+        assert_eq!(scope["target"], packet.path);
+        assert_eq!(
+            scope["published_with_decision_bodies"][0]["id"],
+            body["question_id"]
+        );
+        assert_eq!(
+            scope["held_question_ids"][0],
+            scope["context_only_no_authority"][0]["id"]
+        );
+        assert!(scope["held_question_ids"][0].is_string());
+        assert_ne!(scope["held_question_ids"][0], body["question_id"]);
+        // The publication exists in the packet, but unit 3 cites only original sources.
+        review["assessments"][2]["applies_decisions"] = json!([body["question_id"]]);
+        let err = WireFormat::ResponsesStrictV1
+            .decode(&packet, review.clone())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("matching verified decision body"),
+            "{err}"
+        );
+        review["assessments"][2]["applies_decisions"] = json!([scope["held_question_ids"][0]]);
+        assert!(
+            WireFormat::ResponsesStrictV1
+                .decode(&packet, review)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn repeated_exact_risk_estimate_keeps_one_authorized_line() {
+        let (mut packet, _) = recorded();
+        let path = "01_Sources/Assets/CLARIFICATION-risk.md";
+        let text = "Expected effort is two days.";
+        let pending = "QA estimate pending.";
+        let content = format!("1\n2\n3\n4\n5\n6\n7\n{text}\n{pending}");
+        packet.sources = vec![Source {
+            path: path.into(),
+            sha256: hash(content.as_bytes()),
+            content,
+        }];
+        packet.resolved_answers.clear();
+        packet.path = "09_Operations/PLAN-RISK.md".into();
+        packet.document_language = "en".into();
+        packet.delivery_focused = false;
+        packet.partial_line = Some((path.into(), 8, text.into()));
+        packet.candidate = crate::workspace::note(
+            json!({"type":"delivery_plan","pending_decisions":[{"question":pending}]}),
+            &format!("## Estimate risk update\n{text}\n{pending}"),
+        )
+        .unwrap();
+        packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+        packet.units = review_units(&packet.candidate).unwrap();
+        let span = |end| json!({"source_id":1,"start_line":8,"end_line":end});
+        let mut review = json!({"decision":"supported","checked_sources":[1],"question":"","body":"","findings":[],"assessments":[
+        {"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},
+        {"unit_id":2,"classification":"supported","rationale":"Confirmed","evidence":[span(8)]},
+        {"unit_id":3,"classification":"unknown","rationale":"Pending","evidence":[]}]});
+        for format in [WireFormat::ResponsesStrictV1, WireFormat::Legacy] {
+            review["assessments"][1]["evidence"] = json!([span(8)]);
+            format.decode(&packet, review.clone()).unwrap();
+            review["assessments"][1]["evidence"] = json!([span(8), span(8)]);
+            assert_eq!(
+                format.decode(&packet, review.clone()).unwrap().assessments[1]
+                    .evidence
+                    .len(),
+                1
+            );
+            for hi in [9, 10] {
+                review["assessments"][1]["evidence"] = json!([span(8), span(hi)]);
+                assert!(format.decode(&packet, review.clone()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn request_51_identifies_the_mixed_units_without_reclassifying_them() {
         let (packet, review) = recorded();
         let error = WireFormat::ResponsesStrictV1
@@ -2611,9 +2809,27 @@ mod first_discussion_replay {
                 packet.candidate_sha256 = hash(packet.candidate.as_bytes());
                 packet.units = review_units(&packet.candidate).unwrap();
                 review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":13,"classification":"unknown","evidence":[],"rationale":"Decision still open.","applies_decisions":null}));
+                let original = review.clone();
                 let result = WireFormat::ResponsesStrictV1.decode(&packet, review);
                 if valid {
-                    result.unwrap();
+                    let expected = serde_json::to_value(result.unwrap()).unwrap();
+                    let mut duplicate = original.clone();
+                    let evidence = duplicate["assessments"][2]["evidence"]
+                        .as_array_mut()
+                        .unwrap();
+                    evidence.push(evidence[0].clone());
+                    for format in [WireFormat::ResponsesStrictV1, WireFormat::Legacy] {
+                        let mut input = duplicate.clone();
+                        if format.legacy() {
+                            WireFormat::ResponsesStrictV1
+                                .canonicalize(&packet, &mut input)
+                                .unwrap();
+                        }
+                        assert_eq!(
+                            serde_json::to_value(format.decode(&packet, input).unwrap()).unwrap(),
+                            expected
+                        );
+                    }
                 } else {
                     assert!(result.unwrap_err().to_string().contains("[7, 12]"));
                 }

@@ -7,6 +7,7 @@ use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
 
+pub(crate) const BRD_TARGET: &str = "Expected an exact managed BRD path. Retry with the existing unique BRD path and ID or create 04_Requirements/BRD-<key>.md with the unused filename stem as ID (ASCII letters, digits, _ or -, 80 bytes total). Use the same path for affected_paths.";
 pub const MANAGED: &[&str] = &[
     "00_Governance",
     "01_Sources/Notes",
@@ -420,6 +421,52 @@ impl Records {
             .context("Non-UTF-8 record path")?
             .to_owned())
     }
+    /// Identity only. A valid target conveys no permission to read, edit or approve.
+    pub(crate) fn brd_target<'a>(&'a self, path: &'a str) -> Result<&'a str> {
+        ensure!(
+            path.starts_with("04_Requirements/")
+                && path.ends_with(".md")
+                && !path.contains(['\\', '#', '|', '[', ']'])
+                && !path.chars().any(char::is_control)
+                && self.scope_path(path)? == path
+                && !Path::new(path)
+                    .iter()
+                    .any(|part| crate::vault_paths::excluded_document_component(part)
+                        || part.to_string_lossy().starts_with('.')),
+            "{BRD_TARGET}"
+        );
+        self.require_usable(path)?;
+        if self.workspace.path(path)?.try_exists()? {
+            let d = self
+                .active
+                .iter()
+                .find(|d| d.path == path)
+                .context(BRD_TARGET)?;
+            let id = d.id.as_deref().context(BRD_TARGET)?;
+            ensure!(
+                d.kind == "brd" && self.by_id(id)?.path == path,
+                "{BRD_TARGET}"
+            );
+            return Ok(id);
+        }
+        let id = Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context(BRD_TARGET)?;
+        identifier(id).context(BRD_TARGET)?;
+        ensure!(
+            id.starts_with("BRD-")
+                && id.len() > 4
+                && !self
+                    .active
+                    .iter()
+                    .chain(self.invalid.iter().map(|(d, _)| d))
+                    .any(|d| d.id.as_deref() == Some(id)),
+            "{BRD_TARGET}"
+        );
+        Ok(id)
+    }
+
     pub(crate) fn require_usable(&self, path: &str) -> Result<()> {
         if let Some((_, error)) = self.invalid.iter().find(|(d, _)| d.path == path) {
             bail!("{error}");

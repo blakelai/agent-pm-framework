@@ -205,15 +205,6 @@ impl Selection {
             "Finish or clear the active Goal before selecting a decision draft"
         );
         let q = records.by_id(id)?;
-        ensure!(
-            target.starts_with("04_Requirements/")
-                && target.ends_with(".md")
-                && !target.contains('\\')
-                && !target.chars().any(char::is_control)
-                && records.scope_path(target)? == target,
-            "Expected an exact managed BRD path"
-        );
-        records.require_usable(target)?;
         for receipt in receipts {
             let ClarificationReceipt::Published {
                 question,
@@ -242,11 +233,9 @@ impl Selection {
                     .iter()
                     .find(|d| d.path == target)
                     .context("Expected an active draft")?;
-                let name = records::string(&d.metadata, "id")?;
+                let name = records.brd_target(target)?.to_owned();
                 ensure!(
-                    records.by_id(&name)?.path == target
-                        && d.kind == "brd"
-                        && d.metadata["doc_status"] == "draft"
+                    d.metadata["doc_status"] == "draft"
                         && d.metadata["baseline_id"].is_null()
                         && row["sha256"] == d.hash,
                     "BRD differs from the published draft context or is not editable"
@@ -262,22 +251,16 @@ impl Selection {
                     anchor.is_null(),
                     "Published draft is missing. Restore the verified BRD"
                 );
-                let name = std::path::Path::new(target)
-                    .file_stem()
-                    .and_then(|x| x.to_str())
-                    .context("Missing BRD ID")?;
-                records::identifier(name)?;
                 ensure!(
-                    row["sha256"].is_null()
-                        && name.starts_with("BRD-")
-                        && !records.active.iter().any(|d| d.id.as_deref() == Some(name))
-                        && !records
-                            .invalid
-                            .iter()
-                            .any(|(d, _)| d.id.as_deref() == Some(name)),
+                    row["sha256"].is_null(),
                     "Expected an absent BRD with a new BRD- ID"
                 );
-                (Action::Create, name.to_owned(), None, None)
+                (
+                    Action::Create,
+                    records.brd_target(target)?.to_owned(),
+                    None,
+                    None,
+                )
             };
             let selection = Self {
                 action,

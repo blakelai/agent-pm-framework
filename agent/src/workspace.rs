@@ -442,6 +442,14 @@ impl Workspace {
             m["language"] == self.language()?,
             "Draft language must match project Settings"
         );
+        if m["type"] == "brd" {
+            let records = crate::records::Records::for_edit(self)?;
+            ensure!(
+                records.brd_target(relative)? == m["id"],
+                "{}",
+                crate::records::BRD_TARGET
+            );
+        }
         if m["type"] == "pbi" && m["work_type"] == "enabler" && !m["origins"].is_null() {
             crate::records::Records::load(self)?
                 .targets(m.get("origins"), crate::validation::ENABLER_ORIGINS)

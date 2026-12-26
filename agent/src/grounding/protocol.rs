@@ -231,6 +231,15 @@ impl Observation {
     // Existing evidence-specific markers retain their wire representation.
     // A shape diagnosis alone cannot distinguish two different bad responses.
     fn repair_marker(&self, error: &anyhow::Error) -> Option<String> {
+        if matches!(
+            error.downcast_ref::<ContractConflict>(),
+            Some(ContractConflict::PartialOverlap(..))
+        ) {
+            return Some(format!(
+                "partial-overlap-v1:{}",
+                hash(self.response.as_ref()?.to_string().as_bytes())
+            ));
+        }
         if error.is::<AssessmentFields>() {
             return Some(format!(
                 "assessment-fields-v1:{}",
