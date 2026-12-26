@@ -319,13 +319,18 @@ impl AuthorContext {
             ),
             None => String::new(),
         };
-        collapse_reads(&mut wire_history);
+
         let pins = if s.selection().is_some()
             && let Some(packet) = s.check_revision_pins(&runtime.workspace)?
         {
-            let pins = packet.pins().collect::<Vec<_>>();
+            let archive = source_refs::archive_context(&runtime.workspace, packet.pins())?;
+            let pins = packet
+                .sources
+                .iter()
+                .map(|s| (&s.path, &s.sha256))
+                .collect::<Vec<_>>();
             format!(
-                "\nLast revision evidence (path, SHA256). Recheck applicability before citing. {}\n",
+                "\nLast revision evidence (path, SHA256). Recheck applicability before citing. {}{archive}\n",
                 serde_json::to_string(&pins)?
             )
         } else {
@@ -346,9 +351,11 @@ impl AuthorContext {
             &runtime.workspace,
             &receipts,
             available,
-            &wire_history,
+            &mut wire_history,
             archived_items,
         )?;
+        // Ordinals must refer only to reads that survived the task window.
+        collapse_reads(&mut wire_history);
         ensure!(
             task.len() < available,
             "Governance context too large with clarification receipts"

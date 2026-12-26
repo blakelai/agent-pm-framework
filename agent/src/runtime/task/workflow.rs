@@ -3,6 +3,7 @@
 use super::*;
 use continuation::{ArchivedSelection, DraftSave};
 use std::collections::BTreeMap;
+mod window;
 
 #[derive(Serialize)]
 pub struct Progress {
@@ -10,6 +11,9 @@ pub struct Progress {
     requested: Vec<&'static str>,
     verified: Vec<String>,
     next: Option<&'static str>,
+    // Ephemeral proof for this projection, never persisted or accepted as input.
+    #[serde(skip)]
+    handoff: window::Handoff,
 }
 
 // Only an explicit list gives machine-checkable draft criteria. Never infer
@@ -142,6 +146,7 @@ impl Session {
         }
         let requested = order.unwrap_or_default();
         let mut verified = vec![];
+        let mut handoff = window::Handoff::default();
         let mut current = true;
         // Use one ledger and one domain inventory for the entire projection.
         let receipts = self.clarification_receipts(w)?;
@@ -197,6 +202,11 @@ impl Session {
                     save.args["expected_hash"].as_str(),
                 )?
             {
+                if let Some(operations) = children.get(path.as_str())
+                    && let Some(version) = d.metadata["version"].as_i64()
+                {
+                    handoff.record(self, operations, &history[path], review, version);
+                }
                 if !verified.contains(&d.kind) {
                     verified.push(d.kind.clone());
                 }
@@ -227,6 +237,7 @@ impl Session {
             requested,
             verified,
             next,
+            handoff,
         });
         Ok(())
     }

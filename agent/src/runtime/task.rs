@@ -393,7 +393,7 @@ impl Session {
         w: &Workspace,
         receipts: &[ClarificationReceipt],
         available: usize,
-        wire_history: &[Value],
+        wire_history: &mut Vec<Value>,
         archived_items: usize,
     ) -> Result<String> {
         let mut prompt = String::new();
@@ -433,6 +433,16 @@ impl Session {
                 data = serde_json::to_string(task)?;
             }
             prompt.push_str(&data);
+            if let Some(progress) = &task.workflow {
+                progress.project_history(
+                    self,
+                    w,
+                    wire_history,
+                    archived_items,
+                    &mut prompt,
+                    available,
+                )?;
+            }
             prompt.push('\n');
         }
         if self.selection().is_none()
