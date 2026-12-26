@@ -1727,7 +1727,7 @@ impl Runtime {
         if s.status == Status::WaitingDraftReview {
             return self.save(s);
         }
-        s.start_task_turn()?;
+        s.start_task_turn(&self.workspace)?;
         s.status = Status::Running;
         s.error = None;
         s.provider_destination = Some(crate::config::canonical_provider_endpoint(
@@ -1842,6 +1842,10 @@ impl Runtime {
             return Ok(event);
         }
 
+        // Superseding a scoped action does not release its parent for authoring.
+        if s.selection().is_some() {
+            s.chat_objective = None;
+        }
         s.archive_selection();
         let digest = hash(correction.text.as_bytes());
         let superseded_preview = s

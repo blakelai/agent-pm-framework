@@ -156,7 +156,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/answer QUESTION-ID TEXT` | Associate actual input with one open question; resume its originating session first |
 | `/questionnaire export PATH`, `/questionnaire import PATH` | Edit the current clarification round as Markdown and review the answers in Chat. [Questionnaire workflow](Clarification.md#edit-a-markdown-questionnaire) |
 | `/decision-draft` | List this Chat’s pending BRD operations and explain unavailable targets. |
-| `/decision-draft ACTION QUESTION_ID BRD_PATH` | Preview one BRD using a published decision. Choose `create` or `revise`. |
+| `/decision-draft ACTION QUESTION_ID BRD_PATH` | Preview one BRD using a published decision. Choose `create`, `revise` or `revise-only`. |
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
 | `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
 | `/resume [ID]` | Choose a saved conversation or load it directly by ID |
@@ -276,7 +276,22 @@ An ordinary message starts a `chat` task unless an explicit Goal is active. Answ
 
 A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Continue preserves an unfinished [selected operation](#prepare-a-selected-brd) across author replies and request failures. A confirmed save or explicit cancellation ends this retry path. The publication and review history remain available through the existing receipts.
 
-The runtime stores only the accepted Chat input index alongside the existing session state. It reads the original input from append-only history even after compaction. Old sessions without that index retain any explicit Goal or selection and acquire no inferred objective. The provider receives current task data separately from historical messages. When repeating a Chat objective would exceed the instruction limit, the runtime verifies the complete input in the outgoing messages and points to its position. If compaction removed the input and the objective cannot fit in the instructions, Chat stops before contacting the provider. Start a new session with a shorter objective. Local status retains the original text and task ID. Task data never grants tools, approval or permission to publish, and publication does not start a new task automatically.
+#### Continue a workflow across a BRD revision
+
+When the current Chat saved a reviewed BRD and subsequently published a decision for that revision, selecting **revise** links the single operation to the original task. The selected task exposes `parent_id`. Its instructions, tools, evidence and confirmation remain limited to that one Question and BRD. For an independent revision use `revise-only` in the typed command. Creating a BRD or selecting a different task’s draft does not restore an earlier request.
+
+After confirming the preview, check for `adopted`. Use `/continue` or `pm-agent chat --session ID --json` to resume the original task with the same ID, objective and Skills. The application verifies the selection, execution, current file and applied decision again. If the save lacks an applied unit, reselect the revision for review. After denial, select again or enter a new request. Continue cannot confirm a preview. A new ordinary request replaces the previous Chat objective.
+
+For a draft checklist, put the requested order on the last line of the original input. For example, to request one reviewed draft of each listed kind, enter
+
+```text
+$pm-workflow Draft the receipt printing changes from the supplied brief.
+Deliverables: BRD -> PRD -> REQ/PBI/TC -> plan
+```
+
+List only the requested kinds. `task.workflow` shows the active Skills, requested kinds, verified kinds and first missing kind in that order. The application checks local save and review evidence, current dependencies, validation errors and open questions. A final line such as `BRD -> PRD` also suggests an order. Only the explicit `Deliverables:` form defines completion by draft kind. For free-form requests, the author uses the original objective and receipts to choose unfinished work. Use an exact-path Goal for a specified set of files. Draft completion confers no approval, coverage or delivery commitment.
+
+The runtime stores the accepted Chat input index with the session and links resumed operations to it in the existing selection archive. It reads the original input from append-only history even after compaction. Old sessions without that index retain any explicit Goal or selection and acquire no inferred objective. The provider receives current task data separately from historical messages. When repeating a Chat objective would exceed the instruction limit, the runtime verifies the complete input in the outgoing messages and points to its position. If compaction removed the input and the objective cannot fit in the instructions, Chat stops before contacting the provider. Start a new session with a shorter objective. Local status retains the original text and task ID. Task data never grants tools, approval or permission to publish, and publication does not start a new task automatically.
 
 ### What Chat saved
 
@@ -368,7 +383,7 @@ Every model-requested MCP invocation is checked against user tool permissions, i
 
 After publication, enter `/decision-draft` in the originating Chat, even after a blank reply. Use `/resume` to reopen that Chat. Use Up/Down or the wheel to inspect the Question title, action and exact target. Enter or a click requests one independently reviewed preview. Esc closes the list without a model request. The BRD changes only when you choose **Apply reviewed draft**. An applied decision in the review determines adoption. Blocked and adopted targets appear as notices outside the list.
 
-You can also enter the full command. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
+You can also enter the full command. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. Use `revise-only` to leave the current workflow behind. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
 
 After a confirmed save that leaves adoption pending, select `revise` again in the same session for the same Question and path. Each revision needs a fresh review and confirmation. The application follows confirmed saves from the published version and requires the exact bytes of the latest revision. Restoring an earlier version, including the original published draft, blocks another revision. External edits or unrelated saves to that BRD after publication block the handoff, as does missing evidence. Finish or clear an active Goal separately before starting.
 

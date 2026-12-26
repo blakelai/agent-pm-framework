@@ -537,20 +537,7 @@ impl Workspace {
                     meta["type"] == m["type"],
                     "Preserve the existing BRD record type"
                 );
-                if m["version"].is_null() {
-                    ensure!(
-                        !meta["version"].is_null(),
-                        "Existing BRD has no recorded version; supply the verified positive revision explicitly"
-                    );
-                    m["version"] = meta["version"].clone();
-                }
-                let proposed = crate::records::positive_version(&m)?;
-                if !meta["version"].is_null() {
-                    ensure!(
-                        proposed >= crate::records::positive_version(&meta)?,
-                        "Cannot downgrade an existing BRD version"
-                    );
-                }
+                normalize_brd_revision(&mut m, &meta)?;
             }
         } else {
             ensure!(
@@ -664,6 +651,27 @@ impl Workspace {
         Ok(output)
     }
 }
+
+// Ordinary BRD edits inherit an omitted version. Replay against the actual
+// predecessor metadata, which may differ from the current file on disk.
+pub(crate) fn normalize_brd_revision(m: &mut Value, meta: &Value) -> Result<i64> {
+    if m["version"].is_null() {
+        ensure!(
+            !meta["version"].is_null(),
+            "Existing BRD has no recorded version; supply the verified positive revision explicitly"
+        );
+        m["version"] = meta["version"].clone();
+    }
+    let proposed = crate::records::positive_version(m)?;
+    if !meta["version"].is_null() {
+        ensure!(
+            proposed >= crate::records::positive_version(meta)?,
+            "Cannot downgrade an existing BRD version"
+        );
+    }
+    Ok(proposed)
+}
+
 pub(crate) fn sourced_note(mut m: Value, body: &str, citations: &[Value]) -> Result<String> {
     let properties = m.as_object_mut().context("Expected draft properties")?;
     properties.insert(

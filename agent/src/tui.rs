@@ -1676,7 +1676,7 @@ fn dispatch(
             let (Some(action), Some(id), Some(path)) =
                 (fields.next(), fields.next(), fields.next())
             else {
-                bail!("Use /decision-draft create|revise QUESTION_ID BRD_PATH")
+                bail!("Use /decision-draft create|revise|revise-only QUESTION_ID BRD_PATH")
             };
             Action::DecisionDraft(action.into(), id.into(), path.into())
         }

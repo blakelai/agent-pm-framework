@@ -86,7 +86,7 @@ fn project(
 
 // Only a completed local execution can connect the isolated review to disk.
 // Missing audit data must never affect publication or promote a preview.
-pub(super) fn saves<'a>(
+pub(in crate::runtime) fn saves<'a>(
     w: &'a Workspace,
     s: &'a Session,
 ) -> Result<BTreeMap<String, &'a grounding::Observation>> {
