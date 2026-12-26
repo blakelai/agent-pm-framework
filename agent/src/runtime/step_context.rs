@@ -319,7 +319,7 @@ impl AuthorContext {
             ),
             None => String::new(),
         };
-        collapse_reads(&mut wire_history);
+
         let pins = if s.selection().is_some()
             && let Some(packet) = s.check_revision_pins(&runtime.workspace)?
         {
@@ -346,9 +346,11 @@ impl AuthorContext {
             &runtime.workspace,
             &receipts,
             available,
-            &wire_history,
+            &mut wire_history,
             archived_items,
         )?;
+        // Ordinals must refer only to reads that survived the task window.
+        collapse_reads(&mut wire_history);
         ensure!(
             task.len() < available,
             "Governance context too large with clarification receipts"

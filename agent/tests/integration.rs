@@ -15943,7 +15943,23 @@ async fn workflow_resume_after_ordinary_brd_revisions() {
     }
 }
 
+#[tokio::test]
+async fn workflow_window_large_read() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, WorkflowCase::Large).await;
+    }
+}
+
+#[tokio::test]
+async fn workflow_window_preserves_recent_reads_and_legacy_gaps() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, WorkflowCase::Recent).await;
+    }
+}
+
 enum WorkflowCase {
+    Recent,
+    Large,
     Ordinary,
     Design,
     Short,
@@ -16084,12 +16100,14 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     let mut args = args;
     decision_dependencies(&w, &mut args, &mut review).await;
     let mut compact = store.load::<Session>(&id).unwrap();
-    compact_fixture_exchange(
-        &mut compact.history,
-        &protocol,
-        "before-revision",
-        Some(json!({"content":"archive ".repeat(95000)})),
-    );
+    if !matches!(case, WorkflowCase::Recent) {
+        compact_fixture_exchange(
+            &mut compact.history,
+            &protocol,
+            "before-revision",
+            Some(json!({"content":"archive ".repeat(95000)})),
+        );
+    }
     store.save(&id, &compact).unwrap();
     let revise = [
         "--decision-draft",
@@ -16126,6 +16144,25 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         ),
     ]);
     let n = observed.lock().unwrap().len() + if standalone { 0 } else { 2 };
+    let recent = matches!(case, WorkflowCase::Recent);
+    let n = if matches!(case, WorkflowCase::Large | WorkflowCase::Recent) {
+        let text = "Exploratory pricing notes.\n".repeat(2500);
+        let digest = hash(text.as_bytes());
+        let path = format!("01_Sources/Assets/{digest}.md");
+        atomic_write(&w.path(&path).unwrap(), text.as_bytes()).unwrap();
+        queue.lock().unwrap().push_front(reply(
+            "",
+            vec![call(
+                0,
+                "explore",
+                "read_document",
+                json!({"path":path,"expected_sha256":digest}),
+            )],
+        ));
+        n + 1
+    } else {
+        n
+    };
     let mut selection = revise;
     if standalone {
         selection[1] = "revise-only";
@@ -16172,7 +16209,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         );
     }
     let snapshot = store.load::<Session>(&id).unwrap();
-    assert!(snapshot.context_checkpoint.is_some());
+    assert_eq!(snapshot.context_checkpoint.is_some(), !recent);
     let held = fixture.chat(&[], true).await;
     assert_eq!(held["task"], preview["task"]);
     assert_eq!(
@@ -16261,6 +16298,144 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         assert!(system.contains("Deliver receipt printing") && system.contains(r#""next":"prd""#));
         assert!(!system.contains("Operator-selected BRD operation"));
         assert!(requests[n + 3].to_string().contains("validate"));
+        for request in &requests[n + 2..=n + 3] {
+            let system = instructions(request);
+            assert!(system.contains("Completed BRD exchanges"), "{protocol:?}");
+            assert!(system.contains(&hash(bytes.as_bytes())));
+            assert!(system.contains(&hash(fact.as_bytes())));
+            assert!(system.contains("reflected") && system.contains("pm-workflow"));
+            let wire = request.to_string();
+            assert!(!wire.contains("revision_required"));
+            assert!(!wire.contains("Exploratory pricing notes."));
+        }
+        if matches!(case, WorkflowCase::Large | WorkflowCase::Recent) {
+            let rows = |req: &Value| {
+                if protocol == Protocol::Responses {
+                    req["input"].clone()
+                } else {
+                    req["messages"].clone()
+                }
+            };
+            let read = rows(&requests[n])
+                .as_array()
+                .unwrap()
+                .iter()
+                .find_map(|row| {
+                    let result: Value = serde_json::from_str(
+                        row["output"].as_str().or_else(|| row["content"].as_str())?,
+                    )
+                    .ok()?;
+                    result["source_ref"].as_str().map(str::to_owned)
+                })
+                .unwrap();
+            assert!(system.contains(&read));
+            assert!(
+                requests[n]
+                    .to_string()
+                    .contains("Exploratory pricing notes.")
+            );
+            let reopened = store.load::<Session>(&id).unwrap();
+            assert!(
+                serde_json::to_string(&reopened.history)
+                    .unwrap()
+                    .contains("Exploratory pricing notes.")
+            );
+        }
+    }
+    if recent {
+        // Removing only the exploratory execution mapping must retain the
+        // entire child. Its final save is still verifiable independently.
+        let intact = store.load::<Value>(&id).unwrap();
+        let mut legacy = intact.clone();
+        legacy["tool_executions"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, group| group.get("explore").is_none());
+        store.save(&id, &legacy).unwrap();
+        queue.lock().unwrap().push_back(reply("Checked.", vec![]));
+        fixture.chat(&[], true).await;
+        let retained = observed.lock().unwrap().last().unwrap().clone();
+        assert!(retained.to_string().contains("Exploratory pricing notes."));
+        assert!(retained.to_string().contains("revision_required"));
+        assert!(!instructions(&retained).contains("Completed BRD exchanges"));
+        store.save(&id, &intact).unwrap();
+        // Reuse the old wire id and read the same bytes. The first live
+        // result must be intact, the second may only point to that result.
+        let digest = hash("Exploratory pricing notes.\n".repeat(2500).as_bytes());
+        let path = format!("01_Sources/Assets/{digest}.md");
+        for _ in 0..2 {
+            queue.lock().unwrap().push_back(reply(
+                "",
+                vec![call(
+                    0,
+                    "explore",
+                    "read_document",
+                    json!({"path":path,"expected_sha256":digest}),
+                )],
+            ));
+        }
+        queue.lock().unwrap().push_back(reply("Checked.", vec![]));
+        fixture.chat(&[], true).await;
+        let requests = observed.lock().unwrap();
+        let req = requests.last().unwrap();
+        let rows = if protocol == Protocol::Responses {
+            &req["input"]
+        } else {
+            &req["messages"]
+        };
+        let mut pending = std::collections::BTreeSet::new();
+        let mut results = vec![];
+        for row in rows.as_array().unwrap() {
+            for call in row["tool_calls"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain((row["type"] == "function_call").then_some(row))
+            {
+                assert!(
+                    pending.insert(
+                        call["call_id"]
+                            .as_str()
+                            .or_else(|| call["id"].as_str())
+                            .unwrap()
+                    )
+                );
+            }
+            if row["role"] == "tool" || row["type"] == "function_call_output" {
+                let id = row["tool_call_id"]
+                    .as_str()
+                    .or_else(|| row["call_id"].as_str())
+                    .unwrap();
+                assert!(pending.remove(id));
+                if id == "explore" {
+                    results.push(
+                        serde_json::from_str::<Value>(
+                            row["output"]
+                                .as_str()
+                                .or_else(|| row["content"].as_str())
+                                .unwrap(),
+                        )
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        assert!(pending.is_empty());
+        assert_eq!(results.len(), 2);
+        assert_eq!(
+            results[0]["content"],
+            "Exploratory pricing notes.\n".repeat(2500)
+        );
+        assert_eq!(
+            results[1]["identical_to_read_document_result_in_this_request_counting_from_one"],
+            1
+        );
+        assert!(
+            rows.as_array().unwrap().iter().any(|m| m["role"] == "user"
+                && m["content"].as_str().is_some_and(|t| t.contains(decision)))
+        );
+        server.abort();
+        return;
     }
     if matches!(case, WorkflowCase::Ordinary) {
         // Ordinary edits can keep the current version, explicitly or by
@@ -16330,6 +16505,10 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                     hash(current.as_bytes())
                 );
                 assert_eq!(continued["task"]["artifacts"][0]["state"], "reflected");
+                let request = observed.lock().unwrap().last().unwrap().clone();
+                assert!(!request.to_string().contains("revision_required"));
+                assert!(!request.to_string().contains("Receipt printing edit"));
+                assert!(instructions(&request).contains(&hash(current.as_bytes())));
                 let calls = store.calls(&id).unwrap();
                 let writes: Vec<_> = calls
                     .iter()
@@ -16537,6 +16716,9 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             assert_eq!(continued["task"]["id"], task["id"]);
             assert_eq!(continued["task"]["workflow"]["next"], "prd");
             assert_eq!(continued["task"]["artifacts"], end["task"]["artifacts"]);
+            let request = observed.lock().unwrap().last().unwrap().clone();
+            assert!(!request.to_string().contains("revision_required"));
+            assert!(instructions(&request).contains(&hash(third.as_bytes())));
             let reopened = store.load::<Session>(&id).unwrap();
             for stale in [bytes.clone(), format!("{third}\nManual edit.")] {
                 atomic_write(&w.path(brd).unwrap(), stale.as_bytes()).unwrap();
@@ -16720,6 +16902,9 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     assert_ne!(other["task"]["id"], task["id"]);
     assert!(other["task"].get("workflow").is_none());
     assert_eq!(other["task"]["artifacts"], json!([]));
+    let new_task = instructions(observed.lock().unwrap().last().unwrap());
+    assert!(!new_task.contains("Completed BRD exchanges"));
+    assert!(!new_task.contains("Deliver receipt printing"));
     server.abort();
 }
 

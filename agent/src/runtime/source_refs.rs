@@ -20,6 +20,19 @@ impl ReadPin {
 }
 
 impl Session {
+    pub(in crate::runtime) fn current_read_ref(
+        &self,
+        w: &Workspace,
+        path: &str,
+        sha: &str,
+    ) -> Option<String> {
+        let pin = self
+            .read_pins
+            .iter()
+            .find(|p| p.path == path && p.sha256 == sha)?;
+        (hash(w.read(path).ok()?.as_bytes()) == sha).then(|| pin.key(w, &self.id))
+    }
+
     pub(super) fn offer_pin(&mut self, w: &Workspace, result: &mut Value) {
         let (Some(path), Some(digest)) = (result["path"].as_str(), result["sha256"].as_str())
         else {
