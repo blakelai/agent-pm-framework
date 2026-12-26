@@ -1929,74 +1929,56 @@ fn check_deferred_units(
     Ok(())
 }
 
-// Validate the complete original review before dropping any locator. Keep
-// existing maximal spans in wire order, never construct a union or new quote.
-fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
-    if !value["assessments"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|a| a["evidence"].as_array().is_some_and(|e| e.len() > 1))
-    {
-        return validate_review(packet, value);
-    }
-    let original = validate_review(packet, value.clone())?;
-    let mut changed = false;
+// Every raw locator has already been resolved against the pinned bytes.
+// Only overlapping pairs need an additional authority check. Context on
+// other units or sources keeps its role under the ordinary review rules.
+fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<ContractConflict>> {
     let mut partial = None;
-    for (assessment, raw) in original
-        .assessments
-        .iter()
-        .zip(value["assessments"].as_array_mut().unwrap())
-    {
-        let evidence = &assessment.evidence;
+    for assessment in &mut review.assessments {
+        let evidence = &mut assessment.evidence;
         let mut remove = BTreeSet::new();
         for (i, a) in evidence.iter().enumerate() {
             for (j, b) in evidence.iter().enumerate().take(i) {
                 if a.path != b.path || a.start_line > b.end_line || b.start_line > a.end_line {
                     continue;
                 }
+                ensure!(
+                    !a.quote.trim().is_empty()
+                        && !b.quote.trim().is_empty()
+                        && packet.independent_quote(a, false)
+                        && packet.independent_quote(b, false),
+                    "Overlapping citations must be nonblank and within verified decision scope"
+                );
                 if a.start_line >= b.start_line && a.end_line <= b.end_line {
                     remove.insert(i);
                 } else if b.start_line >= a.start_line && b.end_line <= a.end_line {
                     remove.insert(j);
                 } else {
-                    partial = Some(ContractConflict::PartialOverlap(
-                        assessment.unit_id,
-                        raw["evidence"][i]["source_id"].as_u64().unwrap() as usize,
-                    ));
+                    let source = packet
+                        .sources
+                        .iter()
+                        .position(|s| s.path == a.path)
+                        .context("Unknown evidence source")?
+                        + 1;
+                    partial = Some(ContractConflict::PartialOverlap(assessment.unit_id, source));
                 }
             }
         }
+        // Compare all original pairs before removing anything. Never form a union.
         for i in remove.into_iter().rev() {
-            raw["evidence"].as_array_mut().unwrap().remove(i);
-            changed = true;
+            evidence.remove(i);
         }
     }
-    if changed || partial.is_some() {
+    if partial.is_some() {
         ensure!(
-            original
-                .assessments
-                .iter()
-                .flat_map(|a| &a.evidence)
-                .all(|e| packet.independent_quote(e, false)),
-            "Overlapping citations outside verified decision scope"
-        );
-    }
-    if let Some(error) = partial {
-        ensure!(
-            matches!(original.decision, Decision::Supported),
+            matches!(review.decision, Decision::Supported),
             "Partial overlap alongside unresolved findings"
         );
-        return Err(error.into());
     }
-    if changed {
-        validate_review(packet, value)
-    } else {
-        Ok(original)
-    }
+    Ok(partial)
 }
 
-fn validate_review(packet: &Packet, mut value: Value) -> Result<Review> {
+fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     ensure!(
         packet
             .sources
@@ -2036,6 +2018,7 @@ fn validate_review(packet: &Packet, mut value: Value) -> Result<Review> {
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
+    let partial_overlap = normalize_evidence(packet, &mut review)?;
     let (metadata, body) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
     let mut short_span = None;
@@ -2635,6 +2618,9 @@ fn validate_review(packet: &Packet, mut value: Value) -> Result<Review> {
     if !planning_only.is_empty() {
         return Err(ContractConflict::PlanningOnly(planning_only).into());
     }
+    if let Some(error) = partial_overlap {
+        return Err(error.into());
+    }
     Ok(review)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2748,6 +2734,52 @@ mod first_discussion_replay {
     }
 
     #[test]
+    fn repeated_exact_risk_estimate_keeps_one_authorized_line() {
+        let (mut packet, _) = recorded();
+        let path = "01_Sources/Assets/CLARIFICATION-risk.md";
+        let text = "Expected effort is two days.";
+        let pending = "QA estimate pending.";
+        let content = format!("1\n2\n3\n4\n5\n6\n7\n{text}\n{pending}");
+        packet.sources = vec![Source {
+            path: path.into(),
+            sha256: hash(content.as_bytes()),
+            content,
+        }];
+        packet.resolved_answers.clear();
+        packet.path = "09_Operations/PLAN-RISK.md".into();
+        packet.document_language = "en".into();
+        packet.delivery_focused = false;
+        packet.partial_line = Some((path.into(), 8, text.into()));
+        packet.candidate = crate::workspace::note(
+            json!({"type":"delivery_plan","pending_decisions":[{"question":pending}]}),
+            &format!("## Estimate risk update\n{text}\n{pending}"),
+        )
+        .unwrap();
+        packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+        packet.units = review_units(&packet.candidate).unwrap();
+        let span = |end| json!({"source_id":1,"start_line":8,"end_line":end});
+        let mut review = json!({"decision":"supported","checked_sources":[1],"question":"","body":"","findings":[],"assessments":[
+        {"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},
+        {"unit_id":2,"classification":"supported","rationale":"Confirmed","evidence":[span(8)]},
+        {"unit_id":3,"classification":"unknown","rationale":"Pending","evidence":[]}]});
+        for format in [WireFormat::ResponsesStrictV1, WireFormat::Legacy] {
+            review["assessments"][1]["evidence"] = json!([span(8)]);
+            format.decode(&packet, review.clone()).unwrap();
+            review["assessments"][1]["evidence"] = json!([span(8), span(8)]);
+            assert_eq!(
+                format.decode(&packet, review.clone()).unwrap().assessments[1]
+                    .evidence
+                    .len(),
+                1
+            );
+            for hi in [9, 10] {
+                review["assessments"][1]["evidence"] = json!([span(8), span(hi)]);
+                assert!(format.decode(&packet, review.clone()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn request_51_identifies_the_mixed_units_without_reclassifying_them() {
         let (packet, review) = recorded();
         let error = WireFormat::ResponsesStrictV1
@@ -2777,9 +2809,27 @@ mod first_discussion_replay {
                 packet.candidate_sha256 = hash(packet.candidate.as_bytes());
                 packet.units = review_units(&packet.candidate).unwrap();
                 review["assessments"].as_array_mut().unwrap().push(json!({"unit_id":13,"classification":"unknown","evidence":[],"rationale":"Decision still open.","applies_decisions":null}));
+                let original = review.clone();
                 let result = WireFormat::ResponsesStrictV1.decode(&packet, review);
                 if valid {
-                    result.unwrap();
+                    let expected = serde_json::to_value(result.unwrap()).unwrap();
+                    let mut duplicate = original.clone();
+                    let evidence = duplicate["assessments"][2]["evidence"]
+                        .as_array_mut()
+                        .unwrap();
+                    evidence.push(evidence[0].clone());
+                    for format in [WireFormat::ResponsesStrictV1, WireFormat::Legacy] {
+                        let mut input = duplicate.clone();
+                        if format.legacy() {
+                            WireFormat::ResponsesStrictV1
+                                .canonicalize(&packet, &mut input)
+                                .unwrap();
+                        }
+                        assert_eq!(
+                            serde_json::to_value(format.decode(&packet, input).unwrap()).unwrap(),
+                            expected
+                        );
+                    }
                 } else {
                     assert!(result.unwrap_err().to_string().contains("[7, 12]"));
                 }

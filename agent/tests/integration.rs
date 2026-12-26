@@ -12036,10 +12036,17 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                 vec![call(0, "risk-shape", "submit_grounding_review", extra)],
             ));
         }
+        // The raw duplicate must survive in the observation, but count once
+        // against the risk supplement's exact estimate requirement.
+        let mut repeated = review.clone();
+        let spans = repeated["assessments"][2 + offset]["evidence"]
+            .as_array_mut()
+            .unwrap();
+        spans.push(spans[0].clone());
         queue.lock().unwrap().extend([
             chat(
                 "",
-                vec![call(0, "review", "submit_grounding_review", review.clone())],
+                vec![call(0, "review", "submit_grounding_review", repeated)],
             ),
             chat("Pending.", vec![]),
         ]);
@@ -12081,7 +12088,27 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
             assert!(prompt.contains(&pin(case)["sha256"].as_str().unwrap().to_owned()));
         }
         let preview = session.draft_preview.unwrap();
-        let packet = &session.draft_reviews.last().unwrap().packet;
+        let observation = session.draft_reviews.last().unwrap();
+        let raw: Value = serde_json::from_str(
+            observation.response.as_ref().unwrap()["calls"][0]["arguments"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            raw["assessments"][2 + offset]["evidence"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            observation.review.as_ref().unwrap().assessments[2 + offset]
+                .evidence
+                .len(),
+            1
+        );
+        let packet = &observation.packet;
         let mut wrong = review.clone();
         wrong["assessments"][2 + offset]["evidence"][0]["line"] = json!(line + 1);
         let mut bad = pm_agent::provider::Completion {
@@ -17107,6 +17134,21 @@ async fn brownfield_in_mode(protocol: Protocol, selected_review: Option<bool>, f
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let id = store.sessions().unwrap()[0].0.clone();
     let start = store.load::<Session>(&id).unwrap();
+    {
+        let requests = observed.lock().unwrap();
+        let ask = requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.get("function").unwrap_or(t))
+            .find(|t| t["name"] == "ask_clarification")
+            .unwrap();
+        let fields = &ask["parameters"]["properties"];
+        for props in [fields, &fields["related"]["items"]["properties"]] {
+            let rule = props["affected_paths"]["description"].as_str().unwrap();
+            assert!(rule.contains("existing or planned records") && rule.contains("For BRDs only"));
+        }
+    }
     let decided = &start.questions[0].path;
     let held = &start.questions[1].path;
     let before = w.read(held).unwrap();
@@ -20219,6 +20261,10 @@ async fn brd_target_discovery_and_scope_require_exact_unique_identity() {
         assert!(Packet::prepare(&w, &args).is_err(), "{invalid}");
         assert!(scope(invalid).is_err(), "{invalid}");
     }
+    let pbi = "05_Backlog/PBI-WAIT.md";
+    scope(pbi).unwrap();
+    atomic_write(&w.path(pbi).unwrap(), draft("pbi", "PBI-WAIT").as_bytes()).unwrap();
+    scope(pbi).unwrap();
     let canonical = "04_Requirements/BRD-SIGNUP.md";
     args["path"] = json!(canonical);
     Packet::prepare(&w, &args).unwrap();
