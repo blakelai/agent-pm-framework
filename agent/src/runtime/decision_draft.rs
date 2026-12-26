@@ -515,7 +515,6 @@ impl Selection {
         )?
         .context("Missing predecessor review")?;
         let meta = parse_note(&before.packet.candidate)?.0;
-        let previous = records::positive_version(&meta)?;
         ensure!(
             save.args["expected_hash"] == before.candidate_sha256
                 && meta["id"] == self.target_id
@@ -524,16 +523,21 @@ impl Selection {
             "Broken revision lineage"
         );
         if selected {
-            ensure!(self.version == Some(previous), "Wrong selected predecessor");
+            ensure!(
+                self.version == Some(records::positive_version(&meta)?),
+                "Wrong selected predecessor"
+            );
             return Ok(self
                 .confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?
                 .0);
         }
         let (review, version) = self.reviewed_revision(w, s, &save.execution_id, &save.result)?;
-        let proposed = parse_note(tools::string(&save.args, "content")?)?.0;
+        // The reviewed candidate includes native provenance and may include
+        // pending decisions. Compare the writer-normalized revision to those
+        // verified bytes without re-rendering against today's workspace.
+        let mut proposed = parse_note(tools::string(&save.args, "content")?)?.0;
         ensure!(
-            version > previous
-                && records::positive_version(&proposed)? == version
+            workspace::normalize_brd_revision(&mut proposed, &meta)? == version
                 && proposed["type"] == self.kind
                 && proposed["id"] == self.target_id
                 && (save.result.get("applied_preview").is_none()

@@ -16263,11 +16263,20 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         assert!(requests[n + 3].to_string().contains("validate"));
     }
     if matches!(case, WorkflowCase::Ordinary) {
-        for version in 3..=5 {
+        // Ordinary edits can keep the current version, explicitly or by
+        // inheritance. Each edit has distinct bytes and its own review.
+        for (index, version) in [2, 2, 2, 3, 4, 5].into_iter().enumerate() {
             let keep = version < 5;
             let (mut m, body) =
                 workspace::parse_note(&draft(if keep { decision } else { fact })).unwrap();
-            m["version"] = json!(version);
+            m["title"] = json!(format!("Receipt printing edit {index}"));
+            match index {
+                1 => {
+                    m.as_object_mut().unwrap().remove("version");
+                }
+                2 => m["version"] = Value::Null,
+                _ => m["version"] = json!(version),
+            }
             let content = note(m, &body).unwrap();
             let mut proposal = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":content,"citations":[pin(src),pin(decided)]});
             let mut review = json!({"decision":"supported","checked_sources":[src,decided,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
@@ -16295,10 +16304,10 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             let saved = fixture.chat(&[], keep).await;
             assert_eq!(saved["task"]["id"], task["id"]);
             let current = w.read(brd).unwrap();
-            assert_eq!(
-                workspace::parse_note(&current).unwrap().0["version"],
-                version
-            );
+            let persisted = workspace::parse_note(&current).unwrap().0;
+            assert_eq!(persisted["version"], version);
+            assert_eq!(persisted["title"], format!("Receipt printing edit {index}"));
+            assert_ne!(pin(brd)["sha256"], predecessor);
             assert_eq!(
                 saved["clarification_receipts"][0]["adoption"][0]["state"],
                 if keep { "reflected" } else { "pending" }
@@ -16326,7 +16335,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                     .iter()
                     .filter(|c| c.name == "write_draft" && c.status == "completed")
                     .collect();
-                assert_eq!(writes.len(), version as usize);
+                assert_eq!(writes.len(), index + 3);
                 let latest = writes.last().unwrap();
                 assert_eq!(
                     latest.call_id,
@@ -16356,24 +16365,24 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                         assert_eq!(state(&reopened), "blocked");
                         atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
                     }
-                    let third = writes[2];
+                    let intermediate = writes[writes.len() - 2];
                     let mut missing = reopened.clone();
                     missing
                         .draft_reviews
-                        .retain(|r| r.execution_id.as_ref() != Some(&third.call_id));
+                        .retain(|r| r.execution_id.as_ref() != Some(&intermediate.call_id));
                     assert_eq!(state(&missing), "blocked");
                     let db =
                         rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
                             .unwrap();
                     db.execute(
                         "UPDATE ledger SET session='foreign' WHERE call_id=?1",
-                        [&third.call_id],
+                        [&intermediate.call_id],
                     )
                     .unwrap();
                     assert_eq!(state(&reopened), "blocked");
                     db.execute(
                         "UPDATE ledger SET session=?1 WHERE call_id=?2",
-                        [&id, &third.call_id],
+                        [&id, &intermediate.call_id],
                     )
                     .unwrap();
                     let mut wrong: Value = serde_json::from_str(&latest.arguments).unwrap();
@@ -16384,6 +16393,39 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                     )
                     .unwrap();
                     assert_eq!(state(&reopened), "blocked");
+                    db.execute(
+                        "UPDATE ledger SET arguments=?1 WHERE call_id=?2",
+                        [&latest.arguments, &latest.call_id],
+                    )
+                    .unwrap();
+                    // A lower version cannot be saved. Inheriting v3 is
+                    // legal but cannot explain the actual v4 receipt.
+                    let mut proposal: Value = serde_json::from_str(&latest.arguments).unwrap();
+                    let (mut meta, body) =
+                        workspace::parse_note(proposal["content"].as_str().unwrap()).unwrap();
+                    for invalid in [json!(2), Value::Null] {
+                        meta["version"] = invalid;
+                        let content = note(meta.clone(), &body).unwrap();
+                        if !meta["version"].is_null() {
+                            let error = w
+                                .save_draft(
+                                    brd,
+                                    &content,
+                                    Some(&hash(current.as_bytes())),
+                                    proposal["citations"].as_array().unwrap(),
+                                )
+                                .unwrap_err();
+                            assert!(error.to_string().contains("Cannot downgrade"), "{error}");
+                            assert_eq!(w.read(brd).unwrap(), current);
+                        }
+                        proposal["content"] = json!(content);
+                        db.execute(
+                            "UPDATE ledger SET arguments=?1 WHERE call_id=?2",
+                            [&proposal.to_string(), &latest.call_id],
+                        )
+                        .unwrap();
+                        assert_eq!(state(&reopened), "blocked");
+                    }
                     db.execute(
                         "UPDATE ledger SET arguments=?1 WHERE call_id=?2",
                         [&latest.arguments, &latest.call_id],
