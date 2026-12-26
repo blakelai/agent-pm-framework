@@ -100,23 +100,20 @@ impl Session {
                     return false;
                 }
             }
-            if i == 0 {
-                if let Some((_, identity)) = selected
-                    && identity.confirmed_create(w, self, start, save).is_err()
-                {
-                    return false;
-                }
-                continue;
-            }
             if adopted == 0 && selected.is_none() {
                 continue;
             }
             let identity = selected.map_or(target, |(_, selection)| selection);
-            let Ok(review) =
+            let review = if i == 0 {
+                identity.confirmed_create(w, self, start, save)
+            } else {
                 identity.archived_revision(w, self, save, &saves[i - 1], selected.is_some())
-            else {
+            };
+            let Ok(review) = review else {
                 return false;
             };
+            // A confirmed predecessor may predate adoption. Require each applied
+            // unit from its own adoption save through every subsequent revision.
             if !operations[..adopted]
                 .iter()
                 .all(|child| child.selection.applied_in(w, review))

@@ -14153,8 +14153,14 @@ async fn selected_confirmation_preserves_preview_when_guidance_changes() {
     greenfield_create(RevisionFixture::Confirmation).await;
 }
 
+#[tokio::test]
+async fn decision_draft_create_retry_adopts_on_revision() {
+    greenfield_create(RevisionFixture::Retry).await;
+}
+
 #[derive(Clone, Copy)]
 enum RevisionFixture {
+    Retry,
     NoHold,
     MissingReceipt,
     OtherTask,
@@ -14179,7 +14185,8 @@ async fn greenfield_create(case: RevisionFixture) {
         atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
         let decision = "Use manual backfill for the initial waitlist. Only ranking exceptions and retention timing remain undecided.";
         let mut ask = json!({"question":"G-Q2: How should the first waitlist be filled?","body":"Affects signup.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target],"related":[{"question":"Which login is required?","body":"Formal login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]}]});
-        let no_hold = matches!(case, RevisionFixture::NoHold);
+        let retry = matches!(case, RevisionFixture::Retry);
+        let no_hold = retry || matches!(case, RevisionFixture::NoHold);
         if no_hold {
             ask.as_object_mut().unwrap().remove("related");
         }
@@ -14283,8 +14290,41 @@ async fn greenfield_create(case: RevisionFixture) {
             review["assessments"][0]["applies_decisions"] = Value::Null;
         }
         decision_dependencies(&w, &mut args, &mut review).await;
+        let mut select = ["--decision-draft", "create", id, target];
+        if retry {
+            let mut first = args.clone();
+            let (mut meta, body) =
+                workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+            first["content"] =
+                json!(note(meta.clone(), &format!("# Course signup\n\n{fact}")).unwrap());
+            let mut initial = review.clone();
+            initial["assessments"][1]["evidence"] = json!([{"path":src,"line":1}]);
+            if protocol == Protocol::Responses {
+                initial["assessments"][1]["applies_decisions"] = Value::Null;
+            } else {
+                initial["assessments"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("applies_decisions");
+            }
+            queue.lock().unwrap().extend([
+                tool("initial", "write_draft", first),
+                tool("initial-review", "submit_grounding_review", initial),
+            ]);
+            let preview = fixture.chat(&select, true).await;
+            assert_eq!(preview["task"]["parent_id"], parent["id"]);
+            assert!(!w.path(target).unwrap().exists());
+            let token = preview["pending"]["preview_id"].as_str().unwrap();
+            let saved = fixture.chat(&["--apply-draft", token], true).await;
+            assert_eq!(saved["continuation"]["decision_draft"]["state"], "pending");
+            assert!(w.read(target).unwrap().contains(fact));
+            select[1] = "revise";
+            args["expected_hash"] = pin(target)["sha256"].clone();
+            meta["version"] = json!(2);
+            args["content"] = json!(note(meta, &body).unwrap());
+        }
+        let before = retry.then(|| w.read(target).unwrap());
         let n = observed.lock().unwrap().len();
-        let select = ["--decision-draft", "create", id, target];
         if matches!(case, RevisionFixture::MissingReceipt) {
             let db =
                 rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
@@ -14534,7 +14574,7 @@ async fn greenfield_create(case: RevisionFixture) {
             );
         }
         assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
-        assert!(!w.path(target).unwrap().exists());
+        assert_eq!(w.read(target).ok(), before);
         let token = preview["pending"]["preview_id"].as_str().unwrap();
         if matches!(case, RevisionFixture::Confirmation) {
             let path = w.path(guide).unwrap();
@@ -14663,6 +14703,7 @@ async fn greenfield_create(case: RevisionFixture) {
             case,
             RevisionFixture::Normal
                 | RevisionFixture::NoHold
+                | RevisionFixture::Retry
                 | RevisionFixture::OtherTask
                 | RevisionFixture::MissingReceipt
         ) {
@@ -14686,6 +14727,52 @@ async fn greenfield_create(case: RevisionFixture) {
                     next["task"]
                 );
                 assert_eq!(next["task"]["artifacts"][0]["state"], "reflected");
+                if retry {
+                    assert_eq!(next["task"]["workflow"]["verified"], json!(["brd"]));
+                    assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 2);
+                    let reopened = rt.store.load::<Session>(&s.id).unwrap();
+                    let blocked = |session: &Session| {
+                        let task = serde_json::to_value(session.task_status(&w).unwrap()).unwrap();
+                        assert_eq!(task["state"], "blocked");
+                        assert_eq!(task["workflow"]["verified"], json!([]));
+                    };
+                    let create = rt
+                        .store
+                        .calls(&s.id)
+                        .unwrap()
+                        .into_iter()
+                        .find(|c| {
+                            c.name == "write_draft"
+                                && c.result
+                                    .as_deref()
+                                    .is_some_and(|v| v.contains("applied_preview"))
+                        })
+                        .unwrap();
+                    let mut ambiguous = serde_json::to_value(&reopened).unwrap();
+                    ambiguous["tool_executions"]["0"]["duplicate"] = json!(create.call_id);
+                    blocked(&serde_json::from_value(ambiguous).unwrap());
+
+                    // Strip confirmation from both copies so equality alone cannot reject it.
+                    let raw = create.result.unwrap();
+                    let mut result: Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(result["sha256"], hash(before.as_ref().unwrap().as_bytes()));
+                    result["applied_preview"]["confirmed_at"] = Value::Null;
+                    let mut damaged = reopened.clone();
+                    let output = damaged
+                        .history
+                        .iter_mut()
+                        .flat_map(|item| item.as_object_mut().unwrap().values_mut())
+                        .find(|v| v.as_str() == Some(raw.as_str()))
+                        .unwrap();
+                    *output = json!(result.to_string());
+                    rt.store
+                        .finish_call(&s.id, &create.call_id, "completed", &result.to_string())
+                        .unwrap();
+                    blocked(&damaged);
+                    rt.store
+                        .finish_call(&s.id, &create.call_id, "completed", &raw)
+                        .unwrap();
+                }
                 let plan = "09_Operations/PLAN-CLASS-SIGNUP.md";
                 let candidate=note(json!({"type":"delivery_plan","id":"PLAN-CLASS-SIGNUP","doc_status":"draft","language":"en","version":1,"title":"Course signup","advisory_only":true,"parents":[target]}),&format!("# Course signup\n\n{fact}")).unwrap();
                 let args = json!({"path":plan,"expected_hash":null,"content":candidate,"citations":[pin(src),pin(target),pin(&q)]});

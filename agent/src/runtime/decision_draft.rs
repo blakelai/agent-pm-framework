@@ -697,21 +697,20 @@ impl Selection {
         Ok(false)
     }
 
-    pub(super) fn confirmed_create(
+    pub(super) fn confirmed_create<'a>(
         &self,
         w: &Workspace,
-        s: &Session,
+        s: &'a Session,
         start: usize,
         save: &continuation::DraftSave,
-    ) -> Result<()> {
+    ) -> Result<&'a grounding::Observation> {
         ensure!(
             self.action == Action::Create && self.belongs_to(s, w, start)?,
             "Missing originating Question"
         );
         let (review, _) =
             self.confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?;
-        ensure!(self.applied_in(w, review), "Missing applied decision");
-        Ok(())
+        Ok(review)
     }
 
     // Revisions require the current task’s own save at the exact revision tip.
