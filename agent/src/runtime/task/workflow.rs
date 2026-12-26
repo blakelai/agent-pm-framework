@@ -69,8 +69,7 @@ impl Session {
 
         let mut adopted = 0;
         let mut end = start;
-        for pair in saves.windows(2) {
-            let save = &pair[1];
+        for (i, save) in saves.iter().enumerate() {
             let mut locations = self
                 .tool_executions
                 .iter()
@@ -101,12 +100,20 @@ impl Session {
                     return false;
                 }
             }
+            if i == 0 {
+                if let Some((_, identity)) = selected
+                    && identity.confirmed_create(w, self, start, save).is_err()
+                {
+                    return false;
+                }
+                continue;
+            }
             if adopted == 0 && selected.is_none() {
                 continue;
             }
             let identity = selected.map_or(target, |(_, selection)| selection);
             let Ok(review) =
-                identity.archived_revision(w, self, save, &pair[0], selected.is_some())
+                identity.archived_revision(w, self, save, &saves[i - 1], selected.is_some())
             else {
                 return false;
             };

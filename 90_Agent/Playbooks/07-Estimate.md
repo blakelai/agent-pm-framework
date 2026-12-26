@@ -17,6 +17,8 @@ Keep the original estimate scope and conditions visible. A re-estimation conditi
    In delivery-focused mode, when the request is for sequencing, draft the dependencies and milestones from supplied evidence even if a dated forecast is unavailable. Label scenarios and leave unestablished dates and assignments open. Ask for missing estimates or capacity when the requested delivery decision depends on them.
 2. Run `plan` and review overload, dependencies, external waiting and deadlines. Explain options for split, scope, date or allocation, including costs and conditions. Before recalculating, retain the prior forecast and its input versions. For a single move, ask the operator to preview it in Planning. For two or more changed alternatives, follow the [Native Chat handoff](../../tools/README.md#retain-a-forecast-and-record-the-choice).
 
+Show total effort only for compatible, non-overlapping packages with established applicability. Compare each role’s demand with its capacity in the same period, quantify shortfalls and explain feasible alternatives. Without configured iterations, report the unavailable forecast and keep supported sequencing advisory. Separate design choices from gates for real data, pilot and rollout. Record supported decision roles and latest decision points, leaving gaps explicit.
+
 When grouping PBIs for release, check [Planning a release scope](../../agent/Delivery-Workflows.md#planning-a-release-scope) before committing to the grouping.
 
 For every scheduled item, show the supplied estimate or evidence-based calculation. Check remaining effort against availability at the same forecast date. Hand off the basis, conditional options and unscheduled work for team review.

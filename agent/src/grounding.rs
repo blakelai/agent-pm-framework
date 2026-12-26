@@ -1283,14 +1283,25 @@ impl Packet {
     }
 
     pub fn policy(&self) -> String {
-        let provisional =
-            parse_note(&self.candidate).is_ok_and(|(m, _)| m.get("pending_decisions").is_some());
+        let metadata = parse_note(&self.candidate).ok().map(|(m, _)| m);
+        let provisional = metadata
+            .as_ref()
+            .is_some_and(|m| m.get("pending_decisions").is_some());
         let policy = if provisional {
             format!(
                 "{POLICY}\nThe application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. A verified resolved Question resolution locator establishes only that its answer was recorded. For its substance cite the corresponding verified decision section in the clarification conclusion, with the resolved Question pinned alongside it. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work."
             )
         } else {
             POLICY.to_owned()
+        };
+        let policy = match metadata.as_ref().and_then(|m| m["type"].as_str()) {
+            Some("brd" | "delivery_plan") => format!(
+                "{policy} Review independent scope separately from decisions needed later. An explicit unknown that leaves the proposed work valid under either answer can stand in the first draft. If mixed with claims, check each claim and request a wording split when needed. Ask for a choice only if this deliverable depends on resolving it now. A staged reply cannot authorize a plan. Check that rehearsal, live-data access, pilot and launch gates are distinct where applicable. For code observations require precise source lines for each positive or absence claim."
+            ),
+            Some("pbi" | "testcase") => format!(
+                "{policy} For product criteria check the linked requirement and original evidence for each flow. Check for observable comparisons of values that must stay unchanged and evidence of prohibited side effects being absent. A shared REQ ID alone cannot justify a cross-flow expectation. Request revision for unsupported claims or missing observable checks that can be specified from supplied evidence. Do not require product tests for origin-only enablers."
+            ),
+            _ => policy,
         };
         let policy = if self.first_discussion() {
             format!(

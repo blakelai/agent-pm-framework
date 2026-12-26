@@ -2883,6 +2883,16 @@ impl Runtime {
                 };
                 if call.name == "read_document" && value["trust"] == "source_data" {
                     s.offer_pin(&self.workspace, &mut value);
+                    if let Some(hint) = s.draft_evidence(&self.workspace, &value) {
+                        value["draft_evidence"] = hint;
+                    }
+                } else if call.name == "pm"
+                    && args["command"] == "evidence"
+                    && value["successful"] == true
+                    && let Some([report]) = value["reports"].as_array().map(Vec::as_slice)
+                    && let Some(hint) = s.draft_evidence(&self.workspace, report)
+                {
+                    value["draft_evidence"] = hint;
                 }
                 if value["status"] == "draft_saved" {
                     if let Some(check) = s

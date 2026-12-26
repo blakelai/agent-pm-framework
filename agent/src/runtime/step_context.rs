@@ -119,6 +119,8 @@ impl Runtime {
             )
         });
         if s.selection().is_none() && delivery {
+            prompt.push_str("For a requested BRD or advisory plan, save independently supported scope in a separate write_draft turn before asking about a local choice. Check the save receipt. Put each unresolved choice on its own line and name only the work it gates. Ask first when no useful draft can stand without the answer. Never use a staged reply in a dependent plan. Wait for the operator to publish it, then check the decision section and current BRD. Distinguish design questions from prerequisites for real data, pilot and launch. Give decision roles and latest decision points when evidenced, otherwise mark unknown. Keep rehearsal independent.\n");
+            prompt.push_str("For each product AC in each applicable flow, specify observable before/after comparisons for changes, invariants and forbidden side effects. Link a REQ that actually supports each expected outcome. Inspect cross-flow checks separately. Report semantic gaps even when coverage links are complete. For comparable estimates show total effort, role shortfalls and supported alternatives. Without configured iterations keep the forecast unavailable and discuss conditional options only.\n");
             if self.workspace.delivery_focused()? {
                 prompt.push_str(ESTIMATE_SCOPE);
                 if self.workspace.language()? == "zh-TW" {
