@@ -563,7 +563,7 @@ pub fn report(records: &Records) -> Result<Value> {
     }
     if designs.values().any(|ac| !ac.is_empty()) || !diagnostics.is_empty() {
         body.push_str("\n## Acceptance criterion design coverage\n");
-        body.push_str("\nProduct cases link TC.requirements to PBI.satisfies. Origins alone do not qualify. All work needs acceptance and DoD evidence at completion.\n");
+        body.push_str("\nAC mappings show structural links only. Review each flow against its REQ, including unchanged values and prohibited side effects. Product cases link TC.requirements to PBI.satisfies. Origins alone do not qualify. All work needs acceptance and DoD evidence at completion.\n");
         for (id, map) in &designs {
             let mode = policy[id]["case_policy"]
                 .as_str()
@@ -630,6 +630,6 @@ pub fn report(records: &Records) -> Result<Value> {
     let review = index.review(records, None);
     body.push_str(&review.summary());
     Ok(
-        json!({"source_review":review,"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"pbi_design":policy,"mapping_diagnostics":diagnostics,"summary":summary}),
+        json!({"source_review":review,"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"pbi_design":policy,"design_review":{"semantic_completeness":"not_assessed","check":"Compare each mapped flow with its requirement, actions, expected changes, invariants and forbidden side effects."},"mapping_diagnostics":diagnostics,"summary":summary}),
     )
 }

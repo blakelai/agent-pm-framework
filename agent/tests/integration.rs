@@ -8359,6 +8359,10 @@ async fn brownfield_receipt_test_design_round() {
             .find(|r| r["requirement"] == "REQ-PRINT")
             .unwrap();
         assert_eq!(row["passed_runs"], json!([]));
+        assert_eq!(
+            report["design_review"]["semantic_completeness"],
+            "not_assessed"
+        );
         row["acceptance_criteria"]["PBI-PRINT"].clone()
     };
     let before = mappings(cli(&["pm", "coverage"]).await);
@@ -8378,6 +8382,11 @@ async fn brownfield_receipt_test_design_round() {
         assert!(
             reviewer_prompts
                 .iter()
+                .all(|p| p.contains("cross-flow expectation"))
+        );
+        assert!(
+            reviewer_prompts
+                .iter()
                 .all(|p| p.contains("Missing execution prerequisites alone"))
         );
     }
@@ -8386,6 +8395,15 @@ async fn brownfield_receipt_test_design_round() {
         assert_eq!(after[ac], json!(["TC-PRINT"]));
     }
     assert_eq!(after["AC-04"], json!([]));
+    // A semantically incomplete case can have identical structural mappings.
+    let incomplete = saved.replace(
+        "unchanged room and time, and no number allocated or written back",
+        "no number allocated",
+    );
+    assert_ne!(incomplete, saved);
+    save(tc, &incomplete);
+    assert_eq!(after, mappings(cli(&["pm", "coverage"]).await));
+    save(tc, &saved);
     // Probe all routed prompts and replay the coverage-only handoff on the same Vault.
     for stage in ["workflow", "prd", "backlog"] {
         queue
@@ -14095,6 +14113,21 @@ async fn decision_draft_greenfield_create_after_revision() {
 }
 
 #[tokio::test]
+async fn decision_draft_create_continue_without_held_question() {
+    greenfield_create(RevisionFixture::NoHold).await;
+}
+
+#[tokio::test]
+async fn decision_draft_create_without_origin_receipt() {
+    greenfield_create(RevisionFixture::MissingReceipt).await;
+}
+
+#[tokio::test]
+async fn decision_draft_old_question_does_not_attach_to_new_task() {
+    greenfield_create(RevisionFixture::OtherTask).await;
+}
+
+#[tokio::test]
 async fn decision_draft_token_limit_preserves_revision_and_repair() {
     greenfield_create(RevisionFixture::Budget).await;
 }
@@ -14120,8 +14153,17 @@ async fn selected_confirmation_preserves_preview_when_guidance_changes() {
     greenfield_create(RevisionFixture::Confirmation).await;
 }
 
+#[tokio::test]
+async fn decision_draft_create_retry_adopts_on_revision() {
+    greenfield_create(RevisionFixture::Retry).await;
+}
+
 #[derive(Clone, Copy)]
 enum RevisionFixture {
+    Retry,
+    NoHold,
+    MissingReceipt,
+    OtherTask,
     Confirmation,
     BeforeRepair,
     DuringRepair,
@@ -14142,7 +14184,12 @@ async fn greenfield_create(case: RevisionFixture) {
         let fact = "Initial waitlist planning assumes manual backfill.";
         atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
         let decision = "Use manual backfill for the initial waitlist. Only ranking exceptions and retention timing remain undecided.";
-        let ask = json!({"question":"G-Q2: How should the first waitlist be filled?","body":"Affects signup.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target],"related":[{"question":"Which login is required?","body":"Formal login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]}]});
+        let mut ask = json!({"question":"G-Q2: How should the first waitlist be filled?","body":"Affects signup.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target],"related":[{"question":"Which login is required?","body":"Formal login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]}]});
+        let retry = matches!(case, RevisionFixture::Retry);
+        let no_hold = retry || matches!(case, RevisionFixture::NoHold);
+        if no_hold {
+            ask.as_object_mut().unwrap().remove("related");
+        }
         let reply = |text: &str, calls| match protocol {
             Protocol::ChatCompletions => budget_chat(text, calls, json!({"total_tokens":12})),
             Protocol::Responses => fixture_reply(&protocol, text, calls),
@@ -14173,17 +14220,38 @@ async fn greenfield_create(case: RevisionFixture) {
         .unwrap();
         let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
         let mut s = Session::new(&cfg, "workflow").unwrap();
-        rt.input(&mut s, "Review course signup.").unwrap();
+        let objective = "Review course signup.\nDeliverables: BRD -> PLAN";
+        rt.input(&mut s, objective).unwrap();
         rt.run(&mut s, None, &events().0, &CancellationToken::new())
             .await
             .unwrap();
+        let parent = serde_json::to_value(s.task_status(&w).unwrap()).unwrap();
         let q = s.questions[0].path.clone();
-        let login = s.questions[1].path.clone();
-        let open = w.read(&login).unwrap();
-        for (path, answer, disposition) in [
-            (&q, decision, "decision"),
-            (&login, "Login pending", "deferred"),
-        ] {
+        if matches!(case, RevisionFixture::OtherTask) {
+            rt.input(
+                &mut s,
+                "Independent new request.\nDeliverables: BRD -> PLAN",
+            )
+            .unwrap();
+            queue
+                .lock()
+                .unwrap()
+                .push_back(reply("Separate task.", vec![]));
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_ne!(
+                serde_json::to_value(s.task_status(&w).unwrap()).unwrap()["id"],
+                parent["id"]
+            );
+        }
+        let login = s.questions.get(1).map(|question| question.path.clone());
+        let open = login.as_ref().map(|path| w.read(path).unwrap());
+        for (path, answer, disposition) in std::iter::once((&q, decision, "decision")).chain(
+            login
+                .as_ref()
+                .map(|path| (path, "Login pending", "deferred")),
+        ) {
             rt.answer(&mut s, path, answer).unwrap();
             queue.lock().unwrap().extend([
                 tool(
@@ -14222,8 +14290,46 @@ async fn greenfield_create(case: RevisionFixture) {
             review["assessments"][0]["applies_decisions"] = Value::Null;
         }
         decision_dependencies(&w, &mut args, &mut review).await;
+        let mut select = ["--decision-draft", "create", id, target];
+        if retry {
+            let mut first = args.clone();
+            let (mut meta, body) =
+                workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+            first["content"] =
+                json!(note(meta.clone(), &format!("# Course signup\n\n{fact}")).unwrap());
+            let mut initial = review.clone();
+            initial["assessments"][1]["evidence"] = json!([{"path":src,"line":1}]);
+            if protocol == Protocol::Responses {
+                initial["assessments"][1]["applies_decisions"] = Value::Null;
+            } else {
+                initial["assessments"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("applies_decisions");
+            }
+            queue.lock().unwrap().extend([
+                tool("initial", "write_draft", first),
+                tool("initial-review", "submit_grounding_review", initial),
+            ]);
+            let preview = fixture.chat(&select, true).await;
+            assert_eq!(preview["task"]["parent_id"], parent["id"]);
+            assert!(!w.path(target).unwrap().exists());
+            let token = preview["pending"]["preview_id"].as_str().unwrap();
+            let saved = fixture.chat(&["--apply-draft", token], true).await;
+            assert_eq!(saved["continuation"]["decision_draft"]["state"], "pending");
+            assert!(w.read(target).unwrap().contains(fact));
+            select[1] = "revise";
+            args["expected_hash"] = pin(target)["sha256"].clone();
+            meta["version"] = json!(2);
+            args["content"] = json!(note(meta, &body).unwrap());
+        }
+        let before = retry.then(|| w.read(target).unwrap());
         let n = observed.lock().unwrap().len();
-        let select = ["--decision-draft", "create", id, target];
+        if matches!(case, RevisionFixture::MissingReceipt) {
+            let db =
+                rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            assert_eq!(db.execute("UPDATE ledger SET session='foreign' WHERE session=?1 AND name='ask_clarification'",[&s.id]).unwrap(),1);
+        }
         if matches!(
             case,
             RevisionFixture::BeforeRepair
@@ -14468,7 +14574,7 @@ async fn greenfield_create(case: RevisionFixture) {
             );
         }
         assert_eq!(preview["task"]["state"], "waiting_for_confirmation");
-        assert!(!w.path(target).unwrap().exists());
+        assert_eq!(w.read(target).ok(), before);
         let token = preview["pending"]["preview_id"].as_str().unwrap();
         if matches!(case, RevisionFixture::Confirmation) {
             let path = w.path(guide).unwrap();
@@ -14591,8 +14697,111 @@ async fn greenfield_create(case: RevisionFixture) {
         );
         assert_eq!(w.read(&q).unwrap(), published);
         assert_eq!(w.read(asset).unwrap(), answer);
-        assert_eq!(w.read(&login).unwrap(), open);
+        assert_eq!(login.as_ref().map(|path| w.read(path).unwrap()), open);
         assert_eq!(observed.lock().unwrap().len(), n + 4 + usize::from(limited));
+        if matches!(
+            case,
+            RevisionFixture::Normal
+                | RevisionFixture::NoHold
+                | RevisionFixture::Retry
+                | RevisionFixture::OtherTask
+                | RevisionFixture::MissingReceipt
+        ) {
+            if matches!(
+                case,
+                RevisionFixture::OtherTask | RevisionFixture::MissingReceipt
+            ) {
+                assert!(preview["task"].get("parent_id").is_none());
+            } else {
+                assert_eq!(preview["task"]["parent_id"], parent["id"]);
+                queue
+                    .lock()
+                    .unwrap()
+                    .push_back(reply("Continue planning.", vec![]));
+                let resume: &[&str] = if no_hold { &[] } else { &["--independent"] };
+                let next = fixture.chat(resume, true).await;
+                assert_eq!(next["task"]["id"], parent["id"]);
+                assert_eq!(
+                    next["task"]["workflow"]["next"], "delivery_plan",
+                    "{}",
+                    next["task"]
+                );
+                assert_eq!(next["task"]["artifacts"][0]["state"], "reflected");
+                if retry {
+                    assert_eq!(next["task"]["workflow"]["verified"], json!(["brd"]));
+                    assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 2);
+                    let reopened = rt.store.load::<Session>(&s.id).unwrap();
+                    let blocked = |session: &Session| {
+                        let task = serde_json::to_value(session.task_status(&w).unwrap()).unwrap();
+                        assert_eq!(task["state"], "blocked");
+                        assert_eq!(task["workflow"]["verified"], json!([]));
+                    };
+                    let create = rt
+                        .store
+                        .calls(&s.id)
+                        .unwrap()
+                        .into_iter()
+                        .find(|c| {
+                            c.name == "write_draft"
+                                && c.result
+                                    .as_deref()
+                                    .is_some_and(|v| v.contains("applied_preview"))
+                        })
+                        .unwrap();
+                    let mut ambiguous = serde_json::to_value(&reopened).unwrap();
+                    ambiguous["tool_executions"]["0"]["duplicate"] = json!(create.call_id);
+                    blocked(&serde_json::from_value(ambiguous).unwrap());
+
+                    // Strip confirmation from both copies so equality alone cannot reject it.
+                    let raw = create.result.unwrap();
+                    let mut result: Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(result["sha256"], hash(before.as_ref().unwrap().as_bytes()));
+                    result["applied_preview"]["confirmed_at"] = Value::Null;
+                    let mut damaged = reopened.clone();
+                    let output = damaged
+                        .history
+                        .iter_mut()
+                        .flat_map(|item| item.as_object_mut().unwrap().values_mut())
+                        .find(|v| v.as_str() == Some(raw.as_str()))
+                        .unwrap();
+                    *output = json!(result.to_string());
+                    rt.store
+                        .finish_call(&s.id, &create.call_id, "completed", &result.to_string())
+                        .unwrap();
+                    blocked(&damaged);
+                    rt.store
+                        .finish_call(&s.id, &create.call_id, "completed", &raw)
+                        .unwrap();
+                }
+                let plan = "09_Operations/PLAN-CLASS-SIGNUP.md";
+                let candidate=note(json!({"type":"delivery_plan","id":"PLAN-CLASS-SIGNUP","doc_status":"draft","language":"en","version":1,"title":"Course signup","advisory_only":true,"parents":[target]}),&format!("# Course signup\n\n{fact}")).unwrap();
+                let args = json!({"path":plan,"expected_hash":null,"content":candidate,"citations":[pin(src),pin(target),pin(&q)]});
+                let mut check = json!({"decision":"supported","checked_sources":[src,target,q,asset,"01_Sources/Evidence/EVD-REG.md","02_Domain/test/CONTEXT.md"],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
+                if protocol == Protocol::Responses {
+                    check["decision_impact"] = Value::Null;
+                    for unit in check["assessments"].as_array_mut().unwrap() {
+                        unit["applies_decisions"] = Value::Null;
+                    }
+                }
+                queue.lock().unwrap().extend([
+                    tool("plan", "write_draft", args),
+                    tool("plan-check", "submit_grounding_review", check),
+                    reply("Saved.", vec![]),
+                ]);
+                let result = fixture.chat(resume, true).await;
+                assert!(w.path(plan).unwrap().is_file(), "{result}");
+                assert_eq!(result["task"]["id"], parent["id"]);
+                assert_eq!(
+                    result["task"]["artifacts"][1]["sha256"],
+                    pin(plan)["sha256"]
+                );
+                assert_eq!(
+                    result["task"]["workflow"]["verified"],
+                    json!(["brd", "delivery_plan"])
+                );
+                assert_eq!(w.read(target).unwrap(), bytes);
+            }
+        }
         server.abort();
     }
 }
@@ -16006,7 +16215,15 @@ async fn workflow_window_docx_adoption_to_prd() {
     }
 }
 
+#[tokio::test]
+async fn workflow_brownfield_asset_typo() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, WorkflowCase::Typo).await;
+    }
+}
+
 enum WorkflowCase {
+    Typo,
     Docx,
     Recent,
     Large,
@@ -16038,7 +16255,15 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     let draft = |body: &str| {
         note(json!({"id":"BRD-PRINT","type":"brd","language":w.language().unwrap(),"version":1,"doc_status":"draft","title":"Receipt printing"}), &format!("# Receipt printing\n\n{body}")).unwrap()
     };
-    let fact = "Print booking receipts.";
+    let typo = matches!(case, WorkflowCase::Typo);
+    let fact = if typo {
+        r#"# 櫃台驗收筆記｜2027-01-03
+
+以已成立預約 BK-0138、場地 A、14:00 為例，列印和重印都要能讀到「案件編號：BK-0138」，場地／時段維持原樣。另查一筆資料較舊的已成立預約；若沒有編號，需要先確認櫃台期待，不應自行編造號碼。禮貌性排版調整不在此需求內。
+"#
+    } else {
+        "Print booking receipts."
+    };
     let src = format!("01_Sources/Assets/{}.md", hash(fact.as_bytes()));
     let src = src.as_str();
     atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
@@ -16183,6 +16408,58 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         question_id.as_str().unwrap(),
         brd,
     ];
+    if typo {
+        let bad = src.replace("3ae39f1e1bbbbb5", "3ae39b1e1bbbbb5");
+        assert_ne!(bad, src);
+        let corrected = args["content"].as_str().unwrap().replace(
+            "# Receipt printing",
+            &format!("# [Receipt printing](../{src})"),
+        );
+        assert!(corrected.contains(src));
+        args["content"] = json!(corrected);
+        let mut broken = args.clone();
+        broken["content"] = json!(corrected.replace(src, &bad));
+        let mut stale = broken.clone();
+        stale["citations"][0]["sha256"] = json!(hash(b"old"));
+        let mut ambiguous = broken.clone();
+        let (asset, sha, extraction) = import_docx(&w, "EVD-SECOND").await;
+        let (mut metadata, body) =
+            workspace::parse_note(broken["content"].as_str().unwrap()).unwrap();
+        metadata["evidence"] = json!(["EVD-REG", "EVD-SECOND"]);
+        ambiguous["content"] = json!(note(metadata, &body).unwrap());
+        ambiguous["citations"].as_array_mut().unwrap().extend([
+            pin("01_Sources/Evidence/EVD-SECOND.md"),
+            json!({"path":asset,"sha256":sha}),
+            pin(&extraction),
+        ]);
+        let before = w.read(brd).unwrap();
+        for (label, candidate) in [("stale", stale), ("ambiguous", ambiguous)] {
+            queue
+                .lock()
+                .unwrap()
+                .push_back(reply("", vec![call(0, label, "write_draft", candidate)]));
+            let stopped = fixture
+                .chat(if label == "stale" { &revise } else { &[] }, true)
+                .await;
+            assert!(!stopped.to_string().contains("Verify source link"));
+            assert!(stopped["pending"]["preview_id"].is_null());
+            assert_eq!(w.read(brd).unwrap(), before);
+        }
+        queue
+            .lock()
+            .unwrap()
+            .push_back(reply("", vec![call(0, "broken", "write_draft", broken)]));
+        let paused = fixture.chat(&[], true).await;
+        assert!(
+            paused.to_string().contains("Verify source link") && paused.to_string().contains(src),
+            "{paused}"
+        );
+        assert_eq!(
+            workspace::parse_note(&w.read(brd).unwrap()).unwrap().0["version"],
+            1
+        );
+        assert!(paused["pending"]["preview_id"].is_null());
+    }
     if standalone {
         queue.lock().unwrap().extend([
             reply("", vec![call(0, "cancelled", "write_draft", args.clone())]),
@@ -16235,7 +16512,9 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     if standalone {
         selection[1] = "revise-only";
     }
-    let preview = fixture.chat(&selection, true).await;
+    let preview = fixture
+        .chat(if typo { &[] } else { &selection }, true)
+        .await;
     if standalone {
         assert!(preview["task"].get("parent_id").is_none());
         let token = preview["pending"]["preview_id"].as_str().unwrap();
@@ -16360,6 +16639,11 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             .count(),
         2
     );
+    if typo {
+        assert!(bytes.contains(src));
+        server.abort();
+        return;
+    }
     {
         let requests = observed.lock().unwrap();
         let system = instructions(&requests[n + 2]);
@@ -17350,6 +17634,171 @@ async fn brownfield_in_mode(protocol: Protocol, selected_review: Option<bool>, f
     atomic_write(&w.path(&asset).unwrap(), b"Changed decision.").unwrap();
     assert_eq!(observe().await[0]["state"], "stale_or_changed");
     server.abort();
+}
+
+#[tokio::test]
+async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let src = "01_Sources/Assets/signup.md";
+        let fact = "Residents can register for classes.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        register_fixture_source(&w, src);
+        let evd = "01_Sources/Evidence/EVD-ENTRY.md";
+        let target = "04_Requirements/BRD-ENTRY.md";
+        let tool = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
+        let read = |id, path| tool(id, "read_document", json!({"path":path}));
+        let (url,queue,wire,server)=server(vec![
+            read("source",src),
+            tool("claim","pm",json!({"command":"evidence","args":["--id","EVD-ENTRY","--source","SRC-REG","--locator","line 1","--claim",fact]})),
+            read("verify",evd),
+            fixture_reply(&protocol,"Evidence inspected.",vec![])
+        ]).await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol.clone()))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let out = json_chat(&w)
+            .arg("Plan signup.\nDeliverables: BRD -> PLAN")
+            .output()
+            .await
+            .unwrap();
+        let first = chat_json_output(out, 0, "completed");
+        let sid = first.last().unwrap()["session_id"].as_str().unwrap();
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let load = || store.load::<Session>(sid).unwrap();
+        let result = |id: &str| {
+            let s = load();
+            let item = s
+                .history
+                .iter()
+                .find(|item| {
+                    item["tool_call_id"] == id
+                        || (item["type"] == "function_call_output" && item["call_id"] == id)
+                })
+                .unwrap();
+            serde_json::from_str::<Value>(
+                item["output"]
+                    .as_str()
+                    .or_else(|| item["content"].as_str())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let hints = result("claim")["draft_evidence"].clone();
+        assert_eq!(hints["id"], "EVD-ENTRY");
+        assert_eq!(hints, result("verify")["draft_evidence"]);
+        let pins = hints["citations"].clone();
+        assert_eq!(
+            pins,
+            json!([{"path":evd,"sha256":hash(w.read(evd).unwrap().as_bytes())},{"path":src,"sha256":hash(fact.as_bytes())}])
+        );
+        assert!(
+            wire.lock().unwrap()[2]
+                .to_string()
+                .contains("draft_evidence")
+        );
+        let content=note(json!({"id":"BRD-ENTRY","type":"brd","language":"en","title":"Registration","doc_status":"draft","evidence":["EVD-ENTRY"]}),&format!("# Registration\n\n{fact}\nWaitlist order is undecided.")).unwrap();
+        let mut review = json!({"decision":"supported","checked_sources":[evd,src],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        review["assessments"][2] = json!({"unit_id":3,"classification":"unknown","rationale":"Independent open decision.","evidence":[]});
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+        }
+        queue.lock().unwrap().extend([
+            tool("draft","write_draft",json!({"path":target,"expected_hash":null,"content":content,"citations":pins})),
+            tool("review","submit_grounding_review",review),
+            tool("order","ask_clarification",json!({"question":"What ordering should the waitlist use?","body":"Ordering affects the next phase.","decision_impact":"decision","blocking_scope":"records","affected_paths":["09_Operations/PLAN-ENTRY.md"]}))
+        ]);
+        let out = json_chat(&w)
+            .args(["--session", sid])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let s = load();
+        assert_eq!(s.status, Status::WaitingClarification);
+        assert_eq!(s.questions.len(), 1);
+        assert_eq!(s.draft_reviews.len(), 1);
+        assert!(w.read(target).unwrap().contains("undecided"));
+        let calls = store.calls(sid).unwrap();
+        assert_eq!(calls.iter().filter(|c| c.name == "write_draft").count(), 1);
+        assert_eq!(calls.last().unwrap().name, "ask_clarification");
+        let requests = wire.lock().unwrap();
+        assert!(
+            requests[0]
+                .to_string()
+                .contains("separate write_draft turn")
+        );
+        assert!(requests[5].to_string().contains("independent scope"));
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn draft_evidence_omits_unread_stale_and_ambiguous_inputs() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let src = "01_Sources/Assets/brief.md";
+        let fact = "Show the existing code.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let evd = fixture_evidence(&w, src, fact).await;
+        let claim = w.read(evd).unwrap();
+        let read = |id, path| {
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, id, "read_document", json!({"path":path}))],
+            )
+        };
+        let (url, queue, _, server) = server(vec![]).await;
+        let cfg = config(url, protocol.clone());
+        let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "workflow").unwrap();
+        for case in ["unread", "stale", "duplicate"] {
+            match case {
+                "stale" => atomic_write(&w.path(src).unwrap(), b"Changed").unwrap(),
+                "duplicate" => {
+                    atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+                    atomic_write(
+                        &w.path("01_Sources/Evidence/Other.md").unwrap(),
+                        claim.as_bytes(),
+                    )
+                    .unwrap();
+                }
+                _ => (),
+            }
+            if case != "unread" {
+                queue.lock().unwrap().push_back(read("original", src));
+            }
+            queue.lock().unwrap().extend([
+                read(case, evd),
+                fixture_reply(&protocol, "Inspected.", vec![]),
+            ]);
+            rt.input(&mut s, "Inspect evidence.").unwrap();
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            let result = s
+                .history
+                .iter()
+                .find(|item| {
+                    item["tool_call_id"] == case
+                        || (item["type"] == "function_call_output" && item["call_id"] == case)
+                })
+                .unwrap();
+            assert!(result.to_string().contains("EVD-REG"));
+            assert!(!result.to_string().contains("draft_evidence"));
+        }
+        server.abort();
+    }
 }
 
 #[tokio::test]

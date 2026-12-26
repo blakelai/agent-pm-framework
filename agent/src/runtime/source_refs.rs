@@ -76,6 +76,35 @@ impl Session {
         result["source_ref"] = json!(key);
     }
 
+    // A creation report supplies the claim hash, not a read of its sources.
+    // Offer only current, uniquely identified claims with already inspected
+    // originals. Leave archive/extraction handling to the existing preflight.
+    pub(super) fn draft_evidence(&self, w: &Workspace, report: &Value) -> Option<Value> {
+        let path = report["path"].as_str()?;
+        if !path.starts_with("01_Sources/Evidence/") {
+            return None;
+        }
+        let index = crate::records::Records::for_edit(w).ok()?;
+        let claim = crate::source_navigation::active_evidence(&index, path)?;
+        let id = claim.id.as_deref()?;
+        if report["sha256"] != claim.hash
+            || index.by_id(id).ok()?.path != path
+            || !crate::validation::evidence_errors(&index, claim).is_empty()
+        {
+            return None;
+        }
+        let originals = crate::source_navigation::evidence_originals(&index, claim, &[]).ok()?;
+        if originals.is_empty() {
+            return None;
+        }
+        let mut pins = vec![json!({"path":path,"sha256":claim.hash})];
+        for (source, digest) in originals {
+            self.current_read_ref(w, &source, &digest)?;
+            pins.push(json!({"path":source,"sha256":digest}));
+        }
+        Some(json!({"id":id,"citations":pins}))
+    }
+
     pub(super) fn resolve_pins(&self, w: &Workspace, args: &mut Value) -> Result<()> {
         let target = tools::string(args, "path")?.to_owned();
         let pins = args["citations"]
@@ -203,15 +232,15 @@ pub(super) fn evidence_feedback(
     let indirect = std::cell::LazyCell::new(|| {
         grounding::Packet::from_candidate(w, args, args["content"].as_str()?.to_owned()).ok()
     });
-    for (path, sha) in originals {
-        if !citations.iter().any(|c| c["path"] == path)
+    for (path, sha) in &originals {
+        if !citations.iter().any(|c| c["path"] == *path)
             && indirect
                 .as_ref()
-                .is_some_and(|packet| packet.pins().any(|(p, h)| p == &path && h == &sha))
+                .is_some_and(|packet| packet.pins().any(|(p, h)| p == path && h == sha))
         {
             continue;
         }
-        check_pin(&path, &sha);
+        check_pin(path, sha);
     }
     // Ordinary drafts retain the packet hash mismatch diagnostic. A selected
     // operation needs the exact stale pins before deciding how to pause.
@@ -220,6 +249,40 @@ pub(super) fn evidence_feedback(
         && unverified.is_empty()
         && (selected.is_none() || stale.is_empty())
     {
+        // Offer a read-back hint for a broken content-addressed link only.
+        // Never search the Vault or treat a similar filename as evidence.
+        if selected.is_some()
+            && args["expected_hash"].is_string()
+            && originals.len() == 1
+            && let Some((asset, digest)) = originals.first_key_value()
+            && *asset == format!("01_Sources/Assets/{digest}.md")
+            && citations
+                .iter()
+                .any(|pin| pin["path"] == *asset && pin["sha256"] == *digest)
+            && hash(w.read(asset)?.as_bytes()) == *digest
+        {
+            let (_, body) = parse_note(tools::string(args, "content")?)?;
+            let prose = crate::markdown::Prose::new(&body);
+            for event in prose.parser() {
+                let Some((file, _)) = crate::markdown::local_document_link(&event) else {
+                    continue;
+                };
+                let Some(stem) = file
+                    .strip_prefix("../01_Sources/Assets/")
+                    .and_then(|s| s.strip_suffix(".md"))
+                else {
+                    continue;
+                };
+                if stem.len() == 64
+                    && stem.bytes().all(|b| b.is_ascii_hexdigit())
+                    && records.resolve_document_file(target, &file).is_err()
+                {
+                    bail!(
+                        "Verify source link {file} against the sole pinned original {asset} (sha256 {digest}). Inspect it and resubmit the corrected full draft for review. No link was changed."
+                    );
+                }
+            }
+        }
         return Ok(None);
     }
     Ok(Some(json!({

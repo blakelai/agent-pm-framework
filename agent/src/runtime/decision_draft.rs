@@ -645,8 +645,75 @@ impl Selection {
             && prior.target == self.target
     }
 
-    // A decision in this session alone is insufficient. Require the current
-    // task's own save at the exact revision tip and its later publication.
+    // A create has no predecessor. Require the native Question creation
+    // receipt in this task before publication, never a later answer or reuse.
+    fn owns_question(&self, s: &Session, w: &Workspace, start: usize, at: usize) -> Result<bool> {
+        let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
+        for call in store.calls(&s.id)? {
+            if call.status != "completed"
+                || !matches!(call.name.as_str(), "ask_clarification" | "write_draft")
+            {
+                continue;
+            }
+            let Some(raw) = call.result.as_deref() else {
+                continue;
+            };
+            let Ok(receipt) = serde_json::from_str::<Value>(raw) else {
+                continue;
+            };
+            if !matches!(
+                receipt["status"].as_str(),
+                Some("waiting_for_user" | "deferred_to_affected_gate" | "blocked_by_grounding")
+            ) || !receipt["question_paths"]
+                .as_array()
+                .is_some_and(|v| v.iter().any(|p| p == &self.question))
+                || !receipt["already_open"]
+                    .as_array()
+                    .is_some_and(|v| v.iter().all(|p| p != &self.question))
+            {
+                continue;
+            }
+            let mut positions = s
+                .tool_executions
+                .iter()
+                .filter(|(_, calls)| calls.values().any(|id| id == &call.call_id));
+            let Some((&index, _)) = positions.next() else {
+                return Ok(false);
+            };
+            if positions.next().is_some() || !(start..at).contains(&index) {
+                return Ok(false);
+            }
+            for (i, item) in s.history.iter().enumerate().take(at).skip(index + 1) {
+                if replay::result_id(item)?.and_then(|wire| s.tool_execution_at(i, wire))
+                    == Some(call.call_id.as_str())
+                {
+                    return Ok(
+                        item["output"].as_str().or_else(|| item["content"].as_str()) == Some(raw)
+                    );
+                }
+            }
+            return Ok(false);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn confirmed_create<'a>(
+        &self,
+        w: &Workspace,
+        s: &'a Session,
+        start: usize,
+        save: &continuation::DraftSave,
+    ) -> Result<&'a grounding::Observation> {
+        ensure!(
+            self.action == Action::Create && self.belongs_to(s, w, start)?,
+            "Missing originating Question"
+        );
+        let (review, _) =
+            self.confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?;
+        Ok(review)
+    }
+
+    // Revisions require the current task’s own save at the exact revision tip.
     pub(super) fn belongs_to(&self, s: &Session, w: &Workspace, start: usize) -> Result<bool> {
         let Some(at) = s
             .phase
@@ -656,7 +723,7 @@ impl Selection {
             return Ok(false);
         };
         let Some(expected) = &self.expected_hash else {
-            return Ok(false);
+            return self.owns_question(s, w, start, at);
         };
         let saves = s.draft_saves(w, start, &[])?;
         let Some((id, sha)) = saves.get(&self.target) else {
