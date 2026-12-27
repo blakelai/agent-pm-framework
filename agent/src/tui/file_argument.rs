@@ -46,11 +46,13 @@ pub(super) fn pm_args(mut input: &str) -> Result<Vec<String>> {
         }
         if input.starts_with('"') {
             let mut parser = serde_json::Deserializer::from_str(input).into_iter::<String>();
-            let value = parser.next().context("Missing quoted command argument")??;
+            let value = parser
+                .next()
+                .context(msg!(file_argument.missing_quoted_command_argument))??;
             input = &input[parser.byte_offset()..];
             ensure!(
                 input.is_empty() || input.starts_with(char::is_whitespace),
-                "Separate quoted PM arguments with whitespace"
+                msg!(file_argument.separate_quoted_pm_arguments_with_whitespace)
             );
             args.push(value);
         } else {

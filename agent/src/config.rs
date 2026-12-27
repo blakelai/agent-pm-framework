@@ -34,7 +34,7 @@ impl ProviderConfig {
             .as_deref()
             .is_some_and(|effort| effort.trim().is_empty())
         {
-            bail!("reasoning_effort must be a non-empty string when set")
+            bail!(msg!(config.reasoning_effort_must_be_a_non))
         }
         Ok(())
     }
@@ -108,7 +108,7 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).with_context(|| {
             format!(
-                "Cannot read provider configuration {}. Check --config and file permissions; for a new configuration, copy agent/config.example.toml and set a model.",
+                msg!(fmt config.cannot_read_provider_configuration_check_config),
                 path.display()
             )
         })?;
@@ -116,7 +116,12 @@ impl Config {
         // Keep the exact location and a safe failure category, never config contents.
         let config: Self = toml::from_str(&text)
             .map_err(|error: toml::de::Error| safe_parse_error(&text, &error))
-            .with_context(|| format!("Cannot parse provider configuration {}; compare the indicated location with agent/config.example.toml", path.display()))?;
+            .with_context(|| {
+                format!(
+                    msg!(fmt config.cannot_parse_provider_configuration_compare_the),
+                    path.display()
+                )
+            })?;
         if let Some(language) = &config.response_language {
             validate_response_language(language)?;
         }
@@ -127,18 +132,18 @@ impl Config {
         (|| -> Result<()> {
             let p = config.active()?;
             if p.model.trim().is_empty() {
-                bail!("Set an explicit model in the active provider profile; no model is inferred")
+                bail!(msg!(config.set_an_explicit_model_in_the))
             }
-            validate_endpoint(&p.base_url).context("Check the provider's base_url")?;
+            validate_endpoint(&p.base_url).context(msg!(config.check_the_provider_s_base_url))?;
             p.validate_reasoning_effort()?;
             if p.timeout_seconds == 0 {
-                bail!("timeout_seconds must be positive")
+                bail!(msg!(config.timeout_seconds_must_be_positive))
             }
             Ok(())
         })()
         .with_context(|| {
             format!(
-                "Validate active provider profile {:?} in {}",
+                msg!(fmt config.validate_active_provider_profile_in),
                 config.provider,
                 path.display()
             )
@@ -146,9 +151,12 @@ impl Config {
         Ok(config)
     }
     pub fn active(&self) -> Result<&ProviderConfig> {
-        self.providers
-            .get(&self.provider)
-            .with_context(|| format!("Active provider profile {:?} does not exist; make provider match an entry in [providers]", self.provider))
+        self.providers.get(&self.provider).with_context(|| {
+            format!(
+                msg!(fmt config.active_provider_profile_does_not_exist),
+                self.provider
+            )
+        })
     }
 }
 fn safe_parse_error(text: &str, error: &toml::de::Error) -> anyhow::Error {
@@ -170,20 +178,20 @@ fn safe_parse_error(text: &str, error: &toml::de::Error) -> anyhow::Error {
             )
         });
     let category = if error.message().starts_with("unknown field") {
-        "Unsupported configuration field"
+        msg!(config.unsupported_configuration_field)
     } else if error.message().starts_with("missing field") {
-        "Missing required configuration field"
+        msg!(config.missing_required_configuration_field)
     } else if error.message().starts_with("unknown variant") {
-        "Unsupported configuration choice; check protocol and transport"
+        msg!(config.unsupported_configuration_choice_check_protocol_and)
     } else if error.message().starts_with("invalid type") {
-        "Incorrect configuration value type"
+        msg!(config.incorrect_configuration_value_type)
     } else if error.message().starts_with("duplicate") {
-        "Duplicate configuration key"
+        msg!(config.duplicate_configuration_key)
     } else {
-        "Invalid TOML syntax or configuration value"
+        msg!(config.invalid_toml_syntax_or_configuration_value)
     };
     let category = missing_field
-        .map(|field| format!("Missing required configuration field `{field}`"))
+        .map(|field| format!(msg!(fmt config.missing_field_named), field = field))
         .unwrap_or_else(|| category.into());
     let location = error
         .span()
@@ -195,10 +203,18 @@ fn safe_parse_error(text: &str, error: &toml::de::Error) -> anyhow::Error {
             let before = &text[..offset];
             let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
             let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-            format!(" at line {line}, column {column}")
+            format!(
+                msg!(fmt config.at_line_column),
+                line = line,
+                column = column
+            )
         })
         .unwrap_or_default();
-    anyhow::anyhow!("{category}{location}; configuration contents are omitted")
+    anyhow::anyhow!(format!(
+        msg!(fmt config.configuration_contents_are_omitted),
+        category = category,
+        location = location
+    ))
 }
 pub fn validate_endpoint(value: &str) -> Result<()> {
     let u = reqwest::Url::parse(value)?;
@@ -207,14 +223,14 @@ pub fn validate_endpoint(value: &str) -> Result<()> {
         || u.query().is_some()
         || u.fragment().is_some()
     {
-        bail!("Endpoint must not contain credentials, query or fragment")
+        bail!(msg!(config.endpoint_must_not_contain_credentials_query))
     }
     let local = matches!(
         u.host_str(),
         Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
     );
     if u.scheme() != "https" && !(u.scheme() == "http" && local) {
-        bail!("Use HTTPS, or HTTP on loopback only")
+        bail!(msg!(config.use_https_or_http_on_loopback))
     }
     Ok(())
 }
@@ -356,7 +372,7 @@ pub fn validate_response_language(tag: &str) -> Result<()> {
             && tag != "auto"
             && parts.all(|part| (1..=8).contains(&part.len())
                 && part.bytes().all(|c| c.is_ascii_alphanumeric())),
-        "response_language must be a language tag such as en, zh-TW or ja-JP; omit it for automatic replies"
+        msg!(config.invalid_response_language)
     );
     Ok(())
 }

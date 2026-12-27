@@ -52,7 +52,7 @@ pub fn execute(
             let report = backup::check_cancellable(&request.archive, cancel)?;
             ensure!(
                 !request.sessions || report.includes_sessions,
-                "This backup does not contain sessions"
+                msg!(backup.this_backup_does_not_contain_sessions)
             );
             Ok(Reply::Checked(report))
         }
@@ -67,11 +67,11 @@ pub fn execute(
                 Some(
                     manifest
                         .as_deref()
-                        .context("Check the archive before restoring")?,
+                        .context(msg!(recovery.check_the_archive_before_restoring))?,
                 ),
                 cancel,
             )?,
-            Operation::Check => anyhow::bail!("A check never executes a write"),
+            Operation::Check => anyhow::bail!(msg!(recovery.a_check_never_executes_a_write)),
         })),
     }
 }
@@ -104,7 +104,7 @@ impl Default for Recovery {
             focus: 0,
             review: None,
             pending: None,
-            message: "Enter absolute paths. Ctrl+S reviews; no model or MCP connection.".into(),
+            message: msg!(recovery.enter_absolute_paths_ctrl_s_reviews).into(),
             body: Self::scope().into(),
             scroll: 0,
             max_scroll: 0,
@@ -125,7 +125,7 @@ impl Drop for Recovery {
 }
 impl Recovery {
     fn scope() -> &'static str {
-        "# Recovery scope\n\nManaged project folders, originals, captured OpenWiki/code snapshots, baselines, review history, Skills and guides are preserved.\n\nPrivate provider/MCP configuration, Git history, application builds and external repositories are excluded. Archives are unencrypted and may contain sensitive project data.\n\nSaved sessions are opt-in. Unsent Chat input is not saved. Unknown tool outcomes remain unresolved; restore never replays tools.\n\nPause external editors for a coherent backup. Restores always create a new private directory; the current Vault stays open.\n\nLimits: 20,000 files, 50 MiB per file, 1 GiB total. Historical migrations and automatic encryption are unavailable."
+        msg!(recovery.recovery_scope_managed_project_folders_originals)
     }
     pub fn running(&self) -> bool {
         self.pending.is_some()
@@ -141,12 +141,12 @@ impl Recovery {
         let path = |text: &str| -> Result<PathBuf> {
             ensure!(
                 !text.is_empty() && !text.chars().any(char::is_control),
-                "Enter a nonempty path without line breaks or control characters"
+                msg!(recovery.enter_a_nonempty_path_without_line)
             );
             let path = PathBuf::from(text);
             ensure!(
                 path.is_absolute(),
-                "Use an absolute path (starting with /); paths are not shell-expanded"
+                msg!(recovery.use_an_absolute_path_starting_with)
             );
             Ok(path)
         };
@@ -170,25 +170,43 @@ impl Recovery {
         self.focus = 0;
         self.scroll = 0;
         self.body = Self::scope().into();
-        self.message = "Paths retained. Ctrl+S reviews/checks the selected operation.".into();
+        self.message = msg!(recovery.paths_retained_ctrl_s_reviews_checks).into();
     }
     fn review_text(&mut self, request: Request, report: Option<backup::Report>) {
         let verb = if request.operation == Operation::Create {
-            "Create backup"
+            msg!(recovery.create_backup)
         } else {
-            "Restore into a new Vault"
+            msg!(recovery.restore_into_a_new_vault)
         };
-        self.body = format!("# Review: {verb}\n\nArchive: `{}`\n\nRestore parent: `{}`\n\nInclude saved sessions: **{}**\n\n{}{}\n\nCtrl+S or Execute performs this operation. Esc returns to editing.\n\n{}",
+        self.body = format!(
+            msg!(fmt recovery.review_archive_restore_parent_include_saved),
             request.archive.display(),
-            if request.parent.as_os_str().is_empty() { "not applicable".into() } else { request.parent.display().to_string() },
+            if request.parent.as_os_str().is_empty() {
+                msg!(recovery.not_applicable).into()
+            } else {
+                request.parent.display().to_string()
+            },
             request.sessions,
-            report.as_ref().map(|r| format!("Verified archive: {} files / {} bytes; format {}.\n\n", r.files,r.bytes,r.format)).unwrap_or_default(),
-            report.as_ref().map(|r| format!("Manifest SHA-256: `{}`\n\nThese counts cover the archive; the restore result reports the selected scope.",r.manifest_sha256)).unwrap_or_else(|| "File counts and sizes are reported after creation. Existing output files are never overwritten.".into()),
-            Self::scope());
+            report
+                .as_ref()
+                .map(|r| format!(
+                    msg!(fmt recovery.verified_archive_files_bytes_format),
+                    r.files, r.bytes, r.format
+                ))
+                .unwrap_or_default(),
+            report
+                .as_ref()
+                .map(|r| format!(
+                    msg!(fmt recovery.manifest_sha_these_counts_cover_the),
+                    r.manifest_sha256
+                ))
+                .unwrap_or_else(|| msg!(recovery.file_counts_and_sizes_are_reported).into()),
+            Self::scope(),
+            verb = verb
+        );
         self.review = Some((request, report));
         self.scroll = 0;
-        self.message =
-            "Review ready. Execute is a separate action; nothing has been written.".into();
+        self.message = msg!(recovery.review_ready_execute_is_a_separate).into();
     }
     fn submit(&mut self) -> Command {
         if let Some((request, report)) = &self.review {
@@ -209,8 +227,7 @@ impl Recovery {
             Job::Check(r) | Job::Execute { request: r, .. } => r.clone(),
         };
         self.pending = Some((request, cancel));
-        self.message =
-            "Working locally… Esc requests cancellation; wait for the actual result.".into();
+        self.message = msg!(recovery.working_locally_esc_requests_cancellation_wait).into();
     }
     pub fn finish(&mut self, result: Result<Reply>) {
         let Some((request, _)) = self.pending.take() else {
@@ -223,7 +240,7 @@ impl Recovery {
             }
             Ok(Reply::Checked(report)) => {
                 self.body = format!(
-                    "# Archive integrity passed\n\nPath: `{}`\n\n{} files / {} bytes\n\nSaved sessions: {}\n\nFormat: {}\n\nManifest SHA-256: `{}`\n\nThis checks bytes against the manifest, not authorship or business correctness.",
+                    msg!(fmt recovery.archive_integrity_passed_path_files_bytes),
                     report.path.display(),
                     report.files,
                     report.bytes,
@@ -231,31 +248,30 @@ impl Recovery {
                     report.format,
                     report.manifest_sha256
                 );
-                self.message = "Check complete; no project files were written.".into();
+                self.message = msg!(recovery.check_complete_no_project_files_were).into();
             }
             Ok(Reply::Completed(report)) => {
                 self.body = format!(
-                    "# Operation completed\n\nResult: `{}`\n\n{} files / {} bytes\n\nSaved sessions: {}\n\nManifest SHA-256: `{}`\n\n{}",
+                    msg!(fmt recovery.operation_completed_result_files_bytes_saved),
                     report.path.display(),
                     report.files,
                     report.bytes,
                     report.includes_sessions,
                     report.manifest_sha256,
                     if request.operation == Operation::Restore {
-                        "The current Vault and Chat remain open. Open the result separately; run validation and configure provider/MCP access before resuming saved sessions."
+                        msg!(recovery.the_current_vault_and_chat_remain)
                     } else {
-                        "Backup created. Keep this archive in storage appropriate for the project's data."
+                        msg!(recovery.backup_created_keep_this_archive_in)
                     }
                 );
-                self.message =
-                    "Completed. Esc returns to Browse; a new write requires another review.".into();
+                self.message = msg!(recovery.completed_esc_returns_to_browse_a).into();
             }
             Err(e) => {
                 self.body = format!(
-                    "# Operation did not complete\n\n{e:#}\n\nReview the inputs and retry. No successful result is claimed."
+                    msg!(fmt recovery.operation_did_not_complete_review_the),
+                    e = e
                 );
-                self.message =
-                    "No completed result. Ctrl+S checks/reviews again; Esc closes.".into();
+                self.message = msg!(recovery.no_completed_result_ctrl_s_checks).into();
             }
         }
         self.scroll = 0;
@@ -263,11 +279,10 @@ impl Recovery {
     fn back(&mut self) -> Command {
         if let Some((_, token)) = &self.pending {
             token.cancel();
-            self.message =
-                "Cancellation requested; waiting for cleanup or the completed result.".into();
+            self.message = msg!(recovery.cancellation_requested_waiting_for_cleanup_or).into();
         } else if self.review.take().is_some() {
             self.body = Self::scope().into();
-            self.message = "Review discarded; Ctrl+S prepares a new review.".into();
+            self.message = msg!(recovery.review_discarded_ctrl_s_prepares_a).into();
             self.scroll = 0;
         } else {
             return Command::CloseRecovery;
@@ -349,8 +364,7 @@ impl Recovery {
             }
             Event::Paste(text) if self.review.is_none() && self.focus < 2 => {
                 if text.chars().any(char::is_control) {
-                    self.message =
-                        "Paste one path without control characters or line breaks.".into();
+                    self.message = msg!(recovery.paste_one_path_without_control_characters).into();
                 } else if self.focus == 0 {
                     self.archive.insert(&text);
                 } else {
@@ -436,9 +450,9 @@ impl Recovery {
             ])
             .split(rows[0]);
         for ((op, label), rect) in [
-            (Operation::Create, "Alt+1 Backup"),
-            (Operation::Check, "Alt+2 Check"),
-            (Operation::Restore, "Alt+3 Restore"),
+            (Operation::Create, msg!(recovery.alt_backup)),
+            (Operation::Check, msg!(recovery.alt_check)),
+            (Operation::Restore, msg!(recovery.alt_restore)),
         ]
         .into_iter()
         .zip(tabs.iter().copied())
@@ -458,12 +472,12 @@ impl Recovery {
                 0,
                 rows[1],
                 if self.operation == Operation::Create {
-                    "New archive path"
+                    msg!(recovery.new_archive_path)
                 } else {
-                    "Existing archive path"
+                    msg!(recovery.existing_archive_path)
                 },
             ),
-            (1, rows[2], "Existing restore parent"),
+            (1, rows[2], msg!(recovery.existing_restore_parent)),
         ] {
             if rect.height == 0 {
                 continue;
@@ -517,7 +531,7 @@ impl Recovery {
             self.fields.push((buttons[0], 2));
             f.render_widget(
                 Paragraph::new(format!(
-                    "[{}] Include saved sessions",
+                    msg!(fmt recovery.include_saved_sessions),
                     if self.sessions { "x" } else { " " }
                 ))
                 .style(Style::default().fg(if self.focus == 2 {
@@ -530,13 +544,13 @@ impl Recovery {
         }
         self.fields.push((buttons[1], 3));
         let label = if self.running() {
-            "Working… Esc cancels"
+            msg!(recovery.working_esc_cancels)
         } else if self.review.is_some() {
-            "[ Execute · Ctrl+S ]"
+            msg!(recovery.execute_ctrl_s)
         } else if self.operation == Operation::Check {
-            "[ Check · Ctrl+S ]"
+            msg!(recovery.check_ctrl_s)
         } else {
-            "[ Review · Ctrl+S ]"
+            msg!(recovery.review_ctrl_s)
         };
         f.render_widget(
             Paragraph::new(label).style(Style::default().fg(Color::Yellow)),
@@ -544,7 +558,7 @@ impl Recovery {
         );
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Recovery — local files only");
+            .title(msg!(recovery.recovery_local_files_only));
         self.detail = block.inner(rows[4]);
         f.render_widget(block, rows[4]);
         self.bar = Rect::new(
@@ -581,7 +595,7 @@ impl Recovery {
         );
         f.render_widget(
             Paragraph::new(format!(
-                "{}\nTab: fields · Ctrl+S: review/execute · Esc/right-click: back/cancel",
+                msg!(fmt recovery.tab_fields_ctrl_s_review_execute),
                 self.message
             ))
             .style(Style::default().fg(Color::Gray)),

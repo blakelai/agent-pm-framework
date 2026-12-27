@@ -1,0 +1,17 @@
+{
+  "unsupported_runtime_schema_version_application_id": "Unsupported runtime schema version {version} / application ID {app}; supported: original unversioned schema or PM Agent v{VERSION}. Use a compatible PM Agent or restore a supported backup into a new Vault",
+  "unsupported_runtime_database_schema_only_the": "Unsupported runtime database schema; only the original three-table layout and version 1 are supported. Preserve this database and use a compatible PM Agent or restore a supported backup into a new Vault",
+  "runtime_sqlite_integrity_check_failed": "Runtime SQLite integrity check failed",
+  "missing_store_directory": "Missing store directory",
+  "runtime_directory_must_be_a_regular": "Runtime directory must be a regular directory",
+  "runtime_database_and_sidecars_must_be": "Runtime database and sidecars must be regular files",
+  "runtime_database_has_not_been_initialized": "Runtime database has not been initialized",
+  "runtime_snapshot_exceeds_the_mib_file": "Runtime snapshot exceeds the 50 MiB file limit",
+  "recovery_cancelled": "Recovery cancelled",
+  "runtime_backup_timed_out_close_active": "Runtime backup timed out; close active database writers and retry",
+  "unsupported_sqlite_backup_result": "Unsupported SQLite backup result",
+  "migration_snapshot_directory_must_be_a": "Migration snapshot directory must be a regular directory",
+  "no_runtime_database_open_sessions_or": "No runtime database; open sessions or the workbench to initialize one",
+  "migration_stopped_before_changing_the_schema": "Migration stopped before changing the schema: safety snapshot failed",
+  "runtime_schema_transaction_failed_safety_snapshot": "Runtime schema transaction failed; safety snapshot: {snapshot:?}"
+}

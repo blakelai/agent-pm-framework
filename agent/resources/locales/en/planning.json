@@ -1,0 +1,10 @@
+{
+  "expected_only": "Only expected effort confirmed: {days} person-days. Range pending",
+  "pending": "Effort pending. Total unknown",
+  "historical_only": "Historical comparison only, not assignable",
+  "scheduled_subtotal": "> Scheduled effort is a known subtotal. Role demand is incomplete and affected Sprint balances are unknown.\n\n",
+  "incomplete_demand": "Incomplete demand, known subtotal only",
+  "historical_estimate": "Historical estimate for comparison only",
+  "help": "plan: Recalculate effort and capacity from Markdown tables. No arguments.\nUse | Role | O | M | P | and | Role | Remaining O | Remaining M | Remaining P |. Only Role also accepts 角色. zh-TW example row (illustrative only): | 開發 | 2 | 4 | 6 |. Match the People role and replace all figures with sourced effort.\n",
+  "conditional_comparison": "Conditional development comparison ({condition}, {window}): demand {low:.2}–{high:.2} person-days, capacity {capacity:.2}, high-case shortfall {gap:.2} person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval."
+}

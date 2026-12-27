@@ -23,7 +23,7 @@ const JOURNAL_FORMAT: u32 = 3;
 pub(crate) fn require_no_pending(workspace: &Workspace) -> Result<()> {
     ensure!(
         !workspace.path(PENDING)?.try_exists()?,
-        "Interrupted Vault upgrade; run vault recover"
+        msg!(upgrade.interrupted_vault_upgrade_run_vault_recover)
     );
     Ok(())
 }
@@ -103,14 +103,16 @@ impl Loaded {
         let (base, legacy) = match &marker {
             Some(marker) => {
                 let release: Release = serde_json::from_slice(&marker.bytes)
-                    .context("Invalid Vault version marker")?;
+                    .context(msg!(upgrade.invalid_vault_version_marker))?;
                 if reset_managed {
                     content::reset_source(&release, &target)?;
                 } else {
                     ensure!(
                         release == target || starter::releases()?.contains(&release),
-                        "Unsupported Vault Framework version {}; inspect vault history or preview --reset-managed for an older intact marker",
-                        release.version
+                        format!(
+                            msg!(fmt upgrade.unsupported_vault_framework_version_inspect_vault),
+                            release.version
+                        )
                     );
                 }
                 (Some(release), Vec::new())
@@ -160,11 +162,17 @@ fn read(workspace: &Workspace, relative: &str, limit: u64) -> Result<Option<Snap
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).with_context(|| format!("Cannot inspect {relative}")),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!(msg!(fmt upgrade.cannot_inspect), relative = relative));
+        }
     };
     ensure!(
         metadata.is_file() && metadata.len() <= limit,
-        "Expected a bounded regular file at {relative}"
+        format!(
+            msg!(fmt upgrade.expected_a_bounded_regular_file_at),
+            relative = relative
+        )
     );
     let mut bytes = Vec::new();
     let file = fs::File::open(&path)?;
@@ -172,7 +180,10 @@ fn read(workspace: &Workspace, relative: &str, limit: u64) -> Result<Option<Snap
     file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
-        "File grew while reading {relative}"
+        format!(
+            msg!(fmt upgrade.file_grew_while_reading),
+            relative = relative
+        )
     );
     Ok(Some(Snapshot { bytes, access }))
 }
@@ -241,7 +252,10 @@ fn review_with_blobs(
         None => false,
     };
     let mut kept: BTreeSet<_> = keep.iter().map(String::as_str).collect();
-    ensure!(kept.len() == keep.len(), "Specify each --keep path once");
+    ensure!(
+        kept.len() == keep.len(),
+        msg!(upgrade.specify_each_keep_path_once)
+    );
     let mut legacy_candidates: BTreeSet<_> = loaded
         .legacy
         .iter()
@@ -293,7 +307,7 @@ fn review_with_blobs(
             let snapshot = read(workspace, path, MAX_ASSET)?;
             ensure!(
                 matches(snapshot.as_ref(), current.as_deref(), current_access),
-                "File changed during review: {path}"
+                format!(msg!(fmt upgrade.file_changed_during_review), path = path)
             );
             snapshot
         } else {
@@ -301,7 +315,12 @@ fn review_with_blobs(
         };
         let local = snapshot.as_ref().map(|s| s.bytes.as_slice());
         let upstream = target
-            .map(|sha| blobs.get(sha).copied().context("Missing upstream bytes"))
+            .map(|sha| {
+                blobs
+                    .get(sha)
+                    .copied()
+                    .context(msg!(upgrade.missing_upstream_bytes))
+            })
             .transpose()?;
         if base.is_none() && target.is_none() && !legacy.contains(&current.as_deref()) {
             disposition = Action::Preserve;
@@ -343,7 +362,10 @@ fn review_with_blobs(
         if kept.remove(path) {
             ensure!(
                 disposition == Action::Conflict || disposition.writes(),
-                "--keep requires a proposed change: {path}"
+                format!(
+                    msg!(fmt upgrade.keep_requires_a_proposed_change),
+                    path = path
+                )
             );
             disposition = Action::Preserve;
             reason = Some("operator_keep");
@@ -368,7 +390,10 @@ fn review_with_blobs(
             reason: reason.map(str::to_owned),
         });
     }
-    ensure!(kept.is_empty(), "Unknown --keep paths: {kept:?}");
+    ensure!(
+        kept.is_empty(),
+        format!(msg!(fmt upgrade.unknown_keep_paths), kept = kept)
+    );
     let plan = Plan {
         reset_managed: loaded.reset_managed,
         vault: workspace.root.clone(),
@@ -518,7 +543,7 @@ impl Journal {
         acl::verify_change(&workspace.path(MARKER)?, true)?;
         ensure!(
             read(workspace, MARKER, MAX_ASSET)? == loaded.marker,
-            "Vault version marker changed since review"
+            msg!(upgrade.vault_version_marker_changed_since_review)
         );
         let mut files = Vec::new();
         let mut new_directories = BTreeSet::new();
@@ -536,8 +561,7 @@ impl Journal {
                     entry.current_sha256.as_deref(),
                     entry.current_access
                 ),
-                "Reviewed file changed: {}",
-                entry.path
+                format!(msg!(fmt upgrade.reviewed_file_changed), entry.path)
             );
             for parent in Path::new(&entry.path)
                 .ancestors()
@@ -557,8 +581,10 @@ impl Journal {
             };
             ensure!(
                 file.candidate().map(hash) == file.target_sha256,
-                "Reviewed candidate bytes changed: {}",
-                file.path
+                format!(
+                    msg!(fmt upgrade.reviewed_candidate_bytes_changed),
+                    file.path
+                )
             );
             files.push(file);
         }
@@ -578,7 +604,7 @@ impl Journal {
         let bytes = serde_json::to_vec(self)?;
         ensure!(
             bytes.len() as u64 <= MAX_JOURNAL,
-            "Vault upgrade journal exceeds its recovery limit"
+            msg!(upgrade.vault_upgrade_journal_exceeds_its_recovery)
         );
         let pending = workspace.path(PENDING)?;
         acl::verify_change(&pending, true)?;
@@ -595,7 +621,7 @@ impl Journal {
                 || (self.format == 2 && self.files.iter().all(|f| f.staged.is_none())))
                 && self.target_version == target.version
                 && self.target_content_sha256 == target.content_sha256,
-            "Use the pm-agent binary that began this Vault upgrade"
+            msg!(upgrade.use_the_pm_agent_binary_that)
         );
         let mut allowed = target.managed.clone();
         if let Some(marker) = &self.old_marker {
@@ -624,8 +650,7 @@ impl Journal {
                                 && file.target_sha256 == Some(hash(bytes)),
                         None => file.target_sha256.as_ref() == target.managed.get(&file.path),
                     },
-                "Invalid recovery entry: {}",
-                file.path
+                format!(msg!(fmt upgrade.invalid_recovery_entry), file.path)
             );
             workspace.path(&file.path)?;
         }
@@ -635,7 +660,10 @@ impl Journal {
                     let path = Path::new(&file.path);
                     path != Path::new(directory) && path.starts_with(directory)
                 }),
-                "Invalid recovery directory: {directory}"
+                format!(
+                    msg!(fmt upgrade.invalid_recovery_directory),
+                    directory = directory
+                )
             );
             workspace.path(directory)?;
         }
@@ -644,7 +672,10 @@ impl Journal {
 }
 
 fn sync_parent(path: &Path) -> Result<()> {
-    super::sync_directory(path.parent().context("Missing parent directory")?)
+    super::sync_directory(
+        path.parent()
+            .context(msg!(upgrade.missing_parent_directory))?,
+    )
 }
 
 fn change(
@@ -662,15 +693,21 @@ fn change(
             expected_sha256,
             expected_access
         ),
-        "File changed since review: {relative}"
+        format!(
+            msg!(fmt upgrade.file_changed_since_review),
+            relative = relative
+        )
     );
     match (expected_sha256, output) {
         (expected, Some((bytes, access))) => {
             let prepare = |file: &fs::File| {
                 if let Some(access) = access {
-                    access
-                        .apply(file)
-                        .with_context(|| format!("Cannot preserve access to {relative}"))?;
+                    access.apply(file).with_context(|| {
+                        format!(
+                            msg!(fmt upgrade.cannot_preserve_access_to),
+                            relative = relative
+                        )
+                    })?;
                 }
                 acl::require_plain(file, &path)?;
                 acl::verify_existing(&path)
@@ -706,7 +743,10 @@ fn save_backup(workspace: &Workspace, journal: &Journal) -> Result<String> {
         Ok(()) => (),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => ensure!(
             read(workspace, &relative, MAX_JOURNAL)? == read(workspace, PENDING, MAX_JOURNAL)?,
-            "Upgrade backup conflicts with {relative}"
+            format!(
+                msg!(fmt upgrade.upgrade_backup_conflicts_with),
+                relative = relative
+            )
         ),
         Err(error) => return Err(error.into()),
     }
@@ -726,7 +766,7 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
     let current_marker = read(workspace, MARKER, MAX_ASSET)?;
     ensure!(
         current_marker == journal.old_marker,
-        "Vault version marker changed during recovery"
+        msg!(upgrade.vault_version_marker_changed_during_recovery)
     );
     let mut undo = Vec::new();
     for file in &journal.files {
@@ -738,8 +778,10 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
                     file.target_sha256.as_deref(),
                     file.installed_access()
                 ),
-                "File was edited during the upgrade; reconcile before recovery: {}",
-                file.path
+                format!(
+                    msg!(fmt upgrade.file_was_edited_during_the_upgrade),
+                    file.path
+                )
             );
             acl::verify_change(&workspace.path(&file.path)?, file.original.is_some())?;
             undo.push(file);
@@ -778,8 +820,10 @@ fn rollback(workspace: &Workspace, journal: &Journal) -> Result<()> {
 fn ensure_no_acl_blockers(preview: &Preview) -> Result<()> {
     ensure!(
         preview.plan.acl_blockers.is_empty(),
-        "Vault upgrade blocked by ACLs: {:?}",
-        preview.plan.acl_blockers
+        format!(
+            msg!(fmt upgrade.vault_upgrade_blocked_by_acls),
+            preview.plan.acl_blockers
+        )
     );
     Ok(())
 }
@@ -809,27 +853,33 @@ fn ask_file_decisions(
         let mut unresolved = false;
         loop {
             let question = match bundled_action {
-                Action::Add => "Add the reviewed candidate?",
-                Action::Remove => "Remove this file from the Vault?",
-                _ => "Accept the reviewed candidate?",
+                Action::Add => msg!(upgrade.add_the_reviewed_candidate),
+                Action::Remove => msg!(upgrade.remove_this_file_from_the_vault),
+                _ => msg!(upgrade.accept_the_reviewed_candidate),
             };
             if unresolved {
                 write!(
                     output,
-                    "{}: Unresolved merge markers remain; approval is unavailable. Edit again, keep the local file, or quit [e/N/q] ",
+                    msg!(fmt upgrade.unresolved_merge_markers_remain_approval_is),
                     entry.path
                 )?;
             } else {
                 if let Some(diff) = &entry.diff {
                     writeln!(output, "{diff}")?;
                 }
-                write!(output, "{}{label}: {question} [y/N/e/q] ", entry.path)?;
+                write!(
+                    output,
+                    msg!(fmt upgrade.decision_prompt),
+                    entry.path,
+                    label = label,
+                    question = question
+                )?;
             }
             output.flush()?;
             answer.clear();
             ensure!(
                 input.read_line(&mut answer)? != 0,
-                "Vault upgrade cancelled"
+                msg!(upgrade.vault_upgrade_cancelled)
             );
             match answer.trim().to_ascii_lowercase().as_str() {
                 "e" | "edit" => {
@@ -857,7 +907,7 @@ fn ask_file_decisions(
                     entry.diff = None;
                     entry.reason = Some("operator_keep".into());
                 }
-                "q" | "quit" => bail!("Vault upgrade cancelled"),
+                "q" | "quit" => bail!(msg!(upgrade.vault_upgrade_cancelled)),
                 _ => continue,
             }
             break;
@@ -877,7 +927,7 @@ pub(super) fn apply(
     let interactive = expected.is_none() && stdin.is_terminal() && stderr.is_terminal();
     ensure!(
         interactive || expected.is_some(),
-        "Use --apply with --expect outside an interactive terminal"
+        msg!(upgrade.use_apply_with_expect_outside_an)
     );
     require_no_pending(workspace)?;
     let mut preview = preview_mode(workspace, keep, reset)?;
@@ -885,7 +935,7 @@ pub(super) fn apply(
         ensure_no_acl_blockers(&preview)?;
         ensure!(
             preview.plan_sha256 == expected,
-            "Vault upgrade plan changed; preview again"
+            msg!(upgrade.vault_upgrade_plan_changed_preview_again)
         );
     }
     if preview.plan.source_version.as_ref() == Some(&preview.plan.target_version) {
@@ -893,7 +943,7 @@ pub(super) fn apply(
     }
     ensure!(
         reset || preview.plan.source_version.is_some() || preview.plan.matching_legacy_files > 0,
-        "No verified base; preview an explicit --reset-managed"
+        msg!(upgrade.no_verified_base_preview_an_explicit)
     );
     let reviewed_hash = preview.plan_sha256.clone();
     if interactive {
@@ -914,14 +964,20 @@ pub(super) fn apply(
                 );
             }
         }
-        eprintln!("Apply reviewed plan {}? [yes/no]", preview.plan_sha256);
+        eprintln!(
+            msg!(fmt upgrade.apply_reviewed_plan_yes_no),
+            preview.plan_sha256
+        );
         let mut answer = String::new();
         stdin.read_line(&mut answer)?;
-        ensure!(answer.trim() == "yes", "Vault upgrade cancelled");
+        ensure!(
+            answer.trim() == "yes",
+            msg!(upgrade.vault_upgrade_cancelled)
+        );
     }
     ensure!(
         preview.can_apply,
-        "Resolve all Vault upgrade conflicts before applying"
+        msg!(upgrade.resolve_all_vault_upgrade_conflicts_before)
     );
     let _lock = WorkspaceLock::acquire(workspace)?;
     crate::scenarios::require_no_pending_apply(workspace)?;
@@ -929,13 +985,13 @@ pub(super) fn apply(
     let loaded = Loaded::load(workspace, reset)?;
     ensure!(
         review(workspace, &loaded, keep)?.plan_sha256 == reviewed_hash,
-        "Vault upgrade plan changed; preview again"
+        msg!(upgrade.vault_upgrade_plan_changed_preview_again)
     );
     let approved = preview.plan_sha256;
     preview = preview_plan(workspace, preview.plan)?;
     ensure!(
         preview.can_apply && preview.plan_sha256 == approved,
-        "Reviewed plan changed under lock"
+        msg!(upgrade.reviewed_plan_changed_under_lock)
     );
     let marker = loaded.target.bytes()?;
     let before_errors = error_findings(workspace)?;
@@ -959,7 +1015,10 @@ pub(super) fn apply(
         let new_errors: Vec<_> = after_errors.difference(&before_errors).collect();
         ensure!(
             new_errors.is_empty(),
-            "Vault upgrade introduced validation errors: {new_errors:?}"
+            format!(
+                msg!(fmt upgrade.vault_upgrade_introduced_validation_errors),
+                new_errors = new_errors
+            )
         );
         for entry in &preview.plan.files {
             let expected = if entry.action.writes() {
@@ -973,8 +1032,10 @@ pub(super) fn apply(
                     expected.as_deref(),
                     expected.as_ref().and(entry.current_access)
                 ),
-                "Reviewed file changed during upgrade: {}",
-                entry.path
+                format!(
+                    msg!(fmt upgrade.reviewed_file_changed_during_upgrade),
+                    entry.path
+                )
             );
         }
         change(
@@ -992,14 +1053,18 @@ pub(super) fn apply(
             // The marker is published last. Failures flushing it after publication
             // leave recovery to inspect the commit marker before deciding.
             if read(workspace, MARKER, MAX_ASSET)? == journal.old_marker {
-                rollback(workspace, &journal)
-                    .with_context(|| format!("{error:#}; recovery pending, run vault recover"))?;
-                return Err(error.context("Vault upgrade rolled back"));
+                rollback(workspace, &journal).with_context(|| {
+                    format!(
+                        msg!(fmt upgrade.recovery_pending_run_vault_recover),
+                        error = error
+                    )
+                })?;
+                return Err(error.context(msg!(upgrade.vault_upgrade_rolled_back)));
             }
-            return Err(error.context("Vault upgrade recovery pending; run vault recover"));
+            return Err(error.context(msg!(upgrade.vault_upgrade_recovery_pending_run_vault)));
         }
     };
-    clear_pending(workspace).context("Vault version committed; run vault recover if pending")?;
+    clear_pending(workspace).context(msg!(upgrade.vault_version_committed_run_vault_recover))?;
     Ok(json!({
         "status": "upgraded",
         "framework_version": preview.plan.target_version,
@@ -1017,8 +1082,8 @@ pub(super) fn recover(workspace: &Workspace) -> Result<Value> {
     let Some(pending) = read(workspace, PENDING, MAX_JOURNAL)? else {
         return Ok(json!({"status": "no_pending_upgrade"}));
     };
-    let journal: Journal =
-        serde_json::from_slice(&pending.bytes).context("Invalid Vault upgrade journal")?;
+    let journal: Journal = serde_json::from_slice(&pending.bytes)
+        .context(msg!(upgrade.invalid_vault_upgrade_journal))?;
     let target = Release::bundled();
     journal.check(workspace, &target)?;
     let marker = read(workspace, MARKER, MAX_ASSET)?;
@@ -1033,8 +1098,12 @@ pub(super) fn recover(workspace: &Workspace) -> Result<Value> {
             json!({"status": "committed", "framework_version": target.version, "backup": backup}),
         );
     }
-    rollback(workspace, &journal)
-        .map_err(|error| anyhow!("Vault upgrade recovery pending: {error:#}"))?;
+    rollback(workspace, &journal).map_err(|error| {
+        anyhow!(format!(
+            msg!(fmt upgrade.vault_upgrade_recovery_pending),
+            error = error
+        ))
+    })?;
     Ok(json!({"status": "rolled_back", "plan_sha256": journal.plan_sha256}))
 }
 

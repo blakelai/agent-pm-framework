@@ -85,12 +85,12 @@ impl Planner {
     }
     fn rebuild(&mut self) {
         self.buckets = vec![
-            ("All PBIs".into(), Bucket::All),
-            ("Unscheduled".into(), Bucket::Unscheduled),
+            (msg!(planner.all_pbis).into(), Bucket::All),
+            (msg!(planner.unscheduled).into(), Bucket::Unscheduled),
         ];
         for p in &self.snapshot.periods {
             self.buckets.push((
-                format!("Sprint {} · {} – {}", p.sprint, p.start, p.end),
+                format!(msg!(fmt planner.sprint), p.sprint, p.start, p.end),
                 Bucket::Sprint(p.sprint),
             ));
         }
@@ -116,9 +116,9 @@ impl Planner {
             self.scroll = 0;
         }
         self.message = if self.picker.take().is_some() {
-            "Project files refreshed; reopen the destination picker to review current iterations"
+            msg!(planner.project_files_refreshed_reopen_the_destination)
         } else {
-            "Refreshed from project files"
+            msg!(delivery.refreshed_from_project_files)
         }
         .into();
     }
@@ -153,13 +153,19 @@ impl Planner {
             d.metadata["delivery_status"].as_str(),
             Some("done" | "cancelled")
         ) {
-            self.message = "Completed/cancelled work stays historical".into();
+            self.message = msg!(planner.completed_cancelled_work_stays_historical).into();
             return;
         }
-        let mut choices = vec![("Unscheduled — remove iteration assignment".into(), None)];
+        let mut choices = vec![(
+            msg!(planner.unscheduled_remove_iteration_assignment).into(),
+            None,
+        )];
         choices.extend(self.snapshot.periods.iter().map(|p| {
             (
-                format!("Sprint {} · {} – {} · {}", p.sprint, p.start, p.end, p.goal),
+                format!(
+                    msg!(fmt planner.sprint_interval),
+                    p.sprint, p.start, p.end, p.goal
+                ),
                 Some(p.sprint),
             )
         }));
@@ -393,9 +399,9 @@ impl Planner {
         if self.tab == 2 {
             let signals = self.snapshot.signals();
             return format!(
-                "# Project-wide planning signals\n\n{}\n\nThese are deterministic checks of recorded inputs, not a risk score or delivery probability. Use project validation for readiness and acceptance checks.",
+                msg!(fmt planner.project_wide_planning_signals_these_are),
                 if signals.is_empty() {
-                    "No planning conflicts detected in the loaded inputs. This does not establish project readiness.".into()
+                    msg!(planner.no_planning_conflicts_detected_in_the).into()
                 } else {
                     signals
                         .iter()
@@ -409,7 +415,7 @@ impl Planner {
             return self.capacity();
         }
         let Some(d) = self.selected_item() else {
-            return "# No PBIs in this selection\n\nUse N in the document browser to create a PBI, or select another iteration.".into();
+            return msg!(planner.no_pbis_in_this_selection_use).into();
         };
         let item = self
             .snapshot
@@ -417,12 +423,12 @@ impl Planner {
             .as_ref()
             .and_then(|f| f.items.iter().find(|i| i.path == d.path));
         let amount = |v: Option<f64>| {
-            v.map(|v| format!("{v:.2} person-days"))
+            v.map(|v| format!(msg!(fmt planner.person_days), v = v))
                 .unwrap_or_else(|| "unavailable".into())
         };
         let mut body = format!(
-            "# {}\n\n{}\n\n- Status: {}\n- Original: {}\n- Remaining demand: {}\n",
-            d.id.as_deref().unwrap_or("Missing ID"),
+            msg!(fmt planner.status_original_remaining_demand),
+            d.id.as_deref().unwrap_or(msg!(delivery.missing_id)),
             d.title,
             value(d, "delivery_status"),
             amount(item.and_then(|i| i.original)),
@@ -430,11 +436,14 @@ impl Planner {
         );
         if let Some(i) = item {
             body.push_str(&format!(
-                "- Assignment: {}\n",
+                msg!(fmt planner.assignment),
                 i.assignment_status.replace('_', " ")
             ));
             if let Some(issue) = &i.estimate_issue {
-                body.push_str(&format!("- Estimate ({}): {}\n", issue.kind, issue.message));
+                body.push_str(&format!(
+                    msg!(fmt planner.estimate),
+                    issue.kind, issue.message
+                ));
             }
         }
         for key in [
@@ -447,7 +456,10 @@ impl Planner {
         ] {
             body.push_str(&format!("- {key}: {}\n", value(d, key)));
         }
-        body.push_str(&format!("\nSource: {}\n\nM changes the iteration through review; E edits the PBI; Enter opens its document.\n\n## Recorded content\n\n{}",d.path,d.body));
+        body.push_str(&format!(
+            msg!(fmt planner.source_m_changes_the_iteration_through),
+            d.path, d.body
+        ));
         body
     }
     fn capacity(&self) -> String {
@@ -457,17 +469,15 @@ impl Planner {
             Bucket::Sprint(n) => n == s,
             Bucket::Unscheduled => false,
         };
-        let mut text = String::from(
-            "# Capacity and demand\n\nValues are remaining person-days after the supplied as_of date. They are not calendar durations. Demand is by role, not assigned to individual people.\n\n",
-        );
+        let mut text = String::from(msg!(planner.capacity_and_demand_values_are_remaining));
         if let Some(f) = &self.snapshot.forecast {
-            text.push_str("| Sprint / role | Capacity | Demand | Balance | Demand / capacity |\n|---|---|---|---|---|\n");
+            text.push_str(msg!(planner.sprint_role_capacity_demand_balance_demand));
             let mut count = 0;
             for c in f.caps.iter().filter(|c| matches(c.sprint)) {
                 count += 1;
                 if !c.incomplete_items.is_empty() {
                     text.push_str(&format!(
-                        "| {} / {} | {:.2} | {:.2} known | ? | Incomplete ({}) |\n",
+                        msg!(fmt planner.known_incomplete),
                         c.sprint,
                         c.role,
                         c.capacity,
@@ -482,10 +492,14 @@ impl Planner {
                         "[{}{}]{}",
                         "#".repeat(n),
                         "·".repeat(10 - n),
-                        if c.effort > c.capacity { " OVER" } else { "" }
+                        if c.effort > c.capacity {
+                            msg!(planner.over)
+                        } else {
+                            ""
+                        }
                     )
                 } else {
-                    "no capacity".into()
+                    msg!(planner.no_capacity).into()
                 };
                 text.push_str(&format!(
                     "| {} / {} | {:.2} | {:.2} | {:.2} | {} |\n",
@@ -498,18 +512,20 @@ impl Planner {
                 ));
             }
             if count == 0 {
-                text.push_str("\nNo capacity rows for this selection. Unscheduled work has no assigned capacity.\n");
+                text.push_str(msg!(planner.no_capacity_rows_for_this_selection));
             }
         } else {
-            text.push_str("Forecast unavailable. Capacity, demand and balances are not calculated; see Signals for required inputs.\n");
+            text.push_str(msg!(
+                planner.forecast_unavailable_capacity_demand_and_balances
+            ));
         }
-        text.push_str("\n## Supplied allocation rows (all projects)\n\nOnly this project's allocations contribute to the forecast above. Cross-project rows remain visible for checking availability.\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n");
+        text.push_str(msg!(planner.supplied_allocation_rows_all_projects_only));
         for row in &self.snapshot.people {
             if matches!(bucket, Bucket::All) || row[2].parse().is_ok_and(matches) {
                 text.push_str(&format!("| {} |\n", row.join(" | ")));
             }
         }
-        text.push_str("\nP edits allocation inputs; I edits iterations; A edits the forecast date. Blank input remains unknown.\n");
+        text.push_str(msg!(planner.p_edits_allocation_inputs_i_edits));
         text
     }
     pub fn draw(&mut self, f: &mut ratatui::Frame) {
@@ -537,9 +553,13 @@ impl Planner {
             ])
             .split(rows[0])
             .to_vec();
-        for (n, label) in ["1 Schedule", "2 Capacity", "3 Signals"]
-            .into_iter()
-            .enumerate()
+        for (n, label) in [
+            msg!(planner.schedule),
+            msg!(planner.capacity),
+            msg!(planner.signals),
+        ]
+        .into_iter()
+        .enumerate()
         {
             f.render_widget(
                 Paragraph::new(label).style(Style::default().fg(if n == self.tab {
@@ -554,9 +574,17 @@ impl Planner {
             .snapshot
             .forecast
             .as_ref()
-            .map(|p| format!("as_of {}", p.as_of))
-            .unwrap_or_else(|| "Forecast unavailable — inspect Signals".into());
-        f.render_widget(Paragraph::new(format!("Planning · {basis} · loaded {}\nSelection: {}\nLeft/Right: iteration · Tab: pane · Up/Down: select · PgUp/PgDn: read · R: refresh",self.snapshot.loaded_at,self.buckets[self.period].0)),rows[1]);
+            .map(|p| format!(msg!(fmt planner.as_of), p.as_of))
+            .unwrap_or_else(|| msg!(planner.forecast_unavailable_inspect_signals).into());
+        f.render_widget(
+            Paragraph::new(format!(
+                msg!(fmt planner.planning_loaded_selection_left_right_iteration),
+                self.snapshot.loaded_at,
+                self.buckets[self.period].0,
+                basis = basis
+            )),
+            rows[1],
+        );
         let panes = Layout::default()
             .direction(Direction::Horizontal)
             .constraints(if self.tab == 0 {
@@ -571,7 +599,7 @@ impl Planner {
             .split(rows[2]);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Iterations")
+            .title(msg!(planner.iterations))
             .border_style(Style::default().fg(if self.focus == Focus::Periods {
                 Color::Cyan
             } else {
@@ -590,7 +618,7 @@ impl Planner {
         let detail = if self.tab == 0 {
             let block = Block::default()
                 .borders(Borders::ALL)
-                .title("PBIs · right-click: move")
+                .title(msg!(planner.pbis_right_click_move))
                 .border_style(Style::default().fg(if self.focus == Focus::Items {
                     Color::Cyan
                 } else {
@@ -604,7 +632,7 @@ impl Planner {
                 .map(|d| {
                     ListItem::new(format!(
                         "{} · {}",
-                        d.id.as_deref().unwrap_or("Missing ID"),
+                        d.id.as_deref().unwrap_or(msg!(delivery.missing_id)),
                         value(d, "delivery_status")
                     ))
                 })
@@ -621,7 +649,7 @@ impl Planner {
         };
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Details")
+            .title(msg!(planner.details))
             .border_style(Style::default().fg(if self.focus == Focus::Detail {
                 Color::Cyan
             } else {
@@ -674,13 +702,13 @@ impl Planner {
             .constraints([Constraint::Ratio(1, 7); 7])
             .split(rows[4]);
         for (n, (c, label)) in [
-            ('m', "M Move"),
-            ('e', "E Edit"),
-            ('p', "P People"),
-            ('i', "I Iterations"),
-            ('a', "A Date"),
-            ('s', "S Scenarios"),
-            ('x', "Esc Back"),
+            ('m', msg!(planner.m_move)),
+            ('e', msg!(delivery.e_edit)),
+            ('p', msg!(planner.p_people)),
+            ('i', msg!(planner.i_iterations)),
+            ('a', msg!(planner.a_date)),
+            ('s', msg!(planner.s_scenarios)),
+            ('x', msg!(delivery.esc_back)),
         ]
         .into_iter()
         .enumerate()
@@ -704,7 +732,7 @@ impl Planner {
             );
             let block = Block::default()
                 .borders(Borders::ALL)
-                .title("Choose iteration — review before saving · Esc cancels");
+                .title(msg!(planner.choose_iteration_review_before_saving_esc));
             p.area = block.inner(rect);
             f.render_widget(Clear, rect);
             f.render_widget(block, rect);
@@ -719,8 +747,8 @@ impl Planner {
 }
 fn value(d: &Document, key: &str) -> String {
     match &d.metadata[key] {
-        serde_json::Value::Null => "not supplied".into(),
-        serde_json::Value::String(s) if s.is_empty() => "not supplied".into(),
+        serde_json::Value::Null => msg!(delivery.not_supplied).into(),
+        serde_json::Value::String(s) if s.is_empty() => msg!(delivery.not_supplied).into(),
         serde_json::Value::String(s) => s.clone(),
         v => v.to_string(),
     }

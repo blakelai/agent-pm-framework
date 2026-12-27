@@ -13,25 +13,25 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[derive(Parser, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lookup {
-    /// Literal topic, code identifier, document ID or path.
+    #[arg(help = msg!(help.literal_topic_code_identifier_document_id))]
     pub query: String,
-    /// Filter authored starting documents by bounded context.
+    #[arg(help = msg!(help.filter_authored_starting_documents_by_bounded))]
     #[arg(long)]
     pub context: Option<String>,
-    /// Limit captured file search to one registered repository.
+    #[arg(help = msg!(help.limit_captured_file_search_to_one))]
     #[arg(long)]
     pub repo: Option<String>,
-    /// Include literal matches from non-Markdown files in registered snapshots.
+    #[arg(help = msg!(help.include_literal_matches_from_non_markdown))]
     #[arg(long)]
     #[serde(default)]
     pub include_code: bool,
-    /// Reopen the exact path in QUERY at the supplied file hash.
+    #[arg(help = msg!(help.reopen_the_exact_path_in_query))]
     #[arg(long)]
     pub expect_sha256: Option<String>,
-    /// First line within the returned line basis (1-based).
+    #[arg(help = msg!(help.first_line_within_the_returned_line))]
     #[arg(long, requires = "expect_sha256")]
     pub start_line: Option<usize>,
-    /// First character of that line (1-based).
+    #[arg(help = msg!(help.first_character_of_that_line_based))]
     #[arg(long, requires = "expect_sha256")]
     pub start_column: Option<usize>,
     #[arg(long, default_value_t = 0)]

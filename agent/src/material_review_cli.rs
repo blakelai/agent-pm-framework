@@ -17,7 +17,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     name = "pm-agent pm review",
-    about = "Preview a proposed material review or record it after operator confirmation"
+    about = msg!(help.preview_a_proposed_material_review_or)
 )]
 struct Command {
     #[command(subcommand)]
@@ -26,21 +26,21 @@ struct Command {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Show the proposed review and digest without writing to the Vault.
+    #[command(about = msg!(help.show_the_proposed_review_and_digest))]
     Preview {
-        /// JSON proposal file, or - to read standard input.
+        #[arg(help = msg!(help.json_proposal_file_or_to_read))]
         #[arg(long)]
         proposal: PathBuf,
-        /// Emit machine-readable JSON.
+        #[arg(help = msg!(help.emit_machine_readable_json))]
         #[arg(long)]
         json: bool,
     },
-    /// Inspect and confirm a previously previewed proposal in a controlling terminal.
+    #[command(about = msg!(help.inspect_and_confirm_a_previously_previewed))]
     Record {
-        /// The same JSON proposal file used for preview.
+        #[arg(help = msg!(help.the_same_json_proposal_file_used))]
         #[arg(long)]
         proposal: PathBuf,
-        /// Exact digest printed by preview.
+        #[arg(help = msg!(help.exact_digest_printed_by_preview))]
         #[arg(long)]
         expect: String,
     },
@@ -80,15 +80,19 @@ fn prepare(w: &Workspace, path: &Path) -> Result<Prepared> {
     let input: Box<dyn Read> = if path == Path::new("-") {
         Box::new(io::stdin())
     } else {
-        Box::new(File::open(path).context("Cannot open proposal")?)
+        Box::new(File::open(path).context(msg!(material_review_cli.cannot_open_proposal))?)
     };
     let mut bytes = Vec::new();
     input.take(131073).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 131072, "Proposal exceeds 128 KiB");
-    let p: Proposal = serde_json::from_slice(&bytes).context("Invalid material review proposal")?;
+    ensure!(
+        bytes.len() <= 131072,
+        msg!(material_review_cli.proposal_exceeds_kib)
+    );
+    let p: Proposal = serde_json::from_slice(&bytes)
+        .context(msg!(material_review_cli.invalid_material_review_proposal))?;
     ensure!(
         (p.review_basis == "original_and_extraction") == p.observed_extraction_sha256.is_some(),
-        "Supply observed_extraction_sha256 exactly when reviewing original_and_extraction"
+        msg!(material_review_cli.supply_observed_extraction_sha256_exactly_when)
     );
     let mut edit = Edit::material_review_from_observation(
         w,
@@ -108,7 +112,10 @@ fn prepare(w: &Workspace, path: &Path) -> Result<Prepared> {
         ("outcome", &p.suggested_outcome),
         ("findings", &p.findings),
     ] {
-        ensure!(!value.trim().is_empty(), "Proposal needs {key}");
+        ensure!(
+            !value.trim().is_empty(),
+            format!(msg!(fmt material_review_cli.proposal_needs), key = key)
+        );
         edit.apply(&Target::Property(key.into()), value)?;
     }
     edit.apply(&Target::Property("follow_up".into()), &p.follow_up)?;
@@ -134,7 +141,8 @@ fn prepare(w: &Workspace, path: &Path) -> Result<Prepared> {
 // Escape terminal controls in untrusted document content, preserving line breaks.
 pub fn run(root: &Path, args: &[String]) -> Result<()> {
     let cmd = Command::parse_from(
-        std::iter::once("pm-agent pm review").chain(args.iter().map(String::as_str)),
+        std::iter::once(msg!(material_review_cli.pm_agent_pm_review))
+            .chain(args.iter().map(String::as_str)),
     );
     let w = Workspace::open(root)?;
     match cmd.action {
@@ -152,7 +160,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 );
             } else {
                 println!(
-                    "Proposed review (draft) · {}\n{}\nSuggested outcome: {}\nProposal SHA-256: {}",
+                    msg!(fmt material_review_cli.proposed_review_draft_suggested_outcome_proposal),
                     display(&p.preview.path),
                     display(&p.preview.content),
                     display(&p.suggested),
@@ -163,28 +171,31 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
         Action::Record { proposal, expect } => {
             ensure!(
                 proposal != Path::new("-"),
-                "Record requires a proposal file and an interactive controlling terminal"
+                msg!(material_review_cli.record_requires_a_proposal_file_and)
             );
             let mut tty = pm_agent::operator_terminal::open()?;
             let mut input = io::BufReader::new(tty.try_clone()?);
             let mut p = prepare(&w, &proposal)?;
             ensure!(
                 p.digest == expect,
-                "Proposal or project changed; preview again"
+                msg!(material_review_cli.proposal_or_project_changed_preview_again)
             );
             writeln!(
                 tty,
-                "Proposed observations for {}\n{}\nSuggested outcome: {}",
+                msg!(fmt material_review_cli.proposed_observations_for_suggested_outcome),
                 display(&p.preview.path),
                 display(&p.preview.content),
                 display(&p.suggested)
             )?;
             for (key, prompt) in [
-                ("reviewed_by", "Actual reviewer:"),
-                ("reviewed_at", "Actual review time (RFC3339):"),
+                ("reviewed_by", msg!(material_review_cli.actual_reviewer)),
+                (
+                    "reviewed_at",
+                    msg!(material_review_cli.actual_review_time_rfc3339),
+                ),
                 (
                     "outcome",
-                    "Your observed outcome (verified / follow_up / unavailable):",
+                    msg!(material_review_cli.your_observed_outcome_verified_follow_up),
                 ),
             ] {
                 p.edit.apply(
@@ -197,11 +208,11 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
             let final_review = p.edit.preview(&w)?;
             ensure!(
                 prepare(&w, &proposal)?.digest == expect,
-                "Proposal or project changed; preview again"
+                msg!(material_review_cli.proposal_or_project_changed_preview_again)
             );
             writeln!(
                 tty,
-                "Final review for {}\n{}\n{}",
+                msg!(fmt material_review_cli.final_review_for),
                 display(&final_review.path),
                 display(&final_review.content),
                 display(&final_review.warnings.join("\n"))
@@ -210,18 +221,18 @@ pub fn run(root: &Path, args: &[String]) -> Result<()> {
                 ask(
                     &mut input,
                     &mut tty,
-                    "Confirm the scope, coverage, observations and outcome above. Type RECORD to save:"
+                    msg!(material_review_cli.confirm_the_scope_coverage_observations_and)
                 )? == "RECORD",
-                "Review cancelled"
+                msg!(material_review_cli.review_cancelled)
             );
             ensure!(
                 prepare(&w, &proposal)?.digest == expect,
-                "Proposal or project changed; preview again"
+                msg!(material_review_cli.proposal_or_project_changed_preview_again)
             );
             let _lock = WorkspaceLock::acquire(&w)?;
             ensure!(
                 prepare(&w, &proposal)?.digest == expect,
-                "Proposal or project changed; preview again"
+                msg!(material_review_cli.proposal_or_project_changed_preview_again)
             );
             let saved = p.edit.save(&w, &final_review)?;
             println!(

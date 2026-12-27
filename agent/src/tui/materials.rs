@@ -47,7 +47,7 @@ impl Materials {
             icons: true,
             report: None,
             pending: None,
-            message: "Select a material; Enter or R checks its bytes and evidence.".into(),
+            message: msg!(materials.select_a_material_enter_or_r).into(),
             list: ListState::default(),
             list_area: Rect::default(),
             detail_area: Rect::default(),
@@ -70,12 +70,12 @@ impl Materials {
     pub fn invalidate(&mut self) {
         self.report = None;
         self.pending = None;
-        self.message = "Metadata refreshed; Enter or R rechecks current files.".into();
+        self.message = msg!(materials.metadata_refreshed_enter_or_r_rechecks).into();
     }
     pub fn start(&mut self, ticket: u64) {
         self.report = None;
         self.pending = Some(ticket);
-        self.message = "Checking the Vault asset, extracted text and linked evidence…".into();
+        self.message = msg!(materials.checking_the_vault_asset_extracted_text).into();
     }
     pub fn finish(&mut self, ticket: u64, result: anyhow::Result<Inspection>) -> bool {
         if self.pending != Some(ticket) {
@@ -89,15 +89,15 @@ impl Materials {
                 }) =>
             {
                 self.message = format!(
-                    "Checked {} · raw files require explicit recheck",
+                    msg!(fmt materials.checked_raw_files_require_explicit_recheck),
                     r.checked_at
                 );
                 self.claim = self.claim.min(r.claims.len().saturating_sub(1));
                 self.review = self.review.min(r.reviews.len().saturating_sub(1));
                 self.report = Some(r);
             }
-            Ok(_) => self.message = "Source selection or metadata changed; R rechecks.".into(),
-            Err(e) => self.message = format!("Inspection unavailable: {e}"),
+            Ok(_) => self.message = msg!(materials.source_selection_or_metadata_changed_r).into(),
+            Err(e) => self.message = format!(msg!(fmt materials.inspection_unavailable), e = e),
         }
         true
     }
@@ -193,7 +193,7 @@ impl Materials {
                     if r.status == "draft" {
                         return Command::Edit(r.path.clone());
                     }
-                    self.message="Recorded reviews are historical; V starts a new review. Link previous_records explicitly.".into();
+                    self.message = msg!(materials.recorded_reviews_are_historical_v_starts).into();
                 }
             }
             'v' => {
@@ -221,7 +221,7 @@ impl Materials {
                         }
                     }
                 }
-                self.message="Inspect a matching Vault asset and select the source or claim before starting a review.".into();
+                self.message = msg!(materials.inspect_a_matching_vault_asset_and).into();
             }
             'x' => return Command::CloseMaterials,
             _ => {}
@@ -231,22 +231,36 @@ impl Materials {
     fn details(&self) -> String {
         if let Some(p) = &self.catalog.problem {
             return format!(
-                "# Materials unavailable\n\n{p}\n\nRepair the source records, then refresh."
+                msg!(fmt materials.materials_unavailable_repair_the_source_records),
+                p = p
             );
         }
         if self.catalog.entries.is_empty() {
-            return "# No imported materials\n\nUse pm ingest with a supplied file. No source contents or review results are inferred.".into();
+            return msg!(materials.no_imported_materials_use_pm_ingest).into();
         }
         let Some(r) = &self.report else {
             return format!(
-                "# Material inspection\n\n{}\n\nNo byte check is available for the current selection.\n\n1 Overview · 2 Text · 3 Evidence · 4 Reviews\n\nEnter/R checks this material; O opens a matching Vault asset; N opens the current source/evidence note. Recorded review states do not certify the claims.",
+                msg!(fmt materials.material_inspection_no_byte_check_is),
                 self.message
             );
         };
         match self.tab {
             1 => r.extraction(),
             2 => r.evidence(self.claim),
-            3 => r.reviews.get(self.review).map(|e|format!("{}\n\nReview {}/{} · E edits a draft; V creates a new review of this target. Link previous_records explicitly for a correction.",e.content,self.review+1,r.reviews.len())).unwrap_or_else(||"# No material review records\n\nSelect Overview or Evidence, then V to record an actual review. No reviewer, date or result is inferred.".into()),
+            3 => r
+                .reviews
+                .get(self.review)
+                .map(|e| {
+                    format!(
+                        msg!(fmt materials.review_e_edits_a_draft_v),
+                        e.content,
+                        self.review + 1,
+                        r.reviews.len()
+                    )
+                })
+                .unwrap_or_else(|| {
+                    msg!(materials.no_material_review_records_select_overview).into()
+                }),
             _ => r.overview(),
         }
     }
@@ -359,7 +373,7 @@ impl Materials {
             .split(f.area());
         f.render_widget(
             Paragraph::new(format!(
-                "Materials · {}\n{}",
+                msg!(fmt materials.materials),
                 self.catalog.loaded_at, self.message
             )),
             rows[0],
@@ -373,7 +387,7 @@ impl Materials {
             .split(rows[1]);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Materials")
+            .title(msg!(materials.title))
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Gray
             } else {
@@ -419,7 +433,14 @@ impl Materials {
         );
         let block = Block::default()
             .borders(Borders::ALL)
-            .title(["Overview", "Extracted data", "Evidence", "Reviews"][self.tab])
+            .title(
+                [
+                    msg!(materials.overview),
+                    msg!(materials.extracted_data),
+                    msg!(materials.evidence),
+                    msg!(materials.reviews),
+                ][self.tab],
+            )
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Cyan
             } else {
@@ -463,20 +484,20 @@ impl Materials {
         self.actions.clear();
         for (row, buttons) in [
             vec![
-                (" 1 Overview ", '1'),
-                (" 2 Text ", '2'),
-                (" 3 Evidence ", '3'),
-                (" 4 Reviews ", '4'),
-                (" [ Previous ", '['),
-                (" ] Next ", ']'),
+                (msg!(materials.overview_tab), '1'),
+                (msg!(materials.text), '2'),
+                (msg!(materials.evidence_tab), '3'),
+                (msg!(materials.reviews_tab), '4'),
+                (msg!(materials.previous), '['),
+                (msg!(materials.next), ']'),
             ],
             vec![
-                (" R Check ", 'r'),
-                (" O Asset ", 'o'),
-                (" N Note ", 'n'),
-                (" V Review ", 'v'),
-                (" E Edit ", 'e'),
-                (" X Back ", 'x'),
+                (msg!(materials.r_check), 'r'),
+                (msg!(materials.o_asset), 'o'),
+                (msg!(materials.n_note), 'n'),
+                (msg!(materials.v_review), 'v'),
+                (msg!(materials.e_edit), 'e'),
+                (msg!(materials.x_back), 'x'),
             ],
         ]
         .into_iter()

@@ -7,7 +7,7 @@ pub fn format_error(error: &anyhow::Error) -> String {
     let mut text = readable(&chain.next().map(ToString::to_string).unwrap_or_default());
     for (index, cause) in chain.enumerate() {
         if index == 0 {
-            text.push_str("\n\nCaused by:");
+            text.push_str(msg!(diagnostics.caused_by));
         }
         text.push_str(&format!(
             "\n{}. {}",
@@ -21,19 +21,15 @@ pub fn format_error(error: &anyhow::Error) -> String {
             .map(std::io::Error::kind)
     });
     let advice = match kind {
-        Some(ErrorKind::NotFound) => Some(
-            "Check the exact path or executable shown above. For a missing project file, confirm --vault and compare the required file with the matching framework version; preserve project customizations and approved records. For an MCP executable, check its configured command, PATH and script interpreter. Use pm-agent --vault <VAULT> doctor for offline prerequisite checks.",
-        ),
-        Some(ErrorKind::PermissionDenied) => Some(
-            "Check read/write or execute permission on the reported path and its parent directories. Verify the selected Vault and the account running pm-agent; do not discard project data to bypass this error.",
-        ),
-        Some(ErrorKind::InvalidData) => Some(
-            "Check the reported file's format and encoding. Project instructions must be readable UTF-8 text; use the source extraction/review workflow for binary materials.",
-        ),
+        Some(ErrorKind::NotFound) => Some(msg!(diagnostics.check_the_exact_path_or_executable)),
+        Some(ErrorKind::PermissionDenied) => {
+            Some(msg!(diagnostics.check_read_write_or_execute_permission))
+        }
+        Some(ErrorKind::InvalidData) => Some(msg!(diagnostics.check_the_reported_file_s_format)),
         _ => None,
     };
     if let Some(advice) = advice {
-        text.push_str("\n\nNext steps:\n");
+        text.push_str(msg!(diagnostics.next_steps));
         text.push_str(advice);
     }
     text

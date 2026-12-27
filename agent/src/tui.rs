@@ -236,7 +236,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     tokio::spawn(async move {
                         let read = request.clone();
                         let result = tokio::task::spawn_blocking(move || refresh::scan(&workspace, &read))
-                            .await.context("Refresh worker failed").and_then(|r| r);
+                            .await.context(msg!(tui.refresh_worker_failed)).and_then(|r| r);
                         let _ = sender.send((request, result));
                     });
                 }
@@ -271,7 +271,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                 dirty = true;
                 monitor.invalidate();
                 app.busy=false;
-                app.progress.finish("Operation finished");
+                app.progress.finish(msg!(tui.operation_finished));
                 let failed = matches!(outcome, Outcome::Error(_) | Outcome::RejectedInput { .. });
                 match outcome {
                     Outcome::Session(s)=>{
@@ -279,26 +279,26 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Outcome::Pm {call, result}=>{
                         let value = serde_json::from_str(&result).unwrap_or_default();
-                        let label = if tool_display::failed(&value) {"Project operation reported errors · expand for details"} else {"Project operation finished · review the result"};
+                        let label = if tool_display::failed(&value) {msg!(tui.project_operation_reported_errors_expand_for)} else {msg!(tui.project_operation_finished_review_the_result)};
                         app.status = label.into();
                         app.progress.finish(label);
-                        app.messages.tool_at(&call, "Result recorded", Some(&result), Some(&workspace));
+                        app.messages.tool_at(&call, msg!(tui.result_recorded), Some(&result), Some(&workspace));
                     },
                     Outcome::Probe(observation)=>{
                         app.notice(&observation.markdown());
-                        app.status=if observation.report.cancelled() {"Probe cancelled; partial observations saved"} else {"Probe finished; review individual observations"}.into();
+                        app.status=if observation.report.cancelled() {msg!(tui.probe_cancelled_partial_observations_saved)} else {msg!(tui.probe_finished_review_individual_observations)}.into();
                         app.progress.finish(app.status.clone());
                     },
                     Outcome::Error(text)=>{
-                        app.progress.finish("Failed · expand the error for details");
+                        app.progress.finish(msg!(tui.failed_expand_the_error_for_details));
                         if let Some(id)=app.session.as_ref().map(|s|s.id.clone())
                             && let Ok(saved)=store.load::<Session>(&id) {finish_chat_outcome(&workspace,&store,&mut app,saved,cancellation.is_cancelled());}
-                        app.notice(&format!("Error: {text}"));
+                        app.notice(&format!(msg!(fmt tui.error), text));
                     },
                     Outcome::RejectedInput{text,error}=>{
-                        app.progress.finish("Input was not accepted · review the error");
+                        app.progress.finish(msg!(tui.input_was_not_accepted_review_the));
                         if app.input.text.is_empty() { app.input.insert(&text); }
-                        app.notice(&format!("Input was not accepted; draft retained: {error}\n\n{text}"));
+                        app.notice(&format!(msg!(fmt tui.input_was_not_accepted_draft_retained), error = error, text = text));
                     },
                 }
                 app.finish_steering();
@@ -325,26 +325,26 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             let workspace=workspace.clone();let lock=lock.clone();let sender=recovery_tx.clone();
                             tokio::spawn(async move {
                                 let result=tokio::task::spawn_blocking(move || recovery::execute(&workspace,&lock,job,&cancel))
-                                    .await.context("Recovery worker failed").and_then(|r|r);
+                                    .await.context(msg!(tui.recovery_worker_failed)).and_then(|r|r);
                                 let _=sender.send(result);
                             });
                         }
                     },
                     Command::None=>{},
                     Command::Quit=>{
-                        if app.busy { cancellation.cancel(); app.progress.cancel(); exit_when_idle = true; app.status="Stopping before exit; waiting for the recorded outcome".into(); }
+                        if app.busy { cancellation.cancel(); app.progress.cancel(); exit_when_idle = true; app.status=msg!(tui.stopping_before_exit_waiting_for_the).into(); }
                         else { break; }
                     },
-                    Command::Cancel=>{cancellation.cancel();app.progress.cancel();app.status="Cancelling — waiting for the operation outcome".into();},
+                    Command::Cancel=>{cancellation.cancel();app.progress.cancel();app.status=msg!(tui.cancelling_waiting_for_the_operation_outcome).into();},
                     Command::Refresh=>refresh::manual(&workspace,&mut app,true),
                     Command::Open(target)=>{
                         let result=if target.starts_with("https://") || target.starts_with("http://") {open_document(PathBuf::from(target))} else {workspace.path(&target).and_then(open_document)};
-                        if let Err(e)=result {app.notice(&format!("Error: Open document\n{}", crate::diagnostics::format_error(&e)));}
+                        if let Err(e)=result {app.notice(&format!(msg!(fmt tui.error_open_document), crate::diagnostics::format_error(&e)));}
                     },
                     Command::OpenProjectLink{target,source}=>{
                         let result = project_link::open(&workspace, &mut app, &target, source.as_deref());
                         if let Err(e) = result {
-                            let message = format!("Could not open {target}: {e:#}");
+                            let message = format!(msg!(fmt tui.could_not_open), target = target, e = e);
                             app.focus_question();
                             if let Some(form) = app.answer_form.as_mut().filter(|form| form.visible) {
                                 form.message = message;
@@ -354,7 +354,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                     },
                     command @ (Command::PasteClipboard | Command::AttachImage(_))=>{
-                        if draft_read_running { app.status="Previous read is finishing; try again shortly".into(); }
+                        if draft_read_running { app.status=msg!(tui.previous_read_is_finishing_try_again).into(); }
                         else {
                             let generation = app.start_draft_read();
                             let request = if let Command::AttachImage(path) = command {
@@ -364,17 +364,17 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             };
                             draft_read_running = composer_requests.send(request).is_ok();
                             if !draft_read_running {
-                                app.finish_draft_read(generation, Err(anyhow::anyhow!("Input worker unavailable")));
+                                app.finish_draft_read(generation, Err(anyhow::anyhow!(msg!(tui.input_worker_unavailable))));
                             }
                         }
                     },
                     Command::CopyText(text)=>{
                         if composer_requests.send(ComposerRequest::Copy(text)).is_err() {
-                            app.finish_copy(Err(anyhow::anyhow!("Clipboard worker unavailable")));
+                            app.finish_copy(Err(anyhow::anyhow!(msg!(tui.clipboard_worker_unavailable))));
                         }
                     },
-                    Command::RefreshSkills=>match Catalog::discover(&workspace) { Ok(c)=>app.update_skills(&c), Err(e)=>{app.clear_skills();app.notice(&format!("Error: Load Skills\n{}", crate::diagnostics::format_error(&e)));} },
-                    Command::Skills=>match Catalog::discover(&workspace) {Ok(c)=>app.skills_menu(c),Err(e)=>app.notice(&format!("Error: Load Skills\n{}", crate::diagnostics::format_error(&e)))},
+                    Command::RefreshSkills=>match Catalog::discover(&workspace) { Ok(c)=>app.update_skills(&c), Err(e)=>{app.clear_skills();app.notice(&format!(msg!(fmt tui.error_load_skills), crate::diagnostics::format_error(&e)));} },
+                    Command::Skills=>match Catalog::discover(&workspace) {Ok(c)=>app.skills_menu(c),Err(e)=>app.notice(&format!(msg!(fmt tui.error_load_skills), crate::diagnostics::format_error(&e)))},
                     Command::Planning=>{
                         let snapshot=crate::schedule::Snapshot::load(&workspace);
                         if let Panel::Planner(planner)=&mut app.panel {planner.replace(snapshot);} else {app.panel=Panel::Planner(Box::new(planner::Planner::new(snapshot)));}
@@ -382,20 +382,20 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::OpenScenarios=>if let Panel::Planner(planner)=&mut app.panel {
                         match crate::scenarios::list(&workspace) {
                             Ok(ids)=>planner.scenarios=Some(scenarios::Browser::new(ids)),
-                            Err(e)=>planner.message=format!("Saved scenarios unavailable. {e:#}"),
+                            Err(e)=>planner.message=format!(msg!(fmt tui.saved_scenarios_unavailable), e = e),
                         }
                     },
                     Command::CloseScenarios=>if let Panel::Planner(planner)=&mut app.panel { planner.scenarios=None; },
                     Command::LoadScenario(id)=>if let Panel::Planner(planner)=&mut app.panel && let Some(panel)=&mut planner.scenarios {
                         match crate::scenarios::load(&workspace,&id) {
                             Ok(comparison)=>panel.load(comparison),
-                            Err(e)=>panel.message=format!("Scenario unavailable. {e:#}"),
+                            Err(e)=>panel.message=format!(msg!(fmt tui.scenario_unavailable), e = e),
                         }
                     },
                     Command::ReviewScenario{comparison,scenario}=>if let Panel::Planner(planner)=&mut app.panel && let Some(panel)=&mut planner.scenarios {
                         match crate::scenarios::review(&workspace,&comparison,&scenario) {
                             Ok(review)=>panel.review(review),
-                            Err(e)=>panel.message=format!("Review unavailable. {e:#}"),
+                            Err(e)=>panel.message=format!(msg!(fmt tui.review_unavailable), e = e),
                         }
                     },
                     Command::ApplyScenario{comparison,scenario,review}=>{
@@ -403,8 +403,8 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         if result.is_ok() { refresh::manual(&workspace,&mut app,false); }
                         if let Panel::Planner(planner)=&mut app.panel && let Some(panel)=&mut planner.scenarios {
                             panel.result(match result {
-                                Ok(value)=>value["warning"].as_str().map(String::from).unwrap_or_else(|| format!("Applied reviewed assignments · {}",value["audit_path"].as_str().unwrap_or_default())),
-                                Err(e)=>format!("Scenario could not be applied. {e:#}"),
+                                Ok(value)=>value["warning"].as_str().map(String::from).unwrap_or_else(|| format!(msg!(fmt tui.applied_reviewed_assignments),value["audit_path"].as_str().unwrap_or_default())),
+                                Err(e)=>format!(msg!(fmt tui.scenario_could_not_be_applied), e = e),
                             });
                         }
                     },
@@ -422,18 +422,18 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Command::MaterialReview{id,hash}=>match crate::editing::Edit::material_review(&workspace,&id,&hash) {
                         Ok(edit)=>app.form=Some(form::Form::new(edit)),
-                        Err(e)=>if let Panel::Materials(panel)=&mut app.panel {panel.message=format!("Review unavailable: {e:#}");},
+                        Err(e)=>if let Panel::Materials(panel)=&mut app.panel {panel.message=format!(msg!(fmt tui.material_review_unavailable), e = e);},
                     },
                     Command::MaterialInspect(id)=>{
                         if let Panel::Materials(panel)=&mut app.panel {
-                            if material_running {panel.message="Previous check is finishing; R retries.".into();}
+                            if material_running {panel.message=msg!(tui.previous_check_is_finishing_r_retries).into();}
                             else {
                                 material_running=true;material_ticket=material_ticket.wrapping_add(1);
                                 let ticket=material_ticket;panel.start(ticket);
                                 let workspace=workspace.clone();let sender=material_tx.clone();
                                 tokio::spawn(async move {
                                     let result=tokio::task::spawn_blocking(move || crate::materials::inspect(&workspace,&id))
-                                        .await.context("Material inspection worker failed").and_then(|r|r);
+                                        .await.context(msg!(tui.material_inspection_worker_failed)).and_then(|r|r);
                                     let _=sender.send((ticket,result));
                                 });
                             }
@@ -442,7 +442,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::MaterialOpen{id,note_hash,sha256}=>{
                         let result=crate::materials::open_original(&workspace,&id,&note_hash,&sha256).and_then(open_document);
                         if let Err(e)=result && let Panel::Materials(panel)=&mut app.panel {
-                            panel.invalidate();panel.message=format!("Original not opened: {e}");
+                            panel.invalidate();panel.message=format!(msg!(fmt tui.original_not_opened), e = e);
                         }
                     },
                     Command::Inspect(request)=>{
@@ -451,7 +451,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                         }
                         let Panel::Inspector(inspector) = &mut app.panel else { unreachable!() };
                         if inspection_running {
-                            inspector.message="Previous inspection is finishing; R retries when it completes".into();
+                            inspector.message=msg!(tui.previous_inspection_is_finishing_r_retries).into();
                         } else {
                             inspection_ticket=inspection_ticket.wrapping_add(1);
                             inspector.start(request.clone(),inspection_ticket);
@@ -459,7 +459,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             let workspace=workspace.clone();let sender=inspect_tx.clone();let ticket=inspection_ticket;
                             tokio::spawn(async move {
                                 let result=tokio::task::spawn_blocking(move || crate::inspection::load(&workspace,&request))
-                                    .await.context("Inspection worker failed").and_then(|r|r);
+                                    .await.context(msg!(tui.inspection_worker_failed)).and_then(|r|r);
                                 let _=sender.send((ticket,result));
                             });
                         }
@@ -477,7 +477,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::Edit(path)=>match crate::editing::Edit::load(&workspace,&path) {
                         Ok(edit)=>app.form=Some(form::Form::new(edit)),
                         Err(e)=>{
-                            app.status=format!("Edit unavailable: {e}");
+                            app.status=format!(msg!(fmt tui.edit_unavailable), e = e);
                             if let Panel::Planner(planner)=&mut app.panel {planner.message=app.status.clone();}
                             if let Panel::Delivery(delivery)=&mut app.panel {delivery.message=app.status.clone();}
                             if let Panel::Materials(panel)=&mut app.panel {panel.message=app.status.clone();}
@@ -486,7 +486,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     Command::New(kind)=>match crate::editing::Edit::create(&workspace,&kind) {
                         Ok(edit)=>app.form=Some(form::Form::new(edit)),
                         Err(e)=>{
-                            app.status=format!("Create unavailable: {e}");
+                            app.status=format!(msg!(fmt tui.create_unavailable), e = e);
                             if let Panel::Delivery(delivery)=&mut app.panel {delivery.message=app.status.clone();}
                         },
                     },
@@ -502,13 +502,13 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             Some(Ok(saved))=>{
                                 app.form=None;
                                 refresh::manual(&workspace,&mut app,false);
-                                app.status=saved.warning.unwrap_or_else(||format!("Saved {} · audit {} · /pm plan refreshes forecasts",saved.path,saved.audit_path.unwrap_or_default()));
+                                app.status=saved.warning.unwrap_or_else(||format!(msg!(fmt tui.saved_audit_pm_plan_refreshes_forecasts),saved.path,saved.audit_path.unwrap_or_default()));
                                 if !app.visible().iter().any(|d|d.path==saved.path) {app.tab=0;app.filter.clear();}
                                 app.selected=app.visible().iter().position(|d|d.path==saved.path).unwrap_or(0);
                                 app.scroll=0;
                                 if let Panel::Planner(planner)=&mut app.panel {planner.message=app.status.clone();}
                                 if let Panel::Delivery(delivery)=&mut app.panel {delivery.select_path(&saved.path);delivery.message=app.status.clone();}
-                                if let Panel::Materials(panel)=&mut app.panel {panel.message=format!("{} · R reloads review history",app.status);}
+                                if let Panel::Materials(panel)=&mut app.panel {panel.message=format!(msg!(fmt tui.r_reloads_review_history),app.status);}
                             },
                             Some(Err(e))=>if let Some(form)=&mut app.form {form.preview=None;form.message=format!("{e:#}");},
                             None=>{},
@@ -522,7 +522,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             Err(error)=>{
                                 if let Ok(saved)=store.load::<Session>(&selection.session_id) {app.finish_session(saved);}
                                 if let Some(choice)=error.downcast_ref::<TransferChoice>() {app.review_provider_transfer(choice.clone());}
-                                else {app.notice(&format!("Error: {}",crate::diagnostics::format_error(&error)));}
+                                else {app.notice(&format!(msg!(fmt tui.error),crate::diagnostics::format_error(&error)));}
                             },
                         }
                     },
@@ -534,7 +534,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Command::ConfirmRoundRecovery(review,action)=>{
                         if let Err(e)=confirm_round_recovery(&workspace,&store,&mut app,&review,action) {
-                            app.notice(&format!("Error: Clarification withdrawal recovery\n{e:#}"));
+                            app.notice(&format!(msg!(fmt tui.error_clarification_withdrawal_recovery), e = e));
                         }
                     },
                     Command::Questionnaire(action, path) => {
@@ -543,7 +543,7 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             form.visible = true;
                             match result {
                                 Err(error) => form.message = format!("{error:#}"),
-                                Ok(()) if action == "export" => form.message = format!("{} {path}", if form.chinese { "已匯出問卷至" } else { "Exported questionnaire to" }),
+                                Ok(()) if action == "export" => form.message = format!("{} {path}", if form.chinese { msg!(zh_tw.tui.exported_to) } else { msg!(tui.exported_to) }),
                                 Ok(()) => {}
                             }
                         }
@@ -556,20 +556,20 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                                 match result {
                                     Ok(Some(token))=>{cancellation=token; app.start_operation();},
                                     Err(error) => {
-                                        app.notice("Clarification choices saved. Use /continue to resume.");
+                                        app.notice(msg!(tui.clarification_choices_saved_use_continue_to));
                                         if let Some(choice)=error.downcast_ref::<TransferChoice>() {app.review_provider_transfer(choice.clone());}
                                         else {app.notice(&format!("{error:#}"));}
                                     },
                                     Ok(None)=>{},
                                 }
                             },
-                            Err(error)=>app.notice(&format!("Error: Clarification submission stopped\n{error:#}")),
+                            Err(error)=>app.notice(&format!(msg!(fmt tui.error_clarification_submission_stopped), error = error)),
                         }
                         refresh::manual(&workspace,&mut app,false);
                     },
                     Command::DecisionDraft(choice)=>{
                         let result=Config::load(&config_path).and_then(|config|{
-                            anyhow::ensure!(!app.busy && app.session.is_some() && app.rewind_draft.is_none(),"Resume the originating Chat");
+                            anyhow::ensure!(!app.busy && app.session.is_some() && app.rewind_draft.is_none(),msg!(tui.resume_the_originating_chat));
                             let label=choice.command();
                             dispatch_inference(&workspace,config,&mut app,Action::SelectedDraft(choice),label,&tx,&done_tx)
                         });
@@ -584,18 +584,18 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                     },
                     Command::EditCheckpoint(index)=>{
                         if let Err(error) = edit_checkpoint(&workspace, &mut app, &store, index) {
-                            app.rewind_error(format!(" Checkpoint could not be opened: {}", crate::diagnostics::format_error(&error)));
+                            app.rewind_error(format!(msg!(fmt tui.checkpoint_could_not_be_opened), crate::diagnostics::format_error(&error)));
                         }
                     },
                     Command::ResumeSession(id)=>{
                         if let Err(e)=resume_session(&workspace,&mut app,&store,&id) {
-                            app.notice(&format!("Error: {}",crate::diagnostics::format_error(&e)));
+                            app.notice(&format!(msg!(fmt tui.error),crate::diagnostics::format_error(&e)));
                         }
                     },
                     Command::ReviewSessionDeletion(id)=>{
                         match crate::session_delete::Review::open(&workspace,&store,&id) {
                             Ok(review)=>app.confirm_session_deletion(review),
-                            Err(error)=>app.notice(&format!("Cannot delete session: {error:#}")),
+                            Err(error)=>app.notice(&format!(msg!(fmt tui.cannot_delete_session), error = error)),
                         }
                     },
                     Command::DeleteSession(review)=>{
@@ -607,40 +607,40 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                                 {
                                     app.finish_session(saved);
                                 }
-                                app.notice(&format!("Error: Cannot delete session\n{error:#}"));
+                                app.notice(&format!(msg!(fmt tui.error_cannot_delete_session), error = error));
                             },
                         }
                         refresh::manual(&workspace,&mut app,false);
                     },
                     Command::ForceWithdrawSession(review)=>{
-                        let result = app.session.as_ref().filter(|_| !app.busy).context("Open the originating idle Chat").and_then(|s| review.apply(&workspace,&store,&lock,&s.id));
+                        let result = app.session.as_ref().filter(|_| !app.busy).context(msg!(tui.open_the_originating_idle_chat)).and_then(|s| review.apply(&workspace,&store,&lock,&s.id));
                         match result {
                             Ok(session)=>{
                                 app.finish_session(session);
                                 app.answer_form = None;
-                                app.notice(&format!("Withdrew {} questions; each original is preserved in Question-Withdrawals.", review.questions.len()));
+                                app.notice(&format!(msg!(fmt tui.withdrew_questions_each_original_is_preserved), review.questions.len()));
                             }
-                            Err(error)=>app.notice(&format!("Batch withdrawal stopped: {error:#}")),
+                            Err(error)=>app.notice(&format!(msg!(fmt tui.batch_withdrawal_stopped), error = error)),
                         }
                         refresh::manual(&workspace,&mut app,false);
                         refresh_chat_questions(&workspace,&mut app);
                     },
                     Command::ForceWithdrawQuestion(review)=>{
                         if app.busy {
-                            app.notice("Wait for the active Chat operation to finish.");
+                            app.notice(msg!(tui.wait_for_the_active_chat_operation));
                         } else {
                             match review.apply(&workspace,&lock) {
                                 Ok(())=>{
                                     refresh::manual(&workspace,&mut app,false);
                                     refresh_chat_questions(&workspace,&mut app);
-                                    app.notice(&format!("Withdrew {}. Original preserved at {}.", review.path, review.backup_path));
+                                    app.notice(&format!(msg!(fmt tui.withdrew_original_preserved_at), review.path, review.backup_path));
                                 },
-                                Err(error)=>app.notice(&format!("Cannot force-withdraw the question: {error:#}")),
+                                Err(error)=>app.notice(&format!(msg!(fmt tui.cannot_force_withdraw_the_question), error = error)),
                             }
                         }
                     },
                     Command::Steer { turn_id, input } => {
-                        let result=app.active_turn.as_ref().context("No active Chat turn").and_then(|turn|
+                        let result=app.active_turn.as_ref().context(msg!(tui.no_active_chat_turn)).and_then(|turn|
                             turn.submit(crate::steering::Input {
                                 turn_id: turn_id.clone(),
                                 text: input.strip_prefix("/steer").unwrap_or_default().trim_start().into(),
@@ -650,11 +650,11 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             Ok(())=>{
                                 app.user_message(&input);
                                 app.queued_correction=Some((turn_id,input));
-                                app.notice("Correction queued for the next execution boundary.");
+                                app.notice(msg!(tui.correction_queued_for_the_next_execution));
                             },
                             Err(error)=>{
                                 app.input.insert(&input);
-                                app.notice(&format!("Error: {error}"));
+                                app.notice(&format!(msg!(fmt tui.error), error));
                             },
                         }
                     },
@@ -677,11 +677,14 @@ fn open_document(path: PathBuf) -> Result<()> {
         .stderr(std::process::Stdio::null())
         .spawn()?
         .wait()?;
-    anyhow::ensure!(status.success(), "Desktop viewer exited with {status}");
+    anyhow::ensure!(
+        status.success(),
+        format!(msg!(fmt tui.desktop_viewer_exited_with), status = status)
+    );
     Ok(())
 }
 fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()> {
-    let session = app.session.as_mut().context("No active session")?;
+    let session = app.session.as_mut().context(msg!(tui.no_active_session))?;
     if session.pending_withdrawal.as_ref().is_some_and(|batch| {
         matches!(
             batch.kind,
@@ -692,16 +695,18 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
     }
     session.reconcile_round_answer(workspace, store)?;
     match session.recover_round_withdrawal(workspace, store) {
-        Ok(Some(progress)) => {
-            app.notice(&format!("Clarification withdrawal recovered.\n{progress}"))
-        }
+        Ok(Some(progress)) => app.notice(&format!(
+            msg!(fmt tui.clarification_withdrawal_recovered),
+            progress = progress
+        )),
         Ok(None) => {}
         Err(error) => {
             let review = RoundRecoveryReview::open(workspace, store, &session.id)?;
             let can_answer = session.refresh_questions(workspace).is_ok()
                 && session.round_questions().next().is_some();
             app.notice(&format!(
-                "Error: Clarification withdrawal needs review\n{error:#}"
+                msg!(fmt tui.error_clarification_withdrawal_needs_review),
+                error = error
             ));
             app.review_round_recovery(review, can_answer);
             return Ok(());
@@ -711,15 +716,15 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
 }
 
 fn open_round_answers(workspace: &Workspace, app: &mut App) -> Result<()> {
-    let session = app.session.as_mut().context("No active session")?;
+    let session = app.session.as_mut().context(msg!(tui.no_active_session))?;
     session.refresh_questions(workspace)?;
     app.progress.session(&session.status);
     if session.status != Status::WaitingClarification || session.round_questions().next().is_none()
     {
         app.answer_form = None;
         app.status = question_hint(session).unwrap_or_else(|| match session.status {
-            Status::Ready => "No round awaiting answers. Use /continue to resume.".into(),
-            _ => "No current questions to answer.".into(),
+            Status::Ready => msg!(tui.no_round_awaiting_answers_use_continue).into(),
+            _ => msg!(tui.no_current_questions_to_answer).into(),
         });
     } else {
         app.answer_form = Some(answer_form::AnswerForm::load(
@@ -739,7 +744,7 @@ fn question_hint(session: &Session) -> Option<String> {
         )
     }) || session.has_pending_round_answer()
     {
-        return Some("F12 reviews interrupted clarification work.".into());
+        return Some(msg!(tui.f12_reviews_interrupted_clarification_work).into());
     }
     if session.status != Status::WaitingClarification {
         return None;
@@ -747,7 +752,8 @@ fn question_hint(session: &Session) -> Option<String> {
     let count = session.round_questions().count();
     if count > 0 {
         Some(format!(
-            "{count} question(s) awaiting an answer in this round. F12 opens the form."
+            msg!(fmt tui.question_s_awaiting_an_answer_in),
+            count = count
         ))
     } else if !session.blocked_questions.is_empty()
         || session
@@ -755,10 +761,7 @@ fn question_hint(session: &Session) -> Option<String> {
             .iter()
             .any(crate::runtime::Question::is_pending)
     {
-        Some(
-            "Questions still affect this work. Use /work-scope in Chat or open Questions in Browse (F9)."
-                .into(),
-        )
+        Some(msg!(tui.questions_still_affect_this_work_use).into())
     } else {
         None
     }
@@ -782,7 +785,10 @@ fn refresh_chat_questions(workspace: &Workspace, app: &mut App) {
         Ok(())
     });
     if let Err(error) = refreshed {
-        app.status = format!("Could not verify current questions: {error}");
+        app.status = format!(
+            msg!(fmt tui.could_not_verify_current_questions),
+            error = error
+        );
         if let Some(form) = &mut app.answer_form {
             form.set_refresh_error(&app.status);
         }
@@ -792,7 +798,7 @@ fn refresh_chat_questions(workspace: &Workspace, app: &mut App) {
     if hint != previous || session.status == Status::Ready {
         app.progress.session(&session.status);
         app.status =
-            hint.unwrap_or_else(|| "Clarification cleared. Use /continue to resume.".into());
+            hint.unwrap_or_else(|| msg!(tui.clarification_cleared_use_continue_to_resume).into());
     }
 }
 
@@ -801,24 +807,24 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
         .split_once(' ')
         .map(|(action, path)| (action, path.trim()))
         .filter(|(action, path)| matches!(*action, "export" | "import") && !path.is_empty())
-        .context("Use /questionnaire export PATH or /questionnaire import PATH")?;
-    anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
-    let session = app.session.as_ref().context("No active session")?;
+        .context(msg!(tui.use_questionnaire_export_path_or_questionnaire))?;
+    anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
+    let session = app.session.as_ref().context(msg!(tui.no_active_session))?;
     anyhow::ensure!(
         session.status == Status::WaitingClarification && session.pending.is_empty(),
-        "No clarification round is waiting"
+        msg!(tui.no_clarification_round_is_waiting)
     );
     session.require_withdrawal_recovery()?;
     anyhow::ensure!(
         !session.has_pending_round_answer(),
-        "Press F12 to recover the interrupted answer before using a questionnaire"
+        msg!(tui.press_f12_to_recover_the_interrupted)
     );
     let id = session.id.clone();
     let imported = if action == "import" {
         let file = questionnaire::read(workspace, path)?;
         anyhow::ensure!(
             file.session == id,
-            "Questionnaire belongs to another conversation. Resume the conversation that exported it first"
+            msg!(tui.questionnaire_belongs_to_another_conversation_resume)
         );
         Some(file)
     } else {
@@ -826,7 +832,10 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
     };
 
     open_round_answers(workspace, app)?;
-    let form = app.answer_form.as_mut().context("No current questions")?;
+    let form = app
+        .answer_form
+        .as_mut()
+        .context(msg!(tui.no_current_questions))?;
     // Failed imports and exports return to Chat so the outcome is visible there.
     form.visible = false;
     if let Some(file) = imported {
@@ -835,15 +844,9 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
     } else {
         let saved = questionnaire::export(workspace, path, &id, form.chinese, form.documents())?;
         let hint = if form.chinese {
-            format!(
-                "已匯出問卷至 {}。編輯後，在本對話的 F12 表單按 F6 匯入，或輸入 /questionnaire import PATH。",
-                saved.display()
-            )
+            format!(msg!(fmt zh_tw.tui.export_success), saved.display())
         } else {
-            format!(
-                "Questionnaire exported to {}. After editing, press F6 in the F12 form or use /questionnaire import PATH to review your answers.",
-                saved.display()
-            )
+            format!(msg!(fmt tui.export_success), saved.display())
         };
         app.notice(&hint);
     }
@@ -863,17 +866,17 @@ fn confirm_round_recovery(
                 .session
                 .as_ref()
                 .is_some_and(|s| s.id == review.session_id),
-        "The reviewed conversation is no longer idle and active. Reopen F12 to review recovery again."
+        msg!(tui.the_reviewed_conversation_is_no_longer)
     );
     let saved = review.apply(workspace, store, action)?;
     let next = if saved.status == Status::Ready {
-        "Use /continue to resume."
+        msg!(tui.use_continue_to_resume)
     } else {
-        "Press F12 to review remaining questions."
+        msg!(tui.press_f12_to_review_remaining_questions)
     };
     let outcome = match action {
-        RoundRecoveryAction::Finish => "Clarification withdrawal recovery finished.",
-        RoundRecoveryAction::Discard => "Remaining withdrawal operations discarded.",
+        RoundRecoveryAction::Finish => msg!(tui.clarification_withdrawal_recovery_finished),
+        RoundRecoveryAction::Discard => msg!(tui.remaining_withdrawal_operations_discarded),
     };
     let question_error = saved.error.clone();
     app.finish_session(saved);
@@ -890,7 +893,7 @@ fn accept_round(
     app: &mut App,
     replies: &[crate::runtime::RoundReply],
 ) -> Result<()> {
-    let session = app.session.as_mut().context("No active session")?;
+    let session = app.session.as_mut().context(msg!(tui.no_active_session))?;
     let chinese = questionnaire::uses_chinese(workspace, session.response_language.as_deref())?;
     session.submit_round(workspace, store, replies)?;
     let summary = replies
@@ -898,12 +901,16 @@ fn accept_round(
         .filter_map(|reply| {
             let question = session.questions.iter().find(|q| q.path == reply.path)?;
             let response = if reply.withdraw {
-                if chinese { "已撤回" } else { "Withdrawn" }
+                if chinese {
+                    msg!(zh_tw.tui.withdrawn)
+                } else {
+                    msg!(tui.withdrawn)
+                }
             } else {
                 reply.answer.as_deref().unwrap_or(if chinese {
-                    "待確認"
+                    msg!(zh_tw.tui.pending)
                 } else {
-                    "Pending confirmation"
+                    msg!(tui.pending)
                 })
             };
             Some(format!("{}\n{response}", question.question))
@@ -921,11 +928,19 @@ fn accept_round(
     let open = session.questions.iter().filter(|q| q.is_pending()).count();
     let summary = if chinese {
         format!(
-            "已儲存 {saved} 筆回答 · 暫緩 {deferred} 題 · 對話中仍有 {open} 題待釐清\n\n{summary}"
+            msg!(fmt zh_tw.tui.round_saved),
+            saved = saved,
+            deferred = deferred,
+            open = open,
+            summary = summary
         )
     } else {
         format!(
-            "{saved} answers saved · {deferred} deferred · {open} questions still open in this session\n\n{summary}"
+            msg!(fmt tui.round_saved),
+            saved = saved,
+            deferred = deferred,
+            open = open,
+            summary = summary
         )
     };
     let session = session.clone();
@@ -944,14 +959,14 @@ fn show_continuation(workspace: &Workspace, app: &mut App) {
         Ok((result, receipts)) => {
             if receipts.iter().any(|r| r.has_pending_draft()) {
                 hint = Some(if session.clarification_zh(workspace) {
-                    "/decision-draft · 查看待採用的草稿與可用操作"
+                    msg!(zh_tw.tui.decision_draft_actions)
                 } else {
-                    "/decision-draft · Check pending drafts and available actions"
+                    msg!(tui.decision_draft_actions)
                 });
             }
             result.and_then(|r| r.summary())
         }
-        Err(_) => Some("Could not verify draft saves for this turn".into()),
+        Err(_) => Some(msg!(tui.could_not_verify_draft_saves_for).into()),
     };
     if let Some(summary) = summary {
         for line in summary.lines() {
@@ -997,12 +1012,12 @@ fn finish_chat_outcome(
         && app.form.is_none()
         && let Err(e) = open_round(workspace, store, app)
     {
-        app.notice(&format!("Answer form unavailable: {e:#}"));
+        app.notice(&format!(msg!(fmt tui.answer_form_unavailable), e = e));
     }
     show_continuation(workspace, app);
     if let Some(error) = error {
         app.notice(&format!(
-            "Error: {}",
+            msg!(fmt tui.error),
             crate::diagnostics::format_error(&error)
         ));
     }
@@ -1016,12 +1031,12 @@ fn decide_tool(
     tx: &mpsc::UnboundedSender<Event>,
     done: &mpsc::UnboundedSender<Outcome>,
 ) -> Result<Option<CancellationToken>> {
-    anyhow::ensure!(!app.busy, "Wait for the current operation to finish");
+    anyhow::ensure!(!app.busy, msg!(tui.wait_for_the_current_operation_to));
     anyhow::ensure!(
         app.session
             .as_ref()
             .is_some_and(|s| s.id == selection.session_id),
-        "Approval belongs to a different conversation"
+        msg!(tui.approval_belongs_to_a_different_conversation)
     );
     let mut session: Session = store.load(&selection.session_id)?;
     anyhow::ensure!(
@@ -1031,16 +1046,16 @@ fn decide_tool(
         ) && session.pending.first() == Some(&selection.call)
             && session.draft_preview.as_ref().map(|preview| &preview.id)
                 == selection.preview_id.as_ref(),
-        "Pending tool changed; review the current approval request"
+        msg!(tui.pending_tool_changed_review_the_current)
     );
     if selection.decision == crate::approval::Decision::Deny {
         let result = crate::approval::deny(workspace, store, &mut session, &selection.call);
         app.finish_session(session);
         result?;
         app.notice(if selection.preview_id.is_some() {
-            "Draft preview discarded; Agent response stopped."
+            msg!(chat_cli.draft_preview_discarded_agent_response_stopped)
         } else {
-            "Tool use denied; Agent response stopped."
+            msg!(chat_cli.tool_use_denied_agent_response_stopped)
         });
         return Ok(None);
     }
@@ -1061,12 +1076,12 @@ fn decide_tool(
             let runtime = Runtime::open_chat(workspace, config).await?;
             anyhow::ensure!(
                 !signal.is_cancelled(),
-                "Cancelled before recording the tool approval"
+                msg!(tui.cancelled_before_recording_the_tool_approval)
             );
             let approved = if let Some(preview_id) = preview_id {
                 anyhow::ensure!(
                     decision == crate::approval::Decision::Once,
-                    "Confirm this draft once after reviewing its preview"
+                    msg!(tui.confirm_this_draft_once_after_reviewing)
                 );
                 runtime.confirm_draft(&mut session, &preview_id)?;
                 None
@@ -1123,7 +1138,7 @@ fn handle_submission(
                 app.review_provider_transfer(choice.clone());
             } else {
                 app.notice(&format!(
-                    "Error: {}",
+                    msg!(fmt tui.error),
                     crate::diagnostics::format_error(&error)
                 ));
             }
@@ -1162,12 +1177,12 @@ fn dispatch(
     if let Some((spec, "")) = known
         && !spec.optional
     {
-        bail!("Use {}", spec.usage());
+        bail!(format!(msg!(fmt tui.use), spec.usage()));
     }
     let argument = |kind| known.filter(|(s, _)| s.kind == kind).map(|(_, arg)| arg);
     let reconcile = argument(Known::Reconcile);
     if input == "/steer" || input.starts_with("/steer ") {
-        bail!("Use /steer TEXT while a Chat turn is running");
+        bail!(msg!(tui.use_steer_text_while_a_chat));
     }
     let reconcile = reconcile.map(str::to_owned);
     // Local commands remain visible immediately. Inference inputs wait for acceptance.
@@ -1183,26 +1198,26 @@ fn dispatch(
         app.user_message(&input);
     }
     if input == "/exclude-question" || input.starts_with("/exclude-question ") {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_for_chat));
         let id = input
             .strip_prefix("/exclude-question ")
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .context("Use /exclude-question QUESTION-ID")?;
+            .context(msg!(tui.use_exclude_question_question_id))?;
         let session = app
             .session
             .as_mut()
-            .context("Resume the originating Chat")?;
+            .context(msg!(tui.resume_the_originating_chat))?;
         session.exclude_question(workspace, store, id)?;
-        app.notice("Outside current scope / 不在本次範圍。未作答；相依工作仍待決。Use /continue-independent for supported work.");
+        app.notice(msg!(tui.outside_current_scope_use_continue_independent));
         return Ok(None);
     }
     if input == "/decision-draft" {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_for_chat));
         let session = app
             .session
             .as_ref()
-            .context("Resume the originating Chat")?;
+            .context(msg!(tui.resume_the_originating_chat))?;
         app.draft_menu(
             session.draft_options(workspace)?,
             session.clarification_zh(workspace),
@@ -1210,11 +1225,11 @@ fn dispatch(
         return Ok(None);
     }
     if input == "/finish-grilling" || input.starts_with("/finish-grilling ") {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_for_chat));
         let session = app
             .session
             .as_mut()
-            .context("Resume the originating session")?;
+            .context(msg!(tui.resume_the_originating_session))?;
         let result = session.finish_grilling(
             workspace,
             store,
@@ -1228,26 +1243,26 @@ fn dispatch(
     }
     if input == "/cancel-answer" {
         app.answer_correction = None;
-        app.notice("Answer correction cancelled.");
+        app.notice(msg!(tui.answer_correction_cancelled));
         return Ok(None);
     }
     if input == "/confirm-answer" || input.starts_with("/confirm-answer ") {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_for_chat));
         let review = app
             .answer_correction
             .as_ref()
-            .context("Preview the correction again with /answer ID TEXT")?;
+            .context(msg!(tui.preview_the_correction_again_with_answer))?;
         let session = app
             .session
             .as_mut()
-            .context("Resume the originating session")?;
+            .context(msg!(tui.resume_the_originating_session))?;
         let token = match input.strip_prefix("/confirm-answer ") {
             Some(token) => token.trim().to_owned(),
             None => review.token()?,
         };
         review.apply(workspace, session, store, &token)?;
         app.answer_correction = None;
-        app.notice("Corrected the selected answer. The question remains open. Review affected drafts before using them.");
+        app.notice(msg!(tui.corrected_the_selected_answer_the_question));
         refresh::manual(workspace, app, false);
         return Ok(None);
     }
@@ -1265,7 +1280,7 @@ fn dispatch(
         {
             anyhow::ensure!(
                 !app.busy && app.attachments.is_empty(),
-                "Preview a text correction after the active operation and attachments have been handled"
+                msg!(tui.preview_a_text_correction_after_the)
             );
             let review = crate::clarification::correction::Review::open(
                 workspace,
@@ -1274,7 +1289,7 @@ fn dispatch(
                 text.trim(),
             )?;
             let impacted = if review.impacted.is_empty() {
-                "None recorded".into()
+                msg!(tui.none_recorded).into()
             } else {
                 review
                     .impacted
@@ -1283,7 +1298,10 @@ fn dispatch(
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            app.notice(&format!("Correct answer for {}\nPrevious: {}\nProposed: {}\nDrafts with affected evidence pins:\n{}\n/confirm-answer to save or /cancel-answer to discard",d.path,review.previous,review.replacement,impacted));
+            app.notice(&format!(
+                msg!(fmt tui.correct_answer_for_previous_proposed_drafts),
+                d.path, review.previous, review.replacement, impacted
+            ));
             app.answer_correction = Some(review);
             return Ok(None);
         }
@@ -1295,7 +1313,7 @@ fn dispatch(
         } else {
             app.notice(&scope.0);
             if scope.1 {
-                app.notice("Use /continue-independent to continue only unaffected work.");
+                app.notice(msg!(tui.use_continue_independent_to_continue_only));
             }
         }
         return Ok(None);
@@ -1310,13 +1328,13 @@ fn dispatch(
     if let Some(path) = input.strip_prefix("/force-withdraw-question")
         && (path.is_empty() || path.starts_with(char::is_whitespace))
     {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
         let path = path.trim();
         if path == "--all" {
             let id = &app
                 .session
                 .as_ref()
-                .context("Resume a saved Chat to review its questions")?
+                .context(msg!(tui.resume_a_saved_chat_to_review))?
                 .id;
             let review =
                 crate::clarification::force_withdrawal::SessionReview::open(workspace, store, id)?;
@@ -1325,37 +1343,37 @@ fn dispatch(
         }
         anyhow::ensure!(
             !path.is_empty(),
-            "Use /force-withdraw-question PATH or --all"
+            msg!(tui.use_force_withdraw_question_path_or)
         );
         let review = crate::clarification::force_withdrawal::Review::open(workspace, path)?;
         app.confirm_force_withdrawal(review);
         return Ok(None);
     }
     if input == "/recover-questions" {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
         let id = &app
             .session
             .as_ref()
-            .context("Resume the saved Chat first")?
+            .context(msg!(tui.resume_the_saved_chat_first))?
             .id;
         let mut session: Session = store.load(id)?;
         crate::runtime::recover_questions(workspace, store, &mut session, tx)?;
         let message = session
             .error
             .clone()
-            .unwrap_or_else(|| "Question round recovered. Open F12 to review it.".into());
+            .unwrap_or_else(|| msg!(tui.question_round_recovered_open_f12_to).into());
         app.finish_session(session);
         app.notice(&message);
         return Ok(None);
     }
     if input == "/discard-pending" {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
-        let id = &app.session.as_ref().context("No saved session")?.id;
+        anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
+        let id = &app.session.as_ref().context(msg!(tui.no_saved_session))?.id;
         let session = crate::approval::discard_idle_session(workspace, store, id)?;
         let message = if session.status == Status::NeedsReconciliation {
-            "Record the interrupted tool's actual outcome with /reconcile before continuing."
+            msg!(tui.record_the_interrupted_tool_s_actual)
         } else {
-            "Pending tools cleared. Use /continue to plan again."
+            msg!(tui.pending_tools_cleared_use_continue_to)
         };
         app.finish_session(session);
         app.notice(message);
@@ -1365,24 +1383,24 @@ fn dispatch(
         && let Some(current) = &app.session
         && current.discard_after_reconcile.is_some()
     {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
         let mut session: Session = store.load(&current.id)?;
         crate::approval::reconcile_before_discard(workspace, store, &mut session, observed)?;
         app.finish_session(session);
         app.user_message(&input);
-        app.notice("Outcome recorded and pending tools discarded. Use /continue to plan again.");
+        app.notice(msg!(tui.outcome_recorded_and_pending_tools_discarded));
         return Ok(None);
     }
     if matches!(input.as_str(), "/approve" | "/deny") {
         let session = app
             .session
             .as_ref()
-            .context("No session awaiting approval")?;
+            .context(msg!(tui.no_session_awaiting_approval))?;
         let id = session.id.clone();
         let call = session
             .pending
             .first()
-            .context("No call awaiting approval")?
+            .context(msg!(chat_cli.no_call_awaiting_approval))?
             .clone();
         let decision = if input == "/approve" {
             crate::approval::Decision::Once
@@ -1409,19 +1427,19 @@ fn dispatch(
         if let Some(s) = &mut app.session {
             anyhow::ensure!(
                 s.pending.is_empty(),
-                "Cannot change Skills while a tool is pending"
+                msg!(chat_cli.cannot_change_skills_while_a_tool)
             );
             s.selected_skills.clear();
             store.save(&s.id, s)?;
         }
-        app.status = "Task selection cleared. The stage supplies the default.".into();
+        app.status = msg!(tui.task_selection_cleared_the_stage_supplies).into();
         return Ok(None);
     }
     if input == "/language" || input.starts_with("/language ") {
         if let Some(tag) = input.strip_prefix("/language ") {
             anyhow::ensure!(
                 app.session.is_none(),
-                "Use /new before selecting a response language"
+                msg!(tui.use_new_before_selecting_a_response)
             );
             let tag = tag.trim();
             let language = if tag == "auto" {
@@ -1439,7 +1457,12 @@ fn dispatch(
                 None => Config::read(config_path)?.response_language,
             },
         };
-        app.append(&format!("Response language: {}. For new sessions use /language TAG or /language auto after /new. This TUI selection lasts until exit; set response_language in config.toml for a persistent default.", language.as_deref().unwrap_or("auto (user preference)")));
+        app.append(&format!(
+            msg!(fmt tui.response_language_for_new_sessions_use),
+            language
+                .as_deref()
+                .unwrap_or(msg!(tui.auto_user_preference))
+        ));
         return Ok(None);
     }
     if input == "/status" {
@@ -1467,14 +1490,14 @@ fn dispatch(
         app.append(
             &goal
                 .map(|goal| goal.report(workspace).markdown())
-                .unwrap_or_else(|| "No saved task goal.".into()),
+                .unwrap_or_else(|| msg!(cli.no_saved_task_goal).into()),
         );
         return Ok(None);
     }
     if let Some(spec) = input.strip_prefix("/goal set ") {
         let (target, objective) = spec
             .split_once('|')
-            .context("Use /goal set PATH [--validate] | OBJECTIVE")?;
+            .context(msg!(tui.use_goal_set_path_validate_objective))?;
         let target = target.trim();
         let (target, require_validation) = match target.strip_suffix(" --validate") {
             Some(path) => (path.trim_end(), true),
@@ -1500,18 +1523,18 @@ fn dispatch(
         )?;
         store.save(&session.id, &session)?;
         app.session = Some(session);
-        app.notice("Task goal saved. Use /goal to inspect it or /continue to work on it.");
+        app.notice(msg!(tui.task_goal_saved_use_goal_to));
         return Ok(None);
     }
     if input == "/goal clear" {
         let mut session = app
             .session
             .clone()
-            .context("No saved session to clear a goal from")?;
+            .context(msg!(tui.no_saved_session_to_clear_a))?;
         crate::goals::clear(&mut session)?;
         store.save(&session.id, &session)?;
         app.session = Some(session);
-        app.notice("Task goal cleared.");
+        app.notice(msg!(tui.task_goal_cleared));
         return Ok(None);
     }
     if input == "/help" {
@@ -1528,15 +1551,13 @@ fn dispatch(
     }
     if let Some(stage) = argument(Known::Stage) {
         if app.session.is_some() {
-            bail!("Use /new before selecting a different stage");
+            bail!(msg!(tui.use_new_before_selecting_a_different));
         }
         if !STAGES.iter().any(|(s, _, _)| *s == stage) {
-            bail!(
-                "Stages: workflow, intake, system, language, brd, prd, backlog, estimate, review"
-            );
+            bail!(msg!(tui.stages_workflow_intake_system_language_brd));
         }
         app.stage = stage.into();
-        app.status = format!("Stage: {stage}");
+        app.status = format!(msg!(fmt tui.stage), stage = stage);
         return Ok(None);
     }
     if matches!(input.as_str(), "/session" | "/sessions") {
@@ -1550,9 +1571,9 @@ fn dispatch(
     if let Some(id) = input.strip_prefix("/delete-session")
         && (id.is_empty() || id.starts_with(char::is_whitespace))
     {
-        anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+        anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
         let id = id.trim();
-        anyhow::ensure!(!id.is_empty(), "Use /delete-session ID");
+        anyhow::ensure!(!id.is_empty(), msg!(tui.use_delete_session_id));
         app.confirm_session_deletion(crate::session_delete::Review::open(workspace, store, id)?);
         return Ok(None);
     }
@@ -1565,8 +1586,8 @@ fn dispatch(
         app.session = None;
         app.usage = None;
         app.reset_chat();
-        app.append("New session. Describe the project work or choose a Skill with `$`.");
-        app.status = "New session; previous sessions remain saved".into();
+        app.append(msg!(tui.new_session_describe_the_project_work));
+        app.status = msg!(tui.new_session_previous_sessions_remain_saved).into();
         return Ok(None);
     }
     if let Some(id) = argument(Known::Resume) {
@@ -1584,7 +1605,7 @@ fn dispatch(
             ["last"] => (true, None),
             ["last", name] => (true, Some(*name)),
             [name] => (false, Some(*name)),
-            _ => bail!("Use /probe [PROFILE] or /probe last [PROFILE]"),
+            _ => bail!(msg!(tui.use_probe_profile_or_probe_last)),
         };
         let config = Config::read(config_path)?;
         if last {
@@ -1617,7 +1638,7 @@ fn dispatch(
     let config = Config::load(config_path);
     if let Some(command) = input.strip_prefix("/pm ") {
         let parts = file_argument::pm_args(command)?;
-        let command = parts.first().context("Missing PM command")?.clone();
+        let command = parts.first().context(msg!(tui.missing_pm_command))?.clone();
         let args = parts[1..].to_vec();
         let workspace = workspace.clone();
         let done = done.clone();
@@ -1641,7 +1662,7 @@ fn dispatch(
             let result = tokio::select! {
                 result = &mut operation => result,
                 _ = signal.cancelled() => {
-                    let _ = tx.send(Event::Notice("Stop requested; waiting for the native PM worker to finish. No rollback is implied.".into()));
+                    let _ = tx.send(Event::Notice(msg!(tui.stop_requested_waiting_for_the_native).into()));
                     operation.await
                 }
             };
@@ -1667,16 +1688,16 @@ fn dispatch(
     let action = match input.as_str() {
         "/continue" => Action::Continue,
         _ if input.starts_with("/decision-draft ") => {
-            anyhow::ensure!(!app.busy, "Wait for the active Chat operation");
+            anyhow::ensure!(!app.busy, msg!(tui.wait_for_chat));
             app.session
                 .as_ref()
-                .context("Resume the originating session")?;
+                .context(msg!(tui.resume_the_originating_session))?;
             let mut fields = input.splitn(4, ' ');
             fields.next();
             let (Some(action), Some(id), Some(path)) =
                 (fields.next(), fields.next(), fields.next())
             else {
-                bail!("Use /decision-draft create|revise|revise-only QUESTION_ID DRAFT_PATH")
+                bail!(msg!(tui.use_decision_draft_create_revise_revise))
             };
             Action::DecisionDraft(action.into(), id.into(), path.into())
         }
@@ -1688,13 +1709,13 @@ fn dispatch(
                     .unwrap_or((answer, ""));
                 anyhow::ensure!(
                     !id.is_empty() && (!text.trim().is_empty() || !app.attachments.is_empty()),
-                    "Use /answer QUESTION-ID TEXT or attach an image"
+                    msg!(tui.use_answer_question_id_text_or)
                 );
                 Action::Answer(id.into(), text.trim().into())
             } else if let Some(result) = reconcile {
                 Action::Reconcile(result)
             } else if input.starts_with('/') {
-                bail!("Unknown command; use /help")
+                bail!(msg!(tui.unknown_command_use_help))
             } else {
                 Action::Message(input)
             }
@@ -1728,7 +1749,7 @@ fn dispatch_inference(
             .session
             .as_ref()
             .filter(|session| session.id == origin.session_id)
-            .context("The original conversation is no longer open")?;
+            .context(msg!(tui.the_original_conversation_is_no_longer))?;
         parent.fork_at(origin.history_index, &config)?
     } else {
         app.session
@@ -1820,17 +1841,17 @@ fn edit_checkpoint(
     store: &Store,
     index: usize,
 ) -> Result<()> {
-    let parent = app.session.as_ref().context("No saved session")?;
+    let parent = app.session.as_ref().context(msg!(tui.no_saved_session))?;
     let saved: Session = store.load(&parent.id)?;
     saved.check_rewind()?;
     let item = saved
         .history
         .get(index)
         .filter(|item| parent.history.get(index) == Some(item))
-        .context("The saved checkpoint has changed")?;
+        .context(msg!(tui.the_saved_checkpoint_has_changed))?;
     let prompt = saved
         .rewind_prompt(index)
-        .context("No submitted message at this checkpoint")?;
+        .context(msg!(tui.no_submitted_message_at_this_checkpoint))?;
     let images = chat_images::restore(workspace, item)?;
     let legacy_skills = saved.legacy_rewind_skills(index);
     let legacy_checkpoint = legacy_skills.is_some();
@@ -1853,10 +1874,10 @@ fn edit_checkpoint(
     );
     if legacy_checkpoint {
         let message = if unavailable.is_empty() {
-            "This older checkpoint has no saved Skill selection. Earlier selections may be incomplete.".into()
+            msg!(tui.this_older_checkpoint_has_no_saved).into()
         } else {
             format!(
-                "This older checkpoint has no saved Skill selection. Unavailable Skills: {}.",
+                msg!(fmt tui.unavailable_checkpoint_skills),
                 unavailable.join(", ")
             )
         };
@@ -1869,22 +1890,23 @@ fn edit_checkpoint(
 }
 
 fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str) -> Result<()> {
-    anyhow::ensure!(!app.busy, "Wait for the active Chat operation to finish");
+    anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
     let mut session: Session = store
         .load(id)
-        .with_context(|| format!("Could not load session {id}"))?;
+        .with_context(|| format!(msg!(fmt tui.could_not_load_session), id = id))?;
     let question_error = session.refresh_questions(workspace).err();
     app.status = if let Some(error) = question_error {
         format!(
-            "Loaded {:?}; could not verify current questions: {error}",
-            session.status
+            msg!(fmt tui.loaded_could_not_verify_current_questions),
+            session.status,
+            error = error
         )
     } else if let Some(hint) = question_hint(&session) {
         hint
     } else if session.status == Status::WaitingDraftReview {
-        "Loaded the pending PRD draft preview".into()
+        msg!(tui.loaded_the_pending_prd_draft_preview).into()
     } else {
-        format!("Loaded {:?}", session.status)
+        format!(msg!(fmt tui.loaded), session.status)
     };
     app.stage = session.stage.clone();
     app.usage = session.usage.clone();

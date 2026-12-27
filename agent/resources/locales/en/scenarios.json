@@ -1,0 +1,12 @@
+{
+  "ctrl_s_applies_these_reviewed_sprint": "Ctrl+S applies these reviewed sprint assignments",
+  "planning_or_validation_files_changed_open": "Planning or validation files changed. Open a fresh review before applying",
+  "planning_scenarios_simulation": "Planning scenarios · Simulation",
+  "alternatives": "Alternatives",
+  "saved_comparisons": "Saved comparisons",
+  "select_a_comparison_with_enter_create": "Select a comparison with Enter. Create alternatives with scenario compare SPEC --id ID.",
+  "simulation_and_application_review": "Simulation and application review",
+  "display_limited_use_scenario_show_or": "Display limited. Use scenario show or scenario review for complete data.",
+  "ctrl_s_apply_pgup_pgdn_scroll": "Ctrl+S Apply · PgUp/PgDn Scroll · Esc Back",
+  "select_enter_open_or_review_pgup": "↑/↓ Select · Enter Open or review · PgUp/PgDn Scroll · Esc Back"
+}

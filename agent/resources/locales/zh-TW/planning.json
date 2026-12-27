@@ -1,0 +1,9 @@
+{
+  "expected_only": "僅確認預期工作量 {days} 人日，三點估算待確認",
+  "pending": "工作量待確認，合計未知",
+  "historical_only": "原表僅供歷史模擬，不可指派",
+  "scheduled_subtotal": "> 已排程工作僅列已知小計。部分角色需求待確認，受影響迭代的餘裕未知。\n\n",
+  "incomplete_demand": "需求不完整，僅列已知小計",
+  "historical_estimate": "歷史估值，僅供比較",
+  "conditional_comparison": "條件式開發容量比較（{condition}，{window}）：開發需求 {low:.2}–{high:.2} 人日，容量 {capacity:.2} 人日，高情境缺口 {gap:.2} 人日。測試工作量未知，未含後續月份，不代表順序、指派、日期承諾或核准。"
+}

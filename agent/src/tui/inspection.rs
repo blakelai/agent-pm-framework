@@ -24,10 +24,10 @@ fn escaped(text: &str) -> String {
 }
 
 const TABS: [&str; 4] = [
-    "1 Impact",
-    "2 Baseline diff",
-    "3 Source diff",
-    "4 Change review",
+    msg!(inspection.impact),
+    msg!(inspection.baseline_diff),
+    msg!(inspection.source_diff),
+    msg!(inspection.change_review),
 ];
 
 pub struct Inspector {
@@ -74,9 +74,7 @@ impl Inspector {
     pub fn start(&mut self, request: Request, ticket: u64) {
         self.request = request;
         self.ticket = Some(ticket);
-        self.message =
-            "Reading recorded references and verifying comparison bytes… Esc returns to Browse"
-                .into();
+        self.message = msg!(inspection.reading_recorded_references_and_verifying_comparison).into();
         self.cache = None;
         self.scroll = 0;
     }
@@ -97,12 +95,12 @@ impl Inspector {
                     self.selected = index;
                 }
                 self.snapshot = Some(snapshot);
-                self.message =
-                    "Read-only. R revalidates captured bytes; no live repository sync.".into();
+                self.message = msg!(inspection.read_only_r_revalidates_captured_bytes).into();
             }
             Err(e) => {
                 self.snapshot = None;
-                self.message = format!("Inspection unavailable: {e:#}. R retries.");
+                self.message =
+                    format!(msg!(fmt inspection.inspection_unavailable_r_retries), e = e);
             }
         }
         self.cache = None;
@@ -112,7 +110,7 @@ impl Inspector {
         self.ticket = None;
         self.snapshot = None;
         self.cache = None;
-        self.message="Project inputs changed or became unavailable. Results cleared; R rechecks references and snapshot integrity.".into();
+        self.message = msg!(inspection.project_inputs_changed_or_became_unavailable).into();
     }
     fn reload(&self, target: Target) -> Command {
         if self.ticket.is_some() {
@@ -330,7 +328,7 @@ impl Inspector {
         let s = self.snapshot.as_ref().unwrap();
         if self.tab == 0 {
             let mut text = format!(
-                "# Review candidates for {}\n\n{}\n\n{} candidate(s); loaded {}\n\nCurrent SHA256: {}\n\n",
+                msg!(fmt inspection.review_candidates_for_candidate_s_loaded),
                 s.id,
                 s.boundary,
                 s.candidates.len(),
@@ -343,10 +341,10 @@ impl Inspector {
                     text.push_str(&format!("- {} → {} — {}\n", edge.from, edge.to, edge.basis));
                 }
             } else {
-                text.push_str("No recorded downstream candidates. This is not proof that a change has no impact.\n");
+                text.push_str(msg!(inspection.no_recorded_downstream_candidates_this_is));
             }
             if !s.unresolved.is_empty() {
-                text.push_str("\n## Unresolved references (whole project)\n\n");
+                text.push_str(msg!(inspection.unresolved_references_whole_project));
                 text.push_str(
                     &s.unresolved
                         .iter()
@@ -359,23 +357,35 @@ impl Inspector {
         if self.tab == 1
             && !matches!(&self.request.target,Target::Baseline(id) if s.baselines.get(self.selected)==Some(id))
         {
-            return markdown::render("# Select a captured baseline\n\nEnter, Compare, or right-click explicitly compares the selected candidate. Membership, integrity and recorded approval are checked then. No baseline is selected automatically.\n\nAn empty list means no captured baseline manifests were found.",width as usize).lines;
+            return markdown::render(
+                msg!(inspection.select_a_captured_baseline_enter_compare),
+                width as usize,
+            )
+            .lines;
         }
         if self.tab == 3 && self.selected_baseline().as_ref() != Some(&self.request.target) {
             return markdown::render(
-                "# Select an approved baseline\n\nEnter compares the active document with the selected baseline and checks its approval. The CLI can compare two captured versions and save a review report.",
+                msg!(inspection.select_an_approved_baseline_enter_compares),
                 width as usize,
-            ).lines;
+            )
+            .lines;
         }
         if self.tab == 2 && self.request.target != Target::Source {
             return markdown::render(
-                "Use R to compare this evidence with its latest registered snapshot.",
+                msg!(inspection.use_r_to_compare_this_evidence),
                 width as usize,
             )
             .lines;
         }
         if let Some(error) = &s.comparison_error {
-            return markdown::render(&format!("# Comparison unavailable\n\n{error}\n\nSupply or repair the referenced data; R revalidates."),width as usize).lines;
+            return markdown::render(
+                &format!(
+                    msg!(fmt inspection.comparison_unavailable_supply_or_repair_the),
+                    error = error
+                ),
+                width as usize,
+            )
+            .lines;
         }
         if self.tab == 3
             && let Some(review) = &s.change_review
@@ -383,21 +393,22 @@ impl Inspector {
             let details = review.summary();
             let clip = details.floor_char_boundary(details.len().min(200_000));
             let tail = if clip < details.len() {
-                "\nDisplay limited to 200,000 bytes. Use the CLI for the complete review.\n"
+                msg!(inspection.display_limited_to_bytes_use_the)
             } else {
                 ""
             };
             let text = format!(
-                "# Version-pinned change review\n\n{}\n{tail}\n## Semantic findings\n\nPending. Use change-review record to save operator observations for this comparison.\n\n## Exact text differences\n\n",
-                &details[..clip]
+                msg!(fmt inspection.version_pinned_change_review_semantic_findings),
+                &details[..clip],
+                tail = tail
             );
             return self.diff_lines(&text, Some(&review.diff), width);
         }
         let Some(c) = &s.comparison else {
-            return markdown::render("Use R to load the selected comparison.", width as usize)
+            return markdown::render(msg!(inspection.use_r_to_load_the_selected), width as usize)
                 .lines;
         };
-        let mut text = format!("# Comparison: {}\n\n", c.status);
+        let mut text = format!(msg!(fmt inspection.comparison), c.status);
         for (k, v) in c.basis.as_object().unwrap() {
             text.push_str(&format!(
                 "- **{k}**: {}\n",
@@ -416,7 +427,10 @@ impl Inspector {
     ) -> Vec<Line<'static>> {
         let mut text = text.to_owned();
         if let Some(d) = diff {
-            text.push_str(&format!("\nOld SHA256: {}\n\nNew SHA256: {}\n\n{}; final newline old={} new={}\n\nOld / New line numbers; + added, - removed. Control characters are escaped.\n\n",d.old_sha256,d.new_sha256,d.algorithm,d.old_final_newline,d.new_final_newline));
+            text.push_str(&format!(
+                msg!(fmt inspection.old_sha256_new_sha256_final_newline),
+                d.old_sha256, d.new_sha256, d.algorithm, d.old_final_newline, d.new_final_newline
+            ));
         }
         let mut lines = markdown::render(&text, width as usize).lines;
         if let Some(d) = diff {
@@ -448,7 +462,13 @@ impl Inspector {
             }
             lines.extend(markdown::wrap(raw, width as usize));
             if clipped {
-                lines.extend(markdown::render("\nDisplay limited to 200,000 characters. Use the CLI for the complete comparison.",width as usize).lines);
+                lines.extend(
+                    markdown::render(
+                        msg!(inspection.display_limited_to_characters_use_the),
+                        width as usize,
+                    )
+                    .lines,
+                );
             }
         }
         lines
@@ -481,7 +501,7 @@ impl Inspector {
         }
         f.render_widget(
             Paragraph::new(format!(
-                "Inspect {} · recorded evidence only",
+                msg!(fmt inspection.inspect_recorded_evidence_only),
                 escaped(&self.request.id)
             )),
             rows[1],
@@ -495,7 +515,7 @@ impl Inspector {
             .split(rows[2]);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Records · Enter / right-click")
+            .title(msg!(inspection.records_enter_right_click))
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Gray
             } else {
@@ -518,7 +538,7 @@ impl Inspector {
         }
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("References / exact text differences")
+            .title(msg!(inspection.references_exact_text_differences))
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Cyan
             } else {
@@ -575,11 +595,11 @@ impl Inspector {
             .split(rows[4]);
         self.actions.clear();
         for (i, (c, label)) in [
-            ('c', "Enter Compare"),
-            ('o', "O Document"),
-            ('r', "R Recheck"),
-            ('m', "F4 Maximize"),
-            ('x', "Esc Back"),
+            ('c', msg!(inspection.enter_compare)),
+            ('o', msg!(delivery.o_document)),
+            ('r', msg!(inspection.r_recheck)),
+            ('m', msg!(inspection.f4_maximize)),
+            ('x', msg!(delivery.esc_back)),
         ]
         .into_iter()
         .enumerate()

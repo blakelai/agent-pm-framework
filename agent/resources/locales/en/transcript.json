@@ -1,0 +1,12 @@
+{
+  "thinking_service_provided": "Thinking · service-provided",
+  "agent": "Agent",
+  "older_sessions_omitted_use_resume_for": "\n\nOlder sessions omitted. Use /resume for the full list.",
+  "earlier_display_text_omitted_saved_session": "*Earlier display text omitted; saved session history is unchanged.*",
+  "document_content": "\n\nDocument content\n",
+  "thinking_service_provided_summary": "Thinking · service-provided summary",
+  "you": "You",
+  "requested": "Requested",
+  "pending": "Pending · {:?}",
+  "draft_preview": "Draft preview"
+}

@@ -21,16 +21,16 @@ use tokio_util::sync::CancellationToken;
 #[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
-    /// List published targets with list, or preview one with create|revise|revise-only QUESTION_ID PATH.
+    #[arg(help = msg!(help.list_published_targets_with_list_or))]
     #[arg(long,num_args=1..=3,value_name="ACTION",requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","skills","review_source"])]
     decision_draft: Vec<String>,
-    /// Review the phase conclusion, or supply its exact displayed digest to save.
+    #[arg(help = msg!(help.review_the_phase_conclusion_or_supply))]
     #[arg(long, num_args=0..=1, default_missing_value="preview", requires="session",conflicts_with_all=["prompt","answer","images","approve","deny","apply_draft","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
     finish_grilling: Option<String>,
-    /// Skip one unanswered question outside this task, preserving the Vault blocker.
+    #[arg(help = msg!(help.skip_one_unanswered_question_outside_this))]
     #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
     exclude_question: Option<String>,
-    /// Attach a local PNG or JPEG for the model. Repeat for multiple images.
+    #[arg(help = msg!(help.attach_a_local_png_or_jpeg))]
     #[arg(long = "image", value_name = "PATH", conflicts_with_all = ["approve", "apply_draft", "deny", "discard_pending", "reconcile", "independent"])]
     images: Vec<String>,
     #[arg(long, default_value = "workflow")]
@@ -39,43 +39,43 @@ pub struct ChatArgs {
     skills: Vec<String>,
     #[arg(long)]
     session: Option<String>,
-    /// Confirm sending saved context to this exact configured provider endpoint.
+    #[arg(help = msg!(help.confirm_sending_saved_context_to_this))]
     #[arg(long, requires = "session", conflicts_with_all = ["deny", "discard_pending"])]
     confirm_provider: Option<String>,
     #[arg(long, conflicts_with = "deny")]
     approve: bool,
-    /// Pause before each reviewed draft in this task.
+    #[arg(help = msg!(help.pause_before_each_reviewed_draft_in))]
     #[arg(long, requires = "prompt", conflicts_with = "answer")]
     preview_drafts: bool,
-    /// Confirm the exact draft preview shown by Chat.
+    #[arg(help = msg!(help.confirm_the_exact_draft_preview_shown))]
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "deny", "reconcile", "independent", "answer", "skills"])]
     apply_draft: Option<String>,
     #[arg(long)]
     deny: bool,
-    /// Discard undispatched tools and previews so the session can plan again.
+    #[arg(help = msg!(help.discard_undispatched_tools_and_previews_so))]
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "apply_draft", "deny", "reconcile", "independent", "answer", "skills", "steer_stdin"])]
     discard_pending: bool,
-    /// Verify and restore the original pending clarification round without model requests.
+    #[arg(help = msg!(help.verify_and_restore_the_original_pending))]
     #[arg(long, requires="session", conflicts_with_all=["prompt","images","approve","apply_draft","deny","discard_pending","reconcile","independent","answer","skills","steer_stdin","confirm_provider"])]
     recover_questions: bool,
     #[arg(long)]
     reconcile: Option<String>,
-    /// Review one stale split-estimate PBI or downstream case. No write without --accept-source.
+    #[arg(help = msg!(help.review_one_stale_split_estimate_pbi))]
     #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
     review_source: Option<String>,
-    /// Accept the exact reviewed pins and retain only the shown expected effort for unchanged work.
+    #[arg(help = msg!(help.accept_the_exact_reviewed_pins_and))]
     #[arg(long, requires = "review_source")]
     accept_source: Option<String>,
-    /// Continue evidence-backed independent work without answering open questions.
+    #[arg(help = msg!(help.continue_evidence_backed_independent_work_without))]
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "answer", "approve", "deny", "reconcile"])]
     independent: bool,
-    /// Associate the message with this question ID or exact path.
+    #[arg(help = msg!(help.associate_the_message_with_this_question))]
     #[arg(long, requires_all = ["session", "input"], conflicts_with_all = ["approve", "deny", "reconcile"])]
     answer: Option<String>,
-    /// Stream versioned execution events as JSON Lines on stdout.
+    #[arg(help = msg!(help.stream_versioned_execution_events_as_json))]
     #[arg(long)]
     json: bool,
-    /// Receive correction frames as JSONL on stdin while this Chat turn runs.
+    #[arg(help = msg!(help.receive_correction_frames_as_jsonl_on))]
     #[arg(long, requires = "json", conflicts_with = "deny")]
     steer_stdin: bool,
 }
@@ -109,7 +109,11 @@ async fn run_chat(
 
     if args.decision_draft == ["list"] {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
-        let saved: Session = store.load(args.session.as_deref().context("Session required")?)?;
+        let saved: Session = store.load(
+            args.session
+                .as_deref()
+                .context(msg!(chat_cli.session_required))?,
+        )?;
         let options = saved.draft_options(&workspace)?;
         if args.json {
             let available = options
@@ -127,10 +131,10 @@ async fn run_chat(
                 serde_json::json!({"available":available,"blocked":options.blocked,"adopted":options.adopted})
             );
         } else {
-            println!("Continue the original task or select one target for preview.");
+            println!(msg!(chat_cli.continue_the_original_task_or_select));
             for c in options.available {
                 println!(
-                    "{} · --decision-draft {} {} {:?}",
+                    msg!(fmt chat_cli.decision_draft),
                     c.title,
                     c.action(),
                     c.question_id(),
@@ -138,29 +142,36 @@ async fn run_chat(
                 );
             }
             for row in options.blocked {
-                println!("Blocked · {row}");
+                println!(msg!(fmt chat_cli.blocked), row = row);
             }
             for row in options.adopted {
-                println!("Adopted · {row}");
+                println!(msg!(fmt chat_cli.adopted), row = row);
             }
         }
         return Ok(0);
     }
     if let Some(id) = &args.exclude_question {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
-        let mut session: Session =
-            store.load(args.session.as_deref().context("Session required")?)?;
+        let mut session: Session = store.load(
+            args.session
+                .as_deref()
+                .context(msg!(chat_cli.session_required))?,
+        )?;
         session.exclude_question(&workspace, &store, id)?;
         println!(
-            "Outside current scope: {id}. Unanswered; dependent work remains blocked. Use --independent to continue."
+            msg!(fmt chat_cli.outside_current_scope_unanswered_dependent_work),
+            id = id
         );
         return Ok(0);
     }
 
     if let Some(token) = &args.finish_grilling {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
-        let mut session: Session =
-            store.load(args.session.as_deref().context("Session required")?)?;
+        let mut session: Session = store.load(
+            args.session
+                .as_deref()
+                .context(msg!(chat_cli.session_required))?,
+        )?;
         let result = session.finish_grilling(
             &workspace,
             &store,
@@ -168,8 +179,10 @@ async fn run_chat(
         )?;
         if let Some((preview, digest)) = result.rsplit_once("\nConfirm with /finish-grilling ") {
             println!(
-                "{preview}\nConfirm with chat --session {} --finish-grilling {digest}",
-                session.id
+                msg!(fmt chat_cli.confirm_with_chat_session_finish_grilling),
+                session.id,
+                preview = preview,
+                digest = digest
             );
         } else {
             println!("{result}");
@@ -178,7 +191,7 @@ async fn run_chat(
                     .is_ok()
                 {
                     println!(
-                        "If only effort is undecided, review independent test design with questions estimate-scope {} then confirm with --expect <review_sha256> before chat --session {} --independent.",
+                        msg!(fmt chat_cli.if_only_effort_is_undecided_review),
                         q.path, session.id
                     );
                 }
@@ -190,7 +203,7 @@ async fn run_chat(
         let id = args
             .session
             .as_deref()
-            .context("Use --session with --deny")?;
+            .context(msg!(chat_cli.use_session_with_deny))?;
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
         let mut session: Session = store.load(id)?;
         if let Some(stream) = json {
@@ -202,34 +215,36 @@ async fn run_chat(
             session
                 .error
                 .as_deref()
-                .unwrap_or("Question round recovered. Resume this Chat and open F12.")
+                .unwrap_or(msg!(chat_cli.question_round_recovered_resume_this_chat))
         } else if args.discard_pending {
             session = pm_agent::approval::discard_reopened(&workspace, &lock, &store, id)?;
             if session.status == Status::NeedsReconciliation {
-                "Record the interrupted tool's actual outcome with --reconcile before continuing."
+                msg!(chat_cli.record_the_interrupted_tool_s_actual)
             } else {
-                "Pending tools cleared. Resume this session to plan again."
+                msg!(chat_cli.pending_tools_cleared_resume_this_session)
             }
         } else {
             let call = session
                 .pending
                 .first()
-                .context("No call awaiting approval")?
+                .context(msg!(chat_cli.no_call_awaiting_approval))?
                 .clone();
             let draft = session.status == Status::WaitingDraftReview;
             pm_agent::approval::deny(&workspace, &store, &mut session, &call)?;
             if draft {
-                "Draft preview discarded; Agent response stopped."
+                msg!(chat_cli.draft_preview_discarded_agent_response_stopped)
             } else {
-                "Tool use denied; Agent response stopped."
+                msg!(chat_cli.tool_use_denied_agent_response_stopped)
             }
         };
         if let Some(stream) = json {
             stream.finish(&workspace, &session)?;
         } else {
             eprintln!(
-                "Session: {}\nState: {:?}\n{message}",
-                session.id, session.status
+                msg!(fmt chat_cli.session_state),
+                session.id,
+                session.status,
+                message = message
             );
         }
         return Ok(if session.status == Status::NeedsReconciliation {
@@ -248,7 +263,7 @@ async fn run_chat(
                     && !args.approve
                     && args.skills.is_empty()
                     && !args.steer_stdin,
-                "Reconcile the saved discard separately, then resume to continue"
+                msg!(chat_cli.reconcile_the_saved_discard_separately_then)
             );
             if let Some(stream) = json {
                 stream.start(&saved)?;
@@ -258,7 +273,7 @@ async fn run_chat(
                 stream.finish(&workspace, &saved)?;
             } else {
                 eprintln!(
-                    "Session: {}\nState: Cancelled\nOutcome recorded and pending tools discarded. Resume this session to plan again.",
+                    msg!(fmt chat_cli.session_state_cancelled_outcome_recorded_and),
                     saved.id
                 );
             }
@@ -306,9 +321,9 @@ async fn run_chat(
     if let Some(endpoint) = &args.confirm_provider {
         session.confirm_provider_transfer(&config, endpoint)?;
     }
-    session.check_provider_transfer(&config).context(
-        "Resume with --confirm-provider ENDPOINT after reviewing where saved messages, tool results and images will be sent",
-    )?;
+    session
+        .check_provider_transfer(&config)
+        .context(msg!(chat_cli.resume_with_confirm_provider_endpoint_after))?;
     chat_images::check_count(args.images.len())?;
     let images = args
         .images
@@ -329,7 +344,7 @@ async fn run_chat(
     if !args.skills.is_empty() && !new_input {
         ensure!(
             session.pending.is_empty(),
-            "Cannot change Skills while a tool is pending"
+            msg!(chat_cli.cannot_change_skills_while_a_tool)
         );
         pm_agent::skills::Catalog::discover(&runtime.workspace)?.resolve(&args.skills)?;
         for name in &args.skills {
@@ -353,7 +368,7 @@ async fn run_chat(
     }
     if !args.decision_draft.is_empty() {
         let [action, id, path] = args.decision_draft.as_slice() else {
-            anyhow::bail!("Select exactly one decision draft");
+            anyhow::bail!(msg!(chat_cli.select_exactly_one_decision_draft));
         };
         runtime.decision_draft(&mut session, action, id, path)?;
     } else if args.independent {
@@ -365,7 +380,7 @@ async fn run_chat(
         } else {
             let marked;
             let prompt = if args.preview_drafts {
-                marked = format!("[preview-drafts] {prompt}");
+                marked = format!(msg!(fmt chat_cli.preview_drafts), prompt = prompt);
                 &marked
             } else {
                 prompt
@@ -470,7 +485,7 @@ fn receive_corrections(
         {
             Ok(n) => n,
             Err(_) => {
-                reject("Could not read correction input".into());
+                reject(msg!(chat_cli.could_not_read_correction_input).into());
                 break;
             }
         };
@@ -478,7 +493,7 @@ fn receive_corrections(
             break;
         }
         if n > MAX_FRAME {
-            if !reject("Correction frame exceeds the size limit".into()) {
+            if !reject(msg!(chat_cli.correction_frame_exceeds_the_size_limit).into()) {
                 break;
             }
             if frame.last() != Some(&b'\n') && reader.skip_until(b'\n').is_err() {
@@ -487,7 +502,7 @@ fn receive_corrections(
             continue;
         }
         let result = serde_json::from_slice::<Input>(&frame)
-            .map_err(|_| anyhow::anyhow!("Expected one JSON correction with turn_id and text"))
+            .map_err(|_| anyhow::anyhow!(msg!(chat_cli.expected_one_json_correction_with_turn)))
             .and_then(|input| turn.submit(input));
         if let Err(error) = result
             && !reject(error.to_string())
@@ -511,14 +526,19 @@ fn print_event(
             let _ = std::io::stdout().flush();
         }
         Event::ReplaceText { text, .. } => {
-            println!("\n[Correction from completed response]\n{text}");
+            println!(
+                msg!(fmt chat_cli.correction_from_completed_response),
+                text = text
+            );
         }
         Event::Notice(text) => eprintln!("\n{text}"),
         Event::ContextCompacted(report) => eprintln!(
-            "\nCompacted {} older history items for model replay. Full local history is saved.",
+            msg!(fmt chat_cli.compacted_older_history_items_for_model),
             report.archived_items
         ),
-        Event::Tool { call, state, .. } => eprintln!("\nTool: {} — {state}", call.name),
+        Event::Tool { call, state, .. } => {
+            eprintln!(msg!(fmt chat_cli.tool), call.name, state = state)
+        }
         _ => {}
     }
     Ok(())
@@ -529,9 +549,9 @@ fn print_session(workspace: &Workspace, session: &Session) -> Result<()> {
         let preview = session
             .draft_preview
             .as_ref()
-            .context("Missing saved draft preview")?;
+            .context(msg!(chat_cli.missing_saved_draft_preview))?;
         eprintln!(
-            "\nDraft preview {}\n{}\nApply: pm-agent --vault <workspace> --config <config> chat --session {} --apply-draft {}\nDiscard: pm-agent --vault <workspace> chat --session {} --deny",
+            msg!(fmt chat_cli.draft_preview_apply_pm_agent_vault),
             preview.id,
             pm_agent::diagnostics::readable(&preview.text),
             session.id,
@@ -540,7 +560,7 @@ fn print_session(workspace: &Workspace, session: &Session) -> Result<()> {
         );
     }
     eprintln!(
-        "\nSession: {}\nState: {:?}\nResume: pm-agent --vault <workspace> --config <config> chat --session {} [reply]",
+        msg!(fmt chat_cli.session_state_resume_pm_agent_vault),
         session.id, session.status, session.id
     );
     if let Some(summary) = session

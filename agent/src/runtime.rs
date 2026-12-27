@@ -1083,7 +1083,7 @@ impl QuestionIntent {
         }
         if self.questions.is_empty() {
             updates.push(Event::Notice(format!(
-                "Already open: {}. No new question created.",
+                msg!(fmt progress.already_open),
                 self.already_open.join(", ")
             )));
             if !s.clarification_round.is_empty() {
@@ -1805,9 +1805,7 @@ impl Runtime {
             )
         })?;
         if goal_completed {
-            let _ = events.send(Event::Notice(
-                "Task goal completed with saved evidence. Use /goal to inspect it.".into(),
-            ));
+            let _ = events.send(Event::Notice(msg!(progress.goal_completed).into()));
         }
         // Show verified state after streaming, even if the author described an old stage.
         for notice in s.clarification_notices(&self.workspace) {
@@ -1962,7 +1960,7 @@ impl Runtime {
             };
         let _ = events.send(Event::Progress {
             phase: Phase::PreparingConversation,
-            message: "Preparing conversation and active Skills".into(),
+            message: msg!(progress.preparing).into(),
         });
         if let Some(selection) = s.selection()
             && s.exhausted()
@@ -2058,7 +2056,7 @@ impl Runtime {
                     s.status = Status::NeedsReconciliation;
                     self.save(s)?;
                     let _ = events.send(Event::Notice(format!(
-                        "Reconcile interrupted call {} before continuing; it will not be retried",
+                        msg!(fmt progress.reconcile),
                         call.name
                     )));
                     return Ok(());
@@ -2335,7 +2333,7 @@ impl Runtime {
                     let _ = events.send(Event::Progress {
                         phase: Phase::CheckingDraftEvidence,
                         message: format!(
-                            "Checking source evidence for {}",
+                            msg!(fmt progress.checking),
                             tools::string(&args, "path")?
                         ),
                     });
@@ -2933,7 +2931,7 @@ impl Runtime {
             }
             let _ = events.send(Event::Progress {
                 phase: Phase::WaitingForModel,
-                message: "Waiting for model response".into(),
+                message: msg!(progress.waiting).into(),
             });
             let result = tokio::select! {
                 biased;
@@ -2994,7 +2992,7 @@ impl Runtime {
         let specs = research::worker_tools();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let _ = events.send(Event::Notice(format!(
-            "Researching {} in {}",
+            msg!(fmt progress.researching),
             plan.objective, plan.snapshot_id
         )));
         // The tool gate already checked before opening its call receipt.
@@ -3082,12 +3080,12 @@ impl Runtime {
             return Ok(None);
         };
         let _ = events.send(Event::Notice(format!(
-            "Checking source support before writing {}",
+            msg!(fmt progress.reviewing),
             packet.path
         )));
         let _ = events.send(Event::Progress {
             phase: Phase::ReviewingDraftEvidence,
-            message: format!("Checking source support before writing {}", packet.path),
+            message: format!(msg!(fmt progress.reviewing), packet.path),
         });
 
         let _ = events.send(Event::Usage(None));
@@ -3221,7 +3219,8 @@ impl Runtime {
             s.error = Some(reason.clone());
             self.save(s)?;
             let _ = events.send(Event::Notice(format!(
-                "{reason} Progress and pending tools are saved. Review /budget (CLI: budget --session ID), change limits explicitly if appropriate, then continue."
+                msg!(fmt progress.session_limit),
+                reason = reason
             )));
             return Ok(true);
         }

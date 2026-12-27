@@ -1,0 +1,23 @@
+{
+  "preparing_conversation": "Preparing conversation",
+  "stopping_waiting_for_the_operation_outcome": "Stopping · waiting for the operation outcome",
+  "ready": "Ready",
+  "interrupted_inspect_the_saved_session_before": "Interrupted · inspect the saved session before continuing",
+  "turn_finished": "Turn finished",
+  "waiting_for_clarification": "Waiting for clarification",
+  "waiting_for_approval_choose_an_option": "Waiting for approval · choose an option below",
+  "waiting_for_draft_review_review_the": "Waiting for draft review · review the proposed changes",
+  "outcome_unconfirmed_inspect_the_saved_diagnostic": "Outcome unconfirmed · inspect the saved diagnostic",
+  "cancelled": "Cancelled",
+  "session_limit_reached_review_budget": "Session limit reached · review /budget",
+  "s_esc_cancel": " · {elapsed}s · Esc cancel",
+  "already_open": "Already open: {}. No new question created.",
+  "goal_completed": "Task goal completed with saved evidence. Use /goal to inspect it.",
+  "preparing": "Preparing conversation and active Skills",
+  "reconcile": "Reconcile interrupted call {} before continuing; it will not be retried",
+  "checking": "Checking source evidence for {}",
+  "waiting": "Waiting for model response",
+  "researching": "Researching {} in {}",
+  "reviewing": "Checking source support before writing {}",
+  "session_limit": "{reason} Progress and pending tools are saved. Review /budget (CLI: budget --session ID), change limits explicitly if appropriate, then continue."
+}

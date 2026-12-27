@@ -1,0 +1,14 @@
+{
+  "a_heading_link_needs_a_source": "A heading link needs a source document",
+  "invalid_link_encoding": "Invalid link encoding",
+  "expected_a_local_vault_path": "Expected a local Vault path",
+  "invalid_source_file_path": "Invalid source file path",
+  "invalid_source_relative_path": "Invalid source-relative path",
+  "invalid_link_path": "Invalid link path",
+  "link_is_outside_project_knowledge_scope": "Link is outside project knowledge scope",
+  "f3_show_files": " F3 Show files ",
+  "widen_to_view_files": " Widen to view files ",
+  "f3_hide_files": " F3 Hide files ",
+  "files": " Files ",
+  "heading_missing": "Heading missing: #{s} · {}"
+}

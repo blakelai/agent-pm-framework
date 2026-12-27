@@ -14,18 +14,18 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
     let wiki = target.starts_with("wiki:");
     let path = target.strip_prefix("wiki:").unwrap_or(target);
     let path = if path.starts_with('#') {
-        source.context("A heading link needs a source document")?
+        source.context(msg!(project_link.a_heading_link_needs_a_source))?
     } else {
         path.split(['#', '?']).next().unwrap_or_default()
     };
     let decoded = percent_encoding::percent_decode_str(path)
         .decode_utf8()
-        .context("Invalid link encoding")?;
+        .context(msg!(project_link.invalid_link_encoding))?;
     ensure!(
         !decoded.is_empty()
             && !decoded.chars().any(char::is_control)
             && !decoded.contains([':', '\\']),
-        "Expected a local Vault path"
+        msg!(project_link.expected_a_local_vault_path)
     );
     let candidate = Path::new(decoded.as_ref());
     let source_relative = source.filter(|_| {
@@ -40,11 +40,13 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
     } else if let Some(source) = source_relative {
         let directory = Path::new(source)
             .parent()
-            .context("Invalid source file path")?;
+            .context(msg!(project_link.invalid_source_file_path))?;
         let local = crate::okf::normalized(&directory.join(candidate))?;
         // Authored questions can cite the same Vault-relative paths used in Chat.
         // Honor a local match first. Explicit ./ and ../ never change their base.
-        let local_path = local.to_str().context("Invalid source-relative path")?;
+        let local_path = local
+            .to_str()
+            .context(msg!(project_link.invalid_source_relative_path))?;
         if !wiki
             && decoded.contains('/')
             && vault_paths::readable_knowledge(&decoded)
@@ -58,7 +60,9 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
     } else {
         candidate.strip_prefix(".").unwrap_or(candidate).to_owned()
     };
-    let relative = relative.to_str().context("Invalid link path")?;
+    let relative = relative
+        .to_str()
+        .context(msg!(project_link.invalid_link_path))?;
     let path = records::resolve_file(
         workspace,
         relative,
@@ -70,7 +74,7 @@ fn resolve(workspace: &Workspace, app: &App, target: &str, source: Option<&str>)
     )?;
     ensure!(
         vault_paths::readable_knowledge(&path),
-        "Link is outside project knowledge scope"
+        msg!(project_link.link_is_outside_project_knowledge_scope)
     );
     Ok(path)
 }
@@ -257,11 +261,11 @@ impl Files {
 
     pub fn toggle_label(&self) -> &str {
         if !self.visible {
-            " F3 Show files "
+            msg!(project_link.f3_show_files)
         } else if self.area.is_empty() {
-            " Widen to view files "
+            msg!(project_link.widen_to_view_files)
         } else {
-            " F3 Hide files "
+            msg!(project_link.f3_hide_files)
         }
     }
 
@@ -482,7 +486,7 @@ impl Files {
             Color::DarkGray
         };
         let block = Block::bordered()
-            .title(" Files ")
+            .title(msg!(project_link.files))
             .border_style(Style::default().fg(border));
         let [tab_row, path, body] = Layout::vertical([
             Constraint::Length(1),
@@ -504,7 +508,7 @@ impl Files {
         let label = tab
             .missing_heading
             .as_ref()
-            .map(|s| format!("Heading missing: #{s} · {}", tab.path));
+            .map(|s| format!(msg!(fmt project_link.heading_missing), tab.path, s = s));
         frame.render_widget(
             Paragraph::new(ellipsize(
                 label.as_deref().unwrap_or(&tab.path),

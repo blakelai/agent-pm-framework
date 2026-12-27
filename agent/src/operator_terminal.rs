@@ -8,13 +8,15 @@ use std::{
 pub fn open() -> Result<File> {
     ensure!(
         io::stdin().is_terminal(),
-        "An interactive controlling terminal is required"
+        msg!(operator_terminal.an_interactive_controlling_terminal_is_required)
     );
     File::options()
         .read(true)
         .write(true)
         .open("/dev/tty")
-        .context("An interactive controlling terminal is required")
+        .context(msg!(
+            operator_terminal.an_interactive_controlling_terminal_is_required
+        ))
 }
 
 pub fn display(text: &str) -> String {
@@ -35,8 +37,14 @@ pub fn ask(input: &mut impl BufRead, output: &mut File, prompt: &str) -> Result<
     write!(output, "{prompt} ")?;
     output.flush()?;
     let mut line = String::new();
-    ensure!(input.read_line(&mut line)? != 0, "Review cancelled");
+    ensure!(
+        input.read_line(&mut line)? != 0,
+        msg!(material_review_cli.review_cancelled)
+    );
     let answer = line.trim();
-    ensure!(!answer.is_empty(), "Review cancelled");
+    ensure!(
+        !answer.is_empty(),
+        msg!(material_review_cli.review_cancelled)
+    );
     Ok(answer.to_owned())
 }

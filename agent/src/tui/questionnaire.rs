@@ -36,7 +36,7 @@ pub(super) fn prompt(doc: &Document) -> String {
         writeln!(text, "> {line}").unwrap();
     }
     if let Some(suggestion) = doc.metadata["suggestion"].as_str() {
-        text.push_str(">\n> **Suggested answer**\n");
+        text.push_str(msg!(questionnaire.suggested_answer));
         for line in suggestion.lines() {
             writeln!(text, "> {line}").unwrap();
         }
@@ -61,7 +61,7 @@ pub(super) fn export<'a>(
     let path = sources::expanded(raw_path)?;
     ensure!(
         path.extension().is_some_and(|ext| ext == "md"),
-        "Choose a new .md file for the questionnaire"
+        msg!(questionnaire.choose_a_new_md_file_for)
     );
     let relative = if path.is_relative() {
         Some(path.as_path())
@@ -69,7 +69,11 @@ pub(super) fn export<'a>(
         path.strip_prefix(&workspace.root).ok()
     };
     let path = match relative {
-        Some(relative) => workspace.path(relative.to_str().context("Path must be UTF-8")?)?,
+        Some(relative) => workspace.path(
+            relative
+                .to_str()
+                .context(msg!(questionnaire.path_must_be_utf))?,
+        )?,
         None => path,
     };
     let text = render(session, chinese, docs);
@@ -77,7 +81,7 @@ pub(super) fn export<'a>(
     parse(&text)?;
     atomic_create(&path, text.as_bytes()).with_context(|| {
         format!(
-            "Could not export to {}. Choose a new file that does not already exist",
+            msg!(fmt questionnaire.could_not_export_to_choose_a),
             path.display()
         )
     })?;
@@ -87,13 +91,15 @@ pub(super) fn export<'a>(
 fn render<'a>(session: &str, chinese: bool, docs: impl Iterator<Item = &'a Document>) -> String {
     let mut text = if chinese {
         format!(
-            "{HEADER}{session} -->\n\n# 釐清問卷\n\n請在每題的 **Answer** 標題下方、`pm-agent:end` 註解之前填寫。未回答的題目請留白。**Suggested answer** 是建議回答，可自行修改。請保留 HTML 註解，調整順序時請移動完整題組。匯入後請核對，再按 Ctrl+S 儲存。\n"
+            msg!(fmt zh_tw.questionnaire.instructions),
+            HEADER = HEADER,
+            session = session
         )
     } else {
         format!(
-            "{HEADER}{session} -->\n\n# Clarification questionnaire\n\n\
-         Write below **Answer** and before the `pm-agent:end` comment. Leave unanswered fields blank. \
-         Keep the HTML comments and move whole question sections if reordering.\n"
+            msg!(fmt questionnaire.instructions),
+            HEADER = HEADER,
+            session = session
         )
     };
     for doc in docs {
@@ -112,63 +118,71 @@ fn render<'a>(session: &str, chinese: bool, docs: impl Iterator<Item = &'a Docum
 
 pub(super) fn read(workspace: &Workspace, raw_path: &str) -> Result<Questionnaire> {
     let path = sources::input_path(workspace, raw_path)?;
-    ensure!(path.is_file(), "Select a regular Markdown file");
+    ensure!(
+        path.is_file(),
+        msg!(questionnaire.select_a_regular_markdown_file)
+    );
     let bytes = sources::bytes(&path, MAX_QUESTIONNAIRE)?;
-    let text = String::from_utf8(bytes).context("Questionnaire must contain UTF-8 Markdown")?;
-    parse(&text).with_context(|| format!("Could not import {}", path.display()))
+    let text = String::from_utf8(bytes)
+        .context(msg!(questionnaire.questionnaire_must_contain_utf_markdown))?;
+    parse(&text).with_context(|| format!(msg!(fmt questionnaire.could_not_import), path.display()))
 }
 
 fn parse(text: &str) -> Result<Questionnaire> {
     ensure!(
         text.len() as u64 <= MAX_QUESTIONNAIRE,
-        "Questionnaire exceeds its file size limit"
+        msg!(questionnaire.questionnaire_exceeds_its_file_size_limit)
     );
     let normalized = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
     let (header, body) = normalized
         .split_once('\n')
-        .context("Missing questionnaire header")?;
+        .context(msg!(questionnaire.missing_questionnaire_header))?;
     let session = header
         .strip_prefix(HEADER)
         .and_then(|line| line.strip_suffix(" -->"))
-        .context("Expected a pm-agent Markdown questionnaire with its original header")?;
+        .context(msg!(
+            questionnaire.expected_a_pm_agent_markdown_questionnaire
+        ))?;
     let mut sections = body.split(QUESTION);
     let preamble = sections.next().unwrap_or_default();
     ensure!(
         !preamble.contains(ANSWER) && !preamble.contains(END),
-        "An answer section is missing its question marker"
+        msg!(questionnaire.an_answer_section_is_missing_its)
     );
     let mut replies = BTreeMap::new();
     for section in sections {
         let (marker, body) = section
             .split_once(" -->\n")
-            .context("Invalid question marker")?;
-        let (key, version) = marker.split_once(' ').context("Missing question version")?;
+            .context(msg!(questionnaire.invalid_question_marker))?;
+        let (key, version) = marker
+            .split_once(' ')
+            .context(msg!(questionnaire.missing_question_version))?;
         ensure!(
             [key, version]
                 .iter()
                 .all(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())),
-            "Invalid question identity or version"
+            msg!(questionnaire.invalid_question_identity_or_version)
         );
         let (prompt, response) = body
             .split_once(ANSWER)
-            .context("Missing answer marker or heading")?;
+            .context(msg!(questionnaire.missing_answer_marker_or_heading))?;
         let (answer, trailing) = response
             .split_once(END)
-            .context("Missing end of answer marker")?;
+            .context(msg!(questionnaire.missing_end_of_answer_marker))?;
         ensure!(
             trailing.trim().is_empty(),
-            "Unexpected text after the end of an answer"
+            msg!(questionnaire.unexpected_text_after_the_end_of)
         );
         let answer = answer.trim_matches('\n');
         ensure!(
             answer.len() as u64 <= MAX_FILE,
-            "A questionnaire answer exceeds the source file size limit"
+            msg!(questionnaire.a_questionnaire_answer_exceeds_the_source)
         );
         ensure!(
             answer
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\n' | '\t')),
-            "A questionnaire answer contains an unsupported control character"
+            msg!(questionnaire.a_questionnaire_answer_contains_an_unsupported)
         );
         let reply = Reply {
             version: version.into(),
@@ -177,12 +191,12 @@ fn parse(text: &str) -> Result<Questionnaire> {
         };
         ensure!(
             replies.insert(key.into(), reply).is_none(),
-            "A question occurs more than once in the questionnaire"
+            msg!(questionnaire.a_question_occurs_more_than_once)
         );
     }
     ensure!(
         !replies.is_empty(),
-        "Questionnaire has no question sections"
+        msg!(questionnaire.questionnaire_has_no_question_sections)
     );
     Ok(Questionnaire {
         session: session.into(),

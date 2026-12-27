@@ -19,23 +19,23 @@ const LAST: &str = ".pm-agent/retention/last.json";
 
 #[derive(clap::Subcommand)]
 pub enum Action {
-    /// Show selection, holds and exact destinations for an operator-supplied policy.
+    #[command(about = msg!(help.show_selection_holds_and_exact_destinations))]
     Preview(Policy),
-    /// Apply the reviewed policy after checking current evidence.
+    #[command(about = msg!(help.apply_the_reviewed_policy_after_checking))]
     Apply {
         #[command(flatten)]
         policy: Policy,
         #[arg(long)]
         expect: String,
     },
-    /// Resume an interrupted reviewed operation, or stop further removals.
+    #[command(about = msg!(help.resume_an_interrupted_reviewed_operation_or))]
     Recover {
         #[arg(long)]
         stop: bool,
     },
-    /// Read a verified archived Run or private session, including its history.
+    #[command(about = msg!(help.read_a_verified_archived_run_or))]
     Inspect(Record),
-    /// Restore exact recorded evidence to the active store.
+    #[command(about = msg!(help.restore_exact_recorded_evidence_to_the))]
     Restore(Record),
 }
 
@@ -44,7 +44,7 @@ pub struct Record {
     #[arg(value_enum)]
     kind: Kind,
     id: String,
-    /// Select an exact version if multiple versions exist for this ID.
+    #[arg(help = msg!(help.select_an_exact_version_if_multiple))]
     #[arg(long)]
     sha256: Option<String>,
 }

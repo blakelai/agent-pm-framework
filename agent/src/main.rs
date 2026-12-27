@@ -1,3 +1,5 @@
+include!(concat!(env!("OUT_DIR"), "/messages.rs"));
+
 mod chat_cli;
 mod material_review_cli;
 
@@ -21,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Local project management agent for Obsidian-compatible workspaces"
+    about = msg!(help.local_project_management_agent_for_obsidian)
 )]
 struct Cli {
     #[arg(long, default_value = ".")]
@@ -33,7 +35,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Inspect or confirm a scoped forecast interpretation offline (operator only).
+    #[command(about = msg!(help.inspect_or_confirm_a_scoped_forecast))]
     ForecastInput {
         #[arg(long)]
         file: PathBuf,
@@ -41,103 +43,103 @@ enum Command {
         review: bool,
     },
 
-    /// Initialize, inspect, or upgrade a Framework Vault offline.
+    #[command(about = msg!(help.initialize_inspect_or_upgrade_a_framework))]
     Vault {
         #[command(subcommand)]
         command: pm_agent::vault::Command,
     },
-    /// Prepare, explicitly run, or inspect an isolated synthetic Agent evaluation.
+    #[command(about = msg!(help.prepare_explicitly_run_or_inspect_an))]
     Eval {
         #[command(subcommand)]
         command: EvalCommand,
     },
-    /// Inspect or migrate the runtime database without a model or provider configuration.
+    #[command(about = msg!(help.inspect_or_migrate_the_runtime_database))]
     Storage {
         #[command(subcommand)]
         command: StorageCommand,
     },
-    /// Create, verify, or restore a private local project backup without a model.
+    #[command(about = msg!(help.create_verify_or_restore_a_private))]
     Backup {
         #[command(subcommand)]
         command: BackupCommand,
     },
-    /// Start the terminal workspace browser and Agent.
+    #[command(about = msg!(help.start_the_terminal_workspace_browser_and))]
     Tui,
-    /// List project records as JSON, without contacting a model.
+    #[command(about = msg!(help.list_project_records_as_json_without))]
     Scan,
-    /// Build the local retrieval catalog and report Vault size by document type.
+    #[command(about = msg!(help.build_the_local_retrieval_catalog_and))]
     Catalog,
-    /// Discover, preview and apply reviewed knowledge summaries.
+    #[command(about = msg!(help.discover_preview_and_apply_reviewed_knowledge))]
     Consolidate {
         #[command(subcommand)]
         action: ConsolidateAction,
     },
-    /// Review, archive, expire or restore execution history locally.
+    #[command(about = msg!(help.review_archive_expire_or_restore_execution))]
     Retention {
         #[command(subcommand)]
         action: pm_agent::retention::Action,
     },
-    /// Query authored Vault documents locally and return one verified page.
+    #[command(about = msg!(help.query_authored_vault_documents_locally_and))]
     Search(pm_agent::retrieval::Query),
-    /// Query requirements, related evidence and captured source passages locally.
+    #[command(about = msg!(help.query_requirements_related_evidence_and_captured))]
     Context(pm_agent::context::Lookup),
-    /// Exchange a scoped research assignment and finding with a coding-agent worker.
+    #[command(about = msg!(help.exchange_a_scoped_research_assignment_and))]
     Research {
         #[command(subcommand)]
         action: ResearchAction,
     },
-    /// List or delete saved Agent sessions locally.
+    #[command(about = msg!(help.list_or_delete_saved_agent_sessions))]
     Sessions {
         #[command(subcommand)]
         action: Option<SessionAction>,
     },
-    /// Recover a blocking clarification question locally.
+    #[command(about = msg!(help.recover_a_blocking_clarification_question_locally))]
     Questions {
         #[command(subcommand)]
         action: QuestionAction,
     },
-    /// Inspect operator limits and saved session usage without a model or MCP connection.
+    #[command(about = msg!(help.inspect_operator_limits_and_saved_session))]
     Budget {
         #[arg(long)]
         session: Option<String>,
     },
-    /// Discover project Skills and report invalid dependencies without contacting a model.
+    #[command(about = msg!(help.discover_project_skills_and_report_invalid))]
     Skills,
-    /// Execute a native PM command. For operator material reviews, see pm review --help.
+    #[command(about = msg!(help.execute_a_native_pm_command_for))]
     #[command(disable_help_flag = true)]
     Pm {
         command: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Run or resume an Agent task; questions and approvals pause it durably.
+    #[command(about = msg!(help.run_or_resume_an_agent_task))]
     Chat(chat_cli::ChatArgs),
-    /// Set or inspect evidence-backed goals for a saved Chat session.
+    #[command(about = msg!(help.set_or_inspect_evidence_backed_goals))]
     Goal {
         #[command(subcommand)]
         action: GoalAction,
     },
-    /// Compare controlled document versions and record version-pinned change reviews.
+    #[command(about = msg!(help.compare_controlled_document_versions_and_record))]
     ChangeReview {
         #[command(subcommand)]
         action: ReviewAction,
     },
-    /// Compare and apply reviewed planning simulations.
+    #[command(about = msg!(help.compare_and_apply_reviewed_planning_simulations))]
     Scenario {
         #[command(subcommand)]
         action: ScenarioAction,
     },
-    /// Validate configuration and selected Chat prerequisites without contacting services.
+    #[command(about = msg!(help.validate_configuration_and_selected_chat_prerequisites))]
     Doctor {
         #[arg(long, default_value = "workflow")]
         stage: String,
     },
-    /// Explicit synthetic provider check (up to 3 requests; service charges may apply).
+    #[command(about = msg!(help.explicit_synthetic_provider_check_up_to))]
     Probe {
-        /// Select a configured profile for this check without changing the active profile.
+        #[arg(help = msg!(help.select_a_configured_profile_for_this))]
         #[arg(long)]
         profile: Option<String>,
-        /// Show the latest local observation without making requests.
+        #[arg(help = msg!(help.show_the_latest_local_observation_without))]
         #[arg(long)]
         last: bool,
     },
@@ -145,11 +147,11 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SessionAction {
-    /// Review deletion of a saved session and confirm it with the review hash.
+    #[command(about = msg!(help.review_deletion_of_a_saved_session))]
     Delete {
-        /// Full session ID from the sessions list.
+        #[arg(help = msg!(help.full_session_id_from_the_sessions))]
         id: String,
-        /// Review hash printed by running this command without --expect.
+        #[arg(help = msg!(help.review_hash_printed_by_running_this))]
         #[arg(long, value_name = "REVIEW_SHA256")]
         expect: Option<String>,
     },
@@ -157,13 +159,13 @@ enum SessionAction {
 
 #[derive(Subcommand)]
 enum QuestionAction {
-    /// Review a split effort question against the package's evidenced AC for draft test design only.
+    #[command(about = msg!(help.review_a_split_effort_question_against))]
     EstimateScope {
         question: String,
         #[arg(long)]
         expect: Option<String>,
     },
-    /// Classify an open execution prerequisite for one evidenced design draft (operator terminal).
+    #[command(about = msg!(help.classify_an_open_execution_prerequisite_for))]
     ExecutionScope {
         question: String,
         #[arg(long)]
@@ -173,11 +175,11 @@ enum QuestionAction {
         #[arg(long)]
         expect: Option<String>,
     },
-    /// Preview or confirm a forced withdrawal and preserve the original file.
+    #[command(about = msg!(help.preview_or_confirm_a_forced_withdrawal))]
     ForceWithdraw {
-        /// Exact managed question Markdown path relative to the Vault.
+        #[arg(help = msg!(help.exact_managed_question_markdown_path_relative))]
         path: String,
-        /// Review hash printed by running this command without --expect.
+        #[arg(help = msg!(help.review_hash_printed_by_running_this))]
         #[arg(long, value_name = "REVIEW_SHA256")]
         expect: Option<String>,
     },
@@ -185,7 +187,7 @@ enum QuestionAction {
 
 #[derive(Subcommand)]
 enum ResearchAction {
-    /// List captured file paths for an assignment without opening a live repository.
+    #[command(about = msg!(help.list_captured_file_paths_for_an))]
     Files {
         #[arg(long)]
         repo: String,
@@ -196,19 +198,19 @@ enum ResearchAction {
         #[arg(long, default_value_t = 0)]
         offset: usize,
     },
-    /// Read the selected captured files and project language for a worker.
+    #[command(about = msg!(help.read_the_selected_captured_files_and))]
     Packet { plan: PathBuf },
-    /// Save the worker's version-bound conclusion as draft Evidence.
+    #[command(about = msg!(help.save_the_worker_s_version_bound))]
     Record { plan: PathBuf, finding: PathBuf },
 }
 
 #[derive(Subcommand)]
 enum ConsolidateAction {
-    /// List duplicate, overlapping, replaced and retired notes in bounded pages.
+    #[command(about = msg!(help.list_duplicate_overlapping_replaced_and_retired))]
     List(pm_agent::consolidation::Listing),
-    /// Show the draft, source versions, incoming references and review hash.
+    #[command(about = msg!(help.show_the_draft_source_versions_incoming))]
     Preview(pm_agent::consolidation::Selection),
-    /// Publish the previewed draft and its retrieval decision atomically.
+    #[command(about = msg!(help.publish_the_previewed_draft_and_its))]
     Apply {
         #[command(flatten)]
         selection: pm_agent::consolidation::Selection,
@@ -219,40 +221,40 @@ enum ConsolidateAction {
 
 #[derive(Subcommand)]
 enum ScenarioAction {
-    /// Compare assignment alternatives and save a pinned local simulation.
+    #[command(about = msg!(help.compare_assignment_alternatives_and_save_a))]
     Compare {
         specification: PathBuf,
         #[arg(long)]
         id: String,
     },
-    /// Read a saved comparison.
+    #[command(about = msg!(help.read_a_saved_comparison))]
     Show { comparison: String },
-    /// Check one saved alternative for application and print the review hash.
+    #[command(about = msg!(help.check_one_saved_alternative_for_application))]
     Review {
         comparison: String,
         scenario: String,
     },
-    /// Apply the exact reviewed assignments after rechecking all inputs.
+    #[command(about = msg!(help.apply_the_exact_reviewed_assignments_after))]
     Apply {
         comparison: String,
         scenario: String,
         #[arg(long)]
         expect_review: String,
     },
-    /// Recover an interrupted scenario application with the local journal.
+    #[command(about = msg!(help.recover_an_interrupted_scenario_application_with))]
     Recover,
 }
 #[derive(Args)]
 struct ReviewSelection {
-    /// Stable ID of the controlled document.
+    #[arg(help = msg!(help.stable_id_of_the_controlled_document))]
     id: String,
-    /// Manifest with an accepted approval decision.
+    #[arg(help = msg!(help.manifest_with_an_accepted_approval_decision))]
     #[arg(long)]
     baseline: String,
-    /// Captured candidate manifest. Omit to select the active document.
+    #[arg(help = msg!(help.captured_candidate_manifest_omit_to_select))]
     #[arg(long)]
     candidate: Option<String>,
-    /// Additional evidence record IDs to include in the review.
+    #[arg(help = msg!(help.additional_evidence_record_ids_to_include))]
     #[arg(long)]
     evidence: Vec<String>,
 }
@@ -270,21 +272,21 @@ impl From<ReviewSelection> for change_review::Request {
 
 #[derive(Subcommand)]
 enum ReviewAction {
-    /// Read the diff, recorded references and mechanical findings as JSON.
+    #[command(about = msg!(help.read_the_diff_recorded_references_and))]
     Compare {
         #[command(flatten)]
         selection: ReviewSelection,
     },
-    /// Save a new review report against an explicitly reviewed comparison basis.
+    #[command(about = msg!(help.save_a_new_review_report_against))]
     Record {
         #[command(flatten)]
         selection: ReviewSelection,
         #[arg(long)]
         review_id: String,
-        /// Exact basis_sha256 returned by compare.
+        #[arg(help = msg!(help.exact_basis_sha256_returned_by_compare))]
         #[arg(long)]
         expect: String,
-        /// File containing operator-supplied semantic findings as JSON.
+        #[arg(help = msg!(help.file_containing_operator_supplied_semantic_findings))]
         #[arg(long)]
         findings: Option<PathBuf>,
     },
@@ -292,7 +294,7 @@ enum ReviewAction {
 
 #[derive(Subcommand)]
 enum GoalAction {
-    /// Save a goal and its exact draft scope. Starts a new session when no ID is supplied.
+    #[command(about = msg!(help.save_a_goal_and_its_exact))]
     Set {
         #[arg(long)]
         session: Option<String>,
@@ -302,20 +304,20 @@ enum GoalAction {
         objective: String,
         #[arg(long, required = true)]
         draft: Vec<String>,
-        /// Require a successful native validation after saving the specified drafts.
+        #[arg(help = msg!(help.require_a_successful_native_validation_after))]
         #[arg(long)]
         validate: bool,
         #[arg(long)]
         json: bool,
     },
-    /// Inspect a saved goal and the freshness of its receipts without loading a provider.
+    #[command(about = msg!(help.inspect_a_saved_goal_and_the))]
     Status {
         #[arg(long)]
         session: String,
         #[arg(long)]
         json: bool,
     },
-    /// Clear the goal from a session with no pending tool decision.
+    #[command(about = msg!(help.clear_the_goal_from_a_session))]
     Clear {
         #[arg(long)]
         session: String,
@@ -325,7 +327,7 @@ enum GoalAction {
 }
 #[derive(Subcommand)]
 enum EvalCommand {
-    /// Observe an isolated synthetic Vault after Chat. Refreshes native reports offline.
+    #[command(about = msg!(help.observe_an_isolated_synthetic_vault_after))]
     Observe {
         #[arg(long, value_parser = ["brownfield","greenfield"])]
         case: String,
@@ -336,9 +338,9 @@ enum EvalCommand {
         #[arg(long, required_unless_present = "fixed")]
         session: Option<String>,
     },
-    /// List the built-in synthetic cases without reading a Vault or contacting a model.
+    #[command(about = msg!(help.list_the_built_in_synthetic_cases))]
     List,
-    /// Copy framework instructions into a new private evaluation directory; no model request.
+    #[command(about = msg!(help.copy_framework_instructions_into_a_new))]
     Prepare {
         #[arg(long)]
         case: String,
@@ -347,43 +349,43 @@ enum EvalCommand {
         #[arg(long, value_parser = ["en", "zh-TW"])]
         language: Option<String>,
     },
-    /// Run a prepared case with the explicit --config provider. MCP is disabled.
+    #[command(about = msg!(help.run_a_prepared_case_with_the))]
     Run {
         directory: PathBuf,
-        /// Optional request cap per test stage. Omit for no request-count cap.
+        #[arg(help = msg!(help.optional_request_cap_per_test_stage))]
         #[arg(long)]
         max_requests: Option<u64>,
         #[arg(long, default_value_t = 600)]
         timeout_seconds: u64,
     },
-    /// Read saved observations and check evidence freshness without a model request.
+    #[command(about = msg!(help.read_saved_observations_and_check_evidence))]
     Inspect { directory: PathBuf },
 }
 #[derive(Subcommand)]
 enum StorageCommand {
-    /// Read the supported schema state without initializing or migrating it.
+    #[command(about = msg!(help.read_the_supported_schema_state_without))]
     Inspect,
-    /// Adopt the known legacy schema after saving a private safety snapshot.
+    #[command(about = msg!(help.adopt_the_known_legacy_schema_after))]
     Migrate,
 }
 #[derive(Subcommand)]
 enum BackupCommand {
-    /// Back up the selected Vault to a new archive outside that Vault.
+    #[command(about = msg!(help.back_up_the_selected_vault_to))]
     Create {
         #[arg(long)]
         output: PathBuf,
-        /// Include private conversations and the durable tool ledger.
+        #[arg(help = msg!(help.include_private_conversations_and_the_durable))]
         #[arg(long)]
         include_sessions: bool,
     },
-    /// Verify archive structure and every file hash; no working Vault is needed.
+    #[command(about = msg!(help.verify_archive_structure_and_every_file))]
     Check { archive: PathBuf },
-    /// Restore to a new private child directory; no working Vault is needed.
+    #[command(about = msg!(help.restore_to_a_new_private_child))]
     Restore {
         archive: PathBuf,
         #[arg(long)]
         parent: PathBuf,
-        /// Restore saved sessions as well as project files; no tools are replayed.
+        #[arg(help = msg!(help.restore_saved_sessions_as_well_as))]
         #[arg(long)]
         include_sessions: bool,
     },
@@ -449,7 +451,7 @@ async fn main() -> Result<()> {
                 timeout_seconds,
             } => {
                 let config = Config::load(cli.config.as_deref().ok_or_else(|| {
-                    anyhow::anyhow!("eval run requires an explicit --config path")
+                    anyhow::anyhow!(msg!(cli.eval_run_requires_an_explicit_config))
                 })?)?;
                 let cancel = CancellationToken::new();
                 let signal = cancel.clone();
@@ -560,7 +562,10 @@ async fn main() -> Result<()> {
                 std::fs::File::open(path)?
                     .take(256 * 1024 + 1)
                     .read_to_end(&mut bytes)?;
-                ensure!(bytes.len() <= 256 * 1024, "Research input exceeds 256 KiB");
+                ensure!(
+                    bytes.len() <= 256 * 1024,
+                    msg!(cli.research_input_exceeds_kib)
+                );
                 Ok(bytes)
             };
             Some(match action {
@@ -632,7 +637,10 @@ async fn main() -> Result<()> {
             let saved = match session {
                 Some(id) => {
                     let path = workspace.path(".pm-agent/runtime.sqlite3")?;
-                    ensure!(path.is_file(), "No saved sessions in this workspace");
+                    ensure!(
+                        path.is_file(),
+                        msg!(cli.no_saved_sessions_in_this_workspace)
+                    );
                     Some(Store::open(&path)?.load::<Session>(&id)?)
                 }
                 None => None,
@@ -685,7 +693,7 @@ async fn main() -> Result<()> {
         Command::Tui => {
             ensure!(
                 std::io::stdin().is_terminal(),
-                "TUI requires a terminal; use scan or chat for noninteractive access"
+                msg!(cli.tui_requires_a_terminal_use_scan)
             );
             tui::run(workspace, config_path, lock).await?;
         }
@@ -714,20 +722,27 @@ async fn main() -> Result<()> {
             action: Some(SessionAction::Delete { id, expect }),
         } => {
             let path = workspace.path(".pm-agent/runtime.sqlite3")?;
-            ensure!(path.try_exists()?, "No saved sessions in this workspace");
+            ensure!(
+                path.try_exists()?,
+                msg!(cli.no_saved_sessions_in_this_workspace)
+            );
             let store = Store::open(&path)?;
             let review = session_delete::Review::open(&workspace, &store, &id)?;
             let hash = review.review_sha256()?;
             if let Some(expect) = expect {
                 ensure!(
                     hash == expect,
-                    "Session deletion review changed. Rerun without --expect to review the current state."
+                    msg!(cli.session_deletion_review_changed_rerun_without)
                 );
                 let count = review.apply(&workspace, &store, &lock)?;
-                println!("Deleted session {id} and its tool ledger. Withdrawn questions: {count}");
+                println!(
+                    msg!(fmt cli.deleted_session_and_its_tool_ledger),
+                    id = id,
+                    count = count
+                );
             } else {
                 print!("{review}");
-                println!("Confirm deletion with --expect {hash}");
+                println!(msg!(fmt cli.confirm_deletion_with_expect), hash = hash);
             }
         }
         Command::Questions {
@@ -737,15 +752,18 @@ async fn main() -> Result<()> {
             if let Some(expect) = expect {
                 ensure!(
                     review.review_sha256 == expect,
-                    "Question withdrawal review changed. Rerun without --expect."
+                    msg!(cli.question_withdrawal_review_changed_rerun_without)
                 );
                 review.apply(&workspace, &lock)?;
-                println!("Force-withdrew {}", review.path);
-                println!("Original question preserved at {}", review.backup_path);
+                println!(msg!(fmt cli.force_withdrew), review.path);
+                println!(
+                    msg!(fmt cli.original_question_preserved_at),
+                    review.backup_path
+                );
             } else {
                 println!("{}", serde_json::to_string_pretty(&review)?);
                 println!(
-                    "Confirm force withdrawal with --expect {}",
+                    msg!(fmt cli.confirm_force_withdrawal_with_expect),
                     review.review_sha256
                 );
             }
@@ -755,7 +773,7 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&catalog)?);
             ensure!(
                 catalog.errors.is_empty(),
-                "Some Skills are invalid; see the reported errors"
+                msg!(cli.some_skills_are_invalid_see_the)
             );
         }
         Command::Pm { command, mut args } => {
@@ -875,14 +893,14 @@ async fn main() -> Result<()> {
                     serde_json::json!({"session_id": session.id,"session_status":session.status,"goal":goal,"task":task})
                 );
             } else {
-                println!("Session {} · {:?}", session.id, session.status);
+                println!(msg!(fmt cli.session), session.id, session.status);
                 if let Some(task) = task {
                     println!("{}", task.summary());
                 }
                 if let Some(goal) = goal {
                     print!("\n{}", goal.markdown());
                 } else {
-                    println!("No saved task goal.");
+                    println!(msg!(cli.no_saved_task_goal));
                 }
             }
         }

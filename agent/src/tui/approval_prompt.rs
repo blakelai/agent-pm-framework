@@ -14,14 +14,20 @@ use ratatui::{
 use serde_json::Value;
 
 const OPTIONS: [(Decision, &str); 4] = [
-    (Decision::Once, "1. Allow once"),
-    (Decision::Conversation, "2. Allow for this conversation"),
-    (Decision::Always, "3. Always allow (global settings)"),
-    (Decision::Deny, "4. Deny and stop"),
+    (Decision::Once, msg!(approval_prompt.allow_once)),
+    (
+        Decision::Conversation,
+        msg!(approval_prompt.allow_for_this_conversation),
+    ),
+    (
+        Decision::Always,
+        msg!(approval_prompt.always_allow_global_settings),
+    ),
+    (Decision::Deny, msg!(approval_prompt.deny_and_stop)),
 ];
 const DRAFT_OPTIONS: [(Decision, &str); 2] = [
-    (Decision::Once, "1. Apply reviewed draft"),
-    (Decision::Deny, "2. Discard and stop"),
+    (Decision::Once, msg!(approval_prompt.apply_reviewed_draft)),
+    (Decision::Deny, msg!(approval_prompt.discard_and_stop)),
 ];
 #[derive(Debug, PartialEq)]
 pub struct Selection {
@@ -122,9 +128,9 @@ impl Prompt {
     fn description(&self, width: usize) -> Vec<Line<'static>> {
         if self.preview_id.is_some() {
             return markdown::wrap(
-                vec![Line::raw(
-                    "Review the diff and citations above · Page Up to scroll",
-                )],
+                vec![Line::raw(msg!(
+                    approval_prompt.review_the_diff_and_citations_above
+                ))],
                 width,
             );
         }
@@ -146,12 +152,16 @@ impl Prompt {
             width,
         ))];
         for (prefix, text, limit) in [
-            ("Why", approval::reason(&self.call).to_owned(), 2),
-            ("Content", content, 2),
             (
-                "Future use",
+                msg!(approval_prompt.why),
+                approval::reason(&self.call).to_owned(),
+                2,
+            ),
+            (msg!(approval_prompt.content), content, 2),
+            (
+                msg!(approval_prompt.future_use),
                 format!(
-                    "Any future arguments for {}; options 2–3.",
+                    msg!(fmt approval_prompt.any_future_arguments_for_options),
                     approval::scope(&self.call)
                 ),
                 2,
@@ -178,9 +188,9 @@ impl Prompt {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(if self.preview_id.is_some() {
-                " Draft review "
+                msg!(approval_prompt.draft_review)
             } else {
-                " Tool approval "
+                msg!(approval_prompt.tool_approval)
             })
             .style(style);
         let inner = block.inner(area);
@@ -216,9 +226,9 @@ impl Prompt {
         frame.render_widget(
             Paragraph::new(transcript::ellipsize(
                 if self.preview_id.is_some() {
-                    "↑↓ / 1–2 select · Enter confirm · Esc discard"
+                    msg!(approval_prompt.select_enter_confirm_esc_discard)
                 } else {
-                    "↑↓ / 1–4 select · Enter confirm · Esc deny"
+                    msg!(approval_prompt.select_enter_confirm_esc_deny)
                 },
                 width,
             ))

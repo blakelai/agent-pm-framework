@@ -214,14 +214,17 @@ impl AnswerForm {
             .round_questions()
             .map(|q| records::read(w, &q.path))
             .collect::<Result<Vec<_>>>()?;
-        ensure!(!docs.is_empty(), "No current questions to answer");
+        ensure!(
+            !docs.is_empty(),
+            msg!(answer_form.no_current_questions_to_answer)
+        );
         Ok(docs)
     }
 
     pub fn refresh(&mut self, w: &Workspace, session: &Session) -> Result<()> {
         ensure!(
             self.session == session.id,
-            "This form belongs to another session"
+            msg!(answer_form.this_form_belongs_to_another_session)
         );
         self.update_documents(Self::read_round(w, session)?);
         self.refresh_error = None;
@@ -282,11 +285,11 @@ impl AnswerForm {
         let keys = self.documents().map(questionnaire::key).collect::<Vec<_>>();
         ensure!(
             keys.iter().collect::<std::collections::BTreeSet<_>>().len() == keys.len(),
-            "The current round has duplicate question identities"
+            msg!(answer_form.the_current_round_has_duplicate_question)
         );
         ensure!(
             keys.iter().any(|key| file.replies.contains_key(key)),
-            "The questionnaire has no questions from the current round"
+            msg!(answer_form.the_questionnaire_has_no_questions_from)
         );
 
         let mut staged = 0;
@@ -301,22 +304,22 @@ impl AnswerForm {
             let reason = if prompt_changed || reply.version != item.doc.hash {
                 Some(label(
                     self.chinese,
-                    "The question or context differs from the current record.",
-                    "題目或背景與目前記錄不同。",
+                    msg!(answer_form.question_changed),
+                    msg!(zh_tw.answer_form.question_changed),
                 ))
             } else if answer.is_some() && item.disposition == Disposition::Withdraw {
                 Some(label(
                     self.chinese,
-                    "This question is already marked for withdrawal.",
-                    "這一題已標記為撤回。",
+                    msg!(answer_form.marked_for_withdrawal),
+                    msg!(zh_tw.answer_form.marked_for_withdrawal),
                 ))
             } else if answer.as_ref().is_some_and(|imported| {
                 !item.editor.text.trim().is_empty() && &item.editor.text != imported
             }) {
                 Some(label(
                     self.chinese,
-                    "This question already has a different unsent answer.",
-                    "這一題已有不同的未送出回答。",
+                    msg!(answer_form.unsent_answer),
+                    msg!(zh_tw.answer_form.unsent_answer),
                 ))
             } else {
                 None
@@ -341,10 +344,18 @@ impl AnswerForm {
         self.scroll = 0;
         let outside = file.replies.len();
         self.message = if self.chinese {
-            format!("已匯入並暫存 {staged} 筆回答 · {review} 題待核對 · {outside} 題不屬於本輪")
+            format!(
+                msg!(fmt zh_tw.answer_form.staged),
+                staged = staged,
+                review = review,
+                outside = outside
+            )
         } else {
             format!(
-                "{staged} imported answers staged · {review} to review · {outside} outside this round"
+                msg!(fmt answer_form.staged),
+                staged = staged,
+                review = review,
+                outside = outside
             )
         };
         Ok(())
@@ -504,14 +515,14 @@ impl AnswerForm {
                             self.message = if self.items[i].version_changed {
                                 label(
                                     self.chinese,
-                                    "Review the updated question before submitting.",
-                                    "請先核對更新後的題目，再儲存。",
+                                    msg!(answer_form.review_update_required),
+                                    msg!(zh_tw.answer_form.review_update_required),
                                 )
                             } else {
                                 label(
                                     self.chinese,
-                                    "Review the questionnaire entry before submitting.",
-                                    "請先核對匯入的內容，再儲存。",
+                                    msg!(answer_form.review_import_required),
+                                    msg!(zh_tw.answer_form.review_import_required),
                                 )
                             }
                             .into();
@@ -522,8 +533,8 @@ impl AnswerForm {
                             self.scroll = 0;
                             self.message = label(
                                 self.chinese,
-                                "Enter an answer, mark pending, or withdraw.",
-                                "請填寫回答、標記暫緩，或選擇撤回。",
+                                msg!(answer_form.choose_disposition),
+                                msg!(zh_tw.answer_form.choose_disposition),
                             )
                             .into();
                         } else {
@@ -555,9 +566,9 @@ impl AnswerForm {
     pub fn draw(&mut self, f: &mut ratatui::Frame, pane: Rect, focused: bool) {
         if let Some((text, eligible)) = &self.work_scope {
             let title = if *eligible {
-                "Enter: Continue only unaffected work · Esc: Return · PgUp/PgDn"
+                msg!(answer_form.enter_continue_only_unaffected_work_esc)
             } else {
-                "Work scope · Esc: Return · PgUp/PgDn"
+                msg!(answer_form.work_scope_esc_return_pgup_pgdn)
             };
             let block = Block::default().borders(Borders::ALL).title(title);
             let area = block.inner(pane);
@@ -572,19 +583,19 @@ impl AnswerForm {
         }
         if let Some((action, path)) = &self.file_prompt {
             let title = match (*action, self.chinese) {
-                ("export", true) => "匯出問卷 · 輸入新的 .md 路徑",
-                ("import", true) => "匯入問卷 · 輸入已填寫的 .md 路徑",
-                ("export", _) => "Export questionnaire · New .md path",
-                _ => "Import questionnaire · Completed .md path",
+                ("export", true) => msg!(zh_tw.answer_form.export_path),
+                ("import", true) => msg!(zh_tw.answer_form.import_path),
+                ("export", _) => msg!(answer_form.export_path),
+                _ => msg!(answer_form.import_path),
             };
             let block = Block::default().borders(Borders::ALL).title(title);
             let area = block.inner(pane);
             f.render_widget(block, pane);
             let (rows, (y, x)) = path.rows(area.width.max(1) as usize);
             let hint = if self.chinese {
-                "路徑範例 exports/round.md · Enter 確認 · Esc 取消"
+                msg!(zh_tw.answer_form.path_hint)
             } else {
-                "Example path: exports/round.md · Enter to confirm · Esc to cancel"
+                msg!(answer_form.path_hint)
             };
             f.render_widget(Paragraph::new(format!("{hint}\n{}", rows.join("\n"))), area);
             if focused && x < area.width as usize && y + 1 < area.height as usize {
@@ -599,19 +610,24 @@ impl AnswerForm {
             .filter(|item| item.version_changed)
             .count();
         let review = if self.refresh_error.is_some() {
-            " · Refresh unavailable".into()
+            msg!(answer_form.refresh_unavailable).into()
         } else if changed > 0 {
-            format!(" · {changed} updated")
+            format!(msg!(fmt answer_form.updated), changed = changed)
         } else {
             String::new()
         };
         let block = Block::default().borders(Borders::ALL).title(format!(
-            " Clarification · {} / {}{review} ",
+            msg!(fmt answer_form.clarification),
             self.index + 1,
-            self.items.len()
+            self.items.len(),
+            review = review
         ));
         let block = if pane.width < f.area().width {
-            block.title_bottom(label(self.chinese, " F3 Switch pane ", " F3 切換窗格 "))
+            block.title_bottom(label(
+                self.chinese,
+                msg!(answer_form.f3_switch_pane),
+                msg!(zh_tw.answer_form.switch_pane),
+            ))
         } else {
             block
         };
@@ -619,16 +635,16 @@ impl AnswerForm {
         f.render_widget(block, pane);
         let keys = match (&item.imported, item.version_changed) {
             (Some(review), _) if review.answer.is_some() => {
-                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+Y  Use imported answer   Ctrl+K  Keep current choice\nCtrl+D  Defer   Ctrl+S  Submit round   Esc  Return to Chat"
+                msg!(answer_form.switch_pane)
             }
             (Some(_), _) => {
-                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Keep current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat"
+                msg!(answer_form.accept_import)
             }
             (None, true) => {
-                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Confirm current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat"
+                msg!(answer_form.keep_choice)
             }
             (None, false) => {
-                "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nEsc → /exclude-question QUESTION-ID: outside current scope\nCtrl+S  Submit round   Esc  Return to Chat"
+                msg!(answer_form.confirm_choice)
             }
         };
         let (mut review_count, mut staged, mut blank) = (0, 0, 0);
@@ -646,19 +662,27 @@ impl AnswerForm {
         let keys = if self.chinese {
             let choices = match (&item.imported, item.version_changed) {
                 (Some(review), _) if review.answer.is_some() => {
-                    "Ctrl+Y 採用匯入回答 · Ctrl+K 保留目前選擇 · Ctrl+D 暫緩"
+                    msg!(zh_tw.answer_form.accept_import)
                 }
-                (Some(_), _) | (_, true) => "Ctrl+K 確認目前選擇 · Ctrl+D 暫緩",
+                (Some(_), _) | (_, true) => msg!(zh_tw.answer_form.confirm_choice),
                 _ => {
-                    "Ctrl+D 暫緩 · Esc → /exclude-question 題目ID 不在本次範圍 · Ctrl+U 撤回 · Ctrl+R 採用建議"
+                    msg!(zh_tw.answer_form.defer)
                 }
             };
             format!(
-                "Tab / Shift+Tab 切換題目 · PgUp/PgDn 閱讀內容\n{choices}\nCtrl+S 儲存本輪 · Esc 返回對話\nF7 檢視可繼續的工作 · F5 匯出問卷 · F6 匯入問卷 · 待核對 {review_count} · 暫存回答 {staged} · 留白／暫緩 {blank}"
+                msg!(fmt zh_tw.answer_form.controls),
+                choices = choices,
+                review_count = review_count,
+                staged = staged,
+                blank = blank
             )
         } else {
             format!(
-                "{keys}\nF7 Review work scope · F5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred"
+                msg!(fmt answer_form.defer),
+                keys = keys,
+                review_count = review_count,
+                staged = staged,
+                blank = blank
             )
         };
         let key_rows = Paragraph::new(keys).wrap(Wrap { trim: true });
@@ -676,14 +700,14 @@ impl AnswerForm {
                 "## {}\n\n{}\n\n{}\n\n",
                 label(
                     self.chinese,
-                    "Questionnaire entry needs review",
-                    "匯入的回答需要核對"
+                    msg!(answer_form.controls),
+                    msg!(zh_tw.answer_form.import_review)
                 ),
                 imported.reason,
                 imported.answer.as_deref().unwrap_or(label(
                     self.chinese,
-                    "The questionnaire leaves this answer blank.",
-                    "匯入的問卷將這一題留白。"
+                    msg!(answer_form.import_review),
+                    msg!(zh_tw.answer_form.import_blank)
                 ))
             ));
             if let Some(prompt) = &imported.edited_prompt {
@@ -691,29 +715,32 @@ impl AnswerForm {
                     "## {}\n\n{prompt}\n\n",
                     label(
                         self.chinese,
-                        "Question in the questionnaire",
-                        "問卷中的題目"
+                        msg!(answer_form.import_blank),
+                        msg!(zh_tw.answer_form.import_question)
                     )
                 ));
             }
             body.push_str(label(
                 self.chinese,
-                "## Current question\n\n",
-                "## 目前的題目\n\n",
+                msg!(answer_form.import_question),
+                msg!(zh_tw.answer_form.current_question),
             ));
         } else if item.version_changed {
             body.push_str(label(
                 self.chinese,
-                "## Question updated\n\n",
-                "## 題目已更新\n\n",
+                msg!(answer_form.updated_question),
+                msg!(zh_tw.answer_form.updated_question),
             ));
         }
         if item.version_changed {
             let scope = item.doc.metadata["blocking_scope"]
                 .as_str()
                 .unwrap_or("unrecorded");
-            body.push_str(&format!("Scope · {scope}\n\n"));
-            for (key, label) in [("affected_ids", "Records"), ("affected_paths", "Paths")] {
+            body.push_str(&format!(msg!(fmt answer_form.scope), scope = scope));
+            for (key, label) in [
+                ("affected_ids", msg!(answer_form.records)),
+                ("affected_paths", msg!(answer_form.paths)),
+            ] {
                 let values = item.doc.metadata[key]
                     .as_array()
                     .into_iter()
@@ -731,8 +758,8 @@ impl AnswerForm {
                 "\n\n{}\n{s}",
                 label(
                     self.chinese,
-                    "Suggested answer (Ctrl+R to use)",
-                    "建議回答（按 Ctrl+R 採用）"
+                    msg!(answer_form.suggestion),
+                    msg!(zh_tw.answer_form.suggestion)
                 )
             ));
         }
@@ -762,9 +789,19 @@ impl AnswerForm {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(match item.disposition {
-                Disposition::Answer => label(self.chinese, "Your answer", "你的回答"),
-                Disposition::Defer => label(self.chinese, "Pending confirmation", "待確認"),
-                Disposition::Withdraw => label(self.chinese, "Withdraw on submit", "儲存時撤回"),
+                Disposition::Answer => label(
+                    self.chinese,
+                    msg!(answer_form.your_answer),
+                    msg!(zh_tw.answer_form.your_answer),
+                ),
+                Disposition::Defer => {
+                    label(self.chinese, msg!(tui.pending), msg!(zh_tw.tui.pending))
+                }
+                Disposition::Withdraw => label(
+                    self.chinese,
+                    msg!(answer_form.withdraw),
+                    msg!(zh_tw.answer_form.withdraw),
+                ),
             });
         let area = block.inner(answer);
         self.answer_area = area;

@@ -1,0 +1,21 @@
+{
+  "fail": "FAIL {}\n{}",
+  "pass": "PASS {}",
+  "cannot_validate_chat_language_settings_path": "Cannot validate Chat language settings\nPath: {}",
+  "chat_stage": "Chat stage",
+  "unknown_stage_choose_one_of": "Unknown stage {stage}; choose one of: {}",
+  "selected_skill_and_declared_dependencies_references": "Selected Skill and declared dependencies/references",
+  "cannot_load_chat_stage_skill_path": "Cannot load Chat stage Skill {skill}\nPath: {}",
+  "cannot_resolve_the_provider_configuration_path": "Cannot resolve the provider configuration path from the current directory",
+  "workspace_configuration_chat_stage": "Workspace: {}\nConfiguration: {}\nChat stage: {stage}",
+  "chat_prerequisites": "\nChat prerequisites:\n{}",
+  "project_language": "Project language: {language}",
+  "provider_profile_protocol_model": "Provider profile: {}\nProtocol: {:?}\nModel: {}",
+  "api_key_environment_variable_present_value": "API key environment variable: present (value hidden)",
+  "fail_missing_environment_variable_set_it": "FAIL Missing environment variable {key}; set it in the environment that launches PM Agent. Do not paste its value into diagnostics.",
+  "fail_provider_configuration": "FAIL Provider configuration\n{}",
+  "pm_operations_native_rust_commands": "PM operations: native Rust ({} commands)",
+  "provider_mcp_live_compatibility_has_not": "Provider/MCP live compatibility has NOT been tested; no provider requests or MCP processes were started.",
+  "local_chat_prerequisite_checks_failed_use": "Local Chat prerequisite checks failed; use the paths and causes above. Compare missing framework files with the version used by this binary, preserving project customizations and approved records.",
+  "local_configuration_and_selected_chat_stage": "Local configuration and selected Chat stage prerequisites passed."
+}

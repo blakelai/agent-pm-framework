@@ -1,0 +1,22 @@
+{
+  "reasoning_effort_must_be_a_non": "reasoning_effort must be a non-empty string when set",
+  "cannot_read_provider_configuration_check_config": "Cannot read provider configuration {}. Check --config and file permissions; for a new configuration, copy agent/config.example.toml and set a model.",
+  "cannot_parse_provider_configuration_compare_the": "Cannot parse provider configuration {}; compare the indicated location with agent/config.example.toml",
+  "set_an_explicit_model_in_the": "Set an explicit model in the active provider profile; no model is inferred",
+  "check_the_provider_s_base_url": "Check the provider's base_url",
+  "timeout_seconds_must_be_positive": "timeout_seconds must be positive",
+  "validate_active_provider_profile_in": "Validate active provider profile {:?} in {}",
+  "active_provider_profile_does_not_exist": "Active provider profile {:?} does not exist; make provider match an entry in [providers]",
+  "unsupported_configuration_field": "Unsupported configuration field",
+  "missing_required_configuration_field": "Missing required configuration field",
+  "unsupported_configuration_choice_check_protocol_and": "Unsupported configuration choice; check protocol and transport",
+  "incorrect_configuration_value_type": "Incorrect configuration value type",
+  "duplicate_configuration_key": "Duplicate configuration key",
+  "invalid_toml_syntax_or_configuration_value": "Invalid TOML syntax or configuration value",
+  "missing_field_named": "Missing required configuration field `{field}`",
+  "at_line_column": " at line {line}, column {column}",
+  "configuration_contents_are_omitted": "{category}{location}; configuration contents are omitted",
+  "endpoint_must_not_contain_credentials_query": "Endpoint must not contain credentials, query or fragment",
+  "use_https_or_http_on_loopback": "Use HTTPS, or HTTP on loopback only",
+  "invalid_response_language": "response_language must be a language tag such as en, zh-TW or ja-JP; omit it for automatic replies"
+}

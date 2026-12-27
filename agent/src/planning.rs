@@ -736,18 +736,18 @@ fn calculate_from(
             comparison = sprint.is_some() && moves.contains_key(id);
             let label = match (&basis.state, t.language.as_str()) {
                 (EstimateState::ExpectedOnly(days), "zh-TW") => {
-                    format!("僅確認預期工作量 {days} 人日，三點估算待確認")
+                    format!(msg!(fmt zh_tw.planning.expected_only), days = days)
                 }
                 (EstimateState::ExpectedOnly(days), _) => {
-                    format!("Only expected effort confirmed: {days} person-days. Range pending")
+                    format!(msg!(fmt planning.expected_only), days = days)
                 }
-                (_, "zh-TW") => "工作量待確認，合計未知".to_owned(),
-                _ => "Effort pending. Total unknown".to_owned(),
+                (_, "zh-TW") => msg!(zh_tw.planning.pending).to_owned(),
+                _ => msg!(planning.pending).to_owned(),
             };
             let comparison_label = if t.language == "zh-TW" {
-                "原表僅供歷史模擬，不可指派"
+                msg!(zh_tw.planning.historical_only)
             } else {
-                "Historical comparison only, not assignable"
+                msg!(planning.historical_only)
             };
             messages.push(format!("{id}: {label}. {comparison_label}."));
             if comparison {
@@ -932,7 +932,11 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
         .iter()
         .any(|i| i.assignment_status == "assignment_needs_review")
     {
-        body.push_str(if t.language=="zh-TW" {"> 已排程工作僅列已知小計。部分角色需求待確認，受影響迭代的餘裕未知。\n\n"} else {"> Scheduled effort is a known subtotal. Role demand is incomplete and affected Sprint balances are unknown.\n\n"});
+        body.push_str(if t.language == "zh-TW" {
+            msg!(zh_tw.planning.scheduled_subtotal)
+        } else {
+            msg!(planning.scheduled_subtotal)
+        });
     }
     if !plan
         .items
@@ -958,9 +962,9 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
     for c in &plan.caps {
         if !c.incomplete_items.is_empty() {
             let label = if t.language == "zh-TW" {
-                "需求不完整，僅列已知小計"
+                msg!(zh_tw.planning.incomplete_demand)
             } else {
-                "Incomplete demand, known subtotal only"
+                msg!(planning.incomplete_demand)
             };
             body.push_str(&format!(
                 "| {} | {} | {:.2} | {:.2} | ? | {} ({}) |\n",
@@ -1008,9 +1012,9 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
     for item in &plan.items {
         if let Some(value) = item.historical_comparison {
             let label = if t.language == "zh-TW" {
-                "歷史估值，僅供比較"
+                msg!(zh_tw.planning.historical_estimate)
             } else {
-                "Historical estimate for comparison only"
+                msg!(planning.historical_estimate)
             };
             body.push_str(&format!("\n> {} · {label}: {value:.2}\n", item.id));
         }
@@ -1045,7 +1049,7 @@ fn render(plan: &Forecast, t: &Catalog) -> Result<String> {
 /// Generate a report and the same tool envelope as the PM helper. No Python process is started.
 pub fn run(workspace: &Workspace, args: &[String]) -> Result<Value> {
     if args == ["--help"] {
-        let help = "plan: Recalculate effort and capacity from Markdown tables. No arguments.\nUse | Role | O | M | P | and | Role | Remaining O | Remaining M | Remaining P |. Only Role also accepts 角色. zh-TW example row (illustrative only): | 開發 | 2 | 4 | 6 |. Match the People role and replace all figures with sourced effort.\n";
+        let help = msg!(planning.help);
         return Ok(
             json!({"exit_code":0,"successful":true,"stdout":help,"stderr":"","reports":[],"engine":"rust"}),
         );
@@ -1449,11 +1453,23 @@ fn calculate_discussion(
     let window = format!("{}–{}", d.start_month, end.format("%Y-%m"));
     let line = if language == "zh-TW" {
         format!(
-            "條件式開發容量比較（{condition}，{window}）：開發需求 {low:.2}–{high:.2} 人日，容量 {capacity:.2} 人日，高情境缺口 {gap:.2} 人日。測試工作量未知，未含後續月份，不代表順序、指派、日期承諾或核准。"
+            msg!(fmt zh_tw.planning.conditional_comparison),
+            condition = condition,
+            window = window,
+            low = low,
+            high = high,
+            capacity = capacity,
+            gap = gap
         )
     } else {
         format!(
-            "Conditional development comparison ({condition}, {window}): demand {low:.2}–{high:.2} person-days, capacity {capacity:.2}, high-case shortfall {gap:.2} person-days. QA effort unknown. Excludes later months. No sequence, assignment, date commitment or approval."
+            msg!(fmt planning.conditional_comparison),
+            condition = condition,
+            window = window,
+            low = low,
+            high = high,
+            capacity = capacity,
+            gap = gap
         )
     };
     Ok(DiscussionComparison {

@@ -93,7 +93,12 @@ fn classify(conn: &Connection) -> Result<State> {
     let app: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     ensure!(
         (version == 0 && app == 0) || (version == VERSION && app == APPLICATION_ID),
-        "Unsupported runtime schema version {version} / application ID {app}; supported: original unversioned schema or PM Agent v{VERSION}. Use a compatible PM Agent or restore a supported backup into a new Vault"
+        format!(
+            msg!(fmt storage.unsupported_runtime_schema_version_application_id),
+            version = version,
+            app = app,
+            VERSION = VERSION
+        )
     );
     let actual = schema(conn)?;
     if actual.is_empty() && version == 0 {
@@ -103,10 +108,13 @@ fn classify(conn: &Connection) -> Result<State> {
     reference.execute_batch(SCHEMA)?;
     ensure!(
         actual == schema(&reference)?,
-        "Unsupported runtime database schema; only the original three-table layout and version 1 are supported. Preserve this database and use a compatible PM Agent or restore a supported backup into a new Vault"
+        msg!(storage.unsupported_runtime_database_schema_only_the)
     );
     let integrity: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    ensure!(integrity == "ok", "Runtime SQLite integrity check failed");
+    ensure!(
+        integrity == "ok",
+        msg!(storage.runtime_sqlite_integrity_check_failed)
+    );
     Ok(if version == 0 {
         State::Legacy
     } else {
@@ -115,11 +123,13 @@ fn classify(conn: &Connection) -> Result<State> {
 }
 
 fn safe_paths(path: &Path) -> Result<()> {
-    let parent = path.parent().context("Missing store directory")?;
+    let parent = path
+        .parent()
+        .context(msg!(storage.missing_store_directory))?;
     if let Ok(meta) = fs::symlink_metadata(parent) {
         ensure!(
             meta.is_dir() && !meta.file_type().is_symlink(),
-            "Runtime directory must be a regular directory"
+            msg!(storage.runtime_directory_must_be_a_regular)
         );
     }
     for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -128,7 +138,7 @@ fn safe_paths(path: &Path) -> Result<()> {
         match fs::symlink_metadata(Path::new(&name)) {
             Ok(meta) => ensure!(
                 meta.is_file() && !meta.file_type().is_symlink(),
-                "Runtime database and sidecars must be regular files"
+                msg!(storage.runtime_database_and_sidecars_must_be)
             ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
@@ -161,7 +171,7 @@ pub(crate) fn read_snapshot(path: &Path) -> Result<Option<Connection>> {
     };
     ensure!(
         state != State::Uninitialized,
-        "Runtime database has not been initialized"
+        msg!(storage.runtime_database_has_not_been_initialized)
     );
     Ok(Some(db))
 }
@@ -169,7 +179,7 @@ pub(crate) fn read_snapshot(path: &Path) -> Result<Option<Connection>> {
 pub(crate) fn check_database(path: &Path) -> Result<()> {
     ensure!(
         inspect(path)?.state != State::Uninitialized,
-        "Runtime database has not been initialized"
+        msg!(storage.runtime_database_has_not_been_initialized)
     );
     Ok(())
 }
@@ -199,7 +209,7 @@ pub(crate) fn snapshot_database(
     if let Some(limit) = limit {
         ensure!(
             fs::symlink_metadata(source)?.len() <= limit,
-            "Runtime snapshot exceeds the 50 MiB file limit"
+            msg!(storage.runtime_snapshot_exceeds_the_mib_file)
         );
     }
     check_database(source)?;
@@ -211,17 +221,17 @@ pub(crate) fn snapshot_database(
         let backup = rusqlite::backup::Backup::new(&source, &mut destination)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            ensure!(!cancel.is_cancelled(), "Recovery cancelled");
+            ensure!(!cancel.is_cancelled(), msg!(storage.recovery_cancelled));
             ensure!(
                 Instant::now() < deadline,
-                "Runtime backup timed out; close active database writers and retry"
+                msg!(storage.runtime_backup_timed_out_close_active)
             );
             let step = backup.step(128)?;
             if let Some(limit) = limit {
                 ensure!(
                     backup.progress().pagecount as u64 * u64::from(page_size) <= limit
                         && fs::metadata(target)?.len() <= limit,
-                    "Runtime snapshot exceeds the 50 MiB file limit"
+                    msg!(storage.runtime_snapshot_exceeds_the_mib_file)
                 );
             }
             match step {
@@ -230,7 +240,7 @@ pub(crate) fn snapshot_database(
                 StepResult::Busy | StepResult::Locked => {
                     std::thread::sleep(Duration::from_millis(25))
                 }
-                _ => bail!("Unsupported SQLite backup result"),
+                _ => bail!(msg!(storage.unsupported_sqlite_backup_result)),
             }
         }
     }
@@ -244,17 +254,21 @@ pub(crate) fn snapshot_database(
 fn safety_snapshot(path: &Path) -> Result<PathBuf> {
     let dir = path
         .parent()
-        .context("Missing store directory")?
+        .context(msg!(storage.missing_store_directory))?
         .join("migrations");
     if let Ok(meta) = fs::symlink_metadata(&dir) {
         ensure!(
             meta.is_dir() && !meta.file_type().is_symlink(),
-            "Migration snapshot directory must be a regular directory"
+            msg!(storage.migration_snapshot_directory_must_be_a)
         );
     }
     fs::create_dir_all(&dir)?;
     private(&dir, true)?;
-    File::open(path.parent().context("Missing store directory")?)?.sync_all()?;
+    File::open(
+        path.parent()
+            .context(msg!(storage.missing_store_directory))?,
+    )?
+    .sync_all()?;
     let temp = NamedTempFile::new_in(&dir)?;
     snapshot_database(path, temp.path(), None, &CancellationToken::new())?;
     let target = dir.join(format!("v0-to-v1-{}.sqlite3", uuid::Uuid::new_v4()));
@@ -267,14 +281,16 @@ fn safety_snapshot(path: &Path) -> Result<PathBuf> {
 pub fn migrate(path: &Path) -> Result<Report> {
     ensure!(
         path.is_file(),
-        "No runtime database; open sessions or the workbench to initialize one"
+        msg!(storage.no_runtime_database_open_sessions_or)
     );
     Ok(open(path)?.1)
 }
 
 pub(crate) fn open(path: &Path) -> Result<(Connection, Report)> {
     inspect(path)?; // Fail closed before opening an unsupported database for writing.
-    let parent = path.parent().context("Missing store directory")?;
+    let parent = path
+        .parent()
+        .context(msg!(storage.missing_store_directory))?;
     fs::create_dir_all(parent)?;
     let mut conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
@@ -283,7 +299,7 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, Report)> {
     let snapshot = if state == State::Legacy {
         Some(
             safety_snapshot(path)
-                .context("Migration stopped before changing the schema: safety snapshot failed")?,
+                .context(msg!(storage.migration_stopped_before_changing_the_schema))?,
         )
     } else {
         None
@@ -296,7 +312,10 @@ pub(crate) fn open(path: &Path) -> Result<(Connection, Report)> {
         tx.pragma_update(None, "user_version", VERSION)?;
     }
     tx.commit().with_context(|| {
-        format!("Runtime schema transaction failed; safety snapshot: {snapshot:?}")
+        format!(
+            msg!(fmt storage.runtime_schema_transaction_failed_safety_snapshot),
+            snapshot = snapshot
+        )
     })?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
     private(path, false)?;

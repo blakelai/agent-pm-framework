@@ -24,23 +24,26 @@ fn checked_session(export: &SessionExport) -> Result<Session> {
     let payload: serde_json::Value = serde_json::from_str(&export.payload)?;
     ensure!(
         payload["audit_hold"] != true && payload["retention_hold"] != true,
-        "This session is on hold"
+        msg!(session_delete.this_session_is_on_hold)
     );
     let session: Session = serde_json::from_value(payload)?;
-    ensure!(session.id == export.id, "Saved session identity mismatch");
+    ensure!(
+        session.id == export.id,
+        msg!(session_delete.saved_session_identity_mismatch)
+    );
     ensure!(
         session.status != Status::NeedsReconciliation
             && export.calls.iter().all(|call| {
                 matches!(call.status.as_str(), "completed" | "reconciled") && call.result.is_some()
             }),
-        "Reconcile the uncertain tool outcome before deleting this session"
+        msg!(session_delete.reconcile_the_uncertain_tool_outcome_before)
     );
     ensure!(
         !session
             .pending_withdrawal
             .as_ref()
             .is_some_and(|batch| matches!(batch.kind, Kind::Round { .. })),
-        "A clarification withdrawal is pending. Resume this session and open F12 to recover it first."
+        msg!(session_delete.a_clarification_withdrawal_is_pending_resume)
     );
     Ok(session)
 }
@@ -64,8 +67,10 @@ fn pending_questions(workspace: &Workspace, session: &Session) -> Result<Vec<Doc
         {
             ensure!(
                 clarification::cleared(&records, doc),
-                "Repair the question state before deleting its session: {}",
-                doc.path
+                format!(
+                    msg!(fmt session_delete.repair_the_question_state_before_deleting),
+                    doc.path
+                )
             );
         }
     }
@@ -127,7 +132,7 @@ impl Review {
             docs.iter()
                 .map(|d| (&d.path, &d.hash))
                 .eq(self.questions.iter().map(|(path, hash)| (path, hash))),
-            "Pending questions changed. Reopen the deletion review."
+            msg!(session_delete.pending_questions_changed_reopen_the_deletion)
         );
         Ok(docs)
     }
@@ -142,7 +147,7 @@ impl Review {
         let export = store.export_active_session(&self.id)?;
         ensure!(
             export.archive_sha256()? == self.digest,
-            "Session changed. Reopen the deletion review."
+            msg!(session_delete.session_changed_reopen_the_deletion_review)
         );
         let mut session = checked_session(&export)?;
         let mut docs = self.reviewed_questions(workspace, &session)?;
@@ -150,7 +155,7 @@ impl Review {
         if session.has_pending_round_answer() {
             session
                 .reconcile_answer_before_deletion(workspace, store)
-                .context("Could not recover the pending answer. The session is still saved.")?;
+                .context(msg!(session_delete.could_not_recover_the_pending_answer))?;
             docs = self.reviewed_questions(workspace, &session)?;
         }
 
@@ -172,36 +177,66 @@ impl Review {
                 session.pending_withdrawal = Some(batch.clone());
                 store
                     .save(&session.id, &session)
-                    .context("Could not record the reviewed deletion plan")?;
+                    .context(msg!(session_delete.could_not_record_the_reviewed_deletion))?;
                 batch
             }
         };
         let digest = store.export_active_session(&self.id)?.archive_sha256()?;
         let progress = batch
             .apply(workspace, &self.id)
-            .context("The session is still saved. Reopen its deletion review to finish")?;
-        store.delete_reviewed_session(&self.id, &digest, |export| {
-            let session = checked_session(export)?;
-            ensure!(!session.has_pending_round_answer(), "A pending answer still needs recovery");
-            batch.require_complete(workspace, &self.id)?;
-            let open = pending_questions(workspace, &session)?;
-            ensure!(open.is_empty(), "Review newly open questions before deleting the session: {}", open.iter().map(|d| d.path.as_str()).collect::<Vec<_>>().join(", "));
-            Ok(())
-        }).with_context(|| format!("Could not finish deleting the session. Reopen its deletion review to check the current state.\n{}", batch.progress(workspace, &self.id)))?;
+            .context(msg!(session_delete.the_session_is_still_saved_reopen))?;
+        store
+            .delete_reviewed_session(&self.id, &digest, |export| {
+                let session = checked_session(export)?;
+                ensure!(
+                    !session.has_pending_round_answer(),
+                    msg!(session_delete.a_pending_answer_still_needs_recovery)
+                );
+                batch.require_complete(workspace, &self.id)?;
+                let open = pending_questions(workspace, &session)?;
+                ensure!(
+                    open.is_empty(),
+                    format!(
+                        msg!(fmt session_delete.review_newly_open_questions_before_deleting),
+                        open.iter()
+                            .map(|d| d.path.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                );
+                Ok(())
+            })
+            .with_context(|| {
+                format!(
+                    msg!(fmt session_delete.could_not_finish_deleting_the_session),
+                    batch.progress(workspace, &self.id)
+                )
+            })?;
         Ok(progress.withdrawn.len())
     }
 }
 
 impl fmt::Display for Review {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "Delete saved session {} and its tool ledger", self.id)?;
+        writeln!(
+            f,
+            msg!(fmt session_delete.delete_saved_session_and_its_tool),
+            self.id
+        )?;
         if self.pending_answer {
-            writeln!(f, "Recover the pending answer before deletion")?;
+            writeln!(
+                f,
+                msg!(session_delete.recover_the_pending_answer_before_deletion)
+            )?;
         }
         if let Some(progress) = &self.progress {
             write!(f, "{progress}")?;
         }
-        writeln!(f, "Open questions to withdraw ({})", self.questions.len())?;
+        writeln!(
+            f,
+            msg!(fmt session_delete.open_questions_to_withdraw),
+            self.questions.len()
+        )?;
         for (path, _) in &self.questions {
             writeln!(f, "  {path}")?;
         }

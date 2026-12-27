@@ -84,13 +84,16 @@ impl Questions {
     }
     fn details(&self) -> String {
         if let Some(p) = &self.snapshot.problem {
-            return format!("# Questions unavailable\n\n{p}\n\nR retries from current files.");
+            return format!(
+                msg!(fmt questions.questions_unavailable_r_retries_from_current),
+                p = p
+            );
         }
         let Some(e) = self.snapshot.entries.get(self.selected) else {
-            return "# No recorded questions\n\nThis does not establish that all requirements are complete.".into();
+            return msg!(questions.no_recorded_questions_this_does_not).into();
         };
         let d = &e.document;
-        let mut text = format!("# {}\n\n{}\n\n## Scope and state\n\n", d.title, d.path);
+        let mut text = format!(msg!(fmt questions.scope_and_state), d.title, d.path);
         for key in [
             "workflow_status",
             "blocking_scope",
@@ -105,7 +108,7 @@ impl Questions {
                 d.metadata
                     .get(key)
                     .map(ToString::to_string)
-                    .unwrap_or("not supplied".into())
+                    .unwrap_or(msg!(delivery.not_supplied).into())
             ));
         }
         if crate::clarification::withdrawn(d) {
@@ -113,38 +116,42 @@ impl Questions {
                 text.push_str(&format!("- {key}: {}\n", d.metadata[key]));
             }
         } else if e.legacy {
-            text.push_str("\nLegacy question: scope was not recorded. Its originating session retains the original draft block. No project-wide scope is inferred.\n");
+            text.push_str(msg!(questions.legacy_question_scope_was_not_recorded));
         }
         if let Some(p) = &e.problem {
-            text.push_str(&format!("\n## Unavailable checks\n\n{p}\n"));
+            text.push_str(&format!(msg!(fmt questions.unavailable_checks), p = p));
             if !crate::clarification::withdrawn(d) {
-                text.push_str(&format!("\nDependent writes may be blocked. Repair the question or review its forced withdrawal in Chat with `/force-withdraw-question {}`.\n", d.path));
+                text.push_str(&format!(
+                    msg!(fmt questions.dependent_writes_may_be_blocked_repair),
+                    d.path
+                ));
             }
         }
-        text.push_str("\n## Affected documents\n\n");
+        text.push_str(msg!(questions.affected_documents));
         for path in &e.blocked {
             text.push_str(&format!("- {path}\n"));
         }
         if e.blocked.is_empty() {
-            text.push_str("No affected paths available; check state and errors above.\n");
+            text.push_str(msg!(questions.no_affected_paths_available_check_state));
         }
         text.push_str(&format!(
-            "\n## Recorded question\n\n{}\n\n## Actual response\n\n{}\n",
+            msg!(fmt questions.recorded_question_actual_response),
             d.body,
             e.answer
                 .as_deref()
-                .unwrap_or("No current, verified response source is available.")
+                .unwrap_or(msg!(questions.no_current_verified_response_source_is))
         ));
         if let Some(r) = d.metadata["resolution"].as_str() {
-            text.push_str(&format!("\n## Recorded resolution\n\n{r}\n"));
+            text.push_str(&format!(msg!(fmt questions.recorded_resolution), r = r));
         }
         if crate::clarification::withdrawn(d) {
-            text.push_str(
-                "\nThe clarification request is closed. Its missing information remains unknown.\n",
-            );
+            text.push_str(msg!(questions.the_clarification_request_is_closed_its));
         } else if d.metadata["workflow_status"] == "open" {
             let id = d.id.as_deref().unwrap_or("QUESTION-ID");
-            text.push_str(&format!("\n## Next action\n\nReturn to Chat, resume the originating session if needed, then use `/answer {id} TEXT` or open F12 to answer, defer or withdraw it. Receipt alone does not resolve a question. `/continue-independent` resumes supported independent work without supplying an answer. Semantic sufficiency still needs review.\n"));
+            text.push_str(&format!(
+                msg!(fmt questions.next_action_return_to_chat_resume),
+                id = id
+            ));
         }
         text
     }
@@ -240,14 +247,20 @@ impl Questions {
                 Constraint::Length(1),
             ])
             .split(f.area());
-        f.render_widget(Paragraph::new(format!("Questions · loaded {}\nExplicit scope and recorded dependencies; missing information stays open.",self.snapshot.loaded_at)),rows[0]);
+        f.render_widget(
+            Paragraph::new(format!(
+                msg!(fmt questions.questions_loaded_explicit_scope_and_recorded),
+                self.snapshot.loaded_at
+            )),
+            rows[0],
+        );
         let panes = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
             .split(rows[1]);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Questions")
+            .title(msg!(questions.questions))
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Gray
             } else {
@@ -278,7 +291,7 @@ impl Questions {
         );
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Scope, evidence and response")
+            .title(msg!(questions.scope_evidence_and_response))
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Cyan
             } else {
@@ -322,9 +335,9 @@ impl Questions {
         self.actions.clear();
         let mut x = rows[2].x;
         for (label, key) in [
-            (" O Open note ", 'o'),
-            (" R Refresh ", 'r'),
-            (" X Back ", 'x'),
+            (msg!(questions.o_open_note), 'o'),
+            (msg!(questions.r_refresh), 'r'),
+            (msg!(materials.x_back), 'x'),
         ] {
             let area = Rect::new(
                 x,

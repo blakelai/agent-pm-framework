@@ -1,0 +1,22 @@
+{
+  "validate_project_documents": "Validate project documents",
+  "check_requirement_coverage": "Check requirement coverage",
+  "calculate_effort_and_capacity": "Calculate effort and capacity",
+  "review_project_status": "Review project status",
+  "review_delivery_readiness": "Review delivery readiness",
+  "review_open_questions": "Review open questions",
+  "inspect_source_materials": "Inspect source materials",
+  "inspect_document_references_and_versions": "Inspect document references and versions",
+  "analyze_change_impact": "Analyze change impact",
+  "check_document_version_fingerprints": "Check document version fingerprints",
+  "inspect_or_update_project_settings": "Inspect or update project settings",
+  "import_new_and_changed_inbox_materials": "Import new and changed Inbox materials",
+  "import_source_material": "Import source material",
+  "register_source_repository": "Register source repository",
+  "capture_repository_snapshot": "Capture repository snapshot",
+  "capture_source_evidence": "Capture source evidence",
+  "prepare_an_unexecuted_work_packet": "Prepare an unexecuted work packet",
+  "create_a_baseline_candidate": "Create a baseline candidate",
+  "export_knowledge_bundle": "Export knowledge bundle",
+  "check_knowledge_bundle": "Check knowledge bundle"
+}

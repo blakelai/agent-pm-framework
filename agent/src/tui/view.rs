@@ -37,17 +37,17 @@ use std::{
 use unicode_width::UnicodeWidthStr;
 
 pub const TABS: &[(&str, &str)] = &[
-    ("📁", "All"),
+    ("📁", msg!(view.all)),
     ("📋", "BRD"),
-    ("🎯", "PRD / REQ"),
-    ("📚", "Domain"),
-    ("🏗️", "Systems"),
-    ("❓", "Questions"),
-    ("👥", "People / Schedule"),
-    ("🗂️", "Backlog"),
-    ("⚠️", "Progress / Risk"),
-    ("✅", "Verification"),
-    ("🤖", "Agent Runs"),
+    ("🎯", msg!(view.prd_req)),
+    ("📚", msg!(view.domain)),
+    ("🏗️", msg!(view.systems)),
+    ("❓", msg!(questions.questions)),
+    ("👥", msg!(view.people_schedule)),
+    ("🗂️", msg!(view.backlog)),
+    ("⚠️", msg!(view.progress_risk)),
+    ("✅", msg!(view.verification)),
+    ("🤖", msg!(view.agent_runs)),
 ];
 pub(super) fn help() -> String {
     let commands = super::completion::SPECS
@@ -55,11 +55,8 @@ pub(super) fn help() -> String {
         .map(|s| s.usage())
         .collect::<Vec<_>>()
         .join(", ");
-    HELP.replace("{registered_commands}", &commands)
+    format!(msg!(fmt view.help_page), registered_commands = commands)
 }
-pub const HELP: &str = "# PM Agent\n\nF2 switches Browse / Chat. F1 opens help. Ctrl+Q exits when idle.\n\n## Browse\nAlt+1…9 selects a category; Alt+0 lists all categories. Alt+Left/Right cycles categories.\nEnter opens the selected document; Esc returns to the list. F3 collapses the list; F4 maximizes the document. F6 toggles emoji.\nTab switches focus. PgUp/PgDn scroll. Mouse wheel scrolls the pointed pane; drag the right scrollbar. Right-click opens actions. Click a document link or use L to open it in Files. Tab moves between panes. In Files, Left/Right switch tabs, Delete closes the current tab and Esc returns to Browse. P shows properties. O opens the original in the desktop application. R refreshes immediately. Local knowledge files also refresh automatically every two seconds; drafts are retained and changed inputs require a new preview. E edits supported project fields; N creates a PBI, risk or decision. F5 or Planning opens the local planning view: 1 Schedule, 2 Capacity, 3 Signals; M proposes an iteration move; S opens planning scenarios; P/I/A edit allocations, iterations and forecast date; R refreshes; Esc returns. F7 or Delivery opens Changes, UAT, Releases and Benefits: 1-4/Alt+1-4 select tabs, N creates a draft, E edits, O opens the document, R refreshes, Enter focuses details, Esc returns.\n\nF8 or the document context menu opens Impact and Compare. Use 1 for references, 2 for baseline diff, 3 for source diff and 4 for change review. In change review, select an approved baseline and press Enter to compare the active document. O opens the document, R rechecks the selection, F4 maximizes and Esc returns. Changed project inputs clear results. Source comparisons use captured snapshots only.
-
-F11 opens Recovery: Alt+1/2/3 or mouse selects Backup/Check/Restore. Enter absolute paths; Tab selects fields and session inclusion. Ctrl+S reviews, then Ctrl+S executes writes. Esc/right-click backs out or requests cancellation. Unsent Chat input is preserved.\n\nF10 opens Materials: Enter/R checks the selected Vault asset and extracted text; 1/2/3/4 switch Overview/Text/Evidence/Reviews; V starts a review, E edits a draft; O opens a rechecked asset, N opens the current note, [/] cycle claims, F4 maximizes.\n\nF12 in paused Chat opens the clarification form or reviews an interrupted withdrawal. Drag question text or double-click a word to copy. Open a document beside the answer form. Click a pane or press F3 to switch focus. Esc in the answer pane returns to Chat and keeps Files open; Esc in Files returns to the form. Narrow terminals show one pane at a time. F7 reviews what can continue. Ctrl+D defers an item, Ctrl+U marks it for withdrawal and Ctrl+S submits the round. F9 opens Questions: scope, affected files, recorded answers and resolution checks. Enter focuses details; Esc returns; O opens the note; R refreshes.\n\n## Editing\nEnter/Tab edits fields; lists use one value per line. Use left/right to select enum values. Ctrl+S reviews changes, then Ctrl+S saves the reviewed result. Esc reverts the active field or returns from preview. Ctrl+D discards with confirmation.\n\n## Chat\nType immediately. Enter sends; Alt+Enter, Shift+Enter or Ctrl+J inserts a newline. Multiline paste never submits.\nThe conversation follows the latest output by default. Page Up or the mouse wheel scrolls back and pauses following; Back to bottom appears below the conversation. Esc, clicking the hint or scrolling to the bottom resumes following without cancelling the Agent. Drag to select transcript text or double-click to select a block. Both actions copy the selection. Click a detail heading to expand it. Click a project file link in an Agent reply or file preview to open a tab in the right pane. Drag the divider between Chat and Files to resize the panes. Click a tab or use Ctrl+PgUp/PgDn to switch files. With the pane focused, Tab returns to Chat, Delete closes the selected tab, and Esc hides the pane. F3 toggles the pane. A separate Esc in the input while following cancels an active operation. When tool approval is needed, a picker replaces the input: 1 Allow once, 2 Allow for this conversation, 3 Always allow (global settings), 4 Deny and stop. Use arrows or 1–4 then Enter, or click an option. Esc in the picker denies and stops immediately; the text/image draft is retained. Hold Left/Right to move the cursor. Alt+Left/Right jumps by English word or Chinese sentence. Drag in the composer to select and copy text, or double-click a word or sentence. Ctrl+W deletes the word before the cursor. Ctrl+V pastes a clipboard image or text. /attach PATH loads a local PNG or JPEG. Enter sends pending images. Ctrl+X removes the last image; clicking its chip removes it. Ctrl+C copies selected text or clears the draft when there is no selection. /exit or Ctrl+D with no text, attachment or pending read exits, stopping active work first.\nType / for commands, a leading $ for Skills or @ followed by a project filename or path; arrows select, Tab/Enter or click inserts, Esc closes. Exact /session, /sessions, /resume, /decision-draft and /rewind submit with one Enter. Up/Down at the first/last input line recalls history and restores the draft. With an empty composer and Chat idle, press Esc twice for Rewind. Use Left/Right to select a checkpoint, then Enter to edit. Send the edited input to branch.\nTools, public thinking summaries and notices preview up to three terminal rows when collapsed. Click their headings or Ctrl+T for readable details. A progress row above the input shows the current action and elapsed time; Esc cancels from the input after closing popups or returning to the latest message.\n\n## Commands\n{registered_commands}, /help, /attach PATH, /status, /budget, /goal, /probe [PROFILE], /probe last [PROFILE], /skills, /skills clear, /search [--scope current|history|runs] [--context NAME] [--type TYPE] [--offset N] [--limit N] TEXT, /language [TAG|auto], /pm plan, /session (or /sessions), /delete-session ID, /force-withdraw-question PATH or --all (review this Chat’s open questions), /rewind, /continue, /steer TEXT, /continue-independent, /decision-draft [create|revise|revise-only QUESTION_ID DRAFT_PATH], /answer QUESTION-ID TEXT, /confirm-answer, /cancel-answer, /questionnaire export PATH, /questionnaire import PATH, /approve, /deny, /discard-pending, /recover-questions, /new, /exit, /quit.\n/decision-draft opens pending drafts in this Chat. Enter or click requests a reviewed preview. Esc closes without a request.\n/resume opens saved sessions when no ID is supplied. Use arrows or the wheel to select. Enter or click loads. Delete, Backspace (Mac Delete), right-click or Control-click on a row, or clicking Delete selected opens deletion review. Esc closes.\n/budget shows configured session limits and saved request usage without a model request.\n/probe explicitly sends up to three synthetic requests (service charges may apply); /probe last reads local observations. Use a leading $skill-name to explicitly enable a project Skill. Answers and Continue keep task Skills. A fresh task uses its own selection or the stage default. Context values come only from the service; missing values remain unavailable.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -254,7 +251,7 @@ fn session_label(id: &str, updated: &str) -> String {
     let time = chrono::DateTime::parse_from_rfc3339(updated)
         .map(|time| {
             time.with_timezone(&chrono::Utc)
-                .format("%Y-%m-%d %H:%M:%S UTC")
+                .format(msg!(view.y_m_d_h_m_s))
                 .to_string()
         })
         .unwrap_or_else(|_| updated.to_owned());
@@ -404,8 +401,8 @@ impl App {
             completion: None,
             dismissed_completion: None,
             chat_headers: vec![],
-            status: "Ready — browsing is local".into(),
-            refresh_status: "Automatic file refresh enabled (2s polling)".into(),
+            status: msg!(view.ready_browsing_is_local).into(),
+            refresh_status: msg!(view.automatic_file_refresh_enabled_s_polling).into(),
             refresh_error: None,
             session: None,
             stage: "workflow".into(),
@@ -414,7 +411,7 @@ impl App {
             active_turn: None,
             queued_correction: None,
             progress: Progress::default(),
-            model: "not configured".into(),
+            model: msg!(view.not_configured).into(),
             usage: None,
             mode: Mode::Browse,
             focus: Focus::Documents,
@@ -503,8 +500,9 @@ impl App {
         self.selected = 0;
         let displayed = self.visible().len();
         self.status = format!(
-            "Search returned {displayed} in this category at offset {}. Use --offset to page or /search to clear.",
-            self.query.offset
+            msg!(fmt view.search_returned_in_this_category_at),
+            self.query.offset,
+            displayed = displayed
         );
         Ok(())
     }
@@ -563,13 +561,13 @@ impl App {
     pub(super) fn read_document(&mut self, path: &str) {
         if !self.docs.iter().any(|d| d.path == path) {
             if let Panel::Inspector(i) = &mut self.panel {
-                i.message = "Document is no longer available; R rechecks the project".into();
+                i.message = msg!(view.document_is_no_longer_available_r).into();
             }
             if let Panel::Planner(p) = &mut self.panel {
-                p.message = "Document is no longer available; refresh the planning view".into();
+                p.message = msg!(view.refresh_planning).into();
             }
             if let Panel::Delivery(d) = &mut self.panel {
-                d.message = "Document is no longer available; refresh the delivery view".into();
+                d.message = msg!(view.refresh_delivery).into();
             }
             return;
         }
@@ -597,10 +595,8 @@ impl App {
                 cut += 1;
             }
             self.output.drain(..cut);
-            self.output.insert_str(
-                0,
-                "Earlier display text omitted; session history remains saved.\n\n",
-            );
+            self.output
+                .insert_str(0, msg!(view.earlier_display_text_omitted_session_history));
         }
         self.chat_cache = (0, 0);
     }
@@ -636,9 +632,9 @@ impl App {
     fn append_user_message<'a>(&mut self, text: &str, labels: impl Iterator<Item = &'a str>) {
         let mut body = text.to_string();
         for (i, label) in labels.enumerate() {
-            body.push_str(&format!("\n\n[Image {} · {label}]", i + 1));
+            body.push_str(&format!(msg!(fmt view.image), i + 1, label = label));
         }
-        self.messages.push(Kind::User, "You", &body);
+        self.messages.push(Kind::User, msg!(transcript.you), &body);
         self.project_output(text);
     }
     pub(super) fn provider_event(&mut self, event: crate::provider::Event) {
@@ -646,7 +642,7 @@ impl App {
             crate::provider::Event::Progress { message, .. } => self.progress.update(message),
             crate::provider::Event::Execution(status) => self.progress.observe(status),
             crate::provider::Event::ContextCompacted(report) => self.notice(&format!(
-                "Model context compacted. {} older items remain in local history.",
+                msg!(fmt view.model_context_compacted_older_items_remain),
                 report.archived_items,
             )),
             crate::provider::Event::Steering(feedback) => {
@@ -665,12 +661,10 @@ impl App {
                 }
                 match feedback {
                     crate::steering::Feedback::Applied { .. } => {
-                        self.notice("Correction applied. Earlier model output may be superseded.");
+                        self.notice(msg!(view.correction_applied_earlier_model_output_may));
                     }
                     crate::steering::Feedback::Deferred { .. } => {
-                        self.notice(
-                            "Correction saved. Reconcile the dispatched tool before continuing.",
-                        );
+                        self.notice(msg!(view.correction_saved_reconcile_the_dispatched_tool));
                     }
                     crate::steering::Feedback::Rejected { reason } => self.notice(&reason),
                 }
@@ -686,18 +680,20 @@ impl App {
             crate::provider::Event::SessionForked(session) => {
                 self.resume_chat(&session);
                 self.session = Some(*session);
-                self.notice("Conversation branched from the selected checkpoint.");
+                self.notice(msg!(
+                    view.conversation_branched_from_the_selected_checkpoint
+                ));
             }
             crate::provider::Event::Text(text) => {
-                self.progress.update("Writing response");
+                self.progress.update(msg!(view.writing_response));
                 self.append(&text);
             }
             crate::provider::Event::ReplaceText { text, .. } => {
-                self.notice("Correction from completed response");
+                self.notice(msg!(view.correction_from_completed_response));
                 self.append(&text);
             }
             crate::provider::Event::Reasoning(text) => {
-                self.progress.update("Processing model response");
+                self.progress.update(msg!(view.processing_model_response));
                 self.messages.delta(Kind::Reasoning, &text);
             }
             crate::provider::Event::Tool {
@@ -706,7 +702,7 @@ impl App {
                 result,
             } => {
                 if result.is_some() {
-                    self.progress.update("Processing tool results");
+                    self.progress.update(msg!(view.processing_tool_results));
                 } else {
                     self.progress.update(tool_display::action(&call));
                 }
@@ -735,7 +731,7 @@ impl App {
             if self.input.text.is_empty() {
                 self.input.insert(&input);
             }
-            self.notice("Correction was not accepted before the turn ended. Text remains in Chat.");
+            self.notice(msg!(view.correction_was_not_accepted_before_the));
         }
         self.refresh_completion();
     }
@@ -767,12 +763,12 @@ impl App {
         self.messages.sync_tools(&session);
         self.messages.boundary();
         self.status = super::question_hint(&session)
-            .unwrap_or_else(|| format!("{:?} — session {}", session.status, session.id));
+            .unwrap_or_else(|| format!(msg!(fmt view.session), session.status, session.id));
         if let Some(goal) = &session.goal {
             self.status.push_str(if goal.is_active() {
-                " · Goal active"
+                msg!(view.goal_active)
             } else {
-                " · Goal completion recorded"
+                msg!(view.goal_completion_recorded)
             });
         }
         self.usage = session.usage.clone();
@@ -810,11 +806,10 @@ impl App {
         match result {
             Ok(crate::chat_images::ClipboardContent::Image(image)) => {
                 if self.attachments.len() >= crate::chat_images::MAX_IMAGES {
-                    self.status =
-                        "Four images are already attached; remove one before adding another".into();
+                    self.status = msg!(view.four_images_are_already_attached_remove).into();
                 } else {
                     self.status = format!(
-                        "Image attached · {} · Enter sends · Ctrl+X removes the last image",
+                        msg!(fmt view.image_attached_enter_sends_ctrl_x),
                         image.label()
                     );
                     self.attachments.push(image);
@@ -826,13 +821,16 @@ impl App {
                 self.history.edited();
                 self.refresh_completion();
             }
-            Err(e) => self.notice(&format!("Error: {}", crate::diagnostics::format_error(&e))),
+            Err(e) => self.notice(&format!(
+                msg!(fmt tui.error),
+                crate::diagnostics::format_error(&e)
+            )),
         }
     }
     pub(super) fn finish_copy(&mut self, result: anyhow::Result<()>) {
         let message = match result {
-            Ok(()) => "Copied to clipboard".into(),
-            Err(error) => format!("Copy failed · {error:#}"),
+            Ok(()) => msg!(view.copied_to_clipboard).into(),
+            Err(error) => format!(msg!(fmt view.copy_failed), error = error),
         };
         if let Some(form) = self.answer_form.as_mut().filter(|f| f.visible) {
             form.message = message.clone();
@@ -898,27 +896,23 @@ impl App {
     }
 
     pub(super) fn open_rewind(&mut self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            !self.busy,
-            "A Chat operation is active. Wait for it to finish before opening Rewind."
-        );
+        anyhow::ensure!(!self.busy, msg!(view.a_chat_operation_is_active_wait));
         anyhow::ensure!(
             self.rewind_draft.is_none(),
-            "A rewind edit is already open. Send it to branch or press Esc to discard the edit."
+            msg!(view.a_rewind_edit_is_already_open)
         );
         anyhow::ensure!(
             !self.draft_read_pending,
-            "A clipboard or attachment read is pending. Wait for it to finish."
+            msg!(view.a_clipboard_or_attachment_read_is)
         );
         anyhow::ensure!(
             self.input.text.is_empty() && self.attachments.is_empty(),
-            "The composer contains unsent text or attachments. Save your draft elsewhere or send it before opening Rewind."
+            msg!(view.the_composer_contains_unsent_text_or)
         );
-        let session = self.session.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "No saved Chat is open. Use /resume to choose a session, or send a first message."
-            )
-        })?;
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!(msg!(view.no_saved_chat_is_open_use)))?;
         session.check_rewind()?;
         let indices = session
             .history
@@ -929,7 +923,7 @@ impl App {
         let selected = indices
             .len()
             .checked_sub(1)
-            .ok_or_else(|| anyhow::anyhow!("This session has no submitted messages to rewind"))?;
+            .ok_or_else(|| anyhow::anyhow!(msg!(view.this_session_has_no_submitted_messages)))?;
         let reading_position = self
             .rewind_esc
             .take()
@@ -1023,9 +1017,9 @@ impl App {
                     && let Some(id) = &doc.id
                 {
                     let label = if correctable {
-                        "Answered · preview correction"
+                        msg!(view.answered_preview_correction)
                     } else {
-                        "Open"
+                        msg!(view.open)
                     };
                     items.push(completion::Item {
                         value: id.clone(),
@@ -1125,42 +1119,42 @@ impl App {
     pub fn usage_text(&self) -> String {
         match &self.usage {
             Some(u) => format!(
-                "Context input: {} | output: {} | total: {} (service)",
+                msg!(fmt view.context_input_output_total_service),
                 u.input_tokens
                     .map(|n| n.to_string())
-                    .unwrap_or("not provided".into()),
+                    .unwrap_or(msg!(view.not_provided).into()),
                 u.output_tokens
                     .map(|n| n.to_string())
-                    .unwrap_or("not provided".into()),
+                    .unwrap_or(msg!(view.not_provided).into()),
                 u.total_tokens
                     .map(|n| n.to_string())
-                    .unwrap_or("not provided".into())
+                    .unwrap_or(msg!(view.not_provided).into())
             ),
-            None => "Context: not provided".into(),
+            None => msg!(view.context_not_provided).into(),
         }
     }
     pub fn status_details(&self) -> String {
         let mut details = format!(
-            "# Session\n\nModel: {}\n\nState: {}\n\nSession: {}\n\nResponse language: {}\n\n{}\n\nSelected Skills: {}\n\n{}\n\n{}",
+            msg!(fmt view.session_summary),
             self.model,
             if self.busy { "running" } else { "idle" },
             self.session
                 .as_ref()
                 .map(|s| s.id.as_str())
-                .unwrap_or("not started"),
+                .unwrap_or(msg!(view.not_started)),
             self.session
                 .as_ref()
                 .map(|s| s
                     .response_language
                     .as_deref()
-                    .unwrap_or("auto (user preference)"))
-                .unwrap_or("use /language to inspect the new-session default"),
+                    .unwrap_or(msg!(tui.auto_user_preference)))
+                .unwrap_or(msg!(view.use_language_to_inspect_the_new)),
             self.usage_text(),
             self.session
                 .as_ref()
                 .map(|s| s.selected_skills.join(", "))
                 .filter(|s| !s.is_empty())
-                .unwrap_or("stage default".into()),
+                .unwrap_or(msg!(view.stage_default).into()),
             self.status,
             self.refresh_error
                 .as_deref()
@@ -1245,31 +1239,34 @@ impl App {
         });
     }
     pub(super) fn review_provider_transfer(&mut self, choice: super::TransferChoice) {
-        let endpoint = format!("Destination  {}", choice.transfer.destination);
+        let endpoint = format!(msg!(fmt view.destination), choice.transfer.destination);
         let width = self.regions.transcript.width.clamp(10, 88) as usize;
-        let mut rows = vec![("Keep saved context local".into(), Choice::None)];
+        let mut rows = vec![(msg!(view.keep_saved_context_local).into(), Choice::None)];
         rows.extend(
             markdown::wrap(vec![Line::raw(endpoint)], width)
                 .into_iter()
                 .map(|line| (line.to_string(), Choice::None)),
         );
         rows.push((
-            "May send saved messages, tool results and images".into(),
+            msg!(view.may_send_saved_messages_tool_results).into(),
             Choice::None,
         ));
         rows.push((
-            "Confirm this destination".into(),
+            msg!(view.confirm_this_destination).into(),
             Choice::ConfirmProvider(choice),
         ));
         self.dismiss_completion();
-        self.popup("Review Provider destination", rows);
+        self.popup(msg!(view.review_provider_destination), rows);
     }
 
     pub(super) fn review_rewind_skills(&mut self, candidates: Vec<String>) {
         let mut rows = vec![
-            ("Continue without suggested Skills".into(), Choice::None),
             (
-                "This older checkpoint has no saved Skill selection".into(),
+                msg!(view.continue_without_suggested_skills).into(),
+                Choice::None,
+            ),
+            (
+                msg!(view.this_older_checkpoint_has_no_saved).into(),
                 Choice::None,
             ),
         ];
@@ -1279,14 +1276,14 @@ impl App {
                 .map(|name| (format!("  ${name}"), Choice::None)),
         );
         rows.push((
-            "Use these Skills in the new branch".into(),
+            msg!(view.use_these_skills_in_the_new).into(),
             Choice::RestoreRewindSkills(candidates),
         ));
-        self.popup("Review earlier Skill mentions", rows);
+        self.popup(msg!(view.review_earlier_skill_mentions), rows);
     }
     pub(super) fn list_sessions(&mut self, sessions: &[(String, String)]) {
         let body = if sessions.is_empty() {
-            "No saved sessions.".to_owned()
+            msg!(view.no_saved_sessions).to_owned()
         } else {
             sessions
                 .iter()
@@ -1296,15 +1293,29 @@ impl App {
         };
         self.pending_session_list = Some(self.messages.push(
             Kind::SessionList,
-            "Saved sessions · /resume to load or delete",
+            msg!(view.saved_sessions_resume_to_load_or),
             &body,
         ));
         self.project_output(&body);
     }
     pub(super) fn draft_menu(&mut self, options: DraftOptions, zh: bool) {
         for (items, label) in [
-            (options.adopted, if zh { "已採用" } else { "Adopted" }),
-            (options.blocked, if zh { "無法選取" } else { "Blocked" }),
+            (
+                options.adopted,
+                if zh {
+                    msg!(zh_tw.view.adopted)
+                } else {
+                    msg!(view.adopted)
+                },
+            ),
+            (
+                options.blocked,
+                if zh {
+                    msg!(zh_tw.view.blocked)
+                } else {
+                    msg!(view.blocked)
+                },
+            ),
         ] {
             for item in items {
                 self.notice(&format!("{label} · {item}"));
@@ -1312,9 +1323,9 @@ impl App {
         }
         if options.available.is_empty() {
             self.notice(if zh {
-                "此對話沒有可選取的待採用草稿。請確認已在原對話發布決策，或檢查上方狀態。"
+                msg!(zh_tw.view.no_actionable_drafts)
             } else {
-                "No actionable drafts. Check publication in the originating Chat or review the notices above."
+                msg!(view.no_actionable_drafts)
             });
             return;
         }
@@ -1332,9 +1343,9 @@ impl App {
             .collect();
         self.popup(
             if zh {
-                "待採用草稿 · ↑↓ 選取 · Enter 請求預覽 · Esc 取消"
+                msg!(zh_tw.view.pending_drafts)
             } else {
-                "Pending drafts · ↑↓ select · Enter request preview · Esc cancel"
+                msg!(view.pending_drafts)
             },
             rows,
         );
@@ -1346,7 +1357,7 @@ impl App {
             return;
         }
         self.popup(
-            "Saved sessions · Enter load · Delete/Backspace review · Esc close",
+            msg!(view.saved_sessions_enter_load_delete_backspace),
             sessions
                 .into_iter()
                 .map(|(id, updated)| {
@@ -1360,10 +1371,10 @@ impl App {
     }
     pub(super) fn confirm_session_deletion(&mut self, review: crate::session_delete::Review) {
         let mut rows = vec![
-            ("Cancel".into(), Choice::None),
+            (msg!(view.cancel).into(), Choice::None),
             (
                 format!(
-                    "Delete session and ledger · withdraw {} open question(s)",
+                    msg!(fmt view.delete_session_and_ledger_withdraw_open),
                     review.questions.len()
                 ),
                 Choice::DeleteSession(review.clone()),
@@ -1371,7 +1382,7 @@ impl App {
         ];
         if review.pending_answer {
             rows.push((
-                "Recover pending answer before deleting this session".into(),
+                msg!(view.recover_pending_answer_before_deleting_this).into(),
                 Choice::None,
             ));
         }
@@ -1380,22 +1391,22 @@ impl App {
                 progress
                     .withdrawn
                     .iter()
-                    .map(|path| (format!("Withdrawn · {path}"), Choice::None)),
+                    .map(|path| (format!(msg!(fmt view.withdrawn), path = path), Choice::None)),
             );
-            rows.extend(
-                progress
-                    .changed
-                    .iter()
-                    .map(|path| (format!("Changed since confirmation · {path}"), Choice::None)),
-            );
+            rows.extend(progress.changed.iter().map(|path| {
+                (
+                    format!(msg!(fmt view.changed_since_confirmation), path = path),
+                    Choice::None,
+                )
+            }));
         }
-        rows.extend(
-            review
-                .questions
-                .iter()
-                .map(|(path, _)| (format!("Still open · {path}"), Choice::None)),
-        );
-        self.popup(&format!("Delete {}", review.id), rows);
+        rows.extend(review.questions.iter().map(|(path, _)| {
+            (
+                format!(msg!(fmt view.still_open), path = path),
+                Choice::None,
+            )
+        }));
+        self.popup(&format!(msg!(fmt view.delete), review.id), rows);
     }
 
     pub(super) fn confirm_force_withdraw_session(
@@ -1404,11 +1415,23 @@ impl App {
     ) {
         let count = review.questions.len();
         if count == 0 {
-            self.notice("No open questions explicitly owned by this Chat. For a legacy question, review its exact path individually.");
+            self.notice(msg!(view.no_open_questions_explicitly_owned_by));
             return;
         }
-        let mut rows = vec![("Cancel".into(), Choice::None), (format!("Confirm withdrawal of {count} questions"), Choice::ForceWithdrawSession(review.clone())),
-            ("Each original is backed up. Its blocks are released; missing decisions remain unknown.".into(),Choice::None)];
+        let mut rows = vec![
+            (msg!(view.cancel).into(), Choice::None),
+            (
+                format!(
+                    msg!(fmt view.confirm_withdrawal_of_questions),
+                    count = count
+                ),
+                Choice::ForceWithdrawSession(review.clone()),
+            ),
+            (
+                msg!(view.each_original_is_backed_up_its).into(),
+                Choice::None,
+            ),
+        ];
         rows.extend(review.questions.iter().map(|(id, q)| {
             (
                 format!("{id} · {}", transcript::one_line(&q.path, usize::MAX)),
@@ -1417,8 +1440,9 @@ impl App {
         }));
         self.popup(
             &format!(
-                "Withdraw {count} open questions · Chat {}",
-                review.session_id
+                msg!(fmt view.withdraw_open_questions_chat),
+                review.session_id,
+                count = count
             ),
             rows,
         );
@@ -1429,9 +1453,9 @@ impl App {
         review: crate::clarification::force_withdrawal::Review,
     ) {
         let mut rows = vec![
-            ("Cancel".into(), Choice::None),
+            (msg!(view.cancel).into(), Choice::None),
             (
-                "Withdraw question and release its blocks".into(),
+                msg!(view.withdraw_question_and_release_its_blocks).into(),
                 Choice::ForceWithdrawQuestion(review.clone()),
             ),
             (
@@ -1440,51 +1464,57 @@ impl App {
             ),
             (transcript::one_line(&review.path, usize::MAX), Choice::None),
             (
-                format!("Original will be saved to {}", review.backup_path),
+                format!(msg!(fmt view.original_will_be_saved_to), review.backup_path),
                 Choice::None,
             ),
         ];
         if let Some(id) = &review.replacement_id {
-            rows.push((format!("Replacement question ID · {id}"), Choice::None));
-        }
-        if review.repair_frontmatter {
             rows.push((
-                "Repair the unreadable question properties".into(),
+                format!(msg!(fmt view.replacement_question_id), id = id),
                 Choice::None,
             ));
         }
-        self.popup("Force-withdraw question", rows);
+        if review.repair_frontmatter {
+            rows.push((
+                msg!(view.repair_the_unreadable_question_properties).into(),
+                Choice::None,
+            ));
+        }
+        self.popup(msg!(view.force_withdraw_question), rows);
     }
 
     pub(super) fn review_round_recovery(&mut self, review: RoundRecoveryReview, can_answer: bool) {
         if let Some(form) = &mut self.answer_form {
             form.visible = false;
         }
-        let mut rows = vec![("Back to Chat".into(), Choice::None)];
+        let mut rows = vec![(msg!(view.back_to_chat).into(), Choice::None)];
         if review.can_finish() {
             rows.push((
-                "Confirm current withdrawals and finish recovery".into(),
+                msg!(view.confirm_current_withdrawals_and_finish_recovery).into(),
                 Choice::ConfirmRoundRecovery(review.clone(), RoundRecoveryAction::Finish),
             ));
         }
         rows.push((
-            "Discard remaining withdrawal operations".into(),
+            msg!(view.discard_remaining_withdrawal_operations).into(),
             Choice::ConfirmRoundRecovery(review.clone(), RoundRecoveryAction::Discard),
         ));
         if can_answer {
-            rows.push(("Review current questions".into(), Choice::OpenRoundAnswers));
+            rows.push((
+                msg!(view.review_current_questions).into(),
+                Choice::OpenRoundAnswers,
+            ));
         }
         rows.extend(review.questions.iter().map(|q| {
             let label = match q.status {
-                ReviewStatus::Withdrawn => "Withdrawn",
-                ReviewStatus::EditedAfterWithdrawal => "Withdrawn · edited",
-                ReviewStatus::Open => "Still open",
-                ReviewStatus::Changed => "Withdrawal unverified",
-                ReviewStatus::Unavailable => "Unavailable",
+                ReviewStatus::Withdrawn => msg!(tui.withdrawn),
+                ReviewStatus::EditedAfterWithdrawal => msg!(view.withdrawn_edited),
+                ReviewStatus::Open => msg!(view.open_label),
+                ReviewStatus::Changed => msg!(view.withdrawal_unverified),
+                ReviewStatus::Unavailable => msg!(view.unavailable),
             };
             (format!("{label} · {}", q.path), Choice::None)
         }));
-        self.popup("Review interrupted clarification withdrawal", rows);
+        self.popup(msg!(view.review_interrupted_clarification_withdrawal), rows);
     }
 
     pub(super) fn session_deleted(&mut self, id: &str, questions: usize) {
@@ -1505,7 +1535,10 @@ impl App {
                 self.history.remember(&transcript::message_text(item));
             }
         }
-        self.status = format!("Session deleted · {questions} question(s) withdrawn");
+        self.status = format!(
+            msg!(fmt view.session_deleted_question_s_withdrawn),
+            questions = questions
+        );
     }
     pub fn skills_menu(&mut self, catalog: Catalog) {
         let mut rows = catalog
@@ -1523,12 +1556,12 @@ impl App {
             catalog
                 .errors
                 .iter()
-                .map(|(n, e)| (format!("INVALID {n}: {e}"), Choice::None)),
+                .map(|(n, e)| (format!(msg!(fmt view.invalid), n = n, e = e), Choice::None)),
         );
         if rows.is_empty() {
-            rows.push(("No project Skills found".into(), Choice::None));
+            rows.push((msg!(view.no_project_skills_found).into(), Choice::None));
         }
-        self.popup("Skills — Enter inserts an explicit invocation", rows);
+        self.popup(msg!(view.skills_enter_inserts_an_explicit_invocation), rows);
     }
     fn action(&mut self, choice: Choice) -> Command {
         match choice {
@@ -1542,7 +1575,7 @@ impl App {
             | Choice::Recovery
                 if self.busy =>
             {
-                self.status = "Wait for the active operation before editing project records".into()
+                self.status = msg!(view.wait_for_the_active_operation_before).into()
             }
             Choice::Edit => {
                 return self
@@ -1563,7 +1596,7 @@ impl App {
                         target: crate::inspection::Target::Impact,
                     });
                 }
-                self.status = "Inspection needs a managed project record with an ID".into();
+                self.status = msg!(view.inspection_needs_a_managed_project_record).into();
             }
             Choice::Category(n) => self.category(n),
             Choice::Collapse => {
@@ -1595,7 +1628,7 @@ impl App {
                     .get(self.selected)
                     .map(|d| {
                         format!(
-                            "{}\nType: {}\nSHA256: {}\n{}",
+                            msg!(fmt view.type_sha256),
                             d.path,
                             d.kind,
                             d.hash,
@@ -1604,7 +1637,7 @@ impl App {
                     })
                     .unwrap_or_default();
                 self.popup(
-                    "Properties / provenance",
+                    msg!(view.properties_provenance),
                     text.lines()
                         .map(|l| (l.to_string(), Choice::None))
                         .collect(),
@@ -1624,9 +1657,9 @@ impl App {
                     .map(|(n, s)| (format!("[{}] {s}", n + 1), Choice::Link(s.clone())))
                     .collect::<Vec<_>>();
                 if rows.is_empty() {
-                    rows.push(("No links".into(), Choice::None));
+                    rows.push((msg!(view.no_links).into(), Choice::None));
                 }
-                self.popup("Links — Enter opens the selected target", rows);
+                self.popup(msg!(view.links_enter_opens_the_selected_target), rows);
             }
             Choice::Link(target) => {
                 let source = if self.mode == Mode::Browse {
@@ -1660,11 +1693,11 @@ impl App {
             }
             Choice::ConfirmProvider(choice) => {
                 self.confirmed_transfer = Some(choice);
-                self.notice("Destination confirmed. Repeat the intended action to continue.");
+                self.notice(msg!(view.destination_confirmed_repeat_the_intended_action));
             }
             Choice::RestoreRewindSkills(skills) => {
                 self.rewind_skills = skills;
-                self.notice("Selected Skills will be used in the new conversation branch.");
+                self.notice(msg!(view.selected_skills_will_be_used_in));
             }
             Choice::Skill(name) => {
                 self.switch(Mode::Chat);
@@ -1700,28 +1733,28 @@ impl App {
     fn context_menu(&mut self) {
         if self.mode == Mode::Browse {
             self.popup(
-                "Document actions",
+                msg!(view.document_actions),
                 vec![
-                    ("Edit project fields".into(), Choice::Edit),
-                    ("Read document".into(), Choice::Maximize),
-                    ("Open original".into(), Choice::Open),
-                    ("Properties / provenance".into(), Choice::Properties),
-                    ("F8 Impact / compare".into(), Choice::Inspect),
-                    ("F9 Questions".into(), Choice::Questions),
-                    ("F10 Materials".into(), Choice::Materials),
-                    ("F11 Recovery".into(), Choice::Recovery),
-                    ("Open link".into(), Choice::Links),
-                    ("Reference in chat".into(), Choice::Reference),
-                    ("Collapse / expand list".into(), Choice::Collapse),
+                    (msg!(view.edit_project_fields).into(), Choice::Edit),
+                    (msg!(view.read_document).into(), Choice::Maximize),
+                    (msg!(view.open_original).into(), Choice::Open),
+                    (msg!(view.properties_provenance).into(), Choice::Properties),
+                    (msg!(view.f8_impact_compare).into(), Choice::Inspect),
+                    (msg!(view.f9_questions).into(), Choice::Questions),
+                    (msg!(view.f10_materials).into(), Choice::Materials),
+                    (msg!(view.f11_recovery).into(), Choice::Recovery),
+                    (msg!(view.open_link).into(), Choice::Links),
+                    (msg!(view.reference_in_chat).into(), Choice::Reference),
+                    (msg!(view.collapse_expand_list).into(), Choice::Collapse),
                 ],
             );
         } else {
             self.popup(
-                "Conversation actions",
+                msg!(view.conversation_actions),
                 vec![
-                    ("Latest message and input".into(), Choice::Latest),
-                    ("Open link".into(), Choice::Links),
-                    ("Project Skills".into(), Choice::Skills),
+                    (msg!(view.latest_message_and_input).into(), Choice::Latest),
+                    (msg!(view.open_link).into(), Choice::Links),
+                    (msg!(view.project_skills).into(), Choice::Skills),
                 ],
             );
         }
@@ -2337,7 +2370,7 @@ impl App {
                     MouseEventKind::Down(MouseButton::Left) if self.regions.status.contains(p) => {
                         let text = self.status_details();
                         self.popup(
-                            "Session status",
+                            msg!(view.session_status),
                             text.lines()
                                 .map(|l| (l.to_string(), Choice::None))
                                 .collect(),
@@ -2543,7 +2576,7 @@ impl App {
     }
     fn categories(&mut self) {
         self.popup(
-            "Document categories",
+            msg!(view.document_categories),
             TABS.iter()
                 .enumerate()
                 .map(|(n, (icon, name))| {
@@ -2714,7 +2747,7 @@ impl App {
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
             return if self.busy {
-                self.status = "Cancel the active operation before exiting".into();
+                self.status = msg!(view.cancel_the_active_operation_before_exiting).into();
                 Command::None
             } else {
                 Command::Quit
@@ -2723,7 +2756,7 @@ impl App {
         match key.code {
             KeyCode::F(1) => {
                 self.popup(
-                    "Help",
+                    msg!(view.help),
                     help()
                         .lines()
                         .map(|l| (l.to_string(), Choice::None))
@@ -2802,11 +2835,11 @@ impl App {
                 KeyCode::Char('r') => return Command::Refresh,
                 KeyCode::Char('e') => return self.action(Choice::Edit),
                 KeyCode::Char('n') if !self.busy => self.popup(
-                    "New project record",
+                    msg!(view.new_project_record),
                     vec![
                         ("PBI".into(), Choice::New("pbi")),
-                        ("Risk".into(), Choice::New("risk")),
-                        ("Decision".into(), Choice::New("decision")),
+                        (msg!(view.risk).into(), Choice::New("risk")),
+                        (msg!(view.decision).into(), Choice::New("decision")),
                     ],
                 ),
                 KeyCode::Char('o') => return self.action(Choice::Open),
@@ -2855,7 +2888,7 @@ impl App {
                         return Command::Quit;
                     }
                     if self.draft_read_pending {
-                        self.status = "Waiting for input; Ctrl+C discards the draft".into();
+                        self.status = msg!(view.waiting_for_input_ctrl_c_discards).into();
                     } else if self.busy {
                         if let Some(turn) = &self.active_turn {
                             if self
@@ -2871,10 +2904,9 @@ impl App {
                                     input: self.input.take(),
                                 };
                             }
-                            self.status =
-                                "Running · /steer TEXT corrects the turn · Esc cancels".into();
+                            self.status = msg!(view.running_steer_text_corrects_the_turn).into();
                         } else {
-                            self.status = "Running · draft retained · Esc cancels".into();
+                            self.status = msg!(view.running_draft_retained_esc_cancels).into();
                         }
                     } else if !self.input.text.trim().is_empty() || !self.attachments.is_empty() {
                         self.latest();
@@ -2884,7 +2916,7 @@ impl App {
                         {
                             let path = path.trim();
                             if path.is_empty() {
-                                self.status = "Use /attach PATH to load a local PNG or JPEG".into();
+                                self.status = msg!(view.use_attach_path_to_load_a).into();
                                 return Command::None;
                             }
                             let path = path.to_owned();
@@ -2940,7 +2972,8 @@ impl App {
             let row = Rect::new(area.x, area.y, area.width, area.height.min(1));
             f.render_widget(
                 Paragraph::new(format!(
-                    "Files unavailable — {error} — retrying automatically"
+                    msg!(fmt view.files_unavailable_retrying_automatically),
+                    error = error
                 ))
                 .style(Style::default().fg(Color::Black).bg(Color::Yellow)),
                 row,
@@ -2971,8 +3004,16 @@ impl App {
             outer[0].height,
         );
         for (area, label, active) in [
-            (self.regions.browse, " Browse ", self.mode == Mode::Browse),
-            (self.regions.chat, " Agent Chat ", self.mode == Mode::Chat),
+            (
+                self.regions.browse,
+                msg!(view.browse),
+                self.mode == Mode::Browse,
+            ),
+            (
+                self.regions.chat,
+                msg!(view.agent_chat),
+                self.mode == Mode::Chat,
+            ),
         ] {
             f.render_widget(
                 Paragraph::new(label).style(if active {
@@ -2993,7 +3034,7 @@ impl App {
                 outer[0].height,
             );
             f.render_widget(
-                Paragraph::new(" F5 Planning ").style(Style::default().fg(Color::Gray)),
+                Paragraph::new(msg!(view.f5_planning)).style(Style::default().fg(Color::Gray)),
                 self.regions.planning,
             );
             self.regions.delivery = Rect::new(
@@ -3003,7 +3044,7 @@ impl App {
                 outer[0].height,
             );
             f.render_widget(
-                Paragraph::new(" F7 Delivery ").style(Style::default().fg(Color::Gray)),
+                Paragraph::new(msg!(view.f7_delivery)).style(Style::default().fg(Color::Gray)),
                 self.regions.delivery,
             );
             let (browser, files) = self.project_files.layout(outer[1], true);
@@ -3022,7 +3063,7 @@ impl App {
                 outer[0].height,
             );
             f.render_widget(
-                Paragraph::new(" F11 Recovery ").style(Style::default().fg(Color::Gray)),
+                Paragraph::new(msg!(view.recovery_tab)).style(Style::default().fg(Color::Gray)),
                 self.regions.recovery,
             );
         } else {
@@ -3076,8 +3117,13 @@ impl App {
                     .as_ref()
                     .and_then(|u| u.input_tokens)
                     .map(|n| n.to_string())
-                    .unwrap_or("not provided".into());
-                let rest = format!("{state} | ID:{id} | Context input: {input}");
+                    .unwrap_or(msg!(view.not_provided).into());
+                let rest = format!(
+                    msg!(fmt view.id_context_input),
+                    state = state,
+                    id = id,
+                    input = input
+                );
                 let available = (outer[2].width as usize).saturating_sub(rest.width() + 3);
                 let mut model = String::new();
                 for c in self.model.chars() {
@@ -3091,7 +3137,7 @@ impl App {
             }
         } else {
             format!(
-                "Auto refresh: 2s | F1 Help | {} | {}",
+                msg!(fmt view.auto_refresh_s_f1_help),
                 self.status, self.refresh_status
             )
         };
@@ -3146,7 +3192,7 @@ impl App {
             let mut block = Block::default()
                 .borders(Borders::ALL)
                 .title(menu.title.as_str());
-            let delete_label = "[ Delete selected ]";
+            let delete_label = msg!(view.delete_selected);
             let delete_width = delete_label.width() as u16;
             menu.delete_button = Rect::default();
             if menu.is_session_picker() && area.height >= 3 && area.width >= delete_width + 2 {
@@ -3212,7 +3258,7 @@ impl App {
             rows[0].width.min(8),
             rows[0].height,
         );
-        f.render_widget(Paragraph::new(" More ▾"), self.regions.more);
+        f.render_widget(Paragraph::new(msg!(view.more)), self.regions.more);
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
@@ -3269,7 +3315,7 @@ impl App {
                             Block::default()
                                 .borders(Borders::ALL)
                                 .border_style(Style::default().fg(border))
-                                .title("Documents"),
+                                .title(msg!(view.documents)),
                         )
                         .highlight_style(Style::default().bg(Color::DarkGray)),
                     columns[0],
@@ -3282,10 +3328,10 @@ impl App {
             .visible()
             .get(self.selected)
             .map(|d| match self.docs.review_state(&d.path) {
-                Some(state) => format!("Summary ({state}) · {}", d.title),
+                Some(state) => format!(msg!(fmt view.summary), d.title, state = state),
                 None => d.title.clone(),
             })
-            .unwrap_or("No documents".into());
+            .unwrap_or(msg!(view.no_documents).into());
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(if self.focus == Focus::Content {
@@ -3304,9 +3350,9 @@ impl App {
         );
         f.render_widget(
             Paragraph::new(if self.maximized {
-                "[ Restore ]"
+                msg!(view.restore)
             } else {
-                "[ Maximize]"
+                msg!(view.maximize)
             }),
             self.regions.maximize,
         );
@@ -3324,7 +3370,7 @@ impl App {
                 self.doc_cache = key;
             }
         } else {
-            self.document = markdown::render("No records in this view.", width);
+            self.document = markdown::render(msg!(view.no_records_in_this_view), width);
             self.doc_cache = (String::new(), 0);
         }
         self.scroll = self.scroll.min(
@@ -3410,17 +3456,17 @@ impl App {
         let width = popup.area.width.saturating_sub(2) as usize;
         let rows = if popup.items.is_empty() {
             vec![ListItem::new(if popup.file_searching {
-                "Searching project files…"
+                msg!(view.searching_project_files)
             } else if popup.file_query.as_deref() == Some("") {
-                "Type a filename or path"
+                msg!(view.type_a_filename_or_path)
             } else if popup.file_query.is_some() {
-                "No matching project files · Esc dismisses"
+                msg!(view.no_matching_project_files_esc_dismisses)
             } else if completion::answer_argument(&self.input).is_some() {
-                "No eligible matching questions in this Chat · Esc dismisses"
+                msg!(view.no_eligible_matching_questions_in_this)
             } else if popup.skill {
-                "No valid matching Skills · /skills lists errors"
+                msg!(view.no_valid_matching_skills_skills_lists)
             } else {
-                "No matching commands · Esc dismisses"
+                msg!(view.no_matching_commands_esc_dismisses)
             })]
         } else {
             popup
@@ -3443,15 +3489,15 @@ impl App {
                 .collect()
         };
         let title = format!(
-            "{} · ↑↓ select · Tab/Enter insert · Esc close",
+            msg!(fmt view.select_tab_enter_insert_esc_close),
             if popup.file_query.is_some() {
-                "Project files"
+                msg!(view.project_files)
             } else if completion::answer_argument(&self.input).is_some() {
-                "Questions in this Chat"
+                msg!(view.questions_in_this_chat)
             } else if popup.skill {
-                "Skills"
+                msg!(view.skills)
             } else {
-                "Commands"
+                msg!(view.commands)
             }
         );
         f.render_widget(Clear, popup.area);
@@ -3569,7 +3615,7 @@ impl App {
         self.regions.composer = rows[3];
         f.render_widget(
             Paragraph::new(transcript::ellipsize(
-                "Back to bottom · Esc",
+                msg!(view.back_to_bottom_esc),
                 self.regions.back_to_bottom.width as usize,
             ))
             .alignment(Alignment::Center)
@@ -3583,7 +3629,7 @@ impl App {
         let cancel_hint = cancel_hint && self.approval.is_none();
         let progress = if self.rewind_draft.is_some() && !self.busy {
             transcript::ellipsize(
-                "Editing checkpoint · Enter branches · Esc cancels",
+                msg!(view.editing_checkpoint_enter_branches_esc_cancels),
                 rows[2].width as usize,
             )
         } else {
@@ -3641,16 +3687,16 @@ impl App {
             f.render_widget(
                 Paragraph::new(vec![
                     Line::raw(format!(
-                        " Rewind · {} of {}",
+                        msg!(fmt view.rewind_of),
                         rewind.selected + 1,
                         rewind.indices.len()
                     )),
-                    Line::raw(" ← Earlier · → Later · Enter Edit · Esc Back"),
+                    Line::raw(msg!(view.earlier_later_enter_edit_esc_back)),
                     Line::raw(
                         rewind
                             .error
                             .as_deref()
-                            .unwrap_or(" Vault files and completed operations stay as recorded."),
+                            .unwrap_or(msg!(view.vault_files_and_completed_operations_stay)),
                     ),
                 ])
                 .style(bg),
@@ -3660,7 +3706,7 @@ impl App {
         }
         let mut x = rows[3].x;
         for (index, image) in self.attachments.iter().enumerate() {
-            let label = format!(" [Image {} · {} ×] ", index + 1, image.label());
+            let label = format!(msg!(fmt view.attachment_chip), index + 1, image.label());
             let width = (label.width() as u16).min(rows[3].right().saturating_sub(x));
             let chip = Rect::new(x, rows[3].y, width, rows[3].height.min(1));
             if width > 0 {
@@ -3671,7 +3717,7 @@ impl App {
         }
         if self.draft_read_pending {
             f.render_widget(
-                Paragraph::new(" Reading input… ").style(bg.fg(Color::Yellow)),
+                Paragraph::new(msg!(view.reading_input)).style(bg.fg(Color::Yellow)),
                 Rect::new(
                     x,
                     rows[3].y,
@@ -3719,10 +3765,8 @@ impl App {
         f.render_widget(Paragraph::new(lines).style(bg), inner);
         if self.input.text.is_empty() {
             f.render_widget(
-                Paragraph::new(
-                    "Message…  / commands · $ Skills · @ files · ↑ history · Ctrl+T details",
-                )
-                .style(bg.fg(Color::Gray)),
+                Paragraph::new(msg!(view.message_commands_skills_files_history_ctrl))
+                    .style(bg.fg(Color::Gray)),
                 inner,
             );
         }
