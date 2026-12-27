@@ -56,26 +56,24 @@ fn every_application_message_has_a_caller() {
     assert!(references.is_subset(&keys));
 }
 
-#[test]
-fn prompt_inventory_matches_embedded_files_and_exact_bytes() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let prompts = root.join("resources/prompts");
+fn checked_prompt_files(prompts: &Path, expected: &str) -> BTreeSet<String> {
     let mut files = BTreeSet::new();
     let mut sums = BTreeSet::new();
-    for entry in walkdir::WalkDir::new(&prompts) {
+    let manifest = prompts.join("SHA256SUMS");
+    for entry in walkdir::WalkDir::new(prompts) {
         let entry = entry.unwrap();
-        if entry.file_type().is_dir() || entry.file_name() == "SHA256SUMS" {
+        if entry.file_type().is_dir() || entry.path() == manifest {
             continue;
         }
         let path = entry.path();
         assert!(entry.file_type().is_file());
         let name = path
-            .strip_prefix(&prompts)
+            .strip_prefix(prompts)
             .unwrap()
             .to_str()
             .unwrap()
             .replace('\\', "/");
-        assert!(name.ends_with(".md"));
+        assert!(name.ends_with(".md"), "unexpected prompt file: {name}");
         let bytes = fs::read(path).unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(!text.trim().is_empty() && !text.contains('\r'), "{name}");
@@ -86,11 +84,40 @@ fn prompt_inventory_matches_embedded_files_and_exact_bytes() {
         sums.insert(format!("{}  {name}\n", pm_agent::workspace::hash(&bytes)));
         files.insert(name);
     }
-    let expected = include_str!("../resources/prompts/SHA256SUMS");
-    assert_eq!(
-        sums,
-        expected.split_inclusive('\n').map(String::from).collect()
-    );
+    let mut rows = BTreeSet::new();
+    for row in expected.split_inclusive('\n') {
+        assert!(
+            rows.insert(row.to_owned()),
+            "duplicate prompt manifest row: {row}"
+        );
+    }
+    assert_eq!(sums, rows);
+    files
+}
+
+const MANIFEST: &str = include_str!("../resources/prompts/SHA256SUMS");
+
+#[test]
+#[should_panic(expected = "duplicate prompt manifest row")]
+fn prompt_inventory_rejects_duplicate_rows() {
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/prompts");
+    let first = MANIFEST.split_inclusive('\n').next().unwrap();
+    checked_prompt_files(&prompts, &format!("{MANIFEST}{first}"));
+}
+
+#[test]
+#[should_panic(expected = "unexpected prompt file: task/SHA256SUMS")]
+fn prompt_inventory_rejects_nested_manifests() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("task")).unwrap();
+    fs::write(temp.path().join("task/SHA256SUMS"), "").unwrap();
+    checked_prompt_files(temp.path(), "");
+}
+
+#[test]
+fn prompt_inventory_matches_embedded_files_and_exact_bytes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = checked_prompt_files(&root.join("resources/prompts"), MANIFEST);
     let include =
         regex::Regex::new(r#"include_str!\(\s*"(?:\.\./)+resources/prompts/([^"]+)""#).unwrap();
     let mut referenced = BTreeSet::new();
