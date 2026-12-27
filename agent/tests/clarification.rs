@@ -827,3 +827,43 @@ fn open_management_context_survives_mode_switch_without_blocking_independent_wor
     workspace::atomic_write(&w.path(settings).unwrap(), old.as_bytes()).unwrap();
     assert_eq!(c::blockers(&w, target, None, &[]).unwrap().len(), 1);
 }
+
+#[test]
+fn decision_context_requires_an_exact_editable_managed_identity() {
+    let (_dir, w) = fixture();
+    for (path, kind, id) in [
+        ("04_Requirements/Behavior.md", "prd", "PRD-ONE"),
+        ("04_Requirements/Rule.md", "requirement", "REQ-ONE"),
+        ("05_Backlog/Work.md", "pbi", "PBI-ONE"),
+        ("08_Verification/Cases/Case.md", "testcase", "TC-ONE"),
+        ("09_Operations/Estimate.md", "delivery_plan", "PLAN-ONE"),
+    ] {
+        let meta = json!({"type":kind,"id":id,"version":4,"doc_status":"draft","title":"Print receipts","language":"en"});
+        let capture = || {
+            c::ask_metadata(
+                &w,
+                &json!({"question":"Which receipts?","blocking_scope":"records","affected_ids":[id],"draft_context":[path]}),
+                "QUESTION-TEST",
+                "test",
+            )
+        };
+        put(&w, path, meta.clone(), "# Print");
+        let anchor = capture().unwrap()["draft_context"][path].clone();
+        assert_eq!(
+            anchor,
+            json!({"kind":kind,"id":id,"version":4,"sha256":workspace::hash(w.read(path).unwrap().as_bytes())})
+        );
+        for (key, value) in [
+            ("version", json!(0)),
+            ("baseline_id", json!("BASE-1")),
+            ("doc_status", json!("approved")),
+            ("workflow_status", json!("approved")),
+            ("delivery_status", json!("done")),
+        ] {
+            let mut invalid = meta.clone();
+            invalid[key] = value;
+            put(&w, path, invalid, "# Protected");
+            assert!(capture().is_err(), "{kind} {key}");
+        }
+    }
+}

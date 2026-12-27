@@ -589,11 +589,7 @@ impl Workspace {
             );
             if crate::draft_lifecycle::managed(&meta) {
                 ensure!(
-                    draft_workflow(&meta)
-                        && meta["verified"].is_null()
-                        && meta["decision"].is_null()
-                        && (meta["delivery_status"].is_null()
-                            || meta["delivery_status"] == "proposed"),
+                    crate::draft_lifecycle::editable(&meta),
                     "Protected document {relative}. Use the governed change procedure"
                 );
             }

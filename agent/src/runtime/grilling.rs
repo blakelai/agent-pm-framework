@@ -2,9 +2,10 @@
 use super::*;
 pub(super) mod adoption;
 mod estimate;
+mod scope;
 use crate::{records, workspace::Document};
 pub(crate) use estimate::{applicability, applicability_for_edit, estimate_command};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Reply {
@@ -150,6 +151,13 @@ pub(super) struct Phase {
     transitions: BTreeMap<String, estimate::Transition>,
     replies: BTreeMap<String, Reply>,
     closed: BTreeMap<String, String>,
+    // Closed Question digest -> exact paths. Historical scope can prevent
+    // completion, but can never supply current authorization or adoption.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    published_scope: BTreeMap<String, BTreeSet<String>>,
+    // Only IDs without an existing draft_context anchor need a separate binding.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    published_bindings: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     held: BTreeMap<String, Reply>,
     last: Option<(String, String, String)>,
@@ -232,6 +240,10 @@ pub enum ClarificationReceipt {
     },
     StaleOrChanged {
         question: String,
+        // A verified Question can still bound completion when its evidence
+        // is stale. Never expose this scope as proof or a selectable target.
+        #[serde(skip)]
+        affected: Option<BTreeSet<String>>,
     },
     Published {
         question: String,
@@ -244,7 +256,7 @@ pub enum ClarificationReceipt {
         adoption: Vec<Value>,
         // UI scope only. Keep all affected records in the public receipt.
         #[serde(skip)]
-        brd_paths: std::collections::BTreeSet<String>,
+        draft_paths: BTreeSet<String>,
     },
 }
 
@@ -253,13 +265,13 @@ pub(super) fn staging_notice(path: &str) -> Value {
 }
 
 impl ClarificationReceipt {
-    pub(super) fn brd_targets(&self) -> impl Iterator<Item = (&str, &Value)> {
+    pub(super) fn draft_targets(&self) -> impl Iterator<Item = (&str, &Value)> {
         let scope = match self {
             Self::Published {
                 adoption,
-                brd_paths,
+                draft_paths,
                 ..
-            } => Some((adoption, brd_paths)),
+            } => Some((adoption, draft_paths)),
             _ => None,
         };
         scope.into_iter().flat_map(|(rows, paths)| {
@@ -270,8 +282,21 @@ impl ClarificationReceipt {
         })
     }
 
-    pub fn has_pending_brd(&self) -> bool {
-        self.brd_targets().any(|(_, row)| row["state"] == "pending")
+    pub(super) fn pending_for(&self, path: &str) -> bool {
+        match self {
+            Self::Published { adoption, .. } => adoption
+                .iter()
+                .any(|r| r["path"] == path && r["state"] != "reflected"),
+            Self::StaleOrChanged { affected, .. } => {
+                affected.as_ref().is_some_and(|paths| paths.contains(path))
+            }
+            _ => false,
+        }
+    }
+
+    pub fn has_pending_draft(&self) -> bool {
+        self.draft_targets()
+            .any(|(_, row)| row["state"] == "pending")
     }
 
     fn status(&self, zh: bool) -> String {
@@ -320,7 +345,7 @@ impl ClarificationReceipt {
                 (if zh { "尚未發布" } else { "Unpublished" }, question)
             }
             Self::Unresolved { question } => (if zh { "仍待釐清" } else { "Unresolved" }, question),
-            Self::StaleOrChanged { question } => (
+            Self::StaleOrChanged { question, .. } => (
                 if zh {
                     "已變更或無法核驗"
                 } else {
@@ -413,7 +438,7 @@ pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) 
         }
     }
     Ok(format!(
-        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. Publication does not establish adoption. A pending target may still need revision or review, even when cited. Reflected means an automated reviewer judged the current draft to apply the decision. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
+        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. Publication does not establish adoption. Apply each directly affected decision separately within task scope. For downstream dependencies recheck current upstream records and evidence without requiring a duplicate answer quote or a new Question. A pending target may still need revision or review, even when cited. Reflected means an automated reviewer judged the current draft to apply the decision. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
         serde_json::to_string(rows)?
     ))
 }
@@ -689,13 +714,15 @@ impl Session {
             if !self.phase.closed.contains_key(path) && !self.phase.has_reply(path) {
                 continue;
             }
+            let original = self.phase.closed.get(path);
+            let document = records::read(w, path).ok();
             let current = || -> Result<ClarificationReceipt> {
-                let d = records::read(w, path)?;
+                let d = document.as_ref().context("Question unavailable")?;
                 ensure!(d.metadata["session_id"] == self.id, "Session changed");
-                if let Some(hold) = self.held_reply(&d) {
+                if let Some(hold) = self.held_reply(d) {
                     return Ok(ClarificationReceipt::Held {
                         question: path.clone(),
-                        title: d.title,
+                        title: d.title.clone(),
                         disposition: if self
                             .phase
                             .replies
@@ -718,28 +745,26 @@ impl Session {
                         } else {
                             format!("{hold:?}")
                         },
-                        question_sha256: d.hash,
+                        question_sha256: d.hash.clone(),
                     });
                 }
-                if self.current_reply(&d) && d.metadata["workflow_status"] == "open" {
+                if self.current_reply(d) && d.metadata["workflow_status"] == "open" {
                     return Ok(ClarificationReceipt::Unpublished {
                         question: path.clone(),
                     });
                 }
-                ensure!(
-                    self.phase.closed.get(path) == Some(&d.hash),
-                    "Changed question"
-                );
+                ensure!(original == Some(&d.hash), "Changed question");
                 if d.metadata["workflow_status"] == "open" {
                     return Ok(ClarificationReceipt::Unresolved {
                         question: path.clone(),
                     });
                 }
                 ensure!(
-                    d.metadata["workflow_status"] == "resolved"
-                        && clarification::cleared(&records, &d),
+                    d.metadata["workflow_status"] == "resolved",
                     "Invalid resolution"
                 );
+                let affected = self.phase.current_scope(&records, d)?;
+                ensure!(clarification::cleared(&records, d), "Invalid resolution");
                 let file = records::string(&d.metadata, "answer_path")?;
                 ensure!(
                     file.starts_with("01_Sources/Assets/CLARIFICATION-"),
@@ -754,8 +779,9 @@ impl Session {
                     "Invalid published question identity"
                 );
                 let mut support = BTreeMap::new();
-                let text = Self::verified_decision(w, &records, &d, &mut support)?;
-                let (adoption, brd_paths) = adoption::targets(&records, &d, &saves, &support);
+                let text = Self::verified_decision(w, &records, d, &mut support)?;
+                let (adoption, draft_paths) =
+                    adoption::targets(&records, d, &affected, &saves, &support);
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
@@ -765,12 +791,13 @@ impl Session {
                     answer_sha256: hash(text.as_bytes()),
                     section: id.clone(),
                     adoption,
-                    brd_paths,
+                    draft_paths,
                 })
             };
             rows.push(
                 current().unwrap_or_else(|_| ClarificationReceipt::StaleOrChanged {
                     question: path.clone(),
+                    affected: scope::historical(self, &records, path, document.as_ref()),
                 }),
             );
         }
@@ -1132,11 +1159,16 @@ impl Session {
             clarification::write_version(w, &d, &text)?;
             checkpoint(i + 1)?;
         }
+        let index = records::Records::load(w)?;
         for (q, expected) in &final_hashes {
+            let question = records::read(w, q)?;
             ensure!(
-                records::read(w, q)?.hash == *expected,
+                question.hash == *expected,
                 "Question changed during publication: {q}"
             );
+            if p.notes.iter().any(|(path, _, _)| path == q) {
+                next.phase.capture_scope(&index, &question)?;
+            }
         }
         next.phase.closed.extend(final_hashes);
         next.complete_publication(&p, digest);
@@ -1204,6 +1236,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stale_scope_only_blocks_known_targets_and_never_supplies_proof() {
+        let original = "04_Requirements/PRD-A.md";
+        for known in [false, true] {
+            let receipt = ClarificationReceipt::StaleOrChanged {
+                question: "07_Decisions/Q-A.md".into(),
+                affected: known.then(|| BTreeSet::from([original.to_owned()])),
+            };
+            assert_eq!(receipt.pending_for(original), known);
+            assert!(!receipt.pending_for("04_Requirements/PRD-B.md"));
+            assert!(receipt.draft_targets().next().is_none());
+            assert_eq!(
+                serde_json::to_value(receipt).unwrap(),
+                json!({"state":"stale_or_changed","question":"07_Decisions/Q-A.md"})
+            );
+        }
+    }
+
+    #[test]
     fn publication_boundaries_follow_exact_assets_across_rounds_and_reopen() {
         let mut phase = Phase::default();
         phase.record_publication("first", "a".into(), "sha-a".into(), 12);
@@ -1227,7 +1277,7 @@ mod tests {
             resolution: "answer.md#QUESTION-a".into(),
             section: "QUESTION-a".into(),
             adoption: vec![],
-            brd_paths: Default::default(),
+            draft_paths: Default::default(),
         }];
         let call = |id: &str, tool: &str| json!({"type":"function_call","name":tool,"call_id":id,"arguments":json!({"path":q}).to_string()});
         let result = |id: &str| json!({"type":"function_call_output","call_id":id,"output":staging_notice(q).to_string()});

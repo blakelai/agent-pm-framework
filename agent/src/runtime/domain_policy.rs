@@ -1,4 +1,4 @@
-//! Readiness for a single selected BRD. Never a grant or a grounding verdict.
+//! Readiness for a single selected draft. Never a grant or a grounding verdict.
 use super::*;
 use crate::{
     records::{self, Records},
@@ -131,12 +131,19 @@ impl decision_draft::Selection {
             }
             return self.assess(w, &args);
         }
-        Self::discovery(w)
+        self.discovery(w)
     }
 
     // Absence of an entire required class is actionable. Presence never
     // establishes applicability. Avoid disclosing unrelated paths or titles.
-    pub(super) fn discovery(w: &Workspace) -> Readiness {
+    pub(super) fn discovery(&self, w: &Workspace) -> Readiness {
+        if !matches!(self.kind.as_str(), "brd" | "prd" | "requirement") {
+            return Readiness::Unknown {
+                next:
+                    "Inspect the current upstream records and supporting evidence before drafting."
+                        .into(),
+            };
+        }
         if let Ok(records) = Records::load(w) {
             let mut gaps = vec![];
             for (kind, label) in [
@@ -167,11 +174,30 @@ impl decision_draft::Selection {
         let m = &candidate.metadata;
         let pins = args["citations"].as_array().context("Missing citations")?;
         let mut gaps = vec![];
+        // Reuse the domain's traceability checks without requiring formal
+        // readiness or ownership for a work-in-progress draft.
+        for finding in validation::candidate_findings(&records, &candidate, &w.language()?) {
+            if finding.level == "ERROR"
+                && matches!(
+                    finding.code,
+                    "TRACEABILITY"
+                        | "PARENT_TYPE"
+                        | "WORK_TYPE"
+                        | "WORK_ORIGIN"
+                        | "REQUIREMENT_LINK"
+                        | "AC_REQUIRED"
+                        | "AC_COVERAGE"
+                        | "TEST_TRACE"
+                )
+            {
+                gaps.push(format!("{}: {}", finding.code, finding.message));
+            }
+        }
         let names = m["contexts"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if names.is_empty() {
+        if names.is_empty() && matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
             gaps.push("contexts".into());
         }
         for name in names {
@@ -204,9 +230,11 @@ impl decision_draft::Selection {
                 gaps.push(format!("glossary citation {}", doc.path));
             }
         }
-        if records::evidence_links("brd", m).is_err() {
+        if records::evidence_links(&self.kind, m).is_err() {
             gaps.push("evidence (EVD)".into());
-        } else {
+        } else if matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
+            && !m["evidence"].is_null()
+        {
             for doc in records.targets(m.get("evidence"), &["evidence"])? {
                 if let Some(f) = validation::evidence_errors(&records, &doc).first() {
                     bail!("{} {} {}", doc.path, f.code, f.message);

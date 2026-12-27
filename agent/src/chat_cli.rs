@@ -21,8 +21,8 @@ use tokio_util::sync::CancellationToken;
 #[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
-    /// Preview a single BRD applying a published decision. Choose create, revise or standalone revise-only.
-    #[arg(long,num_args=3,value_names=["ACTION","QUESTION_ID","BRD_PATH"],requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","skills","review_source"])]
+    /// List published targets with list, or preview one with create|revise|revise-only QUESTION_ID PATH.
+    #[arg(long,num_args=1..=3,value_name="ACTION",requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","skills","review_source"])]
     decision_draft: Vec<String>,
     /// Review the phase conclusion, or supply its exact displayed digest to save.
     #[arg(long, num_args=0..=1, default_missing_value="preview", requires="session",conflicts_with_all=["prompt","answer","images","approve","deny","apply_draft","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
@@ -107,6 +107,45 @@ async fn run_chat(
     let config = config.unwrap_or(&default_config);
     let lock = WorkspaceLock::acquire(&workspace)?;
 
+    if args.decision_draft == ["list"] {
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
+        let saved: Session = store.load(args.session.as_deref().context("Session required")?)?;
+        let options = saved.draft_options(&workspace)?;
+        if args.json {
+            let available = options
+                .available
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "question_id":c.question_id(),"title":c.title,
+                        "target":c.target(),"action":c.action()
+                    })
+                })
+                .collect::<Vec<_>>();
+            println!(
+                "{}",
+                serde_json::json!({"available":available,"blocked":options.blocked,"adopted":options.adopted})
+            );
+        } else {
+            println!("Continue the original task or select one target for preview.");
+            for c in options.available {
+                println!(
+                    "{} · --decision-draft {} {} {:?}",
+                    c.title,
+                    c.action(),
+                    c.question_id(),
+                    c.target()
+                );
+            }
+            for row in options.blocked {
+                println!("Blocked · {row}");
+            }
+            for row in options.adopted {
+                println!("Adopted · {row}");
+            }
+        }
+        return Ok(0);
+    }
     if let Some(id) = &args.exclude_question {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
         let mut session: Session =

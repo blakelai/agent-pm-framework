@@ -99,9 +99,7 @@ impl Session {
         }
         for artifact in &task.artifacts {
             let path = &artifact.path;
-            let pending = receipts.iter().any(|receipt| matches!(receipt,
-                ClarificationReceipt::Published { adoption, .. }
-                    if adoption.iter().any(|row| row["path"] == *path && row["state"] != "reflected")));
+            let pending = receipts.iter().any(|r| r.pending_for(path));
             if let Some(d) = records.active.iter().find(|d| &d.path == path)
                 && matches!(
                     artifact.state,

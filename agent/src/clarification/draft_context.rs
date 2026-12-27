@@ -14,11 +14,8 @@ struct Anchor {
 impl Anchor {
     fn read(d: &Document) -> Result<Self> {
         ensure!(
-            d.metadata["doc_status"] == "draft"
-                && d.metadata["baseline_id"].is_null()
-                && (d.kind == "brd"
-                    || (d.kind == "delivery_plan" && d.metadata["advisory_only"] == true)),
-            "Expected a BRD or advisory delivery plan draft"
+            crate::draft_lifecycle::editable(&d.metadata),
+            "Expected an editable managed draft"
         );
         Ok(Self {
             id: records::string(&d.metadata, "id")?,
@@ -39,6 +36,7 @@ pub(super) fn capture(records: &Records, meta: &Value, paths: Vec<String>) -> Re
     );
     let mut anchors = BTreeMap::new();
     for path in roots {
+        records.draft_target(&path)?;
         anchors.insert(
             path.clone(),
             Anchor::read(&records::read(&records.workspace, &path)?)?,

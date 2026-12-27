@@ -4,8 +4,8 @@ use crate::workspace::{Workspace, hash, note, parse_note};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-fn root(meta: &Value) -> Option<&'static str> {
-    match meta["type"].as_str()? {
+fn root(kind: &str) -> Option<&'static str> {
+    match kind {
         "brd" | "prd" | "requirement" => Some("04_Requirements/"),
         "pbi" => Some("05_Backlog/"),
         "testcase" => Some("08_Verification/Cases/"),
@@ -15,7 +15,43 @@ fn root(meta: &Value) -> Option<&'static str> {
 }
 
 pub(crate) fn managed(meta: &Value) -> bool {
-    root(meta).is_some()
+    meta["type"].as_str().and_then(root).is_some()
+}
+
+pub(crate) fn planned_kind(path: &str) -> Option<&'static str> {
+    let (prefix, key) = path
+        .rsplit('/')
+        .next()?
+        .strip_suffix(".md")?
+        .split_once('-')?;
+    if key.is_empty() {
+        return None;
+    }
+    Some(match prefix {
+        "BRD" => "brd",
+        "PRD" => "prd",
+        "REQ" => "requirement",
+        "PBI" => "pbi",
+        "TC" => "testcase",
+        "PLAN" => "delivery_plan",
+        _ => return None,
+    })
+}
+
+pub(crate) fn accepts(path: &str, kind: &str, existing: Option<&Value>) -> bool {
+    root(kind).is_some_and(|section| path.starts_with(section))
+        || existing.is_some_and(|m| managed(m) && crate::grounding::discussion_pair(m, path))
+}
+
+pub(crate) fn editable(meta: &Value) -> bool {
+    managed(meta)
+        && meta["id"] != "REPORT-PLAN"
+        && meta["doc_status"] == "draft"
+        && meta["baseline_id"].is_null()
+        && crate::workspace::draft_workflow(meta)
+        && meta["verified"].is_null()
+        && meta["decision"].is_null()
+        && (meta["delivery_status"].is_null() || meta["delivery_status"] == "proposed")
 }
 
 fn effective(mut meta: Value) -> Value {
@@ -66,14 +102,14 @@ pub(crate) fn prepare(
     candidate: String,
 ) -> Result<String> {
     let (mut meta, body) = parse_note(&candidate)?;
-    let Some(section) = root(&meta) else {
+    let kind = meta["type"].as_str().unwrap_or_default();
+    let Some(section) = root(kind) else {
         return Ok(candidate);
     };
     ensure!(
         // An existing discussion plan may live beside its BRD. Preserve
         // that exact identity without authorizing new plans in the old section.
-        path.starts_with(section)
-            || expected.is_some() && crate::grounding::discussion_pair(&meta, path),
+        accepts(path, kind, expected.map(|_| &meta)),
         "{path}: save this draft under {section}"
     );
     let validate = |m: &Value| -> Result<()> {

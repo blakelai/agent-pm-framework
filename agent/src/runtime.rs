@@ -372,7 +372,8 @@ impl Session {
                     if records.is_none() {
                         records = Some(crate::records::Records::load(w)?);
                     }
-                    q.resolved = clarification::cleared(records.as_ref().unwrap(), &d);
+                    let index = records.as_ref().unwrap();
+                    q.resolved = clarification::cleared(index, &d);
                 }
             } else {
                 q.resolved = d.metadata["workflow_status"] == "resolved" && q.answer.is_some();
@@ -2001,7 +2002,7 @@ impl Runtime {
                     attempted_decision_write = s.pending[0].name == "write_draft";
                     ensure!(
                         !attempted_decision_write || s.pending.len() == 1,
-                        "Submit a single BRD write as the final call"
+                        "Submit a single draft write as the final call"
                     );
                 }
                 let mut call = s.pending[0].clone();

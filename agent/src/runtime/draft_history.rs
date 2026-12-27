@@ -82,13 +82,13 @@ impl DraftSave {
         let review = self
             .review(s)?
             .filter(|r| r.packet.path == selection.target)
-            .context("Missing verified BRD review")?;
+            .context("Missing verified draft review")?;
         let meta = parse_note(&review.packet.candidate)?.0;
         let version = records::positive_version(&meta)?;
         ensure!(
             review.execution_id.as_deref() == Some(self.execution_id.as_str())
                 && selection.matches_draft(&meta),
-            "Invalid BRD save identity"
+            "Invalid draft save identity"
         );
         Ok((review, version))
     }
@@ -315,12 +315,12 @@ impl Session {
                 continue;
             }
             let execution = self.tool_execution_at(index, wire);
-            // Ordinary BRDs can be saved without a preview. Their isolated
+            // Ordinary drafts can be saved without a preview. Their isolated
             // review identifies the target even if the ledger row is missing.
             if result["applied_preview"]["path"] == target
                 || execution.is_some_and(|id| reviewed.contains(id))
             {
-                let id = execution.context("Missing BRD execution")?;
+                let id = execution.context("Missing draft execution")?;
                 saves.push((id, output));
             }
         }
@@ -384,7 +384,7 @@ impl Session {
                             .pending
                             .first()
                             .is_some_and(|p| p.local_id() == call.call_id),
-                    "Unresolved BRD write in the tool ledger"
+                    "Unresolved draft write in the tool ledger"
                 );
             }
             if call.status != "completed" {
@@ -399,22 +399,22 @@ impl Session {
             }
             ensure!(
                 outputs.next() == Some((call.call_id.as_str(), output)),
-                "Missing or inconsistent BRD save history"
+                "Missing or inconsistent draft save history"
             );
             ensure!(
                 operation.is_some_and(|(start, previous)| start >= at && previous == &cursor),
-                "BRD save belongs to a different decision or target"
+                "Draft save belongs to a different decision or target"
             );
             cursor.advance(w, self, &save)?;
             last = Some(call.call_id);
         }
-        ensure!(outputs.next().is_none(), "Missing BRD save receipt");
+        ensure!(outputs.next().is_none(), "Missing draft save receipt");
         if let Some(id) = last {
             ensure!(
                 self.reviewed_save(w, &cursor.target)
                     .and_then(|r| r.execution_id.as_ref())
                     == Some(&id),
-                "Missing verified BRD save"
+                "Missing verified draft save"
             );
         }
         Ok(cursor)

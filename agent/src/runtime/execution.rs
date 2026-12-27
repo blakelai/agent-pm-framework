@@ -102,11 +102,11 @@ impl Session {
             Step::Text(_) => match self.operation.as_ref().and_then(|op| op.pause.clone()) {
                 Some(required @ (Readiness::ReviseRequired { .. } | Readiness::NeedsDecision { .. })) => required,
                 _ => Readiness::NoProgress {
-                    next: "No preview or save. Check the selected evidence and use /continue to resume this BRD or enter a separate request.".into(),
+                    next: "No preview or save. Check the selected evidence and use /continue to resume this draft or enter a separate request.".into(),
                 },
             },
             Step::InvalidCandidate => Readiness::Unsupported {
-                next: "No BRD preview. Check the tool result and current scope before continuing.".into(),
+                next: "No draft preview. Check the tool result and current scope before continuing.".into(),
             },
             Step::RepeatedDiscovery => Readiness::NoProgress {
                 next: "Repeated discovery returned no new information. Check the selected sources and scope before continuing.".into(),
@@ -185,14 +185,11 @@ impl Runtime {
         if s.selection().is_some() && s.last_output.trim().is_empty() {
             s.provider_stop(continuation::Stop::Empty);
             bail!(
-                "No output for the selected BRD. Inspect saved work and use /continue to resume."
+                "No output for the selected draft. Inspect saved work and use /continue to resume."
             );
         }
-        if s.selection().is_some() {
-            s.advance(
-                Step::Text(decision_draft::Selection::discovery(&self.workspace)),
-                events,
-            );
+        if let Some(selection) = s.selection() {
+            s.advance(Step::Text(selection.discovery(&self.workspace)), events);
             return Ok(AuthorStep::EndTurn);
         }
         self.refresh_questions(s)?;
