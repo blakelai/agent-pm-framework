@@ -193,6 +193,35 @@ impl Session {
         Ok(Checkpoint { execution_id: None })
     }
 
+    // Physical artifact projection keeps ordinary receipts even without
+    // semantic proof. Advance through a renewal chain only if its tip also
+    // wins the path-scoped chronology check against that last receipt.
+    pub(crate) fn project_renewals(
+        &self,
+        w: &Workspace,
+        saved: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        let mut projected = saved.clone();
+        let reviews = self.reviewed_saves(w)?;
+        for change in self.committed_source_changes(w) {
+            if let Some(current) = projected.get_mut(change.path)
+                && (current == change.before
+                    || saved
+                        .get(change.path)
+                        .is_some_and(|digest| digest == change.before))
+            {
+                current.clone_from(&change.review.candidate_sha256);
+                if reviews
+                    .get(change.path)
+                    .is_some_and(|r| std::ptr::eq(*r, change.review))
+                {
+                    saved.insert(change.path.to_owned(), current.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Session-wide proof includes finalized renewals. Path and candidate
     // identity are historical facts even when today's source pins are stale.
     pub(super) fn reviewed_saves<'a>(

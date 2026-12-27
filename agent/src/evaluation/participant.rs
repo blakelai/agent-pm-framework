@@ -153,13 +153,7 @@ fn receipts(
         }
         actions.push(action);
     }
-    for change in s.committed_source_changes(w) {
-        if let Some(current) = saved.get_mut(change.path)
-            && current == change.before
-        {
-            *current = change.review.candidate_sha256.clone();
-        }
-    }
+    s.project_renewals(w, &mut saved)?;
     // Published decisions clear the pending answer. Read the same durable
     // receipt as Chat without exporting its resolution or question text.
     let questions:Vec<_>=s.clarification_receipts(w)?.into_iter().map(|receipt| {

@@ -11493,7 +11493,7 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                             assert_eq!(status(), "pending");
                             continue;
                         }
-                        let observe = || async {
+                        let projection = || async {
                             let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
                                 .arg("--vault")
                                 .arg(&w.root)
@@ -11507,8 +11507,24 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                                 String::from_utf8_lossy(&out.stderr)
                             );
                             let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-                            report["questions"][2]["adoption"][0]["state"].clone()
+                            let credit = report["checks"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .find(|v| v["id"] == "testcase")
+                                .unwrap()["outcome"]
+                                .clone();
+                            (
+                                report["questions"][2]["adoption"][0]["state"].clone(),
+                                credit,
+                            )
                         };
+                        let observe = || async { projection().await.0 };
+                        assert_eq!(projection().await, (json!("reflected"), json!("pass")));
+                        assert_eq!(
+                            workspace::parse_note(&last.packet.candidate).unwrap().0["version"],
+                            1
+                        );
                         // Recovery retains the checkpoint frozen before the write.
                         let mut legacy = done.clone();
                         let acceptance = legacy["phase"]["source_acceptances"]
@@ -11604,6 +11620,14 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                         store.save(&id, &original).unwrap();
                         assert_eq!(w.read(case).unwrap(), last.packet.candidate);
                         assert_eq!(modified(), written_after_drift);
+                        // A later ordinary receipt can restore the exact bytes
+                        // from before the renewal. Physical credit follows it,
+                        // even though this execution has no adoption proof.
+                        save(case, &old);
+                        record("restored-old", case);
+                        assert_eq!(projection().await, (json!("pending"), json!("pass")));
+                        save(case, &last.packet.candidate);
+                        assert_eq!(projection().await, (json!("pending"), json!("fail")));
                         assert_eq!(requests.lock().unwrap().len(), count);
                     }
                     continue;
