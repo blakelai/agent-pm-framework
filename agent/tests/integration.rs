@@ -11293,6 +11293,23 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
             for target in [dev, qa, case] {
                 seed_save(target);
             }
+            if decision_case {
+                // A legacy revision before native renewal has no review ordinal.
+                // Preserve the actual predecessor hash, even on a byte-identical edit.
+                let args =
+                    json!({"path":case,"expected_hash":pin(case)["sha256"],"content":case_doc});
+                store
+                    .begin_call(&id, "legacy-revision", "write_draft", &args.to_string())
+                    .unwrap();
+                store
+                    .finish_call(
+                        &id,
+                        "legacy-revision",
+                        "completed",
+                        &json!({"status":"draft_saved","sha256":pin(case)["sha256"]}).to_string(),
+                    )
+                    .unwrap();
+            }
             save(input, current);
             let rejected = |params: Vec<&str>| {
                 let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
@@ -11426,6 +11443,9 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                         db.execute_batch("DROP TRIGGER fail_commit").unwrap();
                         let pending = serde_json::to_value(load()).unwrap();
                         assert_eq!(pending["phase"]["source_journal"]["packet"], old_digest);
+                        let checkpoint =
+                            &pending["phase"]["source_journal"]["acceptance"]["draft_checkpoint"];
+                        assert_eq!(checkpoint["execution_id"], "legacy-revision");
                         assert_eq!(w.read(case).unwrap(), last.packet.candidate);
                         assert_eq!(status(), "pending");
                         let apply = vec!["--review-source", case, "--accept-source", token];
@@ -11470,6 +11490,47 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                             assert_eq!(status(), "pending");
                             continue;
                         }
+                        let observe = || async {
+                            let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                                .arg("--vault")
+                                .arg(&w.root)
+                                .args(["eval", "observe", "--case", "brownfield", "--fixed"])
+                                .output()
+                                .await
+                                .unwrap();
+                            assert!(
+                                out.status.success(),
+                                "{}",
+                                String::from_utf8_lossy(&out.stderr)
+                            );
+                            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                            report["questions"][2]["adoption"][0]["state"].clone()
+                        };
+                        // Recovery retains the checkpoint frozen before the write.
+                        let mut legacy = done.clone();
+                        let acceptance = legacy["phase"]["source_acceptances"]
+                            .as_array_mut()
+                            .unwrap()
+                            .last_mut()
+                            .unwrap();
+                        assert_eq!(acceptance["draft_checkpoint"], *checkpoint);
+                        acceptance
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("draft_checkpoint");
+                        store.save(&id, &legacy).unwrap();
+                        // Without a checkpoint this repeat is ambiguous. The
+                        // original create alone still proves the legacy input.
+                        assert_eq!(observe().await, "pending");
+                        let move_revision = |from: &str, to: &str| {
+                            assert_eq!(db.execute("UPDATE ledger SET session=?2 WHERE session=?1 AND call_id='legacy-revision'", [from,to]).unwrap(),1);
+                        };
+                        move_revision(&id, "other-session");
+                        assert_eq!(observe().await, "reflected");
+                        store.save(&id, &done).unwrap();
+                        assert_eq!(observe().await, "pending");
+                        move_revision("other-session", &id);
+                        assert_eq!(observe().await, "reflected");
                         assert_eq!(status(), "reflected");
                         let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
                             .await
@@ -11500,22 +11561,6 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                         // A subsequent local execution can't borrow its packet,
                         // even when the saved bytes and packet digest repeat.
                         let written_after_drift = modified();
-                        let observe = || async {
-                            let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
-                                .arg("--vault")
-                                .arg(&w.root)
-                                .args(["eval", "observe", "--case", "brownfield", "--fixed"])
-                                .output()
-                                .await
-                                .unwrap();
-                            assert!(
-                                out.status.success(),
-                                "{}",
-                                String::from_utf8_lossy(&out.stderr)
-                            );
-                            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
-                            report["questions"][2]["adoption"][0]["state"].clone()
-                        };
                         let record = |execution: &str, path: &str| {
                             let args = json!({"path":path,"expected_hash":pin(path)["sha256"],"content":w.read(path).unwrap()});
                             let receipt = json!({"status":"draft_saved","sha256":pin(path)["sha256"],"grounding_review":{"packet_sha256":last.packet_sha256}});

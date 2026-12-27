@@ -8,6 +8,13 @@ use continuation::ArchivedSelection;
 use decision_draft::Selection;
 use std::collections::BTreeMap;
 
+// Source renewals have no ledger row. Distinguish an empty path at
+// confirmation from an old session with no checkpoint at all.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Checkpoint {
+    execution_id: Option<String>,
+}
+
 pub(super) struct DraftSave {
     pub(super) execution_id: String,
     pub(super) args: Value,
@@ -15,6 +22,13 @@ pub(super) struct DraftSave {
 }
 
 impl DraftSave {
+    fn completed(call: &CallRecord) -> Result<Option<Self>> {
+        if call.name != "write_draft" || call.status != "completed" {
+            return Ok(None);
+        }
+        Self::parse(call, call.result.as_deref().context("Missing result")?)
+    }
+
     // The caller has already selected completed native write_draft calls.
     fn parse(call: &CallRecord, raw: &str) -> Result<Option<Self>> {
         let result: Value = serde_json::from_str(raw)?;
@@ -164,69 +178,73 @@ impl Session {
         Ok(history)
     }
 
+    // Audit evidence is read-only. If unavailable, the caller can still
+    // confirm a source change but has only legacy evidence for its order.
+    pub(super) fn draft_checkpoint(&self, store: &Store, path: &str) -> Result<Checkpoint> {
+        for call in store.calls(&self.id)?.iter().rev() {
+            if let Some(save) = DraftSave::completed(call)?
+                && save.path()? == path
+            {
+                return Ok(Checkpoint {
+                    execution_id: Some(save.execution_id),
+                });
+            }
+        }
+        Ok(Checkpoint { execution_id: None })
+    }
+
     // Session-wide proof includes finalized renewals. Path and candidate
     // identity are historical facts even when today's source pins are stale.
     pub(super) fn reviewed_saves<'a>(
         &'a self,
         w: &'a Workspace,
     ) -> Result<BTreeMap<String, &'a grounding::Observation>> {
-        enum Latest<'a> {
-            Reviewed(&'a grounding::Observation),
-            Initial(String),
-            Unverified,
-        }
+        let mut saved = BTreeMap::new();
         if self.draft_reviews.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(saved);
         }
-        let mut latest = BTreeMap::new();
+        let mut unmatched = BTreeMap::new();
         let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
         for call in store.calls(&self.id)? {
-            if call.name != "write_draft" || call.status != "completed" {
-                continue;
-            }
-            let raw = call.result.as_deref().context("Missing result")?;
-            let Some(save) = DraftSave::parse(&call, raw)? else {
+            let Some(save) = DraftSave::completed(&call)? else {
                 continue;
             };
-            let path = save.path()?;
-            // Ledger order decides which ordinary execution counts. Keep a
-            // missing proof distinct from a path with no ordinary writes.
-            let tip = if let Some(review) = save.review(self)? {
-                Latest::Reviewed(review)
-            } else if !latest.contains_key(path)
-                && save.args.get("expected_hash") == Some(&Value::Null)
-                && save.result.get("grounding_review").is_none()
-                && let Some(sha) = save.result["sha256"].as_str()
-            {
-                // A legacy create has no review ordinal. It can only be
-                // the input to a confirmed renewal, never proof on its own.
-                Latest::Initial(sha.to_owned())
+            let path = save.path()?.to_owned();
+            let prior = saved.remove(&path);
+            let gap = unmatched.remove(&path);
+            if let Some(review) = save.review(self)? {
+                saved.insert(path, review);
             } else {
-                Latest::Unverified
-            };
-            latest.insert(path.to_owned(), tip);
-        }
-        // Renewals have no ledger ordinal. Compare verified review requests
-        // across routes, never a ledger ID with a request number. An unmatched
-        // successor cannot be ordered by borrowing an older review's hash.
-        for (path, before, review) in self.committed_source_changes(w) {
-            let newer = match latest.get(path) {
-                None => true,
-                Some(Latest::Reviewed(prior)) => prior.request_number < review.request_number,
-                Some(Latest::Initial(sha)) => sha == before,
-                Some(Latest::Unverified) => false,
-            };
-            if newer {
-                latest.insert(path.to_owned(), Latest::Reviewed(review));
+                // Before checkpoints, only a sole unreviewed create can
+                // independently establish the input to the renewal.
+                let legacy_create = save.result["sha256"]
+                    .as_str()
+                    .filter(|_| {
+                        prior.is_none()
+                            && gap.is_none()
+                            && save.args.get("expected_hash") == Some(&Value::Null)
+                            && save.result.get("grounding_review").is_none()
+                    })
+                    .map(str::to_owned);
+                unmatched.insert(path, (save.execution_id, legacy_create));
             }
         }
-        Ok(latest
-            .into_iter()
-            .filter_map(|(path, tip)| match tip {
-                Latest::Reviewed(review) => Some((path, review)),
-                _ => None,
-            })
-            .collect())
+        // An unmatched write has no review ordinal. Every renewal must
+        // independently cross that gap using its own confirmed checkpoint.
+        // Compare only verified reviews on the shared request timeline.
+        for change in self.committed_source_changes(w) {
+            let prior = saved.get(change.path);
+            let ordered = match (unmatched.get(change.path), change.checkpoint) {
+                (Some((id, _)), Some(c)) => c.execution_id.as_ref() == Some(id),
+                (Some((_, create)), None) => create.as_deref() == Some(change.before),
+                (None, Some(c)) if prior.is_none() => c.execution_id.is_none(),
+                _ => true,
+            };
+            if ordered && prior.is_none_or(|r| r.request_number < change.review.request_number) {
+                saved.insert(change.path.to_owned(), change.review);
+            }
+        }
+        Ok(saved)
     }
 
     // A later review can have an identical packet but a different judgment.
