@@ -66,6 +66,57 @@ pub(crate) fn active_evidence<'a>(records: &'a Records, path: &str) -> Option<&'
     })
 }
 
+#[derive(Clone, Copy, serde::Serialize)]
+pub(crate) struct EvidencePin<'a> {
+    pub path: &'a str,
+    pub sha256: &'a str,
+}
+
+/// A known claim still needs a direct pin when its origin cannot be verified.
+/// Resolve origins only after the caller's eligibility or duplicate checks.
+pub(crate) struct EvidenceCitation<'a> {
+    pub id: &'a str,
+    pub pin: EvidencePin<'a>,
+    pub document: &'a Document,
+    records: &'a Records,
+}
+
+pub(crate) struct EvidenceOrigins {
+    pub pins: Vec<(String, String)>,
+    pub archive: Option<Value>,
+}
+
+pub(crate) fn evidence_citation<'a>(
+    records: &'a Records,
+    path: &str,
+) -> Option<EvidenceCitation<'a>> {
+    let claim = active_evidence(records, path)?;
+    Some(EvidenceCitation {
+        id: claim.id.as_deref()?,
+        pin: EvidencePin {
+            path: &claim.path,
+            sha256: &claim.hash,
+        },
+        document: claim,
+        records,
+    })
+}
+
+impl EvidenceCitation<'_> {
+    pub fn origins(&self, citations: &[Value]) -> Result<EvidenceOrigins> {
+        let pins = evidence_originals(self.records, self.document, citations)?;
+        let archive = match pins.as_slice() {
+            [(asset, sha), (text, text_sha)] if sources::document_archive(asset) => Some(json!({
+                "original": EvidencePin { path: asset, sha256: sha },
+                "extraction": EvidencePin { path: text, sha256: text_sha },
+                "locator": self.document.metadata["locator"],
+            })),
+            _ => None,
+        };
+        Ok(EvidenceOrigins { pins, archive })
+    }
+}
+
 /// Return the exact pins required for the declared claim. Research notes
 /// already carry their own recursive sources, checked by the packet builder.
 pub(crate) fn evidence_originals(
