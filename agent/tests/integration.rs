@@ -16773,7 +16773,17 @@ async fn workflow_brownfield_asset_typo() {
     }
 }
 
+#[tokio::test]
+async fn workflow_preview_follows_the_parent_across_a_selected_decision() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol.clone(), WorkflowCase::Preview).await;
+        workflow_replay(protocol, WorkflowCase::LatePreview).await;
+    }
+}
+
 enum WorkflowCase {
+    Preview,
+    LatePreview,
     Typo,
     Docx,
     Recent,
@@ -16788,8 +16798,15 @@ enum WorkflowCase {
 
 async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     let short = matches!(case, WorkflowCase::Short);
+    let preview_parent = matches!(case, WorkflowCase::Preview | WorkflowCase::LatePreview);
     let standalone = matches!(case, WorkflowCase::Standalone);
     let objective = match protocol {
+        _ if matches!(case, WorkflowCase::Preview) => {
+            "[preview-drafts] $pm-workflow Deliver receipt printing.\nDeliverables: BRD -> PRD -> plan"
+        }
+        _ if preview_parent => {
+            "$pm-workflow Deliver receipt printing.\nDeliverables: BRD -> PRD -> plan"
+        }
         _ if short => "$pm-workflow Deliver receipt printing.\nDeliverables: BRD -> PRD",
         Protocol::ChatCompletions => {
             "$pm-workflow Deliver receipt printing.\nBRD -> PRD -> REQ/PBI/TC -> plan"
@@ -16862,6 +16879,18 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             replies.push_front(reply("", vec![call(0, "baseline", "write_draft", args)]));
         }
         run(vec![objective]).await;
+        if matches!(case, WorkflowCase::Preview) {
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let token = store
+                .load::<Session>(&id)
+                .unwrap()
+                .draft_preview
+                .unwrap()
+                .id;
+            assert!(!w.path(brd).unwrap().exists());
+            run(vec!["--session", &id, "--apply-draft", &token]).await;
+        }
         assert_eq!(
             workspace::parse_note(&w.read(brd).unwrap()).unwrap().0["version"],
             1
@@ -16953,6 +16982,13 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         );
     }
     store.save(&id, &compact).unwrap();
+    // Synthetic persisted intent without a marker in the original objective.
+    // A new ordinary CLI prompt would instead start an independent task.
+    if matches!(case, WorkflowCase::LatePreview | WorkflowCase::Standalone) {
+        let mut state = store.load::<Value>(&id).unwrap();
+        state["preview_drafts"] = json!(true);
+        store.save(&id, &state).unwrap();
+    }
     let revise = [
         "--decision-draft",
         "revise",
@@ -17083,6 +17119,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         .chat(if typo { &[] } else { &selection }, true)
         .await;
     if standalone {
+        assert!(store.load::<Value>(&id).unwrap()["preview_drafts"].is_null());
         assert!(preview["task"].get("parent_id").is_none());
         let token = preview["pending"]["preview_id"].as_str().unwrap();
         let result = fixture.chat(&["--apply-draft", token], true).await;
@@ -17736,6 +17773,60 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         for unit in check["assessments"].as_array_mut().unwrap() {
             unit["applies_decisions"] = Value::Null;
         }
+    }
+    if preview_parent {
+        let mut previous = preview_id.to_owned();
+        for (kind, target) in [("prd", prd), ("plan", "09_Operations/PLAN-PRINT.md")] {
+            let mut args = proposal.clone();
+            if kind == "plan" {
+                args["path"] = json!(target);
+                args["content"] = json!(
+                    content
+                        .replace("PRD-PRINT", "PLAN-PRINT")
+                        .replace("\"prd\"", "\"plan\"")
+                );
+            }
+            let count = observed.lock().unwrap().len();
+            queue.lock().unwrap().extend([
+                reply("", vec![call(0, kind, "write_draft", args)]),
+                reply(
+                    "",
+                    vec![call(0, "check", "submit_grounding_review", check.clone())],
+                ),
+                reply("Saved.", vec![]),
+            ]);
+            let paused = fixture.chat(&[], true).await;
+            assert_eq!(paused["task"]["id"], task["id"]);
+            assert!(!w.path(target).unwrap().exists());
+            let token = paused["pending"]["preview_id"].as_str().unwrap();
+            assert_ne!(token, previous);
+            fixture.chat(&["--apply-draft", &previous], false).await;
+            assert!(!w.path(target).unwrap().exists());
+            assert_eq!(observed.lock().unwrap().len(), count + 2);
+            let candidate = store
+                .load::<Session>(&id)
+                .unwrap()
+                .draft_reviews
+                .last()
+                .unwrap()
+                .packet
+                .candidate
+                .clone();
+            let saved = fixture.chat(&["--apply-draft", token], true).await;
+            assert_eq!(saved["task"]["id"], task["id"]);
+            assert_eq!(w.read(target).unwrap(), candidate);
+            assert_eq!(
+                saved["task"]["artifacts"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .unwrap()["sha256"],
+                pin(target)["sha256"]
+            );
+            previous = token.to_owned();
+        }
+        server.abort();
+        return;
     }
     queue.lock().unwrap().extend([
         reply("", vec![call(0, "prd", "write_draft", proposal)]),
@@ -21871,5 +21962,109 @@ async fn active_goal_keeps_preview_across_ordinary_followups_until_replaced() {
             2
         );
         server.abort();
+    }
+}
+
+#[tokio::test]
+async fn explicit_skill_and_preview_keep_the_same_author_contract() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let mut expected_tools = None;
+        for mode in ["plain", "flag", "marker", "named"] {
+            let (_d, w) = fixture();
+            let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+            let path = args["path"].as_str().unwrap();
+            let mut replies = reviewed_write(&w, &protocol, &args, "write").to_vec();
+            replies.push(fixture_reply(&protocol, "Saved.", vec![]));
+            let (url, _, requests, server) = server(replies).await;
+            atomic_write(
+                &w.path(".pm-agent/config.toml").unwrap(),
+                toml::to_string(&config(url, protocol.clone()))
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+            let mut cmd = json_chat(&w);
+            let prompt = "$pm-prd Draft the duration requirements.";
+            match mode {
+                "flag" => cmd.args(["--preview-drafts", prompt]),
+                "marker" => cmd.arg(format!("[preview-drafts] {prompt}")),
+                "named" => cmd.args([
+                    "--preview-drafts",
+                    "--skill",
+                    "pm-prd",
+                    "Draft the duration requirements.",
+                ]),
+                _ => cmd.arg(prompt),
+            };
+            let output = cmd.output().await.unwrap();
+            let paused = mode != "plain";
+            let end = chat_json_output(
+                output,
+                0,
+                if paused {
+                    "waiting_draft_review"
+                } else {
+                    "completed"
+                },
+            )
+            .pop()
+            .unwrap();
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let id = end["session_id"].as_str().unwrap();
+            let saved = store.load::<Session>(id).unwrap();
+            let req = requests.lock().unwrap()[0].clone();
+            let instr = req["instructions"]
+                .as_str()
+                .or_else(|| req["messages"][0]["content"].as_str())
+                .unwrap();
+            let tools = req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| {
+                    x["name"]
+                        .as_str()
+                        .or_else(|| x["function"]["name"].as_str())
+                        .unwrap()
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(saved.selected_skills, ["pm-prd"]);
+            assert!(instr.contains("Hand off a linked PRD"));
+            assert!(instr.contains("Model scenarios and target workflows"));
+            assert!(tools.contains(&"write_draft"));
+            assert_eq!(
+                expected_tools.get_or_insert_with(|| req["tools"].clone()),
+                &req["tools"]
+            );
+            assert_eq!(w.path(path).unwrap().exists(), !paused);
+            if paused {
+                let token = saved.draft_preview.unwrap().id;
+                assert!(
+                    !json_chat(&w)
+                        .args(["--session", id, "--apply-draft", "wrong"])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert!(!w.path(path).unwrap().exists());
+                chat_json_output(
+                    json_chat(&w)
+                        .args(["--session", id, "--apply-draft", &token])
+                        .output()
+                        .await
+                        .unwrap(),
+                    0,
+                    "completed",
+                );
+            }
+            assert_eq!(
+                w.read(path).unwrap(),
+                saved.draft_reviews[0].packet.candidate
+            );
+            assert_eq!(requests.lock().unwrap().len(), 3);
+            server.abort();
+        }
     }
 }

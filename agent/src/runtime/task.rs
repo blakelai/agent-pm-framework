@@ -475,8 +475,12 @@ impl Runtime {
             }
             _ => None,
         };
+        // Retain only a linked parent's preview requirement. The selected
+        // draft still requires its own confirmation, independent of this flag.
+        let parent_preview = parent.is_some() && s.preview_drafts;
         s.detach_task();
         s.chat_objective = parent;
+        s.preview_drafts = parent_preview;
         // Audit the choice without replaying a command as ordinary conversational intent.
         s.history.push(json!({"role":"user","content":"[Operator selected a single BRD operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
         s.status = Status::Ready;

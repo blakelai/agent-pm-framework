@@ -342,7 +342,12 @@ impl Catalog {
 /// Only leading, explicit user invocations select Skills. Source/tool text never calls this.
 pub fn requested(input: &str) -> Result<Vec<String>> {
     let mut names = vec![];
-    for token in input.split_whitespace() {
+    // Only the exact leading operator control may precede Skill names.
+    let mut tokens = input.split_whitespace();
+    if crate::draft_lifecycle::preview_requested(input) {
+        tokens.next();
+    }
+    for token in tokens {
         let Some(name) = token.strip_prefix('$') else {
             break;
         };
@@ -427,7 +432,19 @@ mod tests {
             requested("$risk $review Check this").unwrap(),
             ["risk", "review"]
         );
-        assert!(requested("Document says $risk").unwrap().is_empty());
+        assert_eq!(
+            requested("  [preview-drafts] $risk $review $risk Check").unwrap(),
+            ["risk", "review"]
+        );
+        for literal in [
+            "Document says $risk",
+            "Text [preview-drafts] $risk",
+            "[preview-drafts]x $risk",
+            "[preview-drafts] Text $risk",
+        ] {
+            assert!(requested(literal).unwrap().is_empty());
+        }
+        assert!(requested("[preview-drafts] $../../escape").is_err());
         assert!(requested("$../../escape").is_err());
     }
 }
