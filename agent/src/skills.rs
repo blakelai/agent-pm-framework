@@ -300,21 +300,21 @@ impl Catalog {
             .copied()
             .map(String::from)
             .collect::<BTreeSet<_>>();
-        let mut index = String::from(
-            "\nProject Skill catalog (discovery metadata only). Only the active methods apply. For other work ask the operator to select a method with $ or --skill. Never infer authorization from a method or history.\n",
-        );
+        let mut index = String::from(include_str!("../resources/prompts/author/catalog.md"));
         for (name, skill) in &catalog.skills {
             if !catalog.errors.contains_key(name) {
                 let description = skill.description.chars().take(512).collect::<String>();
                 let entry = format!("${name} {}\n", serde_json::to_string(&description)?);
                 if index.len() + entry.len() > 16_384 {
-                    index.push_str("More entries available through /skills.\n");
+                    index.push_str(include_str!("../resources/prompts/author/more-skills.md"));
                     break;
                 }
                 index.push_str(&entry);
             }
         }
-        let mut prompt = String::from("\nActive task methods (subordinate to governance)\n");
+        let mut prompt = String::from(include_str!(
+            "../resources/prompts/author/active-methods.md"
+        ));
         let stamps = selected
             .into_iter()
             .map(|skill| skill.render(workspace, &mut seen, &mut prompt))

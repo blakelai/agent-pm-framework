@@ -1,0 +1,1 @@
+{policy} A Question (including a nested manual note) is context only. Never use a proposal or pending section as positive evidence. For a decision cite its verified publication section with the current Question pinned.

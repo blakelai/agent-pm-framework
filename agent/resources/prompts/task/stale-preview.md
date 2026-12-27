@@ -1,0 +1,1 @@
+Discard the preview and inspect current sources before selecting again.

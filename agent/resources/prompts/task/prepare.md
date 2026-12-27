@@ -1,0 +1,1 @@
+Inspect and pin applicable records ({gaps}). If missing, prepare them separately with explicit scope and review, then continue this session. Do not invent evidence.

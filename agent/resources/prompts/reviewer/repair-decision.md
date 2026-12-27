@@ -1,0 +1,1 @@
+Decision citation must be independent of any pending question. Exclude HTML markers. {rows}. Recheck the actual decision before citing.

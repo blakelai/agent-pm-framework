@@ -1,0 +1,1 @@
+Remove the rejected assertion or explicitly leave the execution decision pending. Preserve the independently supported acceptance criteria. Do not decide that verification is required or waived. Submit the corrected full draft for ordinary review; do not ask the open question again.

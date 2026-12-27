@@ -127,6 +127,13 @@ pub(crate) fn authored(path: &str) -> bool {
         // Application contributor instructions retain their native format.
         // Vault AGENTS.md and the application knowledge guides still follow OKF.
         && path != "agent/AGENTS.md"
+        // Only the compiled inventory identifies application prompt fragments.
+        // An extra note or a Vault-local manifest cannot expand this exception.
+        && !path.strip_prefix("agent/resources/prompts/").is_some_and(|name| {
+            include_str!("../resources/prompts/SHA256SUMS")
+                .lines()
+                .any(|line| line.split_once("  ").is_some_and(|(_, file)| file == name))
+        })
         && !Path::new(path).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE)
         && !RAW.iter().any(|r| path.starts_with(r))
         && !Path::new(path)

@@ -1,0 +1,1 @@
+The complete objective is in user message {ordinal} of this request (counting from 1). 

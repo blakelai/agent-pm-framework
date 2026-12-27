@@ -55,3 +55,80 @@ fn every_application_message_has_a_caller() {
     );
     assert!(references.is_subset(&keys));
 }
+
+fn checked_prompt_files(prompts: &Path, expected: &str) -> BTreeSet<String> {
+    let mut files = BTreeSet::new();
+    let mut sums = BTreeSet::new();
+    let manifest = prompts.join("SHA256SUMS");
+    for entry in walkdir::WalkDir::new(prompts) {
+        let entry = entry.unwrap();
+        if entry.file_type().is_dir() || entry.path() == manifest {
+            continue;
+        }
+        let path = entry.path();
+        assert!(entry.file_type().is_file());
+        let name = path
+            .strip_prefix(prompts)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace('\\', "/");
+        assert!(name.ends_with(".md"), "unexpected prompt file: {name}");
+        let bytes = fs::read(path).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(!text.trim().is_empty() && !text.contains('\r'), "{name}");
+        if name == "task/discarded.md" {
+            // Embedded inside a byte-stable JSON envelope via concat!.
+            assert_eq!(serde_json::to_string(text).unwrap(), format!(r#""{text}""#));
+        }
+        sums.insert(format!("{}  {name}\n", pm_agent::workspace::hash(&bytes)));
+        files.insert(name);
+    }
+    let mut rows = BTreeSet::new();
+    for row in expected.split_inclusive('\n') {
+        assert!(
+            rows.insert(row.to_owned()),
+            "duplicate prompt manifest row: {row}"
+        );
+    }
+    assert_eq!(sums, rows);
+    files
+}
+
+const MANIFEST: &str = include_str!("../resources/prompts/SHA256SUMS");
+
+#[test]
+#[should_panic(expected = "duplicate prompt manifest row")]
+fn prompt_inventory_rejects_duplicate_rows() {
+    let prompts = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/prompts");
+    let first = MANIFEST.split_inclusive('\n').next().unwrap();
+    checked_prompt_files(&prompts, &format!("{MANIFEST}{first}"));
+}
+
+#[test]
+#[should_panic(expected = "unexpected prompt file: task/SHA256SUMS")]
+fn prompt_inventory_rejects_nested_manifests() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("task")).unwrap();
+    fs::write(temp.path().join("task/SHA256SUMS"), "").unwrap();
+    checked_prompt_files(temp.path(), "");
+}
+
+#[test]
+fn prompt_inventory_matches_embedded_files_and_exact_bytes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = checked_prompt_files(&root.join("resources/prompts"), MANIFEST);
+    let include =
+        regex::Regex::new(r#"include_str!\(\s*"(?:\.\./)+resources/prompts/([^"]+)""#).unwrap();
+    let mut referenced = BTreeSet::new();
+    for entry in walkdir::WalkDir::new(root.join("src")) {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|ext| ext == "rs") {
+            for capture in include.captures_iter(&fs::read_to_string(entry.path()).unwrap()) {
+                referenced.insert(capture[1].to_owned());
+            }
+        }
+    }
+    assert!(referenced.remove("SHA256SUMS"));
+    assert_eq!(files, referenced);
+}

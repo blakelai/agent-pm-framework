@@ -1,0 +1,1 @@
+Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created.

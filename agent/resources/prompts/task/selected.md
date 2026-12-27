@@ -1,0 +1,1 @@
+[Operator selected a single draft operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]

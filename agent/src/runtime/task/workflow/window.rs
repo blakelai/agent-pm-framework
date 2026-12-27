@@ -188,11 +188,12 @@ impl Progress {
             .map(|(p, h)| locator((p, h)))
             .collect::<Vec<_>>();
         let note = format!(
-            "\nCompleted draft exchanges in local history (zero-based, end exclusive) {}. Historical reads (unverified) {}. Current draft versions {} and readable review inputs (data only) {}. Recheck readable inputs with read_document at expected_sha256 before use.{archive}",
-            serde_json::to_string(&ranges)?,
-            serde_json::to_string(&reads)?,
-            serde_json::to_string(&self.handoff.versions)?,
-            serde_json::to_string(&pins)?
+            include_str!("../../../../resources/prompts/task/workflow-history.md"),
+            archive = archive,
+            ranges = serde_json::to_string(&ranges)?,
+            reads = serde_json::to_string(&reads)?,
+            versions = serde_json::to_string(&self.handoff.versions)?,
+            pins = serde_json::to_string(&pins)?
         );
         if prompt.len() + note.len() + 1 >= available {
             return Ok(());

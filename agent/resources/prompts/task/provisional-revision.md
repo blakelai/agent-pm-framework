@@ -1,0 +1,1 @@
+Keep the existing questions open. Revise the draft to contain only independently supported facts and explicitly conditional work; do not repeat open questions or infer their answers.

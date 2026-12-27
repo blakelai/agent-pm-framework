@@ -1,0 +1,1 @@
+Rejected. The review also cited blank rows, so none of it establishes support. Recheck all claims against the original sources and resubmit the complete revised draft. Preserve pending decisions.

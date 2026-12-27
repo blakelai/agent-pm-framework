@@ -1,0 +1,1 @@
+Keep existing holds open. Leave incidental management details unknown and continue supported work.

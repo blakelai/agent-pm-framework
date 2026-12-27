@@ -1,0 +1,1 @@
+Unit {unit} source {source} requires exact scenario lines {lo}-{hi} inclusive. Check the complete pinned interval including title and blank rows, plus the exact published condition. If unsupported, report the gap.

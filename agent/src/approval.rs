@@ -135,9 +135,9 @@ pub fn deny(
     );
     for (index, call) in std::mem::take(&mut session.pending).into_iter().enumerate() {
         let result = if index == 0 {
-            json!({"status":"denied_by_user","instruction":"The user stopped this response. Do not retry this action through another tool."})
+            json!({"status":"denied_by_user","instruction":include_str!("../resources/prompts/task/denied.md")})
         } else {
-            json!({"status":"cancelled_by_user","instruction":"The user stopped this response before this call was dispatched."})
+            json!({"status":"cancelled_by_user","instruction":include_str!("../resources/prompts/task/cancelled.md")})
         };
         append_pending_output(session, &call, &result.to_string());
     }
@@ -273,7 +273,11 @@ fn discard_queue(
     save_pending_stop(workspace, store, session, record)
 }
 
-const DISCARDED_OUTPUT: &str = r#"{"status":"discarded_before_dispatch","instruction":"Re-plan using the current guidance and tool permissions."}"#;
+const DISCARDED_OUTPUT: &str = concat!(
+    r#"{"status":"discarded_before_dispatch","instruction":""#,
+    include_str!("../resources/prompts/task/discarded.md"),
+    r#""}"#
+);
 
 pub(crate) fn observed_tool_outcome(session_id: &str, observed_result: &str) -> Result<String> {
     ensure!(

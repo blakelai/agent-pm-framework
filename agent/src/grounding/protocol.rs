@@ -9,8 +9,8 @@ impl std::fmt::Display for AssessmentFields {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Unexpected assessment properties at zero-based indices {:?}. Regenerate the complete review using exactly the schema fields.",
-            self.0
+            include_str!("../../resources/prompts/reviewer/repair-fields.md"),
+            indices = self.0
         )
     }
 }
@@ -144,7 +144,8 @@ impl Packet {
         );
         let Some(retry) = attempts.next() else {
             return Ok(ReviewStep::Repair(format!(
-                "One contract repair. {feedback} Reassess every unit of the unchanged packet under the same policy. Findings must correspond exactly to needs_clarification units. Never infer missing facts, drop real gaps or assume approval. Return one complete review."
+                include_str!("../../resources/prompts/reviewer/repair.md"),
+                feedback = feedback
             )));
         };
         ensure!(
@@ -313,9 +314,14 @@ impl Observation {
                     }
                 }
             }
-            feedback.push_str(" Keep the printed physical line numbers, including blank rows. Never renumber by nonblank text or cite a blank row alone. Recheck all evidence; retain unchanged citations wherever supported.");
+            feedback.push_str(include_str!(
+                "../../resources/prompts/reviewer/repair-lines.md"
+            ));
             if !rows.is_empty() && rows.len() <= 128 {
-                feedback.push_str(&format!(" Prior non-decision locators [unit,source,start,end] for comparison only, not proof: {}",Value::Array(rows)));
+                feedback.push_str(&format!(
+                    include_str!("../../resources/prompts/reviewer/repair-locators.md"),
+                    rows = Value::Array(rows)
+                ));
             }
         }
         Ok(feedback)

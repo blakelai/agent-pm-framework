@@ -1,0 +1,1 @@
+Planning-only evidence for units {ids:?}. Recheck against independent original sources for each row. Cite the actual inputs to the calculation or report missing support. Do not add unrelated citations.

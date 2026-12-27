@@ -1,0 +1,7 @@
+# Embedded prompt fragments include byte-significant separators.
+resources/prompts/** text eol=lf
+resources/prompts/task/current.md whitespace=-blank-at-eol
+resources/prompts/task/objective.md whitespace=-blank-at-eol
+resources/prompts/task/steering.md whitespace=-blank-at-eof
+resources/prompts/task/withdrawn-answer.md whitespace=-blank-at-eof
+tests/fixtures/prompt-requests.txt text eol=lf
