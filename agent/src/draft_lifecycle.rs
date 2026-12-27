@@ -67,7 +67,10 @@ pub(crate) fn prepare(
         return Ok(candidate);
     };
     ensure!(
-        path.starts_with(section),
+        // An existing discussion plan may live beside its BRD. Preserve
+        // that exact identity without authorizing new plans in the old section.
+        path.starts_with(section)
+            || expected.is_some() && crate::grounding::discussion_pair(&meta, path),
         "{path}: save this draft under {section}"
     );
     let validate = |m: &Value| -> Result<()> {
