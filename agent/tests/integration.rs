@@ -671,7 +671,8 @@ async fn steering_replaces_a_confirmed_preview_before_dispatch_and_requires_new_
     let cfg = config(url, Protocol::ChatCompletions);
     let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
     let mut s = Session::new(&cfg, "prd").unwrap();
-    rt.input(&mut s, "Propose the PRD.").unwrap();
+    rt.input(&mut s, "[preview-drafts] Propose the PRD.")
+        .unwrap();
     let (tx, mut rx) = events();
     let cancel = CancellationToken::new();
     rt.run(&mut s, None, &tx, &cancel).await.unwrap();
@@ -2345,7 +2346,7 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
         "--stage",
         "prd",
         "--objective",
-        "Draft the confirmed duration behavior.",
+        "[preview-drafts] Draft the confirmed duration behavior.",
         "--draft",
         &target,
         "--json",
@@ -3081,7 +3082,10 @@ async fn tool_roundtrip_creates_a_sourced_draft_and_preserves_hashes() {
     let runtime = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
     let mut s = Session::new(&cfg, "prd").unwrap();
     runtime
-        .input(&mut s, "Create a draft grounded in the charter.")
+        .input(
+            &mut s,
+            "[preview-drafts] Create a draft grounded in the charter.",
+        )
         .unwrap();
     runtime
         .run(&mut s, None, &events().0, &CancellationToken::new())
@@ -3168,7 +3172,8 @@ async fn chat_draft_preview_rejects_changes_to_the_original_source_or_baseline()
         let cfg = config(url, Protocol::ChatCompletions);
         let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
         let mut s = Session::new(&cfg, "prd").unwrap();
-        rt.input(&mut s, "Propose the updated PRD.").unwrap();
+        rt.input(&mut s, "[preview-drafts] Propose the updated PRD.")
+            .unwrap();
         rt.run(&mut s, None, &events().0, &CancellationToken::new())
             .await
             .unwrap();
@@ -3226,6 +3231,87 @@ async fn chat_draft_preview_rejects_changes_to_the_original_source_or_baseline()
 }
 
 #[tokio::test]
+async fn chat_auto_saves_exact_review_once_and_distinguishes_manual_bytes() {
+    let (_dir, w) = fixture();
+    let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let path = args["path"].as_str().unwrap().to_owned();
+    let source = args["citations"][0]["path"].as_str().unwrap();
+    let review = supported_review(
+        source,
+        args["content"].as_str().unwrap(),
+        &w.read(source).unwrap(),
+    );
+    let (url, q, requests, server) = server(vec![
+        chat("", vec![call(0, "same-wire", "write_draft", args.clone())]),
+        review,
+        chat("Saved.", vec![]),
+    ])
+    .await;
+    let cfg = config(url, Protocol::ChatCompletions);
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&cfg).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let output = json_chat(&w)
+        .args(["--stage", "prd", "Save the PRD."])
+        .output()
+        .await
+        .unwrap();
+    let report = chat_json_output(output, 0, "completed");
+    let store =
+        pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap().pop().unwrap().0;
+    let session: Session = store.load(&id).unwrap();
+    let saved = w.read(&path).unwrap();
+    assert_eq!(workspace::parse_note(&saved).unwrap().0["version"], 1);
+    assert_eq!(
+        report.last().unwrap()["artifacts"][0]["sha256"],
+        hash(saved.as_bytes())
+    );
+    assert_eq!(session.draft_reviews[0].packet.candidate, saved);
+    for (expected, text) in [
+        ("draft_unchanged", saved.clone()),
+        (
+            "draft_revalidation_required",
+            saved.replace("Integer", "Whole"),
+        ),
+    ] {
+        if text != saved {
+            atomic_write(&w.path(&path).unwrap(), text.as_bytes()).unwrap();
+        }
+        args["expected_hash"] = json!(hash(text.as_bytes()));
+        args["content"] = json!(text.replace("version: 1", "version: 99"));
+        q.lock().unwrap().extend([
+            chat("", vec![call(0, "same-wire", "write_draft", args.clone())]),
+            chat("No write.", vec![]),
+        ]);
+        let output = json_chat(&w)
+            .args(["--session", &id, "Save the PRD again."])
+            .output()
+            .await
+            .unwrap();
+        chat_json_output(output, 0, "completed");
+        let latest: Session = store.load(&id).unwrap();
+        assert!(
+            latest
+                .history
+                .iter()
+                .rev()
+                .find(|v| v["role"] == "tool")
+                .unwrap()
+                .to_string()
+                .contains(expected)
+        );
+        assert_eq!(latest.draft_reviews.len(), 1);
+        assert_eq!(w.read(&path).unwrap(), text);
+        assert_eq!(store.calls(&id).unwrap().len(), 1);
+    }
+    assert_eq!(requests.lock().unwrap().len(), 7);
+    server.abort();
+}
+
+#[tokio::test]
 async fn chat_cli_reopens_and_applies_only_the_named_draft_preview() {
     let (_dir, w) = fixture();
     let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
@@ -3256,7 +3342,7 @@ async fn chat_cli_reopens_and_applies_only_the_named_draft_preview() {
         command
     };
     let proposed = chat_command()
-        .args(["--stage", "prd", "Propose a PRD draft."])
+        .args(["--preview-drafts", "--stage", "prd", "Propose a PRD draft."])
         .output()
         .await
         .unwrap();
@@ -3936,7 +4022,8 @@ async fn scoped_question_allows_explicit_independent_work_but_blocks_other_sessi
     let cfg = config(url, Protocol::ChatCompletions);
     let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
     let mut s = Session::new(&cfg, "prd").unwrap();
-    rt.input(&mut s, "Inspect the synthetic source.").unwrap();
+    rt.input(&mut s, "[preview-drafts] Inspect the synthetic source.")
+        .unwrap();
     rt.run(&mut s, None, &events().0, &CancellationToken::new())
         .await
         .unwrap();
@@ -7085,11 +7172,12 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     }));
     assert!(!w.path(routing).unwrap().exists());
     assert_eq!(w.read(q).unwrap(), question);
-    for requested in [json!(3), Value::Null] {
+    for (n, requested) in [json!(3), Value::Null].into_iter().enumerate() {
         let mut update = draft(facts);
         let (mut properties, body) =
             pm_agent::workspace::parse_note(update["content"].as_str().unwrap()).unwrap();
         properties["version"] = requested;
+        properties["title"] = json!(format!("Purchase request draft {n}"));
         update["content"] = json!(note(properties, &body).unwrap());
         update["expected_hash"] = json!(hash(w.read(path).unwrap().as_bytes()));
         queue.lock().unwrap().extend([
@@ -7106,14 +7194,14 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         );
         assert_eq!(
             pm_agent::workspace::parse_note(&bytes).unwrap().0["version"],
-            3
+            n + 2
         );
     }
     // Create a PRD from the pinned, provisional BRD and confirm the exact reviewed bytes.
     let prd_path = "04_Requirements/PRD-PURCHASE.md";
     let parent = w.read(path).unwrap();
     let content = note(json!({"type":"prd","id":"PRD-PURCHASE","title":"Intake fields","version":1,"language":w.language().unwrap(),"parents":["BRD-PURCHASE"],"doc_status":"draft"}),"# Intake fields\n\nCapture the request ID.").unwrap();
-    let args = json!({"path":prd_path,"expected_hash":null,"content":content,"citations":[
+    let args = json!({"preview":true,"path":prd_path,"expected_hash":null,"content":content,"citations":[
         {"path":path,"sha256":hash(parent.as_bytes())},{"path":source,"sha256":hash(facts.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())}]});
     let checked = json!({"decision":"supported","checked_sources":[path,source,q],"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""});
     let mut dependent = args.clone();
@@ -7255,7 +7343,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
     let plan_path = "09_Operations/PLAN-PAPER.md";
     let properties = json!({"type":"plan","id":"PLAN-PAPER","language":w.language().unwrap(),"doc_status":"draft","title":"Conditional package forecast","parents":[path],"forecast_version":1,"forecast_input":receipt,"work_packages":seen["work_packages"]});
     let plan_content = note(properties, "# Conditional package forecast").unwrap();
-    let plan_args = json!({"path":plan_path,"content":plan_content,"expected_hash":null,"citations":[{"path":path,"sha256":hash(estimate_parent.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())},{"path":asset,"sha256":digest}]});
+    let plan_args = json!({"preview":true,"path":plan_path,"content":plan_content,"expected_hash":null,"citations":[{"path":path,"sha256":hash(estimate_parent.as_bytes())},{"path":q,"sha256":hash(question.as_bytes())},{"path":asset,"sha256":digest}]});
     let mut lines = vec![1; body_units - 2];
     lines.extend([2, 3, 1, 2, 4, 5, 6, 1, 3, 4, 5, 6]);
     let assessments: Vec<_> = lines.iter().enumerate().map(|(i,n)|json!({"unit_id":i+1,"classification":"supported","rationale":"Operator-confirmed synthetic forecast","evidence":[{"path":asset,"line":n}]})).collect();
@@ -9394,7 +9482,14 @@ async fn native_source_ref_reopens_and_rechecks_before_review() {
             )],
         )
     };
-    let resume = || run(vec!["--session".into(), id.clone(), "Draft it.".into()]);
+    let resume = || {
+        run(vec![
+            "--session".into(),
+            id.clone(),
+            "--preview-drafts".into(),
+            "Draft it.".into(),
+        ])
+    };
     atomic_write(&w.path(path).unwrap(), b"Changed after read").unwrap();
     q.lock().unwrap().extend([
         write("unknown", json!({"source_ref":"R0000000000000000"})),
@@ -9554,7 +9649,13 @@ async fn first_provisional_pair_rejects_unrelated_unknown_for_equivalent_links()
     }
 }
 
+#[tokio::test]
+async fn first_provisional_pair_saves_reviewed_parent_and_conditional_plan_without_prompts() {
+    review_discussion(Discussion::Automatic, false, false, false).await;
+}
+
 enum Discussion {
+    Automatic,
     UnrelatedUnknown(bool),
     Existing,
     Standalone,
@@ -9566,7 +9667,10 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
     let new = matches!(mode, Discussion::Standalone);
     let first_pair = matches!(
         mode,
-        Discussion::FirstPair | Discussion::ChallengePair | Discussion::UnrelatedUnknown(_)
+        Discussion::Automatic
+            | Discussion::FirstPair
+            | Discussion::ChallengePair
+            | Discussion::UnrelatedUnknown(_)
     );
     let (_dir, w) = fixture();
     delivery_focus(&w);
@@ -9638,7 +9742,12 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
             String::from_utf8(o.stdout).unwrap()
         }
     };
-    run(vec!["Review enrollment."]).await;
+    let automatic = matches!(mode, Discussion::Automatic);
+    if automatic || narrative {
+        run(vec!["Review enrollment."]).await;
+    } else {
+        run(vec!["--preview-drafts", "Review enrollment."]).await;
+    }
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let id = store.sessions().unwrap()[0].0.clone();
     let load = || store.load::<Session>(&id).unwrap();
@@ -9882,6 +9991,29 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
             ]);
             run(vec!["--session", &id, "--independent"]).await;
             let session = load();
+            if automatic {
+                assert_eq!(session.status, Status::WaitingClarification, "{path}");
+                assert!(session.draft_preview.is_none());
+                assert_eq!(session.draft_reviews.len(), if path == brd { 1 } else { 2 });
+                assert_eq!(
+                    session.draft_reviews.last().unwrap().packet.candidate,
+                    w.read(path).unwrap()
+                );
+                let m = workspace::parse_note(&w.read(path).unwrap()).unwrap().0;
+                assert_eq!(m["version"], 1);
+                assert_eq!(m["doc_status"], "draft");
+                assert_eq!(
+                    m["pending_decisions"][0]["question_sha256"],
+                    pin(held)["sha256"]
+                );
+                assert_eq!(w.read(held).unwrap(), before);
+                if path == plan {
+                    assert_eq!(m["advisory_only"], true);
+                    assert_eq!(m["parents"], json!([brd]));
+                    assert!(m["sprint"].is_null() && m["owner"].is_null());
+                }
+                continue;
+            }
             assert_eq!(session.status, Status::WaitingDraftReview, "{path}");
             assert!(!w.path(path).unwrap().exists());
             let observation = session.draft_reviews.last().unwrap();
@@ -10322,7 +10454,12 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
         chat("Held.", vec![]),
     ]);
     run(vec!["--session", &id, "--independent"]).await;
-    let final_session = load();
+    let mut final_session = load();
+    if let Some(p) = &final_session.draft_preview {
+        assert_eq!(w.read(brd).unwrap(), old_brd);
+        run(vec!["--session", &id, "--apply-draft", &p.id]).await;
+        final_session = load();
+    }
     assert_eq!(
         final_session.draft_reviews.len(),
         3,
@@ -10579,7 +10716,7 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
         );
     }
     let text=note(json!({"type":"plan","doc_status":"draft","language":"en","title":"Proposal","id":"PLAN-DELIVERY","version":1,"advisory_only":true,"owner":null}),"# Proposal\n\nConditional whole packages only: B dev 2/2.4 then C QA 1/1.6. Incremental cost and applicability pending. Backfill would require re-estimation.").unwrap();
-    let mut args = json!({"path":plan,"content":text,"expected_hash":null,"citations":[pin(source),pin(&open),pin(unrelated)]});
+    let mut args = json!({"preview":true,"path":plan,"content":text,"expected_hash":null,"citations":[pin(source),pin(&open),pin(unrelated)]});
     let mut review = json!({"decision":"supported","checked_sources":[source,&open,rule,unrelated,&asset],"assessments":assessment_values(&text,source,basis),"findings":[],"question":"","body":""});
     review["assessments"][1]["evidence"]
         .as_array_mut()
@@ -13550,7 +13687,7 @@ async fn source_review_resubmits_exact_candidates_through_native_chat() {
         let review = pm_agent::validation::run(&w, false).unwrap();
         assert_eq!(review["source_review"]["frontier"], json!([p]));
         let content = text(p, k, parent);
-        let args = json!({"path":p,"expected_hash":pin(p)["sha256"],"citations":[pin(parent)],"content":content});
+        let args = json!({"preview":p==prd,"path":p,"expected_hash":pin(p)["sha256"],"citations":[pin(parent)],"content":content});
         let packet = pm_agent::grounding::Packet::prepare(&w, &args).unwrap();
         let verdict = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,rule),"findings":[],"question":"","body":""});
         queue.lock().unwrap().extend([
@@ -14462,6 +14599,7 @@ async fn greenfield_create(case: RevisionFixture) {
             }
             for version in 1..=if successor { 2 } else { 1 } {
                 meta["version"] = json!(version);
+                meta["title"] = json!(format!("Course signup revision {version}"));
                 first["content"] =
                     json!(note(meta.clone(), &format!("# Course signup\n\n{fact}")).unwrap());
                 let prior = w.read(target).ok();
@@ -14899,6 +15037,7 @@ async fn greenfield_create(case: RevisionFixture) {
                     let (mut meta, body) =
                         workspace::parse_note(proposal["content"].as_str().unwrap()).unwrap();
                     meta["version"] = json!(4);
+                    meta["title"] = json!("Course signup revision four");
                     proposal["expected_hash"] = pin(target)["sha256"].clone();
                     let replacement = format!("# Course signup\n\n{fact}");
                     proposal["content"] =
@@ -17061,8 +17200,8 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         return;
     }
     if matches!(case, WorkflowCase::Ordinary) {
-        // Ordinary edits can keep the current version, explicitly or by
-        // inheritance. Each edit has distinct bytes and its own review.
+        // Every title edit advances one revision, regardless of the wire
+        // version. Keep the old repeated, omitted and null proposals.
         for (index, version) in [2, 2, 2, 3, 4, 5].into_iter().enumerate() {
             let keep = version < 5;
             let (mut m, body) =
@@ -17103,7 +17242,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             assert_eq!(saved["task"]["id"], task["id"]);
             let current = w.read(brd).unwrap();
             let persisted = workspace::parse_note(&current).unwrap().0;
-            assert_eq!(persisted["version"], version);
+            assert_eq!(persisted["version"], index + 3);
             assert_eq!(persisted["title"], format!("Receipt printing edit {index}"));
             assert_ne!(pin(brd)["sha256"], predecessor);
             assert_eq!(
@@ -17200,8 +17339,8 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                         [&latest.arguments, &latest.call_id],
                     )
                     .unwrap();
-                    // A lower version cannot be saved. Inheriting v3 is
-                    // legal but cannot explain the actual v4 receipt.
+                    // Equivalent version proposals are no-ops on disk. They
+                    // still cannot replace the recorded execution arguments.
                     let mut proposal: Value = serde_json::from_str(&latest.arguments).unwrap();
                     let (mut meta, body) =
                         workspace::parse_note(proposal["content"].as_str().unwrap()).unwrap();
@@ -17209,15 +17348,15 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                         meta["version"] = invalid;
                         let content = note(meta.clone(), &body).unwrap();
                         if !meta["version"].is_null() {
-                            let error = w
+                            let unchanged = w
                                 .save_draft(
                                     brd,
                                     &content,
                                     Some(&hash(current.as_bytes())),
                                     proposal["citations"].as_array().unwrap(),
                                 )
-                                .unwrap_err();
-                            assert!(error.to_string().contains("Cannot downgrade"), "{error}");
+                                .unwrap();
+                            assert_eq!(unchanged, hash(current.as_bytes()));
                             assert_eq!(w.read(brd).unwrap(), current);
                         }
                         proposal["content"] = json!(content);
@@ -17451,11 +17590,12 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     ]);
     let proposed = fixture.chat(&[], true).await;
     assert_eq!(proposed["task"]["id"], task["id"]);
-    let token = proposed["pending"]["preview_id"]
-        .as_str()
-        .expect("PRD preview");
-    assert!(!w.path(prd).unwrap().exists());
-    let saved = fixture.chat(&["--apply-draft", token], true).await;
+    assert!(proposed["pending"]["preview_id"].is_null());
+    assert_eq!(
+        workspace::parse_note(&w.read(prd).unwrap()).unwrap().0["version"],
+        1
+    );
+    let saved = proposed;
     if short {
         assert_eq!(saved["task"]["state"], "done", "{}", saved["task"]);
         assert!(saved["task"]["workflow"]["next"].is_null());
@@ -18928,7 +19068,7 @@ async fn evd_docx_feedback_requires_explicit_pins_and_rechecks_extraction_at_app
         )
         .unwrap();
         let proposed = json_chat(&w)
-            .args(["--stage", "prd", "Propose a PRD draft."])
+            .args(["--preview-drafts", "--stage", "prd", "Propose a PRD draft."])
             .output()
             .await
             .unwrap();
@@ -19130,7 +19270,7 @@ async fn check_research_preview(
     )
     .unwrap();
     let proposed = json_chat(w)
-        .args(["--stage", "prd", "Propose a PRD draft."])
+        .args(["--preview-drafts", "--stage", "prd", "Propose a PRD draft."])
         .output()
         .await
         .unwrap();
@@ -19649,8 +19789,8 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                 save(brd, &edited);
                 run(vec!["--session", &id, "Review course signup."]).await;
             } else {
-                // Same wire ID on another BRD, then a same-version edit to this
-                // one. Both rely on the writer to inherit the existing version.
+                // Same wire ID on another BRD, then an edit without an explicit
+                // version. Only the original path advances.
                 ordinary(brd, "Course signup");
                 ordinary(other, "Other signup");
                 run(vec![
@@ -19674,7 +19814,14 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
     let prior = [pin(brd), pin(plan)];
     if chat_baseline {
         let persisted = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
-        assert_eq!(persisted["version"], 1);
+        assert_eq!(
+            persisted["version"],
+            if matches!(mode, Greenfield::ChatEdit) {
+                2
+            } else {
+                1
+            }
+        );
         assert_eq!(persisted["sources"][0]["sha256"], pin(src)["sha256"]);
     }
     let decided = &start.questions[0].path;
@@ -19856,7 +20003,10 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
         save(brd, &original);
         let mut prior = original.clone();
         for version in [2, 3] {
-            let candidate = draft(brd, version, fact);
+            let candidate = draft(brd, version, fact).replace(
+                "title: \"Course signup\"",
+                &format!("title: \"Course signup {version}\""),
+            );
             let args = json!({"path":brd,"expected_hash":pin(brd)["sha256"],"content":candidate,"citations":[pin(src),pin(open),pin(decided)]});
             let review = json!({"decision":"supported","checked_sources":[src,open,decided,asset],"assessments":assessment_values(&candidate,src,&w.read(src).unwrap()),"findings":[],"question":"","body":""});
             fixture
@@ -19865,7 +20015,7 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
             let current = w.read(brd).unwrap();
             assert_eq!(
                 workspace::parse_note(&current).unwrap().0["version"],
-                version
+                version + i32::from(matches!(mode, Greenfield::ChatEdit))
             );
             if chat_baseline {
                 // Corrupt post-publication evidence must still block the next revision.
@@ -20352,7 +20502,11 @@ async fn legacy_preview_apply_reports_only_the_confirmed_execution() {
         cmd
     };
     let preview = chat_json_output(
-        resume().arg("Draft the PRD.").output().await.unwrap(),
+        resume()
+            .args(["--preview-drafts", "Draft the PRD."])
+            .output()
+            .await
+            .unwrap(),
         0,
         "waiting_draft_review",
     );

@@ -49,6 +49,11 @@ impl DraftSave {
     // Match the last observation first. A rejected repeat cannot borrow
     // support from an earlier review of the same packet.
     fn review<'a>(&self, s: &'a Session) -> Result<Option<&'a grounding::Observation>> {
+        if self.result["native_revision"] == true
+            && self.result["arguments_sha256"] != hash(&serde_json::to_vec(&self.args)?)
+        {
+            return Ok(None);
+        }
         let path = self.path()?;
         if let Some(r) = s.draft_reviews.iter().rev().find(|r| {
             r.execution_id.as_deref().unwrap_or(&r.call_id) == self.execution_id

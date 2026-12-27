@@ -4,6 +4,7 @@ mod continuation;
 mod decision_draft;
 mod domain_policy;
 mod draft_history;
+mod draft_write;
 mod execution;
 pub use continuation::Continuation;
 pub use decision_draft::{DraftChoice, DraftOptions};
@@ -1139,7 +1140,7 @@ pub struct Runtime {
     mcp: Mcp,
     limits: crate::budget::Limits,
     global_approvals: GlobalApprovals,
-    preview_prd_drafts: bool,
+    interactive_chat: bool,
     #[cfg(test)]
     interrupt_ask_after_files: Option<usize>,
 }
@@ -1150,7 +1151,7 @@ impl Runtime {
     }
     pub async fn open_chat(workspace: Workspace, config: Config) -> Result<Self> {
         let mut runtime = Self::open(workspace, config).await?;
-        runtime.preview_prd_drafts = true;
+        runtime.interactive_chat = true;
         Ok(runtime)
     }
     pub(crate) async fn open_for_evaluation(
@@ -1186,7 +1187,7 @@ impl Runtime {
             mcp,
             limits,
             global_approvals: GlobalApprovals::default(),
-            preview_prd_drafts: false,
+            interactive_chat: false,
             #[cfg(test)]
             interrupt_ask_after_files: None,
         })
@@ -1340,11 +1341,11 @@ impl Runtime {
         } else if resume_risk {
             "Resume the verified risk update using the current application-supplied write_draft command. Source re-review was completed at this checkpoint. Check current pm validate before relying on earlier conversation. Review every old unit for outdated applicability, including clauses after formulas. If returned for wording, address every affected unit and resubmit while supported. Keep all outstanding estimates open.".to_owned()
         } else if scopes.is_empty()
-            && self.preview_prd_drafts
+            && self.interactive_chat
             && let Some(pair) = self.first_discussions(s)?.first()
         {
             format!(
-                "For the first independent draft at {}, pin current original evidence, the held Questions and the published sibling Questions with their verified decision sections. Put each open decision on a separate line linked to its held Question. State that it is unknown without mixing in supported claims. Use a draft BRD first, then a conditional delivery_plan with advisory_only true and parents containing only {}. Use filename stems as IDs, version 1. No production permission, commitments or assignments. Each requires operator preview.",
+                "For the first independent draft at {}, pin current original evidence, the held Questions and the published sibling Questions with their verified decision sections. Put each open decision on a separate line linked to its held Question. State that it is unknown without mixing in supported claims. Use a draft BRD first, then a conditional delivery_plan with advisory_only true and parents containing only {}. Use filename stems as IDs, version 1. No production permission, commitments or assignments.",
                 pair.target, pair.brd
             )
         } else if scopes.is_empty() {
@@ -2064,7 +2065,7 @@ impl Runtime {
                     "A decision draft cannot execute an estimate command"
                 );
                 if call.name == "write_draft" && estimate_command(&args) {
-                    if self.preview_prd_drafts {
+                    if self.interactive_chat {
                         match s.estimate_packet(&self.workspace, &args) {
                             Ok(packet) => {
                                 provisional_identity = Some((packet.path, "delivery_plan".into()))
@@ -2121,7 +2122,7 @@ impl Runtime {
                         continue;
                     }
                     let content = tools::string(&args, "content")?;
-                    if !self.preview_prd_drafts
+                    if !self.interactive_chat
                         && parse_note(content)
                             .is_ok_and(|(m, _)| m.get("capacity_source").is_some())
                     {
@@ -2167,7 +2168,7 @@ impl Runtime {
                         }
                     }
                     if !blocked.is_empty() {
-                        let first_discussion = self.preview_prd_drafts
+                        let first_discussion = self.interactive_chat
                             && !self.workspace.path(path)?.exists()
                             && self
                                 .first_discussions(s)?
@@ -2189,9 +2190,9 @@ impl Runtime {
                             provisional_identity = Some((id.to_owned(), kind.to_owned()));
                         }
                         // Review a new design only along a pinned lineage carrying these exact
-                        // open decisions. PRDs additionally require explicit human confirmation.
+                        // open decisions.
                         if provisional_identity.is_none()
-                            && self.preview_prd_drafts
+                            && self.interactive_chat
                             && let Ok((m, _)) = parse_note(tools::string(&args, "content")?)
                             && let Some(kind) = m["type"].as_str()
                             && (first_discussion
@@ -2284,7 +2285,8 @@ impl Runtime {
                     continue;
                 }
                 let mut grounding_receipt = None;
-                let mut provisional_write = None;
+                let mut reviewed_write = None;
+                let mut baseline = None;
                 if let Some(preview) = &s.draft_preview {
                     let current = match preview.ensure_current(self, &call, &args, s) {
                         Ok(packet) => packet,
@@ -2317,9 +2319,7 @@ impl Runtime {
                             return Ok(());
                         }
                     };
-                    if provisional_identity.is_some() {
-                        provisional_write = Some(current);
-                    }
+                    reviewed_write = Some(current);
                     if preview.confirmed_at.is_none() {
                         s.status = Status::WaitingDraftReview;
                         return Ok(());
@@ -2351,6 +2351,25 @@ impl Runtime {
                             continue;
                         }
                     };
+                    if args["expected_hash"] == packet.candidate_sha256
+                        && crate::draft_lifecycle::managed(&parse_note(&packet.candidate)?.0)
+                    {
+                        let verified =
+                            s.reviewed_save(&self.workspace, &packet.path)
+                                .is_some_and(|r| {
+                                    r.candidate_sha256 == packet.candidate_sha256
+                                        && grilling::adoption::current_pins(&self.workspace, r)
+                                });
+                        let status = if verified {
+                            "draft_unchanged"
+                        } else {
+                            "draft_revalidation_required"
+                        };
+                        record_tool(&mut s.history,&call,&json!({"status":status,"path":packet.path,"sha256":packet.candidate_sha256,"instruction":"No effective change. No write or new review credit. If unverified, inspect the existing file and evidence independently before relying on it."}).to_string());
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
+                    }
                     // A repeated rejected packet is no progress. Keep the original
                     // review and question; do not ask another reviewer to approve
                     // exactly the bytes it already rejected.
@@ -2414,6 +2433,7 @@ impl Runtime {
                         self.save(s)?;
                         return Ok(());
                     }
+                    baseline = Some(draft_write::baseline(&self.workspace, &packet)?);
                     let first = self
                         .review_draft(s, &call, &packet, events, cancel, steering)
                         .await;
@@ -2613,24 +2633,7 @@ impl Runtime {
                     if let Some(selection) = s.selection() {
                         selection.check_write(&self.workspace, s, &args)?;
                     }
-                    if s.selection().is_some()
-                        || self.preview_prd_drafts
-                            && (packet.first_discussion()
-                                || parse_note(&packet.candidate)?.0["type"] == "prd"
-                                || packet.partial_line.is_some()
-                                || parse_note(&packet.candidate)?
-                                    .0
-                                    .get("capacity_source")
-                                    .is_some()
-                                || provisional_identity.as_ref().is_some_and(|(_, k)| {
-                                    matches!(k.as_str(), "plan" | "delivery_plan")
-                                }) && {
-                                    let m = parse_note(&packet.candidate)?.0;
-                                    m.get("forecast_version").is_some()
-                                        || m["advisory_only"] == true
-                                        || grounding::discussion_pair(&m, &packet.path)
-                                })
-                    {
+                    if s.requires_draft_preview(&args, &parse_note(&packet.candidate)?.0) {
                         match DraftPreview::new(
                             &self.workspace,
                             &call,
@@ -2657,9 +2660,7 @@ impl Runtime {
                         }
                     }
                     grounding_receipt = Some(packet.fingerprint()?);
-                    if provisional_identity.is_some() {
-                        provisional_write = Some(packet);
-                    }
+                    reviewed_write = Some(packet);
                 }
                 let needs_approval = if tools::requires_approval(&call.name, &args)
                     && approved.as_deref() != Some(call.local_id())
@@ -2781,63 +2782,13 @@ impl Runtime {
                         };
                     }
                     begin()?;
-                    let result = if let (Some(packet), Some(identity)) =
-                        (&provisional_write, &provisional_identity)
-                    {
-                        (|| {
-                            let current = self.scoped_packet(s, &args, identity)?;
-                            ensure!(
-                                current.fingerprint()? == packet.fingerprint()?,
-                                "Provisional evidence or pending scope changed before write"
-                            );
-                            if let Some(preview) = &s.draft_preview {
-                                ensure!(
-                                    preview.confirmed_at.is_some(),
-                                    "Confirm this PRD preview before saving"
-                                );
-                                preview.ensure_current(self, &call, &args, s)?;
-                            }
-                            let target = self.workspace.path(&current.path)?;
-                            if current.first_discussion() {
-                                ensure!(
-                                    s.draft_preview.is_some(),
-                                    "Confirm the first draft preview"
-                                );
-                                crate::workspace::atomic_create(
-                                    &target,
-                                    current.candidate.as_bytes(),
-                                )?;
-                            } else {
-                                crate::workspace::atomic_write(
-                                    &target,
-                                    current.candidate.as_bytes(),
-                                )?;
-                            }
-                            Ok(
-                                json!({"status":"draft_saved","sha256":current.candidate_sha256,"semantic_review":"required"}),
-                            )
-                        })()
-                    } else if call.name == "write_draft"
-                        && parse_note(tools::string(&args, "content")?)?
-                            .0
-                            .get("capacity_source")
-                            .is_some()
-                    {
-                        (|| {
-                            let preview = s
-                                .draft_preview
-                                .as_ref()
-                                .filter(|p| p.confirmed_at.is_some())
-                                .context("Confirm capacity comparison before saving")?;
-                            let current = preview.ensure_current(self, &call, &args, s)?;
-                            crate::workspace::atomic_create(
-                                &self.workspace.path(&current.path)?,
-                                current.candidate.as_bytes(),
-                            )?;
-                            Ok(
-                                json!({"status":"draft_saved","sha256":current.candidate_sha256,"semantic_review":"required"}),
-                            )
-                        })()
+                    let result = if let Some(packet) = &reviewed_write {
+                        draft_write::Reviewed {
+                            packet,
+                            identity: provisional_identity.as_ref(),
+                            baseline: baseline.as_deref(),
+                        }
+                        .commit(self, s, &call, &args)
                     } else if call.name == "read_document"
                         && args.get("section").is_some()
                         && args["path"]
@@ -2908,6 +2859,8 @@ impl Runtime {
                     {
                         value["sizing_check"] = check;
                     }
+                    value["native_revision"] = json!(true);
+                    value["arguments_sha256"] = json!(hash(&serde_json::to_vec(&args)?));
                     value["grounding_review"] = json!({"decision":"supported","packet_sha256":grounding_receipt,"kind":"automated_model_review","human_semantic_review":"not_run"});
                     if let Some(preview) = &s.draft_preview {
                         value["applied_preview"] = json!({"id":preview.id,"path":preview.path,"confirmed_at":preview.confirmed_at});

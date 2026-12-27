@@ -44,6 +44,9 @@ pub struct ChatArgs {
     confirm_provider: Option<String>,
     #[arg(long, conflicts_with = "deny")]
     approve: bool,
+    /// Pause before each reviewed draft in this task.
+    #[arg(long, requires = "prompt", conflicts_with = "answer")]
+    preview_drafts: bool,
     /// Confirm the exact draft preview shown by Chat.
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "deny", "reconcile", "independent", "answer", "skills"])]
     apply_draft: Option<String>,
@@ -321,6 +324,13 @@ async fn run_chat(
         if let Some(id) = &args.answer {
             runtime.answer_with_images(&mut session, id, prompt, &images)?;
         } else {
+            let marked;
+            let prompt = if args.preview_drafts {
+                marked = format!("[preview-drafts] {prompt}");
+                &marked
+            } else {
+                prompt
+            };
             runtime.input_with_skills(&mut session, prompt, &images, &args.skills)?;
         }
     } else {
