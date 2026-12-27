@@ -11293,6 +11293,23 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
             for target in [dev, qa, case] {
                 seed_save(target);
             }
+            if decision_case {
+                // A legacy revision before native renewal has no review ordinal.
+                // Preserve the actual predecessor hash, even on a byte-identical edit.
+                let args =
+                    json!({"path":case,"expected_hash":pin(case)["sha256"],"content":case_doc});
+                store
+                    .begin_call(&id, "legacy-revision", "write_draft", &args.to_string())
+                    .unwrap();
+                store
+                    .finish_call(
+                        &id,
+                        "legacy-revision",
+                        "completed",
+                        &json!({"status":"draft_saved","sha256":pin(case)["sha256"]}).to_string(),
+                    )
+                    .unwrap();
+            }
             save(input, current);
             let rejected = |params: Vec<&str>| {
                 let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
@@ -11426,6 +11443,9 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                         db.execute_batch("DROP TRIGGER fail_commit").unwrap();
                         let pending = serde_json::to_value(load()).unwrap();
                         assert_eq!(pending["phase"]["source_journal"]["packet"], old_digest);
+                        let checkpoint =
+                            &pending["phase"]["source_journal"]["acceptance"]["draft_checkpoint"];
+                        assert_eq!(checkpoint["execution_id"], "legacy-revision");
                         assert_eq!(w.read(case).unwrap(), last.packet.candidate);
                         assert_eq!(status(), "pending");
                         let apply = vec!["--review-source", case, "--accept-source", token];
@@ -11470,6 +11490,47 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                             assert_eq!(status(), "pending");
                             continue;
                         }
+                        let observe = || async {
+                            let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                                .arg("--vault")
+                                .arg(&w.root)
+                                .args(["eval", "observe", "--case", "brownfield", "--fixed"])
+                                .output()
+                                .await
+                                .unwrap();
+                            assert!(
+                                out.status.success(),
+                                "{}",
+                                String::from_utf8_lossy(&out.stderr)
+                            );
+                            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                            report["questions"][2]["adoption"][0]["state"].clone()
+                        };
+                        // Recovery retains the checkpoint frozen before the write.
+                        let mut legacy = done.clone();
+                        let acceptance = legacy["phase"]["source_acceptances"]
+                            .as_array_mut()
+                            .unwrap()
+                            .last_mut()
+                            .unwrap();
+                        assert_eq!(acceptance["draft_checkpoint"], *checkpoint);
+                        acceptance
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("draft_checkpoint");
+                        store.save(&id, &legacy).unwrap();
+                        // Without a checkpoint this repeat is ambiguous. The
+                        // original create alone still proves the legacy input.
+                        assert_eq!(observe().await, "pending");
+                        let move_revision = |from: &str, to: &str| {
+                            assert_eq!(db.execute("UPDATE ledger SET session=?2 WHERE session=?1 AND call_id='legacy-revision'", [from,to]).unwrap(),1);
+                        };
+                        move_revision(&id, "other-session");
+                        assert_eq!(observe().await, "reflected");
+                        store.save(&id, &done).unwrap();
+                        assert_eq!(observe().await, "pending");
+                        move_revision("other-session", &id);
+                        assert_eq!(observe().await, "reflected");
                         assert_eq!(status(), "reflected");
                         let observed = pm_agent::evaluation::observe(&w, "brownfield", None)
                             .await
@@ -11495,6 +11556,52 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                             save(changed, &bytes);
                         }
                         assert_eq!(status(), "reflected");
+
+                        // The native renewal above superseded the original seed.
+                        // A subsequent local execution can't borrow its packet,
+                        // even when the saved bytes and packet digest repeat.
+                        let written_after_drift = modified();
+                        let record = |execution: &str, path: &str| {
+                            let args = json!({"path":path,"expected_hash":pin(path)["sha256"],"content":w.read(path).unwrap()});
+                            let receipt = json!({"status":"draft_saved","sha256":pin(path)["sha256"],"grounding_review":{"packet_sha256":last.packet_sha256}});
+                            store
+                                .begin_call(&id, execution, "write_draft", &args.to_string())
+                                .unwrap();
+                            store
+                                .finish_call(&id, execution, "completed", &receipt.to_string())
+                                .unwrap();
+                        };
+                        record("later-sibling", qa);
+                        assert_eq!(observe().await, "reflected");
+                        record("later-local", case);
+                        assert_eq!(observe().await, "pending");
+                        assert_eq!(status(), "pending");
+
+                        // Fork the ledger fixture with a supported ordinary
+                        // review that does not apply this decision. Only its
+                        // local ID and verified request order can settle credit.
+                        let original = load();
+                        let mut ordinary = last.clone();
+                        ordinary.execution_id = Some("later-local".into());
+                        ordinary.call_id = "reused-wire".into();
+                        for unit in &mut ordinary.review.as_mut().unwrap().assessments {
+                            unit.applies_decisions.clear();
+                        }
+                        for (number, expected) in [
+                            (last.request_number - 1, "reflected"),
+                            (last.request_number, "pending"),
+                            (last.request_number + 1, "pending"),
+                        ] {
+                            let mut fork = original.clone();
+                            ordinary.request_number = number;
+                            fork.draft_reviews.push(ordinary.clone());
+                            store.save(&id, &fork).unwrap();
+                            assert_eq!(status(), expected);
+                        }
+                        store.save(&id, &original).unwrap();
+                        assert_eq!(w.read(case).unwrap(), last.packet.candidate);
+                        assert_eq!(modified(), written_after_drift);
+                        assert_eq!(requests.lock().unwrap().len(), count);
                     }
                     continue;
                 }
@@ -14158,8 +14265,16 @@ async fn decision_draft_create_retry_adopts_on_revision() {
     greenfield_create(RevisionFixture::Retry).await;
 }
 
+#[tokio::test]
+async fn decision_draft_repeated_retry_then_ordinary_successor() {
+    for keep in [true, false] {
+        greenfield_create(RevisionFixture::Successor { keep }).await;
+    }
+}
+
 #[derive(Clone, Copy)]
 enum RevisionFixture {
+    Successor { keep: bool },
     Retry,
     NoHold,
     MissingReceipt,
@@ -14185,7 +14300,8 @@ async fn greenfield_create(case: RevisionFixture) {
         atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
         let decision = "Use manual backfill for the initial waitlist. Only ranking exceptions and retention timing remain undecided.";
         let mut ask = json!({"question":"G-Q2: How should the first waitlist be filled?","body":"Affects signup.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target],"related":[{"question":"Which login is required?","body":"Formal login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]}]});
-        let retry = matches!(case, RevisionFixture::Retry);
+        let successor = matches!(case, RevisionFixture::Successor { .. });
+        let retry = successor || matches!(case, RevisionFixture::Retry);
         let no_hold = retry || matches!(case, RevisionFixture::NoHold);
         if no_hold {
             ask.as_object_mut().unwrap().remove("related");
@@ -14295,8 +14411,7 @@ async fn greenfield_create(case: RevisionFixture) {
             let mut first = args.clone();
             let (mut meta, body) =
                 workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
-            first["content"] =
-                json!(note(meta.clone(), &format!("# Course signup\n\n{fact}")).unwrap());
+
             let mut initial = review.clone();
             initial["assessments"][1]["evidence"] = json!([{"path":src,"line":1}]);
             if protocol == Protocol::Responses {
@@ -14307,22 +14422,34 @@ async fn greenfield_create(case: RevisionFixture) {
                     .unwrap()
                     .remove("applies_decisions");
             }
-            queue.lock().unwrap().extend([
-                tool("initial", "write_draft", first),
-                tool("initial-review", "submit_grounding_review", initial),
-            ]);
-            let preview = fixture.chat(&select, true).await;
-            assert_eq!(preview["task"]["parent_id"], parent["id"]);
-            assert!(!w.path(target).unwrap().exists());
-            let token = preview["pending"]["preview_id"].as_str().unwrap();
-            let saved = fixture.chat(&["--apply-draft", token], true).await;
-            assert_eq!(saved["continuation"]["decision_draft"]["state"], "pending");
-            assert!(w.read(target).unwrap().contains(fact));
-            select[1] = "revise";
+            for version in 1..=if successor { 2 } else { 1 } {
+                meta["version"] = json!(version);
+                first["content"] =
+                    json!(note(meta.clone(), &format!("# Course signup\n\n{fact}")).unwrap());
+                let prior = w.read(target).ok();
+                queue.lock().unwrap().extend([
+                    tool("initial", "write_draft", first.clone()),
+                    tool("initial-review", "submit_grounding_review", initial.clone()),
+                ]);
+                let preview = fixture.chat(&select, true).await;
+                assert_eq!(preview["task"]["parent_id"], parent["id"]);
+                assert_eq!(w.read(target).ok(), prior);
+                let token = preview["pending"]["preview_id"].as_str().unwrap();
+                let saved = fixture.chat(&["--apply-draft", token], true).await;
+                assert_eq!(saved["continuation"]["decision_draft"]["state"], "pending");
+                assert!(w.read(target).unwrap().contains(fact));
+                select[1] = "revise";
+                assert_eq!(
+                    workspace::parse_note(&w.read(target).unwrap()).unwrap().0["version"],
+                    version
+                );
+                first["expected_hash"] = pin(target)["sha256"].clone();
+            }
             args["expected_hash"] = pin(target)["sha256"].clone();
-            meta["version"] = json!(2);
+            meta["version"] = json!(if successor { 3 } else { 2 });
             args["content"] = json!(note(meta, &body).unwrap());
         }
+        let ordinary = (args.clone(), review.clone());
         let before = retry.then(|| w.read(target).unwrap());
         let n = observed.lock().unwrap().len();
         if matches!(case, RevisionFixture::MissingReceipt) {
@@ -14704,6 +14831,7 @@ async fn greenfield_create(case: RevisionFixture) {
             RevisionFixture::Normal
                 | RevisionFixture::NoHold
                 | RevisionFixture::Retry
+                | RevisionFixture::Successor { .. }
                 | RevisionFixture::OtherTask
                 | RevisionFixture::MissingReceipt
         ) {
@@ -14727,7 +14855,54 @@ async fn greenfield_create(case: RevisionFixture) {
                     next["task"]
                 );
                 assert_eq!(next["task"]["artifacts"][0]["state"], "reflected");
-                if retry {
+                let bytes = if let RevisionFixture::Successor { keep } = case {
+                    assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 3);
+                    let (mut proposal, mut check) = ordinary;
+                    let (mut meta, body) =
+                        workspace::parse_note(proposal["content"].as_str().unwrap()).unwrap();
+                    meta["version"] = json!(4);
+                    proposal["expected_hash"] = pin(target)["sha256"].clone();
+                    let replacement = format!("# Course signup\n\n{fact}");
+                    proposal["content"] =
+                        json!(note(meta, if keep { &body } else { &replacement }).unwrap());
+                    if !keep {
+                        check["assessments"][1]["evidence"] = json!([{"path":src,"line":1}]);
+                        if protocol == Protocol::Responses {
+                            check["assessments"][1]["applies_decisions"] = Value::Null;
+                        } else {
+                            check["assessments"][1]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove("applies_decisions");
+                        }
+                    }
+                    queue.lock().unwrap().extend([
+                        tool("ordinary", "write_draft", proposal),
+                        tool("ordinary-review", "submit_grounding_review", check),
+                        reply("Edited.", vec![]),
+                    ]);
+                    let edit = fixture.chat(&[], keep).await;
+                    assert_eq!(edit["task"]["id"], parent["id"]);
+                    let current = w.read(target).unwrap();
+                    assert_eq!(workspace::parse_note(&current).unwrap().0["version"], 4);
+                    assert_eq!(current.contains(decision), keep);
+                    if !keep {
+                        assert_eq!(edit["task"]["state"], "blocked");
+                        assert_eq!(edit["task"]["workflow"]["verified"], json!([]));
+                        assert!(
+                            !w.path("09_Operations/PLAN-CLASS-SIGNUP.md")
+                                .unwrap()
+                                .exists()
+                        );
+                        server.abort();
+                        continue;
+                    }
+                    assert_eq!(edit["task"]["artifacts"][0]["state"], "reflected");
+                    current
+                } else {
+                    bytes
+                };
+                if retry && !successor {
                     assert_eq!(next["task"]["workflow"]["verified"], json!(["brd"]));
                     assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 2);
                     let reopened = rt.store.load::<Session>(&s.id).unwrap();
@@ -14756,6 +14931,15 @@ async fn greenfield_create(case: RevisionFixture) {
                     let raw = create.result.unwrap();
                     let mut result: Value = serde_json::from_str(&raw).unwrap();
                     assert_eq!(result["sha256"], hash(before.as_ref().unwrap().as_bytes()));
+                    // Workflow compares parsed receipts, unlike selection replay.
+                    rt.store
+                        .finish_call(&s.id, &create.call_id, "completed", &format!(" {raw}"))
+                        .unwrap();
+                    assert_eq!(
+                        serde_json::to_value(reopened.task_status(&w).unwrap()).unwrap()["workflow"]
+                            ["verified"],
+                        json!(["brd"])
+                    );
                     result["applied_preview"]["confirmed_at"] = Value::Null;
                     let mut damaged = reopened.clone();
                     let output = damaged
@@ -14799,6 +14983,39 @@ async fn greenfield_create(case: RevisionFixture) {
                     result["task"]["workflow"]["verified"],
                     json!(["brd", "delivery_plan"])
                 );
+                if successor {
+                    // Same bytes and packet, but no review of the later local execution.
+                    let last = rt
+                        .store
+                        .calls(&s.id)
+                        .unwrap()
+                        .into_iter()
+                        .rfind(|c| {
+                            c.name == "write_draft"
+                                && serde_json::from_str::<Value>(&c.arguments).unwrap()["path"]
+                                    == target
+                        })
+                        .unwrap();
+                    rt.store
+                        .begin_call(&s.id, "unreviewed", "write_draft", &last.arguments)
+                        .unwrap();
+                    rt.store
+                        .finish_call(
+                            &s.id,
+                            "unreviewed",
+                            "completed",
+                            last.result.as_deref().unwrap(),
+                        )
+                        .unwrap();
+                    let reopened = rt.store.load::<Session>(&s.id).unwrap();
+                    let receipts =
+                        serde_json::to_value(reopened.clarification_receipts(&w).unwrap()).unwrap();
+                    assert_eq!(receipts[0]["adoption"][0]["state"], "pending");
+                    assert_eq!(
+                        serde_json::to_value(reopened.task_status(&w).unwrap()).unwrap()["state"],
+                        "blocked"
+                    );
+                }
                 assert_eq!(w.read(target).unwrap(), bytes);
             }
         }
@@ -17357,7 +17574,15 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     )
     .unwrap();
     let stale = store.load::<Session>(&id).unwrap().task_status(&w).unwrap();
-    assert_eq!(serde_json::to_value(stale).unwrap()["state"], "blocked");
+    let stale = serde_json::to_value(stale).unwrap();
+    assert_eq!(stale["state"], "blocked");
+    assert_eq!(stale["artifacts"][1]["sha256"], pin(prd)["sha256"]);
+    assert!(
+        !stale["workflow"]["verified"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("prd"))
+    );
     atomic_write(&w.path(brd).unwrap(), bytes.as_bytes()).unwrap();
     queue.lock().unwrap().push_back(reply("New work.", vec![]));
     let other = fixture
@@ -19617,6 +19842,16 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                 let mut receipt: Value = serde_json::from_str(&output).unwrap();
                 assert_eq!(receipt["sha256"], pin(brd)["sha256"]);
                 assert_eq!(receipt["applied_preview"]["path"], brd);
+                store
+                    .finish_call(&id, &successor.call_id, "completed", &format!(" {output}"))
+                    .unwrap();
+                let rejected = fixture.chat(&select, false).await;
+                assert!(
+                    rejected
+                        .to_string()
+                        .contains("Missing or inconsistent BRD save history"),
+                    "{rejected}"
+                );
                 receipt["sha256"] = pin(plan)["sha256"].clone();
                 store
                     .finish_call(&id, &successor.call_id, "completed", &receipt.to_string())
@@ -19662,6 +19897,28 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                 fixture.chat(&select, false).await;
                 save(brd, &current);
                 assert_eq!(_observed.lock().unwrap().len(), count);
+                let mut ambiguous = serde_json::to_value(&saved).unwrap();
+                ambiguous["tool_executions"]["0"]["duplicate"] = json!(successor.call_id);
+                store.save(&id, &ambiguous).unwrap();
+                assert!(
+                    fixture
+                        .chat(&select, false)
+                        .await
+                        .to_string()
+                        .contains("Ambiguous tool execution")
+                );
+                store.save(&id, &saved).unwrap();
+                store
+                    .begin_call(&id, "unfinished", "write_draft", &successor.arguments)
+                    .unwrap();
+                assert!(
+                    fixture
+                        .chat(&select, false)
+                        .await
+                        .to_string()
+                        .contains("Unresolved BRD write in the tool ledger")
+                );
+                assert_eq!(w.read(brd).unwrap(), current);
                 assert_eq!(version, 2);
                 assert_eq!(w.read(decided).unwrap(), question);
                 assert_eq!(w.read(asset).unwrap(), published);

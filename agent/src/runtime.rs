@@ -3,6 +3,7 @@ mod ask_interruption;
 mod continuation;
 mod decision_draft;
 mod domain_policy;
+mod draft_history;
 mod execution;
 pub use continuation::Continuation;
 pub use decision_draft::{DraftChoice, DraftOptions};

@@ -97,6 +97,7 @@ impl Draft {
                 after: fresh.packet.candidate_sha256,
                 review: last.call_id.clone(),
                 confirmation: token,
+                draft_checkpoint: None,
             },
             packet: self.digest.clone(),
             basis: "scope-v1:".into(),
@@ -252,7 +253,7 @@ impl Runtime {
             return Ok("Source preview cancelled. No draft changed.".into());
         }
 
-        let journal = Draft::prepare(self, s, path)?.proof(self, s)?;
+        let mut journal = Draft::prepare(self, s, path)?.proof(self, s)?;
         ensure!(
             journal.acceptance.confirmation == confirmed
                 && s.phase
@@ -263,6 +264,9 @@ impl Runtime {
         );
         let mut staged = s.clone();
 
+        // Freeze chronology with the confirmed intent, before replacement.
+        // Recovery must never move the checkpoint past an intervening write.
+        journal.acceptance.draft_checkpoint = s.draft_checkpoint(&self.store, path).ok();
         staged.phase.source_journal = Some(journal);
         let stamp = staged.recovery_stamp(&self.workspace, path)?;
         staged.phase.source_journal.as_mut().unwrap().basis = stamp;

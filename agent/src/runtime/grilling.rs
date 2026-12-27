@@ -675,16 +675,6 @@ impl Session {
         })
     }
 
-    // A later review can have an identical packet but a different judgment.
-    // Only the local execution that supplied the current receipt can take credit.
-    pub(super) fn reviewed_save<'a>(
-        &'a self,
-        w: &'a Workspace,
-        path: &str,
-    ) -> Option<&'a grounding::Observation> {
-        adoption::saves(w, self).ok()?.get(path).copied()
-    }
-
     // Rebuild from disk on every author request, including sessions saved before
     // this feature. A phase can close with unanswered siblings in the same file.
     pub fn clarification_receipts(&self, w: &Workspace) -> Result<Vec<ClarificationReceipt>> {
@@ -692,7 +682,7 @@ impl Session {
             return Ok(Vec::new());
         }
         let records = records::Records::load(w)?;
-        let saves = std::cell::LazyCell::new(|| adoption::saves(w, self).unwrap_or_default());
+        let saves = std::cell::LazyCell::new(|| self.reviewed_saves(w).unwrap_or_default());
         let mut rows = Vec::new();
         for q in &self.questions {
             let path = &q.path;

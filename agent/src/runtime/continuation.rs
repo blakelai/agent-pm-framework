@@ -93,12 +93,6 @@ pub(super) struct ArchivedSelection {
     pub(super) history_range: Option<std::ops::Range<usize>>,
 }
 
-pub(super) struct DraftSave {
-    pub(super) execution_id: String,
-    pub(super) args: Value,
-    pub(super) result: Value,
-}
-
 impl Session {
     pub(super) fn archive_selection(&mut self) {
         if let Some(op) = &mut self.operation
@@ -278,64 +272,6 @@ impl Session {
                         && self.later_gate_questions.get(&q.path) != Some(&d.hash)
                 })
         })
-    }
-
-    // Only local executions in the requested range count. Operations use their
-    // dispatch boundary. An unscoped Chat task can span several such ranges.
-    pub(super) fn draft_saves(
-        &self,
-        w: &Workspace,
-        start: usize,
-        resumed: &[String],
-    ) -> Result<std::collections::BTreeMap<String, (String, String)>> {
-        let mut latest = std::collections::BTreeMap::new();
-        for (path, saves) in self.draft_history(w, start, resumed)? {
-            if let Some(save) = saves.into_iter().next_back() {
-                latest.insert(
-                    path,
-                    (
-                        save.execution_id,
-                        tools::string(&save.result, "sha256")?.to_owned(),
-                    ),
-                );
-            }
-        }
-        Ok(latest)
-    }
-
-    pub(super) fn draft_history(
-        &self,
-        w: &Workspace,
-        start: usize,
-        resumed: &[String],
-    ) -> Result<std::collections::BTreeMap<String, Vec<DraftSave>>> {
-        let ids = self
-            .tool_executions
-            .range(start..)
-            .flat_map(|(_, calls)| calls.values())
-            .chain(resumed)
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        if ids.is_empty() {
-            return Ok(Default::default());
-        }
-        let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
-        let mut history = std::collections::BTreeMap::<String, Vec<DraftSave>>::new();
-        for call in store.draft_calls(&self.id, &ids)? {
-            let Some(result) = call.result else { continue };
-            let result: Value = serde_json::from_str(&result)?;
-            if result["status"] != "draft_saved" {
-                continue;
-            }
-            let args: Value = serde_json::from_str(&call.arguments)?;
-            let path = tools::string(&args, "path")?.to_owned();
-            history.entry(path).or_default().push(DraftSave {
-                execution_id: call.call_id,
-                args,
-                result,
-            });
-        }
-        Ok(history)
     }
 
     fn current_saves(&self, w: &Workspace, op: &Operation) -> Result<(Vec<SavedDraft>, bool)> {

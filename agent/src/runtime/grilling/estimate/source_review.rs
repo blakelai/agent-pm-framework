@@ -14,6 +14,16 @@ pub(in crate::runtime::grilling) struct Acceptance {
     after: String,
     review: String,
     confirmation: String,
+    // Omit for pre-checkpoint journals so their recovery stamps still match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft_checkpoint: Option<draft_history::Checkpoint>,
+}
+
+pub(crate) struct SourceChange<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) before: &'a str,
+    pub(crate) review: &'a grounding::Observation,
+    pub(in crate::runtime) checkpoint: Option<&'a draft_history::Checkpoint>,
 }
 
 struct Proposed {
@@ -30,7 +40,7 @@ impl Session {
     pub(crate) fn committed_source_changes<'a>(
         &'a self,
         w: &'a Workspace,
-    ) -> impl Iterator<Item = (&'a str, &'a str, &'a grounding::Observation)> {
+    ) -> impl Iterator<Item = SourceChange<'a>> {
         self.phase.source_acceptances.iter().filter_map(move |a| {
             if !a.review.starts_with("source-review-")
                 || a.confirmation.is_empty()
@@ -42,15 +52,14 @@ impl Session {
             }
             let review = self.draft_reviews.iter().find(|r| {
                 r.call_id == a.review
-                    && r.state == "completed"
-                    && r.outcome == Some(grounding::ReviewOutcome::Supported)
-                    && r.packet.path == a.path
-                    && r.candidate_sha256 == a.after
-                    && r.packet.candidate_sha256 == a.after
-                    && hash(r.packet.candidate.as_bytes()) == a.after
-                    && r.packet.fingerprint().is_ok_and(|h| h == r.packet_sha256)
+                    && draft_history::supported_candidate(r, &a.path, &a.after).unwrap_or(false)
             })?;
-            Some((a.path.as_str(), a.before.as_str(), review))
+            Some(SourceChange {
+                path: &a.path,
+                before: &a.before,
+                review,
+                checkpoint: a.draft_checkpoint.as_ref(),
+            })
         })
     }
 
