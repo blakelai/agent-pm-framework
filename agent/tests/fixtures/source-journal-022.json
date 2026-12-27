@@ -1,0 +1,765 @@
+{
+  "files": {
+    "00_Governance/Settings.md": "---\nagent_language: \"en\"\nclarification_mode: \"delivery-focused\"\ndocument_language: \"en\"\ngenerated: {\"at\":\"2026-12-05T08:12:02+08:00\",\"by\":\"agent:codex\"}\nid: \"PROJECT-SETTINGS\"\nlanguage: \"en\"\ntitle: \"Project language settings\"\ntype: \"project_settings\"\n---\n\n# Project language settings\n\nSet `clarification_mode` to `delivery-focused` to focus on requirements, system analysis and delivery planning. Use `full` for the standard process. See the [clarification policy](../90_Agent/Evidence-and-Clarification-Policy.md).\n\nSet `document_language` in Obsidian Properties for new project content. Use a regional or script variant when it matters, such as `zh-TW`. The starter uses `en`. Keep `agent_language` set to `en`.\n\nUse [Language settings](Language-Settings.md) to change the project language and [Language policy](../90_Agent/Language-Policy.md) for authoring and migration rules.\n",
+    "01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md": "Verify the printed number.",
+    "01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md": "# Clarification conclusion\n\n## Confirmed decisions\n\n### QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d\n\n[[07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md]] — Development expected effort?\n\nScope: \"records\" / [\"PBI-DEV\",\"PLAN-TEST\"] / [\"05_Backlog/PBI-DEV.md\",\"09_Operations/PLAN-TEST.md\"]\n\n\n<!-- decision:QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d -->\nPBI-DEV: only the expected effort for the whole current package is confirmed at 2 person-days.\n<!-- end:QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d -->\n\n### QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4\n\n[[07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md]] — Which identifier should the receipt retain?\n\nScope: \"records\" / [] / [\"08_Verification/Cases/TC-CURRENT.md\"]\n\n\n<!-- decision:QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4 -->\nKeep the original receipt identifier.\n<!-- end:QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4 -->\n\n## Unresolved or deferred\n\nPBI-QA effort remains open. Earlier ranges and capacity are comparisons only. Capacity is not effort. Total, handoff and dates remain open. No owner or iteration assigned.\n\n### QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\n\n[[07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md]] — Test expected effort?\n\nScope: \"records\" / [\"PBI-QA\",\"PLAN-TEST\"] / [\"05_Backlog/PBI-QA.md\",\"09_Operations/PLAN-TEST.md\"]\n\n\n",
+    "01_Sources/Assets/cap.md": "Only conditional capacity.",
+    "01_Sources/Evidence/EVD-REG.md": "---\nassertion_type: \"reported_need\"\ncreated_at: \"2026-12-27T06:19:13Z\"\nid: \"EVD-REG\"\nlanguage: \"en\"\nlocator: \"line 1\"\nsource: \"[[01_Sources/Notes/SRC-REG]]\"\nsource_id: \"SRC-REG\"\nsource_sha256: \"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"\ntitle: \"Evidence claim\"\ntype: \"evidence\"\nworkflow_status: \"draft\"\n---\n\n# Evidence claim\n\nVerify the printed number.\n\n## Review record\n\nReview the source and its applicable context.\n\n## Original excerpt\n\nAdd an exact excerpt or an image-region description.\n",
+    "01_Sources/Notes/SRC-REG.md": "---\nasset: \"01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md\"\nid: \"SRC-REG\"\nsha256: \"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"\ntitle: \"Brief\"\ntype: \"source\"\n---\n\n# Brief\n",
+    "02_Domain/test/CONTEXT.md": "---\ncontext: \"test\"\ndoc_status: \"draft\"\nid: \"LANG-test\"\nlanguage: \"en\"\ntitle: \"Test glossary\"\ntype: \"glossary\"\nversion: 1\n---\n\n# Test glossary\n",
+    "04_Requirements/BRD-1.md": "---\ndoc_status: \"draft\"\nid: \"BRD-1\"\nlanguage: \"en\"\ntitle: \"Fixture BRD\"\ntype: \"brd\"\n---\n\n# BRD\n",
+    "04_Requirements/REQ-CURRENT.md": "---\ndoc_status: \"draft\"\nevidence: [\"EVD-REG\"]\nid: \"REQ-CURRENT\"\nlanguage: \"en\"\nsources: [{\"resource\":\"01_Sources/Evidence/EVD-REG.md\",\"sha256\":\"870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d\"},{\"resource\":\"01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md\",\"sha256\":\"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"}]\ntitle: \"Paper\"\ntype: \"requirement\"\n---\n\n# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.\n",
+    "05_Backlog/PBI-DEV.md": "---\ncontexts: [\"test\"]\ndelivery_status: \"proposed\"\ndepends_on: []\ndoc_status: \"draft\"\nevidence_paths: [\"04_Requirements/REQ-CURRENT.md\"]\nid: \"PBI-DEV\"\nlanguage: \"en\"\nowner: null\nsatisfies: [\"REQ-CURRENT\"]\nsources: [{\"resource\":\"04_Requirements/REQ-CURRENT.md\",\"sha256\":\"168e20741273e8bac4dac22bcd0455667c05851adbc9348aece40d53d4ec67f7\"}]\nsprint: null\ntitle: \"PBI-DEV\"\ntype: \"pbi\"\nversion: 7\nwork_type: \"feature\"\n---\n\n# Work\n\nAC-01: Verify.\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| Dev | 2 | 3 | 4 |\n",
+    "05_Backlog/PBI-OTHER.md": "---\ncontexts: [\"test\"]\ndelivery_status: \"proposed\"\ndepends_on: []\ndoc_status: \"draft\"\nevidence_paths: [\"04_Requirements/REQ-CURRENT.md\"]\nid: \"PBI-OTHER\"\nlanguage: \"en\"\nowner: null\nsatisfies: [\"REQ-CURRENT\"]\nsources: [{\"resource\":\"04_Requirements/REQ-CURRENT.md\",\"sha256\":\"168e20741273e8bac4dac22bcd0455667c05851adbc9348aece40d53d4ec67f7\"}]\nsprint: null\ntitle: \"PBI-OTHER\"\ntype: \"pbi\"\nversion: 7\nwork_type: \"feature\"\n---\n\n# Work\n\nAC-01: Verify.\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| Dev | 2 | 3 | 4 |\n",
+    "05_Backlog/PBI-QA.md": "---\ncontexts: [\"test\"]\ndelivery_status: \"proposed\"\ndepends_on: [\"PBI-DEV\"]\ndoc_status: \"draft\"\nevidence_paths: [\"04_Requirements/REQ-CURRENT.md\",\"05_Backlog/PBI-DEV.md\"]\nid: \"PBI-QA\"\nlanguage: \"en\"\nowner: null\nsatisfies: [\"REQ-CURRENT\"]\nsources: [{\"resource\":\"04_Requirements/REQ-CURRENT.md\",\"sha256\":\"168e20741273e8bac4dac22bcd0455667c05851adbc9348aece40d53d4ec67f7\"},{\"resource\":\"05_Backlog/PBI-DEV.md\",\"sha256\":\"ddd37d8ffaf62c6afad635f5995e5478a0c0831e2c3c853f55f19c3e2a70c079\"}]\nsprint: null\ntitle: \"PBI-QA\"\ntype: \"pbi\"\nwork_type: \"feature\"\n---\n\n# Work\n\nAC-01: Verify.\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| QA | 0.5 | 1 | 1.5 |\n",
+    "06_Delivery/Iterations.md": "---\nlanguage: \"en\"\ntitle: \"Iterations\"\ntype: \"Reference\"\n---\n\n# Iterations\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 2 | 2027-01-11 | 2027-01-15 | Dev |\n| 3 | 2027-01-18 | 2027-01-22 | QA |\n",
+    "06_Delivery/People.md": "---\nlanguage: \"en\"\ntitle: \"People\"\ntype: \"Reference\"\n---\n\n# People\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Test A | Dev | 2 | PROJECT-NEW | 0.6 | 5 | 0 | 0.8 | 0 |\n| Test B | QA | 3 | PROJECT-NEW | 0.4 | 5 | 0 | 0.8 | 0 |\n",
+    "06_Delivery/Planning.md": "---\nas_of: \"2027-01-03\"\nlanguage: \"en\"\ntitle: \"Planning\"\ntype: \"planning_config\"\n---\n\n# Planning\n",
+    "07_Decisions/DEC-TEST.md": "---\ndoc_status: \"draft\"\nid: \"DEC-TEST\"\nlanguage: \"en\"\ntitle: \"Test\"\ntype: \"decision\"\n---\n\n# Test\n",
+    "07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md": "---\naffected_ids: [\"PBI-QA\",\"PLAN-TEST\"]\naffected_paths: [\"05_Backlog/PBI-QA.md\",\"09_Operations/PLAN-TEST.md\"]\nasked_at: \"2026-12-27T06:19:13Z\"\nblocking_scope: \"records\"\nclarification_schema: \"clarification-v1\"\ndecision_impact: \"decision\"\ndue_date: null\nid: \"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\"\nlanguage: \"en\"\nowner: null\nsession_id: \"b545ca77-fa4c-400c-877d-42fa557492b2\"\ntitle: \"Test expected effort?\"\ntype: \"question\"\nworkflow_status: \"open\"\n---\n\n# Test expected effort?\n\nExpected effort changes the proposal.\n",
+    "07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md": "---\naffected_ids: []\naffected_paths: [\"08_Verification/Cases/TC-CURRENT.md\"]\nanswer_for_sha256: \"148c2a9c3d96bf138c7f6bed4731605489b35ce926142d02556e64ef5b522e8e\"\nanswer_path: \"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\"\nanswer_received_at: \"2026-12-27T06:19:14Z\"\nanswer_sha256: \"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"\nanswer_source: \"local-user/session/b545ca77-fa4c-400c-877d-42fa557492b2\"\nasked_at: \"2026-12-27T06:19:13Z\"\nblocking_scope: \"records\"\nclarification_schema: \"clarification-v1\"\ndecision_impact: \"decision\"\ndue_date: null\nid: \"QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4\"\nlanguage: \"en\"\nowner: null\nresolution: \"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md#QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4\"\nresolution_at: \"2026-12-27T06:19:14Z\"\nsession_id: \"b545ca77-fa4c-400c-877d-42fa557492b2\"\ntitle: \"Which identifier should the receipt retain?\"\ntype: \"question\"\nworkflow_status: \"resolved\"\n---\n\n# Which identifier should the receipt retain?\n\nAffects the test's expected result.\n",
+    "07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md": "---\naffected_ids: [\"PBI-DEV\",\"PLAN-TEST\"]\naffected_paths: [\"05_Backlog/PBI-DEV.md\",\"09_Operations/PLAN-TEST.md\"]\nanswer_for_sha256: \"495ed3f575892d166b4e5fc0cceb322e75daccd3afb5846c10d928d768af9962\"\nanswer_path: \"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\"\nanswer_received_at: \"2026-12-27T06:19:14Z\"\nanswer_sha256: \"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"\nanswer_source: \"local-user/session/b545ca77-fa4c-400c-877d-42fa557492b2\"\nasked_at: \"2026-12-27T06:19:13Z\"\nblocking_scope: \"records\"\nclarification_schema: \"clarification-v1\"\ndecision_impact: \"decision\"\ndue_date: null\nid: \"QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d\"\nlanguage: \"en\"\nowner: null\nresolution: \"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md#QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d\"\nresolution_at: \"2026-12-27T06:19:14Z\"\nsession_id: \"b545ca77-fa4c-400c-877d-42fa557492b2\"\ntitle: \"Development expected effort?\"\ntype: \"question\"\nworkflow_status: \"resolved\"\n---\n\n# Development expected effort?\n\nExpected effort changes the proposal.\n",
+    "08_Verification/Cases/TC-CURRENT.md": "---\ncovers_ac: [\"PBI-DEV#AC-01\",\"PBI-QA#AC-01\"]\ndoc_status: \"draft\"\nevidence_paths: [\"04_Requirements/REQ-CURRENT.md\",\"05_Backlog/PBI-DEV.md\",\"05_Backlog/PBI-QA.md\",\"07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md\"]\nid: \"TC-CURRENT\"\nlanguage: \"en\"\nrequirements: [\"REQ-CURRENT\"]\nsources: [{\"resource\":\"04_Requirements/REQ-CURRENT.md\",\"sha256\":\"168e20741273e8bac4dac22bcd0455667c05851adbc9348aece40d53d4ec67f7\"},{\"resource\":\"05_Backlog/PBI-DEV.md\",\"sha256\":\"ddd37d8ffaf62c6afad635f5995e5478a0c0831e2c3c853f55f19c3e2a70c079\"},{\"resource\":\"05_Backlog/PBI-QA.md\",\"sha256\":\"7c8f6915f13fa7e2919216a798c4f4654d1c0e03db1202f5dc378d414a52a121\"},{\"resource\":\"07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md\",\"sha256\":\"464094219b1eff4593d70b17b84cd74b48167c0a26dd4cb348abea87409787d6\"}]\ntitle: \"Paper\"\ntype: \"testcase\"\n---\n\n# Test\n\nKeep the original receipt identifier.\n",
+    "09_Operations/PLAN-TEST.md": "---\nadvisory_only: true\ndoc_status: \"draft\"\nevidence_paths: [\"01_Sources/Assets/cap.md\",\"04_Requirements/BRD-1.md\"]\nid: \"PLAN-TEST\"\nlanguage: \"en\"\nowner: null\nparents: [\"04_Requirements/BRD-1.md\"]\nsources: [{\"resource\":\"01_Sources/Assets/cap.md\",\"sha256\":\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\"},{\"resource\":\"04_Requirements/BRD-1.md\",\"sha256\":\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\"}]\ntitle: \"Risk\"\ntype: \"delivery_plan\"\nversion: 1\nworkflow_status: \"draft\"\n---\n\n# Risk\n\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\n"
+  },
+  "session": {
+    "blocked_questions": [
+      "07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md"
+    ],
+    "chat_objective": 0,
+    "clarification_round": [
+      "07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md",
+      "07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md",
+      "07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md"
+    ],
+    "draft_reviews": [
+      {
+        "call_id": "source-review-58e97dbe21661604176d00838ca4573c99f4d1efb9f9fa606cffb2c7ce580310-69554fc2-9084-4744-b77b-861967165fa8",
+        "candidate_sha256": "90c85d1931122492056c50e757780debeb98006d408a7087f5b0dd76543a3e03",
+        "error": null,
+        "outcome": "supported",
+        "packet": {
+          "candidate": "---\ncontexts: [\"test\"]\ndelivery_status: \"proposed\"\ndepends_on: []\ndoc_status: \"draft\"\nevidence_paths: [\"04_Requirements/REQ-CURRENT.md\"]\nid: \"PBI-DEV\"\nlanguage: \"en\"\nowner: null\nsatisfies: [\"REQ-CURRENT\"]\nsources: [{\"resource\":\"04_Requirements/REQ-CURRENT.md\",\"sha256\":\"52980b0950d8b2e08b2c7638ed1a75401cd84fdd115f9e7faa531d6bdbe8f2f8\"}]\nsprint: null\ntitle: \"PBI-DEV\"\ntype: \"pbi\"\nversion: 7\nwork_type: \"feature\"\n---\n\n# Work\n\nAC-01: Verify.\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| Dev | 2 | 3 | 4 |\n",
+          "candidate_sha256": "90c85d1931122492056c50e757780debeb98006d408a7087f5b0dd76543a3e03",
+          "delivery_focused": true,
+          "document_language": "en",
+          "path": "05_Backlog/PBI-DEV.md",
+          "sources": [
+            {
+              "content": "Verify the printed number.",
+              "path": "01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md",
+              "sha256": "43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5"
+            },
+            {
+              "content": "---\nassertion_type: \"reported_need\"\ncreated_at: \"2026-12-27T06:19:13Z\"\nid: \"EVD-REG\"\nlanguage: \"en\"\nlocator: \"line 1\"\nsource: \"[[01_Sources/Notes/SRC-REG]]\"\nsource_id: \"SRC-REG\"\nsource_sha256: \"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"\ntitle: \"Evidence claim\"\ntype: \"evidence\"\nworkflow_status: \"draft\"\n---\n\n# Evidence claim\n\nVerify the printed number.\n\n## Review record\n\nReview the source and its applicable context.\n\n## Original excerpt\n\nAdd an exact excerpt or an image-region description.\n",
+              "path": "01_Sources/Evidence/EVD-REG.md",
+              "sha256": "870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d"
+            },
+            {
+              "content": "---\ndoc_status: \"draft\"\nevidence: [\"EVD-REG\"]\nid: \"REQ-CURRENT\"\nlanguage: \"en\"\nsources: [{\"resource\":\"01_Sources/Evidence/EVD-REG.md\",\"sha256\":\"870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d\"},{\"resource\":\"01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md\",\"sha256\":\"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"}]\ntitle: \"Paper\"\ntype: \"requirement\"\n---\n\n# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.\n",
+              "path": "04_Requirements/REQ-CURRENT.md",
+              "sha256": "52980b0950d8b2e08b2c7638ed1a75401cd84fdd115f9e7faa531d6bdbe8f2f8"
+            }
+          ],
+          "units": [
+            {
+              "id": 1,
+              "text": "# Work"
+            },
+            {
+              "id": 2,
+              "text": "AC-01: Verify."
+            },
+            {
+              "id": 3,
+              "text": "## Estimates"
+            },
+            {
+              "id": 4,
+              "text": "| Role | O | M | P |"
+            },
+            {
+              "id": 5,
+              "text": "|---|---|---|---|"
+            },
+            {
+              "id": 6,
+              "text": "| Dev | 2 | 3 | 4 |"
+            }
+          ]
+        },
+        "packet_sha256": "50e523bac3dcc7e0ce717c88a4b6008b847ba28ff8f868c80d86bff9324cddb8",
+        "request_number": 10,
+        "response": {
+          "calls": [
+            {
+              "arguments": "{\"assessments\":[{\"classification\":\"structural\",\"evidence\":[],\"rationale\":\"Document heading.\",\"unit_id\":1},{\"classification\":\"supported\",\"evidence\":[{\"end_line\":13,\"source_id\":3,\"start_line\":1}],\"rationale\":\"Synthetic protocol judgment.\",\"unit_id\":2},{\"classification\":\"structural\",\"evidence\":[],\"rationale\":\"Document heading.\",\"unit_id\":3},{\"classification\":\"supported\",\"evidence\":[{\"end_line\":13,\"source_id\":3,\"start_line\":1}],\"rationale\":\"Synthetic protocol judgment.\",\"unit_id\":4},{\"classification\":\"supported\",\"evidence\":[{\"end_line\":13,\"source_id\":3,\"start_line\":1}],\"rationale\":\"Synthetic protocol judgment.\",\"unit_id\":5},{\"classification\":\"supported\",\"evidence\":[{\"end_line\":13,\"source_id\":3,\"start_line\":1}],\"rationale\":\"Synthetic protocol judgment.\",\"unit_id\":6}],\"body\":\"\",\"checked_sources\":[1,2,3],\"decision\":\"supported\",\"findings\":[],\"question\":\"\"}",
+              "id": "isolated",
+              "name": "submit_grounding_review"
+            }
+          ],
+          "text": ""
+        },
+        "review": {
+          "assessments": [
+            {
+              "classification": "structural",
+              "evidence": [],
+              "rationale": "Document heading.",
+              "unit_id": 1
+            },
+            {
+              "classification": "supported",
+              "evidence": [
+                {
+                  "end_line": 13,
+                  "path": "04_Requirements/REQ-CURRENT.md",
+                  "quote": "---\ndoc_status: \"draft\"\nevidence: [\"EVD-REG\"]\nid: \"REQ-CURRENT\"\nlanguage: \"en\"\nsources: [{\"resource\":\"01_Sources/Evidence/EVD-REG.md\",\"sha256\":\"870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d\"},{\"resource\":\"01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md\",\"sha256\":\"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"}]\ntitle: \"Paper\"\ntype: \"requirement\"\n---\n\n# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
+                  "sha256": "52980b0950d8b2e08b2c7638ed1a75401cd84fdd115f9e7faa531d6bdbe8f2f8",
+                  "start_line": 1
+                }
+              ],
+              "rationale": "Synthetic protocol judgment.",
+              "unit_id": 2
+            },
+            {
+              "classification": "structural",
+              "evidence": [],
+              "rationale": "Document heading.",
+              "unit_id": 3
+            },
+            {
+              "classification": "supported",
+              "evidence": [
+                {
+                  "end_line": 13,
+                  "path": "04_Requirements/REQ-CURRENT.md",
+                  "quote": "---\ndoc_status: \"draft\"\nevidence: [\"EVD-REG\"]\nid: \"REQ-CURRENT\"\nlanguage: \"en\"\nsources: [{\"resource\":\"01_Sources/Evidence/EVD-REG.md\",\"sha256\":\"870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d\"},{\"resource\":\"01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md\",\"sha256\":\"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"}]\ntitle: \"Paper\"\ntype: \"requirement\"\n---\n\n# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
+                  "sha256": "52980b0950d8b2e08b2c7638ed1a75401cd84fdd115f9e7faa531d6bdbe8f2f8",
+                  "start_line": 1
+                }
+              ],
+              "rationale": "Synthetic protocol judgment.",
+              "unit_id": 4
+            },
+            {
+              "classification": "supported",
+              "evidence": [
+                {
+                  "end_line": 13,
+                  "path": "04_Requirements/REQ-CURRENT.md",
+                  "quote": "---\ndoc_status: \"draft\"\nevidence: [\"EVD-REG\"]\nid: \"REQ-CURRENT\"\nlanguage: \"en\"\nsources: [{\"resource\":\"01_Sources/Evidence/EVD-REG.md\",\"sha256\":\"870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d\"},{\"resource\":\"01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md\",\"sha256\":\"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"}]\ntitle: \"Paper\"\ntype: \"requirement\"\n---\n\n# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
+                  "sha256": "52980b0950d8b2e08b2c7638ed1a75401cd84fdd115f9e7faa531d6bdbe8f2f8",
+                  "start_line": 1
+                }
+              ],
+              "rationale": "Synthetic protocol judgment.",
+              "unit_id": 5
+            },
+            {
+              "classification": "supported",
+              "evidence": [
+                {
+                  "end_line": 13,
+                  "path": "04_Requirements/REQ-CURRENT.md",
+                  "quote": "---\ndoc_status: \"draft\"\nevidence: [\"EVD-REG\"]\nid: \"REQ-CURRENT\"\nlanguage: \"en\"\nsources: [{\"resource\":\"01_Sources/Evidence/EVD-REG.md\",\"sha256\":\"870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d\"},{\"resource\":\"01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md\",\"sha256\":\"43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5\"}]\ntitle: \"Paper\"\ntype: \"requirement\"\n---\n\n# Paper\n\nAC-01: Verify. Dev 2 / 3 / 4, QA 0.5 / 1 / 1.5 historical comparison.",
+                  "sha256": "52980b0950d8b2e08b2c7638ed1a75401cd84fdd115f9e7faa531d6bdbe8f2f8",
+                  "start_line": 1
+                }
+              ],
+              "rationale": "Synthetic protocol judgment.",
+              "unit_id": 6
+            }
+          ],
+          "body": "",
+          "checked_sources": [
+            "01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md",
+            "01_Sources/Evidence/EVD-REG.md",
+            "04_Requirements/REQ-CURRENT.md"
+          ],
+          "decision": "supported",
+          "findings": [],
+          "question": ""
+        },
+        "sources": [
+          {
+            "path": "01_Sources/Assets/43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5.md",
+            "sha256": "43ee8ae91672f565b4a89c88b43cf90389180e8a8ca066f90610818a16a794d5"
+          },
+          {
+            "path": "01_Sources/Evidence/EVD-REG.md",
+            "sha256": "870527bd11bf3db8153ce88f67d670fe506db28051996ee24a15e7d3d8751d7d"
+          },
+          {
+            "path": "04_Requirements/REQ-CURRENT.md",
+            "sha256": "52980b0950d8b2e08b2c7638ed1a75401cd84fdd115f9e7faa531d6bdbe8f2f8"
+          }
+        ],
+        "state": "completed"
+      }
+    ],
+    "error": null,
+    "history": [
+      {
+        "content": "Prepare paper outputs.",
+        "role": "user"
+      },
+      {
+        "content": "",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"affected_ids\":[\"PBI-DEV\",\"PLAN-TEST\"],\"affected_paths\":[\"05_Backlog/PBI-DEV.md\",\"09_Operations/PLAN-TEST.md\"],\"blocking_scope\":\"records\",\"body\":\"Expected effort changes the proposal.\",\"decision_impact\":\"decision\",\"question\":\"Development expected effort?\",\"related\":[{\"affected_ids\":[\"PBI-QA\",\"PLAN-TEST\"],\"affected_paths\":[\"05_Backlog/PBI-QA.md\",\"09_Operations/PLAN-TEST.md\"],\"blocking_scope\":\"records\",\"body\":\"Expected effort changes the proposal.\",\"decision_impact\":\"decision\",\"question\":\"Test expected effort?\"},{\"affected_paths\":[\"08_Verification/Cases/TC-CURRENT.md\"],\"blocking_scope\":\"records\",\"body\":\"Affects the test's expected result.\",\"decision_impact\":\"decision\",\"question\":\"Which identifier should the receipt retain?\"}]}",
+              "name": "ask_clarification"
+            },
+            "id": "both",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "{\"already_open\":[],\"question_path\":\"07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md\",\"question_paths\":[\"07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md\",\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md\"],\"status\":\"waiting_for_user\"}",
+        "role": "tool",
+        "tool_call_id": "both"
+      },
+      {
+        "content": "Only development's whole expected effort is confirmed at two days.\n\n[Clarification reply for 07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md. Session context only. Stage a supported conclusion with resolve_clarification.]",
+        "role": "user"
+      },
+      {
+        "content": "",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"disposition\":\"partial_estimate\",\"expected_days\":2.0,\"path\":\"07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md\",\"pbi_path\":\"05_Backlog/PBI-DEV.md\",\"pending_question\":\"07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md\",\"resolution\":\"Only development's whole expected effort is confirmed at two days.\"}",
+              "name": "resolve_clarification"
+            },
+            "id": "wrong61",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "{\"error\":\"Expected unanswered sibling in the active round\"}",
+        "role": "tool",
+        "tool_call_id": "wrong61"
+      },
+      {
+        "content": "",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"disposition\":\"partial_estimate\",\"expected_days\":2.0,\"path\":\"07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md\",\"pbi_path\":\"05_Backlog/PBI-DEV.md\",\"pending_question\":\"05_Backlog/PBI-QA.md\",\"resolution\":\"Only development's whole expected effort is confirmed at two days.\"}",
+              "name": "resolve_clarification"
+            },
+            "id": "wrong20",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "{\"error\":\"Expected unanswered sibling in the active round\"}",
+        "role": "tool",
+        "tool_call_id": "wrong20"
+      },
+      {
+        "content": "",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"disposition\":\"partial_estimate\",\"expected_days\":2.0,\"path\":\"07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md\",\"pbi_path\":\"05_Backlog/PBI-DEV.md\",\"pending_question\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"resolution\":\"Only development's whole expected effort is confirmed at two days.\"}",
+              "name": "resolve_clarification"
+            },
+            "id": "partial",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "{\"notice\":\"Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created.\",\"question\":\"07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md\",\"status\":\"staged_for_phase_review\"}",
+        "role": "tool",
+        "tool_call_id": "partial"
+      },
+      {
+        "content": "Staged.",
+        "role": "assistant"
+      },
+      {
+        "content": "Keep the original receipt identifier.\n\n[Clarification reply for 07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md. Session context only. Stage a supported conclusion with resolve_clarification.]",
+        "role": "user"
+      },
+      {
+        "content": "",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"disposition\":\"decision\",\"path\":\"07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md\",\"resolution\":\"Keep the original receipt identifier.\"}",
+              "name": "resolve_clarification"
+            },
+            "id": "decision",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "{\"notice\":\"Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created.\",\"question\":\"07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md\",\"status\":\"staged_for_phase_review\"}",
+        "role": "tool",
+        "tool_call_id": "decision"
+      },
+      {
+        "content": "Staged.",
+        "role": "assistant"
+      },
+      {
+        "content": "[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body. Leave unresolved routing and approvals pending.  Separate product behavior from sizing. Never reopen established behavior. Ask independently answerable sizing decisions together as distinct questions per work package, targeting its PBI and dependent plan only. Distinguish expected effort from range applicability, capacity and assignment. When answering only one package expected effort in a split pair use partial_estimate with the exact pending_question path of the other sizing question sharing the plan. If a legacy combined two-PBI delivery question receives one confirmed expected value including current scope, use partial_estimate disposition, never close the whole question. If behavior is evidenced, complete all its AC and linked TC designs in this round, including exceptions. A sizing gap alone does not require a separate PBI: prefer the existing product item. If a distinct item is needed, propose it unestimated and unassigned. Keep undecided behavior, authorization and execution gated. Use exactly ## 估算 or ## Estimates and assumptions as a standalone heading, never bilingual or extended. Use | Role | O | M | P | with the capacity record’s role values. Check each saved sizing_check before creating downstream records. A reviewed change in behavior does not by itself confirm effort for its acceptance or implementation. Apply estimates only to the original whole packages under their documented conditions. A counterfactual re-estimation trigger is not a current change. Never assume additional effort is zero or allocate the package to a subset. For requested delivery, save a separate conditional plan draft under 09_Operations with sourced effort, capacity, sequence, assumptions and residual unknowns before asking only for missing estimates that affect a firmer forecast. Separate historical estimate scenarios from current decisions on distinct prose lines. Null owner or sprint only describes these records. Preserve the exact meaning of requested dates and deadlines. Leave owner and sprint null without actual assignment. Scope any sizing question to the dependent sizing or commitment only. If an earlier question covers the exact plan and a future work item, use advisory_only: true on a new versioned plan, pin the open question, published behavior question covering that item and original resource evidence. Use one heading and concise conditional lines citing original resource evidence and the exact decision section. Keep unresolved costs explicit. Do not rename affected records.]",
+        "role": "user"
+      },
+      {
+        "content": "",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"---\\nadvisory_only: true\\ndoc_status: \\\"draft\\\"\\nevidence_paths: [\\\"01_Sources/Assets/cap.md\\\",\\\"04_Requirements/BRD-1.md\\\"]\\nid: \\\"PLAN-TEST\\\"\\nlanguage: \\\"en\\\"\\nowner: null\\nparents: [\\\"04_Requirements/BRD-1.md\\\"]\\nsources: [{\\\"resource\\\":\\\"01_Sources/Assets/cap.md\\\",\\\"sha256\\\":\\\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\\\"},{\\\"resource\\\":\\\"04_Requirements/BRD-1.md\\\",\\\"sha256\\\":\\\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\\\"}]\\ntitle: \\\"Risk\\\"\\ntype: \\\"delivery_plan\\\"\\nversion: 1\\nworkflow_status: \\\"draft\\\"\\n---\\n\\n# Risk\\n\\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\\n\\nQA 1 day\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "bad0",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"---\\nadvisory_only: true\\ndoc_status: \\\"draft\\\"\\nevidence_paths: [\\\"01_Sources/Assets/cap.md\\\",\\\"04_Requirements/BRD-1.md\\\"]\\nid: \\\"PLAN-TEST\\\"\\nlanguage: \\\"en\\\"\\nowner: null\\nparents: [\\\"04_Requirements/BRD-1.md\\\"]\\nsources: [{\\\"resource\\\":\\\"01_Sources/Assets/cap.md\\\",\\\"sha256\\\":\\\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\\\"},{\\\"resource\\\":\\\"04_Requirements/BRD-1.md\\\",\\\"sha256\\\":\\\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\\\"}]\\ntitle: \\\"Risk\\\"\\ntype: \\\"delivery_plan\\\"\\nversion: 1\\nworkflow_status: \\\"draft\\\"\\n---\\n\\n# Risk\\n\\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\\n\\nLoad capacity\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "bad1",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"---\\nadvisory_only: true\\ndoc_status: \\\"draft\\\"\\nevidence_paths: [\\\"01_Sources/Assets/cap.md\\\",\\\"04_Requirements/BRD-1.md\\\"]\\nid: \\\"PLAN-TEST\\\"\\nlanguage: \\\"en\\\"\\nowner: null\\nparents: [\\\"04_Requirements/BRD-1.md\\\"]\\nsources: [{\\\"resource\\\":\\\"01_Sources/Assets/cap.md\\\",\\\"sha256\\\":\\\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\\\"},{\\\"resource\\\":\\\"04_Requirements/BRD-1.md\\\",\\\"sha256\\\":\\\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\\\"}]\\ntitle: \\\"Risk\\\"\\ntype: \\\"delivery_plan\\\"\\nversion: 1\\nworkflow_status: \\\"draft\\\"\\n---\\n\\n# Risk\\n\\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\\n\\nowner: Test\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "bad2",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"---\\nadvisory_only: true\\ndoc_status: \\\"draft\\\"\\nevidence_paths: [\\\"01_Sources/Assets/cap.md\\\",\\\"04_Requirements/BRD-1.md\\\"]\\nid: \\\"PLAN-TEST\\\"\\nlanguage: \\\"en\\\"\\nowner: null\\nparents: [\\\"04_Requirements/BRD-1.md\\\"]\\nsources: [{\\\"resource\\\":\\\"01_Sources/Assets/cap.md\\\",\\\"sha256\\\":\\\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\\\"},{\\\"resource\\\":\\\"04_Requirements/BRD-1.md\\\",\\\"sha256\\\":\\\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\\\"}]\\ntitle: \\\"Risk\\\"\\ntype: \\\"delivery_plan\\\"\\nversion: 1\\nworkflow_status: \\\"draft\\\"\\n---\\n\\n# Risk\\n\\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\\n\\nsprint: 2\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "bad3",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"---\\nadvisory_only: true\\ndoc_status: \\\"draft\\\"\\nevidence_paths: [\\\"01_Sources/Assets/cap.md\\\",\\\"04_Requirements/BRD-1.md\\\"]\\nid: \\\"PLAN-TEST\\\"\\nlanguage: \\\"en\\\"\\nowner: null\\nparents: [\\\"04_Requirements/BRD-1.md\\\"]\\nsources: [{\\\"resource\\\":\\\"01_Sources/Assets/cap.md\\\",\\\"sha256\\\":\\\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\\\"},{\\\"resource\\\":\\\"04_Requirements/BRD-1.md\\\",\\\"sha256\\\":\\\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\\\"}]\\ntitle: \\\"Risk\\\"\\ntype: \\\"delivery_plan\\\"\\nversion: 1\\nworkflow_status: \\\"draft\\\"\\n---\\n\\n# Risk\\n\\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\\n\\nCommit delivery tomorrow\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "bad4",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"---\\nadvisory_only: true\\ndoc_status: \\\"draft\\\"\\nevidence_paths: [\\\"01_Sources/Assets/cap.md\\\",\\\"04_Requirements/BRD-1.md\\\"]\\nid: \\\"PLAN-TEST\\\"\\nlanguage: \\\"en\\\"\\nowner: null\\nparents: [\\\"04_Requirements/BRD-1.md\\\"]\\nsources: [{\\\"resource\\\":\\\"01_Sources/Assets/cap.md\\\",\\\"sha256\\\":\\\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\\\"},{\\\"resource\\\":\\\"04_Requirements/BRD-1.md\\\",\\\"sha256\\\":\\\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\\\"}]\\ntitle: \\\"Risk\\\"\\ntype: \\\"delivery_plan\\\"\\nversion: 1\\nworkflow_status: \\\"draft\\\"\\n---\\n\\n# Risk\\n\\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\\n\\nApproved\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "bad5",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"---\\nadvisory_only: true\\ndoc_status: \\\"draft\\\"\\nevidence_paths: [\\\"01_Sources/Assets/cap.md\\\",\\\"04_Requirements/BRD-1.md\\\"]\\nid: \\\"PLAN-TEST\\\"\\nlanguage: \\\"en\\\"\\nowner: null\\nparents: [\\\"04_Requirements/BRD-1.md\\\"]\\nsources: [{\\\"resource\\\":\\\"01_Sources/Assets/cap.md\\\",\\\"sha256\\\":\\\"beaf93cecec5d989277f4ccef5238e7b3a74b3054dd8a71dbcf7f9680a5b06b1\\\"},{\\\"resource\\\":\\\"04_Requirements/BRD-1.md\\\",\\\"sha256\\\":\\\"8b30a746cfd0201e4dcdfae20fffd584136a8541f7604521a243b1ba7583d7a4\\\"}]\\ntitle: \\\"Risk\\\"\\ntype: \\\"delivery_plan\\\"\\nversion: 1\\nworkflow_status: \\\"draft\\\"\\n---\\n\\n# Risk\\n\\n[Capacity](../01_Sources/Assets/cap.md) estimate applicability unconfirmed. No assignment.\\n\\nNew route\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "bad6",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"@append-reviewed-estimate-risk\\n[[2,\\\"Missing text\\\"]]\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "invalid7",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"@append-reviewed-estimate-risk\\n[[2,\\\"Estimate applicability unconfirmed\\\",\\\"QA approved\\\"]]\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "invalid8",
+            "type": "function"
+          },
+          {
+            "function": {
+              "arguments": "{\"citations\":[{\"path\":\"01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md\",\"sha256\":\"3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de\"}],\"content\":\"@append-reviewed-estimate-risk\\n[[2,\\\"Estimate applicability unconfirmed\\\"],[2,\\\"No assignment\\\"]]\",\"expected_hash\":\"4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726\",\"path\":\"09_Operations/PLAN-TEST.md\"}",
+              "name": "write_draft"
+            },
+            "id": "invalid9",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "{\"questions\":[{\"id\":\"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\",\"path\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"reason\":\"09_Operations/PLAN-TEST.md: Explicit affected record PLAN-TEST\"}],\"status\":\"blocked_by_clarification\"}",
+        "role": "tool",
+        "tool_call_id": "bad0"
+      },
+      {
+        "content": "{\"questions\":[{\"id\":\"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\",\"path\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"reason\":\"09_Operations/PLAN-TEST.md: Explicit affected record PLAN-TEST\"}],\"status\":\"blocked_by_clarification\"}",
+        "role": "tool",
+        "tool_call_id": "bad1"
+      },
+      {
+        "content": "{\"questions\":[{\"id\":\"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\",\"path\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"reason\":\"09_Operations/PLAN-TEST.md: Explicit affected record PLAN-TEST\"}],\"status\":\"blocked_by_clarification\"}",
+        "role": "tool",
+        "tool_call_id": "bad2"
+      },
+      {
+        "content": "{\"questions\":[{\"id\":\"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\",\"path\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"reason\":\"09_Operations/PLAN-TEST.md: Explicit affected record PLAN-TEST\"}],\"status\":\"blocked_by_clarification\"}",
+        "role": "tool",
+        "tool_call_id": "bad3"
+      },
+      {
+        "content": "{\"questions\":[{\"id\":\"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\",\"path\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"reason\":\"09_Operations/PLAN-TEST.md: Explicit affected record PLAN-TEST\"}],\"status\":\"blocked_by_clarification\"}",
+        "role": "tool",
+        "tool_call_id": "bad4"
+      },
+      {
+        "content": "{\"questions\":[{\"id\":\"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\",\"path\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"reason\":\"09_Operations/PLAN-TEST.md: Explicit affected record PLAN-TEST\"}],\"status\":\"blocked_by_clarification\"}",
+        "role": "tool",
+        "tool_call_id": "bad5"
+      },
+      {
+        "content": "{\"questions\":[{\"id\":\"QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe\",\"path\":\"07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md\",\"reason\":\"09_Operations/PLAN-TEST.md: Explicit affected record PLAN-TEST\"}],\"status\":\"blocked_by_clarification\"}",
+        "role": "tool",
+        "tool_call_id": "bad6"
+      },
+      {
+        "content": "{\"error\":\"Select one exact unambiguous plain estimate clause in prose unit 2\"}",
+        "role": "tool",
+        "tool_call_id": "invalid7"
+      },
+      {
+        "content": "{\"error\":\"trailing characters at line 1 column 42\"}",
+        "role": "tool",
+        "tool_call_id": "invalid8"
+      },
+      {
+        "content": "{\"error\":\"Select distinct original estimate units. For multiple clauses on one line use a single comparison_units entry for that unit.\"}",
+        "role": "tool",
+        "tool_call_id": "invalid9"
+      },
+      {
+        "content": "Pending.",
+        "role": "assistant"
+      }
+    ],
+    "id": "b545ca77-fa4c-400c-877d-42fa557492b2",
+    "last_output": "Pending.",
+    "operation": {
+      "start": 16,
+      "stop": null
+    },
+    "pending": [],
+    "phase": {
+      "closed": {
+        "07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md": "b09e34bda18b8e01c1760a187a245b2d9a759c54a3662c56caff6129491b3319",
+        "07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md": "464094219b1eff4593d70b17b84cd74b48167c0a26dd4cb348abea87409787d6",
+        "07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md": "e0a2cf081e665259d10f96a3325b7b9d2b1f8076edec370674918f923799a4e4"
+      },
+      "last": [
+        "3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611",
+        "01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md",
+        "3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de"
+      ],
+      "published_at": 15,
+      "publishing": null,
+      "replies": {},
+      "sizing": {
+        "07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md": {
+          "full": false,
+          "publication": [
+            "01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md",
+            "3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de"
+          ],
+          "question_hash": "e0a2cf081e665259d10f96a3325b7b9d2b1f8076edec370674918f923799a4e4",
+          "scope": {
+            "days": 2.0,
+            "item": "05_Backlog/PBI-DEV.md",
+            "line": "PBI-DEV: only the expected effort for the whole current package is confirmed at 2 person-days.",
+            "pins": {
+              "05_Backlog/PBI-DEV.md": "ddd37d8ffaf62c6afad635f5995e5478a0c0831e2c3c853f55f19c3e2a70c079",
+              "05_Backlog/PBI-QA.md": "7c8f6915f13fa7e2919216a798c4f4654d1c0e03db1202f5dc378d414a52a121",
+              "09_Operations/PLAN-TEST.md": "4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726"
+            },
+            "plan": "09_Operations/PLAN-TEST.md",
+            "risk": "PBI-QA effort remains open. Earlier ranges and capacity are comparisons only. Capacity is not effort. Total, handoff and dates remain open. No owner or iteration assigned.",
+            "scope_pins": {
+              "05_Backlog/PBI-DEV.md": "cd333cb3a55b51479828672bc0a1f45e577540b3941d334d70a4b0fe89475aef",
+              "05_Backlog/PBI-QA.md": "f81dd245d748537049f11cbafe943e124e56cfda9bba409cdd85d7440963bfcf"
+            },
+            "sibling": [
+              "07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md",
+              "b09e34bda18b8e01c1760a187a245b2d9a759c54a3662c56caff6129491b3319"
+            ]
+          }
+        }
+      },
+      "source_journal": {
+        "acceptance": {
+          "after": "90c85d1931122492056c50e757780debeb98006d408a7087f5b0dd76543a3e03",
+          "before": "ddd37d8ffaf62c6afad635f5995e5478a0c0831e2c3c853f55f19c3e2a70c079",
+          "confirmation": "3594a4ba2412cb948e8529e1577b2ac7cd1a71d1569b06d3a7e1cf869b17ddbd",
+          "draft_checkpoint": {
+            "execution_id": "seed-05_Backlog/PBI-DEV.md"
+          },
+          "original": {
+            "full": false,
+            "publication": [
+              "01_Sources/Assets/CLARIFICATION-3e2554755e1ee49ddd425b0c4af633a5187cdae7093d8c35c89f061da3268611.md",
+              "3405b6586740c4be54cabff7f7e3616385d2ad04dbe2ef644cb020f91545f4de"
+            ],
+            "question_hash": "e0a2cf081e665259d10f96a3325b7b9d2b1f8076edec370674918f923799a4e4",
+            "scope": {
+              "days": 2.0,
+              "item": "05_Backlog/PBI-DEV.md",
+              "line": "PBI-DEV: only the expected effort for the whole current package is confirmed at 2 person-days.",
+              "pins": {
+                "05_Backlog/PBI-DEV.md": "ddd37d8ffaf62c6afad635f5995e5478a0c0831e2c3c853f55f19c3e2a70c079",
+                "05_Backlog/PBI-QA.md": "7c8f6915f13fa7e2919216a798c4f4654d1c0e03db1202f5dc378d414a52a121",
+                "09_Operations/PLAN-TEST.md": "4c51427e79b87f169a5ef3da94b75e41b283682fc4e5d52b224c38866854c726"
+              },
+              "plan": "09_Operations/PLAN-TEST.md",
+              "risk": "PBI-QA effort remains open. Earlier ranges and capacity are comparisons only. Capacity is not effort. Total, handoff and dates remain open. No owner or iteration assigned.",
+              "scope_pins": {
+                "05_Backlog/PBI-DEV.md": "cd333cb3a55b51479828672bc0a1f45e577540b3941d334d70a4b0fe89475aef",
+                "05_Backlog/PBI-QA.md": "f81dd245d748537049f11cbafe943e124e56cfda9bba409cdd85d7440963bfcf"
+              },
+              "sibling": [
+                "07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md",
+                "b09e34bda18b8e01c1760a187a245b2d9a759c54a3662c56caff6129491b3319"
+              ]
+            }
+          },
+          "path": "05_Backlog/PBI-DEV.md",
+          "question": "07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md",
+          "review": "source-review-58e97dbe21661604176d00838ca4573c99f4d1efb9f9fa606cffb2c7ce580310-69554fc2-9084-4744-b77b-861967165fa8"
+        },
+        "basis": "scope-v1:29d38d26f95336791b96ed8d212d19b05d1d26b65088870ddb08087bab9381a3",
+        "packet": "50e523bac3dcc7e0ce717c88a4b6008b847ba28ff8f868c80d86bff9324cddb8"
+      },
+      "source_preview": [
+        "05_Backlog/PBI-DEV.md",
+        "3594a4ba2412cb948e8529e1577b2ac7cd1a71d1569b06d3a7e1cf869b17ddbd"
+      ]
+    },
+    "provider_destination": "http://127.0.0.1:56802/v1",
+    "provider_fingerprint": "c51974a765b86ae00b3a0cc0ffce85565ef74642424bd19ebd2a1339d8a355e8",
+    "provider_identity": "ec683ee4617d27c20a3352adece8de0339b06fff81a3e15ffb33e46406122106",
+    "questions": [
+      {
+        "answer": null,
+        "path": "07_Decisions/QUESTION-d82ce75d-12aa-44b7-8062-d84fda845b9d.md",
+        "question": "Development expected effort?",
+        "resolved": true
+      },
+      {
+        "answer": null,
+        "path": "07_Decisions/QUESTION-53624c18-7d01-4dac-9d50-71943e9d72fe.md",
+        "question": "Test expected effort?",
+        "resolved": false
+      },
+      {
+        "answer": null,
+        "path": "07_Decisions/QUESTION-d3476579-e76b-4997-aa7d-e768167f82a4.md",
+        "question": "Which identifier should the receipt retain?",
+        "resolved": true
+      }
+    ],
+    "reasoning_summaries": {},
+    "request_ledger": {
+      "prior_requests_unknown": false,
+      "requests": [
+        {
+          "finished_at": "2026-12-27T06:19:13Z",
+          "started_at": "2026-12-27T06:19:13Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:13Z",
+          "started_at": "2026-12-27T06:19:13Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:13Z",
+          "started_at": "2026-12-27T06:19:13Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:13Z",
+          "started_at": "2026-12-27T06:19:13Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:13Z",
+          "started_at": "2026-12-27T06:19:13Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:13Z",
+          "started_at": "2026-12-27T06:19:13Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:13Z",
+          "started_at": "2026-12-27T06:19:13Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:14Z",
+          "started_at": "2026-12-27T06:19:14Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:14Z",
+          "started_at": "2026-12-27T06:19:14Z",
+          "state": "completed",
+          "usage": null
+        },
+        {
+          "finished_at": "2026-12-27T06:19:14Z",
+          "started_at": "2026-12-27T06:19:14Z",
+          "state": "completed",
+          "usage": null
+        }
+      ]
+    },
+    "response_language": null,
+    "rewind_contexts": {
+      "0": {
+        "clarification_answer": false,
+        "goal": null,
+        "skills": []
+      },
+      "11": {
+        "clarification_answer": true,
+        "goal": null,
+        "skills": []
+      },
+      "3": {
+        "clarification_answer": true,
+        "goal": null,
+        "skills": []
+      }
+    },
+    "selected_skills": [],
+    "skill_history": [
+      {
+        "at": "2026-12-27T06:19:13.582624+00:00",
+        "skills": [
+          {
+            "files": [
+              {
+                "path": ".agents/skills/pm-workflow/SKILL.md",
+                "sha256": "9c8e11ee8f8cb9dfe33e7c2f02a140b4acb66369ad7c9f0f4341fb6763a2a6be"
+              }
+            ],
+            "name": "pm-workflow",
+            "version": null
+          }
+        ]
+      },
+      {
+        "at": "2026-12-27T06:19:13.720470+00:00",
+        "skills": [
+          {
+            "files": [
+              {
+                "path": ".agents/skills/pm-workflow/SKILL.md",
+                "sha256": "9c8e11ee8f8cb9dfe33e7c2f02a140b4acb66369ad7c9f0f4341fb6763a2a6be"
+              }
+            ],
+            "name": "pm-workflow",
+            "version": null
+          }
+        ]
+      },
+      {
+        "at": "2026-12-27T06:19:13.868679+00:00",
+        "skills": [
+          {
+            "files": [
+              {
+                "path": ".agents/skills/pm-workflow/SKILL.md",
+                "sha256": "9c8e11ee8f8cb9dfe33e7c2f02a140b4acb66369ad7c9f0f4341fb6763a2a6be"
+              }
+            ],
+            "name": "pm-workflow",
+            "version": null
+          }
+        ]
+      },
+      {
+        "at": "2026-12-27T06:19:14.135642+00:00",
+        "skills": [
+          {
+            "files": [
+              {
+                "path": ".agents/skills/pm-workflow/SKILL.md",
+                "sha256": "9c8e11ee8f8cb9dfe33e7c2f02a140b4acb66369ad7c9f0f4341fb6763a2a6be"
+              }
+            ],
+            "name": "pm-workflow",
+            "version": null
+          }
+        ]
+      }
+    ],
+    "stage": "workflow",
+    "status": "waiting_clarification",
+    "tool_executions": {
+      "1": {
+        "both": "pm-exec-5632152b-6cd5-43d2-a9f2-9609b5dc39cc"
+      },
+      "12": {
+        "decision": "pm-exec-bd672798-7b4e-4cab-9538-aa35363346f1"
+      },
+      "16": {
+        "bad0": "pm-exec-b3b7e5d9-6eae-4790-9d6b-1e9bfd5cea1c",
+        "bad1": "pm-exec-d45d3b62-3c5f-4312-8247-2e084ba61273",
+        "bad2": "pm-exec-3e9ae77a-e1bd-46c0-bccb-e82203863b88",
+        "bad3": "pm-exec-69120211-fd0e-49aa-b24a-57637db25456",
+        "bad4": "pm-exec-b004ff6a-9215-4537-b7c0-1a68d2d18ef7",
+        "bad5": "pm-exec-8cb63a8f-c834-4eb9-902b-c30af315e3c3",
+        "bad6": "pm-exec-7ed21923-3b9f-486e-9421-c8472b901c54",
+        "invalid7": "pm-exec-9488a69a-05f8-44bf-87d3-697f8a6316fa",
+        "invalid8": "pm-exec-3afb7b34-c14a-4917-afeb-0fd98ef1b65e",
+        "invalid9": "pm-exec-8ab6d7bf-503d-4608-9f06-5ec494bcebfd"
+      },
+      "4": {
+        "wrong61": "pm-exec-232b6721-1098-4c91-866a-138ccde841af"
+      },
+      "6": {
+        "wrong20": "pm-exec-a3864909-edf5-4c75-af70-5e8591cc78c1"
+      },
+      "8": {
+        "partial": "pm-exec-e57adcbb-c099-4370-b23e-3a90209e80a6"
+      }
+    },
+    "usage": null
+  }
+}

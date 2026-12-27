@@ -10830,6 +10830,115 @@ async fn partial_estimate_review_whole_history_and_split_round() {
     estimate_rounds(EstimateFixture::History).await;
 }
 
+// Captured from da145455's synthetic estimate handoff, after durable
+// confirmation but before replacement. Keep the original packet and stamp.
+#[test]
+fn source_review_recovers_v022_journal() {
+    let data: Value =
+        serde_json::from_str(include_str!("fixtures/source-journal-022.json")).unwrap();
+    let original = &data["session"];
+    let session: Session = serde_json::from_value(original.clone()).unwrap();
+    let acceptance = &original["phase"]["source_journal"]["acceptance"];
+    let path = acceptance["path"].as_str().unwrap();
+    let token = acceptance["confirmation"].as_str().unwrap();
+    let candidate = &session.draft_reviews.last().unwrap().packet.candidate;
+    assert_eq!(workspace::parse_note(candidate).unwrap().0["version"], 7);
+    let (_dir, w) = fixture();
+    let save = |p: &str, text: &str| atomic_write(&w.path(p).unwrap(), text.as_bytes()).unwrap();
+    for (p, text) in data["files"].as_object().unwrap() {
+        save(p, text.as_str().unwrap());
+    }
+    let cfg = config(
+        original["provider_destination"].as_str().unwrap().into(),
+        Protocol::ChatCompletions,
+    );
+    save(".pm-agent/config.toml", &toml::to_string(&cfg).unwrap());
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let load = || serde_json::to_value(store.load::<Session>(&session.id).unwrap()).unwrap();
+    let run = |confirm: &str, ok: bool| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("--config")
+            .arg(w.path(".pm-agent/config.toml").unwrap())
+            .args([
+                "chat",
+                "--session",
+                &session.id,
+                "--review-source",
+                path,
+                "--accept-source",
+                confirm,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let old = w.read(path).unwrap();
+    store.save(&session.id, &session).unwrap();
+    let before = load();
+    // An old preview without durable confirmation must be discarded.
+    let mut preview = before.clone();
+    preview["phase"]["source_journal"] = Value::Null;
+    store.save(&session.id, &preview).unwrap();
+    let shown = load();
+    run(token, false);
+    assert_eq!(load(), shown);
+    run("cancel", true);
+    assert!(load()["phase"]["source_preview"].is_null());
+    assert_eq!(w.read(path).unwrap(), old);
+    store.save(&session.id, &session).unwrap();
+    for p in [path, "04_Requirements/REQ-CURRENT.md"] {
+        let bytes = w.read(p).unwrap();
+        let changed = format!("{bytes}\nEdited");
+        save(p, &changed);
+        run(token, false);
+        assert_eq!(w.read(p).unwrap(), changed);
+        assert_eq!(load(), before);
+        save(p, &bytes);
+    }
+    run("incorrect", false);
+    assert_eq!(load(), before);
+    let mut broken = before.clone();
+    broken["phase"]["source_journal"]["acceptance"]["draft_checkpoint"]["execution_id"] =
+        json!("other");
+    store.save(&session.id, &broken).unwrap();
+    run(token, false);
+    assert_eq!(load(), broken);
+    assert_eq!(w.read(path).unwrap(), old);
+    for bytes in [&old, candidate] {
+        store.save(&session.id, &session).unwrap();
+        save(path, bytes);
+        let modified = || {
+            w.path(path)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        let prior = modified();
+        run(token, true);
+        let after = load();
+        assert_eq!(after["phase"]["source_acceptances"], json!([acceptance]));
+        assert!(after["phase"]["source_journal"].is_null());
+        assert_eq!(after["request_ledger"], before["request_ledger"]);
+        assert_eq!(after["draft_reviews"], before["draft_reviews"]);
+        assert_eq!(w.read(path).unwrap(), *candidate);
+        if bytes == candidate {
+            assert_eq!(modified(), prior);
+        }
+        run(token, false);
+        assert_eq!(load(), after);
+        assert_eq!(w.read(path).unwrap(), *candidate);
+    }
+}
+
 #[tokio::test]
 async fn source_review_recovers_published_decision_and_tracks_adoption() {
     estimate_rounds(EstimateFixture::Decision).await;
