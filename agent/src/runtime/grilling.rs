@@ -2,6 +2,7 @@
 use super::*;
 pub(super) mod adoption;
 mod estimate;
+mod scope;
 use crate::{records, workspace::Document};
 pub(crate) use estimate::{applicability, applicability_for_edit, estimate_command};
 use std::collections::{BTreeMap, BTreeSet};
@@ -186,7 +187,7 @@ impl Phase {
         if self.closed.get(&question.path) == Some(&question.hash) {
             self.published_scope
                 .entry(question.hash.clone())
-                .or_insert_with(|| adoption::scope(records, question));
+                .or_insert_with(|| scope::current(records, question));
         }
     }
 
@@ -249,7 +250,7 @@ pub enum ClarificationReceipt {
         // A verified Question can still bound completion when its evidence
         // is stale. Never expose this scope as proof or a selectable target.
         #[serde(skip)]
-        affected: BTreeSet<String>,
+        affected: Option<BTreeSet<String>>,
     },
     Published {
         question: String,
@@ -293,7 +294,9 @@ impl ClarificationReceipt {
             Self::Published { adoption, .. } => adoption
                 .iter()
                 .any(|r| r["path"] == path && r["state"] != "reflected"),
-            Self::StaleOrChanged { affected, .. } => affected.contains(path),
+            Self::StaleOrChanged { affected, .. } => {
+                affected.as_ref().is_some_and(|paths| paths.contains(path))
+            }
             _ => false,
         }
     }
@@ -767,7 +770,7 @@ impl Session {
                     d.metadata["workflow_status"] == "resolved",
                     "Invalid resolution"
                 );
-                let affected = adoption::scope(&records, d);
+                let affected = scope::current(&records, d);
                 ensure!(
                     self.phase
                         .published_scope
@@ -808,7 +811,7 @@ impl Session {
             rows.push(
                 current().unwrap_or_else(|_| ClarificationReceipt::StaleOrChanged {
                     question: path.clone(),
-                    affected: adoption::historical_scope(self, &records, path, document.as_ref()),
+                    affected: scope::historical(self, &records, path, document.as_ref()),
                 }),
             );
         }
@@ -1247,7 +1250,7 @@ mod tests {
         for known in [false, true] {
             let receipt = ClarificationReceipt::StaleOrChanged {
                 question: "07_Decisions/Q-A.md".into(),
-                affected: known.then(|| original.to_owned()).into_iter().collect(),
+                affected: known.then(|| BTreeSet::from([original.to_owned()])),
             };
             assert_eq!(receipt.pending_for(original), known);
             assert!(!receipt.pending_for("04_Requirements/PRD-B.md"));

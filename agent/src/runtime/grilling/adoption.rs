@@ -1,65 +1,6 @@
 use super::*;
 use std::collections::BTreeSet;
 
-// Capture requires a complete snapshot. Only Questions predating that
-// snapshot (or scoping a planned write) need lookup by current record ID.
-pub(super) fn scope(records: &records::Records, question: &Document) -> BTreeSet<String> {
-    if let Some(context) = question.metadata.get("draft_context") {
-        return context
-            .as_object()
-            .into_iter()
-            .flat_map(|a| a.keys().cloned())
-            .collect();
-    }
-    let strings = |field: &str| {
-        question.metadata[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-    };
-    let paths = strings("affected_paths").filter_map(|p| records.scope_path(p).ok());
-    let ids =
-        strings("affected_ids").filter_map(|id| records.by_id(id).ok().map(|d| d.path.clone()));
-    paths.chain(ids).collect()
-}
-
-// Older journals can retain a byte-exact Question in an earlier review
-// even after a later draft dropped its citation. Match the closed digest
-// independently of the packet's claims. Never parse the new file for scope.
-pub(super) fn historical_scope(
-    session: &Session,
-    records: &records::Records,
-    path: &str,
-    current: Option<&Document>,
-) -> BTreeSet<String> {
-    let Some(sha) = session.phase.closed.get(path).map(String::as_str) else {
-        return BTreeSet::new();
-    };
-    if let Some(paths) = session.phase.published_scope.get(sha) {
-        return paths.clone();
-    }
-    let verified = |d: &Document| {
-        d.hash == sha
-            && d.kind == "question"
-            && d.metadata["session_id"] == session.id
-            && d.metadata["workflow_status"] == "resolved"
-    };
-    if let Some(d) = current.filter(|d| verified(d)) {
-        return scope(records, d);
-    }
-    session
-        .draft_reviews
-        .iter()
-        .rev()
-        .flat_map(|review| &review.packet.sources)
-        .filter(|source| source.path == path && source.sha256 == sha)
-        .filter_map(|source| records::parse_document(path, &source.content).ok())
-        .find(verified)
-        .map(|d| scope(records, &d))
-        .unwrap_or_default()
-}
-
 pub(super) fn targets(
     records: &records::Records,
     question: &Document,

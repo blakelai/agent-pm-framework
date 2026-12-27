@@ -22739,3 +22739,219 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
     assert_eq!(w.read(asset).unwrap(), answer);
     server.abort();
 }
+
+// Set PM_AGENT_OLD_CLI to the v0.2.3 binary for the two-binary upgrade.
+// Regular CI creates the same journal shape by omitting the later scope cache.
+#[tokio::test]
+async fn published_scope_upgrade() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for case in [
+            "summary",
+            "conflict",
+            "summary-conflict",
+            "unrelated",
+            "multiple",
+            "id-only",
+        ] {
+            upgrade_scope(protocol.clone(), case).await;
+        }
+    }
+}
+
+async fn upgrade_scope(protocol: Protocol, case: &str) {
+    let (_dir, w) = fixture();
+    if protocol == Protocol::Responses {
+        delivery_focus(&w);
+    }
+    let target = "04_Requirements/BRD-PAPER.md";
+    let other = "04_Requirements/BRD-EXPORT.md";
+    let path = if case == "unrelated" { other } else { target };
+    let reply =
+        |name: &str, args: Value| fixture_reply(&protocol, "", vec![call(0, "repeat", name, args)]);
+    let mut ask = json!({"question":"How should blank numbers print?","body":"Printing receipts.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target]});
+    if case == "multiple" {
+        ask["related"] = json!([{"question":"Which format for export?","body":"Separate export.","blocking_scope":"records","decision_impact":"decision","affected_paths":[other]}]);
+    }
+    if case == "id-only" {
+        let first=note(json!({"id":"BRD-PAPER","type":"brd","doc_status":"draft","version":1,"language":"en","title":"Receipts"}),"# Receipts").unwrap();
+        atomic_write(&w.path(target).unwrap(), first.as_bytes()).unwrap();
+        ask.as_object_mut().unwrap().remove("affected_paths");
+        ask["affected_ids"] = json!(["BRD-PAPER"]);
+    }
+    let (url, queue, observed, server) = server(vec![reply("ask_clarification", ask)]).await;
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&config(url, protocol.clone()))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let old = std::env::var_os("PM_AGENT_OLD_CLI");
+    let run = |args: Vec<&str>| {
+        let mut cmd = tokio::process::Command::new(
+            old.as_deref()
+                .unwrap_or_else(|| std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent"))),
+        );
+        cmd.arg("--vault").arg(&w.root).args(args);
+        async move {
+            let o = cmd.output().await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        }
+    };
+    run(vec!["chat", "Prepare paper receipts."]).await;
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let questions = store.load::<Session>(&id).unwrap().questions;
+    let q = questions[0].path.clone();
+    for question in &questions {
+        let q = &question.path;
+        let answer = if q == &questions[0].path {
+            "Leave the receipt number blank."
+        } else {
+            "Use CSV."
+        };
+        queue.lock().unwrap().extend([
+            reply(
+                "resolve_clarification",
+                json!({"path":q,"disposition":"decision","resolution":answer}),
+            ),
+            fixture_reply(&protocol, "Staged.", vec![]),
+        ]);
+        run(vec!["chat", "--session", &id, "--answer", q, answer]).await;
+    }
+    let preview = run(vec!["chat", "--session", &id, "--finish-grilling"]).await;
+    run(vec![
+        "chat",
+        "--session",
+        &id,
+        "--finish-grilling",
+        preview.split_whitespace().last().unwrap(),
+    ])
+    .await;
+    assert_eq!(questions.len(), if case == "multiple" { 2 } else { 1 });
+    let published = w.read(&q).unwrap();
+    let meta = workspace::parse_note(&published).unwrap().0;
+    let asset = meta["answer_path"].as_str().unwrap();
+    let summary = w.read(asset).unwrap();
+    let mut journal: Value = store.load(&id).unwrap();
+    assert!(store.load::<Session>(&id).unwrap().draft_reviews.is_empty());
+    assert_eq!(journal["phase"]["last"][2], hash(summary.as_bytes()));
+    if old.is_some() {
+        assert!(journal["phase"].get("published_scope").is_none());
+    }
+    if old.is_none() {
+        journal["phase"]
+            .as_object_mut()
+            .unwrap()
+            .remove("published_scope");
+        store.save(&id, &journal).unwrap();
+    }
+    let cli = DecisionFixture {
+        w: &w,
+        session: &id,
+        q: &q,
+        queue: &queue,
+        observed: &observed,
+    };
+    if case == "id-only" {
+        let count = observed.lock().unwrap().len();
+        let moved = w.path(other).unwrap();
+        std::fs::rename(w.path(target).unwrap(), &moved).unwrap();
+        let bytes = w.read(other).unwrap();
+        let options = cli.chat(&["--decision-draft", "list"], true).await;
+        assert_eq!(options["available"][0]["target"], other, "{options}");
+        assert_eq!(options["available"][0]["action"], "revise");
+        atomic_write(&moved, bytes.replace("BRD-PAPER", "BRD-OTHER").as_bytes()).unwrap();
+        cli.chat(
+            &[
+                "--decision-draft",
+                "revise",
+                meta["id"].as_str().unwrap(),
+                other,
+            ],
+            false,
+        )
+        .await;
+        assert_eq!(observed.lock().unwrap().len(), count);
+        server.abort();
+        return;
+    }
+    run(vec![
+        "goal",
+        "set",
+        "--session",
+        &id,
+        "--objective",
+        "Draft the requested BRD.",
+        "--draft",
+        path,
+    ])
+    .await;
+    journal = store.load(&id).unwrap();
+    if case.ends_with("conflict") {
+        journal["phase"]["published_scope"] = json!({(hash(published.as_bytes())):[other]});
+        store.save(&id, &journal).unwrap();
+    }
+    if case != "conflict" {
+        atomic_write(&w.path(&q).unwrap(), format!("{published}\n").as_bytes()).unwrap();
+    }
+    let before = w.read(&q).unwrap();
+    let count = observed.lock().unwrap().len();
+    cli.chat(
+        &[
+            "--decision-draft",
+            "create",
+            meta["id"].as_str().unwrap(),
+            target,
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(observed.lock().unwrap().len(), count);
+    assert!(!w.path(target).unwrap().exists());
+    let fact = "Print a paper receipt.";
+    let src = format!("01_Sources/Assets/{}.md", hash(fact.as_bytes()));
+    atomic_write(&w.path(&src).unwrap(), fact.as_bytes()).unwrap();
+    let content=note(json!({"type":"brd","title":"Receipts","doc_status":"draft","id":Path::new(path).file_stem().unwrap().to_str().unwrap(),"language":w.language().unwrap()}),"# Receipts\n\nPrint a paper receipt.").unwrap();
+    let mut args = json!({"path":path,"content":content,"expected_hash":null,"citations":[{"path":src,"sha256":hash(fact.as_bytes())}]});
+    let mut review = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&content,&src,fact),"findings":[],"question":"","body":""});
+    decision_dependencies(&w, &mut args, &mut review).await;
+    if protocol == Protocol::Responses {
+        review["decision_impact"] = Value::Null;
+    }
+    let count = observed.lock().unwrap().len();
+    queue.lock().unwrap().extend([
+        reply("write_draft", args),
+        reply("submit_grounding_review", review),
+        fixture_reply(&protocol, "Saved.", vec![]),
+    ]);
+    let result = cli.chat(&[], true).await;
+    let current: Session = store.load(&id).unwrap();
+    assert_eq!(observed.lock().unwrap().len(), count + 3);
+    assert_eq!(
+        w.read(path).unwrap(),
+        current.draft_reviews.last().unwrap().packet.candidate
+    );
+    assert_eq!(
+        result["goal"]["status"],
+        if case == "unrelated" {
+            "completed"
+        } else {
+            "active"
+        },
+        "{case} {protocol:?}"
+    );
+    assert_eq!(
+        result["clarification_receipts"][0]["state"],
+        "stale_or_changed"
+    );
+    assert!(
+        result["clarification_receipts"][0]
+            .get("adoption")
+            .is_none()
+    );
+    assert_eq!(w.read(&q).unwrap(), before);
+    assert_eq!(w.read(asset).unwrap(), summary);
+    server.abort();
+}

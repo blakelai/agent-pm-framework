@@ -280,7 +280,9 @@ An ordinary message starts a `chat` task unless an explicit Goal is active. Answ
 
 A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Continue preserves an unfinished [selected operation](#prepare-a-selected-draft) across author replies and request failures. A confirmed save or explicit cancellation ends this retry path. The publication and review history remain available through the existing receipts.
 
-If a published Question or its evidence changes, check the original Question, answer and cited sources. A stale receipt keeps a Goal open for the affected paths. It cannot authorize a revision or prove adoption. Older sessions can recover those paths from a saved copy of the Question that matches the publication digest. If no verified copy or scope survives, restore the original records before relying on the decision.
+If a published Question or its evidence changes, check the original Question, answer and cited sources. A stale receipt keeps a Goal open for the affected paths. It cannot authorize a revision or prove adoption. Older sessions can recover those paths from an exact copy of the published Question or its matching section in the verified conclusion. If no verified copy or scope survives, restore the original records before relying on the decision.
+
+A legacy Question that identifies a draft only by ID can select the unique current file with that ID, even after a move. A different ID is refused. This lookup establishes neither the original path nor adoption. A publication with a draft snapshot stays bound to its original path and ID. Restore a moved draft there before selecting it.
 
 #### Continue a workflow across a draft revision
 
