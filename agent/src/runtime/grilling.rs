@@ -843,6 +843,16 @@ impl Session {
                     adoption::targets(&records, d, &affected, &saves, &support);
                 let stale = support.stale_targets(w, d, &affected);
                 if !stale.is_empty() {
+                    // Preserve the original stale receipt shape for shared or
+                    // unpartitioned drift. It carries no adoption authority.
+                    if affected.is_subset(&stale) {
+                        return Ok(ClarificationReceipt::StaleOrChanged {
+                            question: path.clone(),
+                            historical_publication,
+                            affected: Some(affected),
+                            adoption: Vec::new(),
+                        });
+                    }
                     // Expose existing unaffected proofs without re-authorizing
                     // this decision for new work while a premise has drifted.
                     let mut adoption = adoption;

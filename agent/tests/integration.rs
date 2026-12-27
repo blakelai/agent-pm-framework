@@ -22877,6 +22877,8 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
             );
             let common = w.read(b2).unwrap();
             atomic_write(&w.path(b2).unwrap(), b"Common evidence changed").unwrap();
+            let global = serde_json::to_value(current.clarification_receipts(&w).unwrap()).unwrap();
+            assert!(global[0].get("adoption").is_none());
             assert!(current.draft_options(&w).unwrap().adopted.is_empty());
             atomic_write(&w.path(b2).unwrap(), common.as_bytes()).unwrap();
             atomic_write(&w.path(b3).unwrap(), old.as_bytes()).unwrap();
