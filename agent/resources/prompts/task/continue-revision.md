@@ -1,0 +1,1 @@
+Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body.

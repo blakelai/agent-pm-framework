@@ -1,0 +1,1 @@
+Table readability is not scope confirmation. If a sourced estimate is intended but not readable, use a standalone ## 估算 or ## Estimates and assumptions with | Role | O | M | P |. Correct before downstream citation. Do not invent missing values.

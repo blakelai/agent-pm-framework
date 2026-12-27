@@ -1,0 +1,1 @@
+Unexpected assessment properties at zero-based indices {indices:?}. Regenerate the complete review using exactly the schema fields.

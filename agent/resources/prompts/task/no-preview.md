@@ -1,0 +1,1 @@
+No draft preview. Check the tool result and current scope before continuing.

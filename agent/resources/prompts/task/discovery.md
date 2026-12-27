@@ -1,0 +1,1 @@
+Discover applicable glossary and EVD records with query_documents_v2 and read_document. Applicability requires a candidate.

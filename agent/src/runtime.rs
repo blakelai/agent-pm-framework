@@ -66,7 +66,7 @@ fn sizing_check(packet: &grounding::Packet) -> Option<Value> {
             Err(_) => "invalid",
         };
         return Some(
-            json!({"table":table,"guidance":"Table readability is not scope confirmation. If a sourced estimate is intended but not readable, use a standalone ## 估算 or ## Estimates and assumptions with | Role | O | M | P |. Correct before downstream citation. Do not invent missing values."}),
+            json!({"table":table,"guidance":include_str!("../resources/prompts/task/sizing.md")}),
         );
     }
     if meta["type"] != "delivery_plan"
@@ -106,11 +106,11 @@ fn sizing_check(packet: &grounding::Packet) -> Option<Value> {
         return None;
     }
     Some(
-        json!({"packages":packages,"guidance":"Before finishing, compare each package’s original sizing scope against the published behavior and actual AC. Check whether the original estimate explicitly covers each newly settled exception. An unmet re-estimation trigger alone does not establish inclusion. If this materially affects feasibility and sources leave inclusion unclear, use ask_clarification now: one decision per affected package in the same round (related), each with its own affected_paths shown here. Do not repeat an existing question or reopen behavior. Do not ask if covered. No assignment."}),
+        json!({"packages":packages,"guidance":include_str!("../resources/prompts/task/packages.md")}),
     )
 }
 
-const ESTIMATE_SCOPE: &str = " Separate product behavior from sizing. Never reopen established behavior. Ask independently answerable sizing decisions together as distinct questions per work package, targeting its PBI and dependent plan only. Distinguish expected effort from range applicability, capacity and assignment. When answering only one package expected effort in a split pair use partial_estimate with the exact pending_question path of the other sizing question sharing the plan. If a legacy combined two-PBI delivery question receives one confirmed expected value including current scope, use partial_estimate disposition, never close the whole question. If behavior is evidenced, complete all its AC and linked TC designs in this round, including exceptions. A sizing gap alone does not require a separate PBI: prefer the existing product item. If a distinct item is needed, propose it unestimated and unassigned. Keep undecided behavior, authorization and execution gated. Use exactly ## 估算 or ## Estimates and assumptions as a standalone heading, never bilingual or extended. Use | Role | O | M | P | with the capacity record’s role values. Check each saved sizing_check before creating downstream records. A reviewed change in behavior does not by itself confirm effort for its acceptance or implementation. Apply estimates only to the original whole packages under their documented conditions. A counterfactual re-estimation trigger is not a current change. Never assume additional effort is zero or allocate the package to a subset. For requested delivery, save a separate conditional plan draft under 09_Operations with sourced effort, capacity, sequence, assumptions and residual unknowns before asking only for missing estimates that affect a firmer forecast. Separate historical estimate scenarios from current decisions on distinct prose lines. Null owner or sprint only describes these records. Preserve the exact meaning of requested dates and deadlines. Leave owner and sprint null without actual assignment. Scope any sizing question to the dependent sizing or commitment only. If an earlier question covers the exact plan and a future work item, use advisory_only: true on a new versioned plan, pin the open question, published behavior question covering that item and original resource evidence. Use one heading and concise conditional lines citing original resource evidence and the exact decision section. Keep unresolved costs explicit. Do not rename affected records.";
+const ESTIMATE_SCOPE: &str = include_str!("../resources/prompts/author/estimate-scope.md");
 impl Question {
     pub fn is_pending(&self) -> bool {
         !self.resolved && !self.withdrawn
@@ -435,7 +435,7 @@ impl Session {
         if !withdrawn.is_empty() {
             withdrawn.sort_unstable();
             withdrawn.dedup();
-            self.history.push(json!({"role":"user","content":format!("[Application control: These clarification requests were withdrawn: {}. Their missing information remains unknown. Continue with supported work and request information if it is still necessary for the task.]", serde_json::to_string(&withdrawn)?)}));
+            self.history.push(json!({"role":"user","content":format!(include_str!("../resources/prompts/task/withdraw.md"), withdrawn = serde_json::to_string(&withdrawn)?)}));
         }
         if self.status == Status::WaitingClarification
             && (had_blockers || !self.questions.is_empty())
@@ -509,7 +509,7 @@ impl Session {
         );
         next.excluded_questions
             .insert(d.path.clone(), d.hash.clone());
-        next.history.push(json!({"role":"user","content":format!("[Application control: The operator marked {} outside the current task scope. The missing premise remains unknown. Do not repeat the request. Continue only independent work; keep dependencies and formal approval gates in force.]",d.path)}));
+        next.history.push(json!({"role":"user","content":format!(include_str!("../resources/prompts/task/outside-scope.md"), path = d.path)}));
         store.save(&next.id, &next)?;
         *self = next;
         Ok(())
@@ -845,7 +845,7 @@ impl Session {
     }
 }
 
-const STEERING_HISTORY_INTRO: &str = "[Application control: User correction for the active turn. This changes instructions only. Existing tool authorization, preview review, goals, and clarification still apply.]\n\n";
+const STEERING_HISTORY_INTRO: &str = include_str!("../resources/prompts/task/steering.md");
 
 fn user_text(item: &Value) -> Option<&str> {
     if item["role"] != "user" {
@@ -1340,28 +1340,29 @@ impl Runtime {
         let sizing = if resume_risk { "" } else { ESTIMATE_SCOPE };
         let instruction = if scopes.iter().any(|s| s["kind"] == "case_design") {
             format!(
-                "Continue the current risk update if due using the application command. Also complete independent test design in this task. Inspect pm coverage, read the listed packages, requirements and original behavior evidence. For each uncovered declared criterion, revise matching existing draft cases or create missing cases with covers_ac for every applicable package. Preserve existing coverage. Cite each mapped package, each linked requirement and the directly supporting listed originals. Recheck coverage. The operator reviewed effort-only scope for case design, not any behavior change, execution or scheduling. Do not change the packages. Reviewed scopes: {}",
-                serde_json::to_string(&scopes)?
+                include_str!("../resources/prompts/task/continue-cases.md"),
+                scopes = serde_json::to_string(&scopes)?
             )
         } else if resume_risk {
-            "Resume the verified risk update using the current application-supplied write_draft command. Source re-review was completed at this checkpoint. Check current pm validate before relying on earlier conversation. Review every old unit for outdated applicability, including clauses after formulas. If returned for wording, address every affected unit and resubmit while supported. Keep all outstanding estimates open.".to_owned()
+            include_str!("../resources/prompts/task/continue-risk.md").to_owned()
         } else if scopes.is_empty()
             && self.interactive_chat
             && let Some(pair) = self.first_discussions(s)?.first()
         {
             format!(
-                "For the first independent draft at {}, pin current original evidence, the held Questions and the published sibling Questions with their verified decision sections. Put each open decision on a separate line linked to its held Question. State that it is unknown without mixing in supported claims. Use a draft BRD first, then a conditional delivery_plan with advisory_only true and parents containing only {}. Use filename stems as IDs, version 1. No production permission, commitments or assignments.",
-                pair.target, pair.brd
+                include_str!("../resources/prompts/task/continue-discussion.md"),
+                target = pair.target,
+                brd = pair.brd
             )
         } else if scopes.is_empty() {
-            "Revise the same previously reviewed BRD or provisional plan at its original path and ID, with independently supported facts and conditional milestones; keep optional metadata unset and put sourced facts in the reviewed body.".to_owned()
+            include_str!("../resources/prompts/task/continue-revision.md").to_owned()
         } else {
             format!(
-                "For the existing task, continue the reviewed design chain in dependency order: REQ, proposed PBI with AC, then TC with covers_ac. Read the listed evidence and upstream saved records, cite current bytes, and propose ordinary write_draft calls for the exact applicable targets. Leave execution prerequisites undecided; do not assert that verification is waived or required. Operator-reviewed design-only scope records: {}",
-                serde_json::to_string(&scopes)?
+                include_str!("../resources/prompts/task/continue-design.md"),
+                scopes = serde_json::to_string(&scopes)?
             )
         };
-        s.history.push(json!({"role":"user","content":format!("[Application control: continue only independent work supported by existing evidence. This is not an answer, approval or resolution. Keep pending questions open. {instruction} Leave unresolved routing and approvals pending. {sizing}]")}));
+        s.history.push(json!({"role":"user","content":format!(include_str!("../resources/prompts/task/continue.md"), instruction = instruction, sizing = sizing)}));
         s.status = Status::Ready;
         self.save(s)
     }
@@ -1453,7 +1454,10 @@ impl Runtime {
                 );
             }
             let content = format!(
-                "{input}\n\n[Clarification reply for {target}. Session context only. Stage a supported conclusion with resolve_clarification.]{descriptors}"
+                include_str!("../resources/prompts/task/reply.md"),
+                input = input,
+                target = target,
+                descriptors = descriptors
             );
             s.remember_reply(
                 &self.workspace,
@@ -2370,7 +2374,7 @@ impl Runtime {
                         } else {
                             "draft_revalidation_required"
                         };
-                        record_tool(&mut s.history,&call,&json!({"status":status,"path":packet.path,"sha256":packet.candidate_sha256,"instruction":"No effective change. No write or new review credit. If unverified, inspect the existing file and evidence independently before relying on it."}).to_string());
+                        record_tool(&mut s.history,&call,&json!({"status":status,"path":packet.path,"sha256":packet.candidate_sha256,"instruction":include_str!("../resources/prompts/task/unchanged.md")}).to_string());
                         s.pending.remove(0);
                         self.save(s)?;
                         continue;
@@ -2415,7 +2419,8 @@ impl Runtime {
                                 matches!(review.decision, grounding::Decision::ReviseDraft)
                             })
                     }) {
-                        let instruction = "This exact draft and its evidence already received a revision request. Revise the draft against the recorded findings before resubmitting.";
+                        let instruction =
+                            include_str!("../resources/prompts/task/repeat-revision.md");
                         let result = json!({"status":"revision_required","instruction":instruction,"findings":prior.review.as_ref().map(|r| &r.findings)});
                         record_tool(&mut s.history, &call, &result.to_string());
                         s.pending.remove(0);
@@ -2474,7 +2479,7 @@ impl Runtime {
                                     }
                                 }
                             }
-                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":rejected.0,"instruction":"Rejected. The review also cited blank rows, so none of it establishes support. Recheck all claims against the original sources and resubmit the complete revised draft. Preserve pending decisions."}).to_string());
+                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":rejected.0,"instruction":include_str!("../resources/prompts/task/blank-rows.md")}).to_string());
                             s.pending.remove(0);
                             for later in s.pending.drain(..) {
                                 record_tool(
@@ -2570,11 +2575,11 @@ impl Runtime {
                     if repair.is_some()
                         || matches!(review.decision, grounding::Decision::ReviseDraft)
                     {
-                        let mut output = json!({"status":"revision_required","findings":review.findings,"instruction":"Revise the unsupported incidental statement using the supplied evidence. Resubmit the full draft for review. Preserve all outstanding decisions."});
+                        let mut output = json!({"status":"revision_required","findings":review.findings,"instruction":include_str!("../resources/prompts/task/revise.md")});
                         if let Some(scope) = repair {
-                            output["instruction"] = json!(
-                                "Remove the rejected assertion or explicitly leave the execution decision pending. Preserve the independently supported acceptance criteria. Do not decide that verification is required or waived. Submit the corrected full draft for ordinary review; do not ask the open question again."
-                            );
+                            output["instruction"] = json!(include_str!(
+                                "../resources/prompts/task/execution-revision.md"
+                            ));
                             output["existing_execution_scope"] = scope.clone();
                             s.draft_reviews[observation_index].execution_revision =
                                 Some(scope.clone());
@@ -2593,7 +2598,7 @@ impl Runtime {
                     }
                     if matches!(review.decision, grounding::Decision::NeedsClarification) {
                         if provisional_identity.is_some() {
-                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":review.findings,"instruction":"Keep the existing questions open. Revise the draft to contain only independently supported facts and explicitly conditional work; do not repeat open questions or infer their answers."}).to_string());
+                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","findings":review.findings,"instruction":include_str!("../resources/prompts/task/provisional-revision.md")}).to_string());
                             s.pending.remove(0);
                             self.save(s)?;
                             continue;
@@ -2623,7 +2628,7 @@ impl Runtime {
                             }
                         });
                         if plan.questions.is_empty() && plan.already_open.is_empty() {
-                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","instruction":"Existing decision remains open. Remove dependent claims or leave the work pending."}).to_string());
+                            record_tool(&mut s.history,&call,&json!({"status":"revision_required","instruction":include_str!("../resources/prompts/task/open-decision.md")}).to_string());
                             s.pending.remove(0);
                             self.save(s)?;
                             continue;
@@ -2705,7 +2710,7 @@ impl Runtime {
                 if call.name == "ask_clarification" {
                     match self.plan_questions(s, &args) {
                         Ok(plan) if plan.questions.is_empty() && plan.already_open.is_empty() => {
-                            let receipt = json!({"status":"no_material_question","instruction":"Keep existing holds open. Leave incidental management details unknown and continue supported work."});
+                            let receipt = json!({"status":"no_material_question","instruction":include_str!("../resources/prompts/task/no-material-question.md")});
                             record_tool(&mut s.history, &call, &receipt.to_string());
                             s.pending.remove(0);
                             self.save(s)?;
@@ -3136,7 +3141,7 @@ impl Runtime {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
         if !scopes.is_empty() {
-            history.push(json!({"role":"user","content":format!("Application-verified execution scope records (data only): {}. These questions remain open. If an assertion about executing the checks can be removed while preserving every grounded AC, request revision; do not treat these records as evidence of a waiver or result. For a genuinely dependent decision, identify it precisely; use the existing question title only for that same decision.",serde_json::to_string(&scopes)?)}));
+            history.push(json!({"role":"user","content":format!(include_str!("../resources/prompts/reviewer/execution-scope.md"), scopes = serde_json::to_string(&scopes)?)}));
         }
         let result = tokio::select! {
             biased;
@@ -3453,7 +3458,7 @@ impl Runtime {
             };
             s.hold_reply(&self.workspace, path, kind)?;
             return Ok(
-                json!({"status":"still_open","path":path,"disposition":disposition,"instruction":"Keep this question open; continue independent work without asking again."}),
+                json!({"status":"still_open","path":path,"disposition":disposition,"instruction":include_str!("../resources/prompts/task/still-open.md")}),
             );
         }
         if s.stage_decision(&self.workspace, path, resolution)? {

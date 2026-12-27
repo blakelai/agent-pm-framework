@@ -1,0 +1,1 @@
+[Application control: the operator cleared the saved task goal.]

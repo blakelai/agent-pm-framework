@@ -1,0 +1,1 @@
+[Application control: the operator set task goal {id}. Use its saved objective, draft targets and completion criteria in the current instructions.]

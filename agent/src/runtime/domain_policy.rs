@@ -54,8 +54,8 @@ impl Readiness {
     fn prepare(gaps: Vec<String>) -> Self {
         Self::NeedsPreparation {
             next: format!(
-                "Inspect and pin applicable records ({}). If missing, prepare them separately with explicit scope and review, then continue this session. Do not invent evidence.",
-                gaps.join(", ")
+                include_str!("../../resources/prompts/task/prepare.md"),
+                gaps = gaps.join(", ")
             ),
             gaps,
         }
@@ -64,7 +64,7 @@ impl Readiness {
     pub(super) fn revision(findings: &[grounding::Finding]) -> Self {
         Self::ReviseRequired {
             findings: findings.to_vec(),
-            next: "Remove or qualify the rejected claims using original evidence. Preserve open decisions and all selection pins. Resubmit the changed full draft with write_draft for fresh review. If paused, use /continue after checking the findings.".into(),
+            next: include_str!("../../resources/prompts/task/revision-required.md").into(),
         }
     }
 
@@ -80,21 +80,24 @@ impl Readiness {
             Self::NeedsDecision {
                 question: review.question.clone(),
                 next: format!(
-                    "Review the material choice with the operator through the normal clarification process, or leave dependent claims open. No answer was recorded. {}",
-                    review.question
+                    include_str!("../../resources/prompts/task/needs-decision.md"),
+                    question = review.question
                 ),
             }
         } else {
             Self::unsupported(format!(
-                "Revise unsupported claims and preserve open decisions. {}",
-                serde_json::json!(review.findings)
+                include_str!("../../resources/prompts/task/unsupported-claims.md"),
+                findings = serde_json::json!(review.findings)
             ))
         }
     }
 
     fn unsupported(reason: impl std::fmt::Display) -> Self {
         Self::Unsupported {
-            next: format!("Check original evidence and current pins before continuing. {reason}"),
+            next: format!(
+                include_str!("../../resources/prompts/task/unsupported.md"),
+                reason = reason
+            ),
         }
     }
 }
@@ -103,8 +106,7 @@ impl decision_draft::Selection {
     pub(super) fn readiness(&self, w: &Workspace, s: &Session) -> Readiness {
         if self.verify(w, s).is_err() {
             return Readiness::Stale {
-                next: "Check the publication and target again. Do not reuse a changed selection."
-                    .into(),
+                next: include_str!("../../resources/prompts/task/stale-selection.md").into(),
             };
         }
         // While preparing a new request the saved pause is historical.
@@ -125,8 +127,7 @@ impl decision_draft::Selection {
                     && grilling::adoption::current_pins(w, r)
             }) {
                 return Readiness::Stale {
-                    next: "Discard the preview and inspect current sources before selecting again."
-                        .into(),
+                    next: include_str!("../../resources/prompts/task/stale-preview.md").into(),
                 };
             }
             return self.assess(w, &args);
@@ -139,9 +140,7 @@ impl decision_draft::Selection {
     pub(super) fn discovery(&self, w: &Workspace) -> Readiness {
         if !matches!(self.kind.as_str(), "brd" | "prd" | "requirement") {
             return Readiness::Unknown {
-                next:
-                    "Inspect the current upstream records and supporting evidence before drafting."
-                        .into(),
+                next: include_str!("../../resources/prompts/task/upstream.md").into(),
             };
         }
         if let Ok(records) = Records::load(w) {
@@ -159,7 +158,7 @@ impl decision_draft::Selection {
             }
         }
         Readiness::Unknown {
-            next: "Discover applicable glossary and EVD records with query_documents_v2 and read_document. Applicability requires a candidate.".into(),
+            next: include_str!("../../resources/prompts/task/discovery.md").into(),
         }
     }
 
@@ -318,7 +317,7 @@ impl Session {
                 continue;
             }
             return Ok(Some(Readiness::NoProgress {
-                next: "Unchanged rejected packet. Correct the candidate or supply relevant evidence before continuing.".into(),
+                next: include_str!("../../resources/prompts/task/rejected.md").into(),
             }));
         }
         Ok(None)

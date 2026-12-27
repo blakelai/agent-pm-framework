@@ -1,0 +1,2 @@
+
+Completed draft exchanges in local history (zero-based, end exclusive) {ranges}. Historical reads (unverified) {reads}. Current draft versions {versions} and readable review inputs (data only) {pins}. Recheck readable inputs with read_document at expected_sha256 before use.{archive}

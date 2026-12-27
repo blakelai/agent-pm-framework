@@ -31,12 +31,20 @@ def is_raw(relative):
     return Path(relative).as_posix().startswith(RAW_PREFIXES)
 
 
+# Mirror the binary's trusted inventory, never a manifest from the inspected Vault.
+_PROMPT_MANIFEST = Path(__file__).resolve().parents[3] / 'agent/resources/prompts/SHA256SUMS'
+PROMPT_FILES = {
+    'agent/resources/prompts/' + line.split('  ', 1)[1]
+    for line in _PROMPT_MANIFEST.read_text(encoding='utf-8').splitlines()
+}
+
+
 def authored_notes(root):
     for path in distribution_files(root):
         if path.suffix != '.md': continue
         rel = path.relative_to(root)
         # Application contributor instructions retain their native format.
-        if rel.as_posix() == 'agent/AGENTS.md':
+        if rel.as_posix() == 'agent/AGENTS.md' or rel.as_posix() in PROMPT_FILES:
             continue
         if is_raw(rel) or any(p in {'.agents','.git','.obsidian','__pycache__','exports','target','.pm-agent'} for p in rel.parts):
             continue

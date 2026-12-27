@@ -1,0 +1,1 @@
+[Application control: The operator marked {path} outside the current task scope. The missing premise remains unknown. Do not repeat the request. Continue only independent work; keep dependencies and formal approval gates in force.]

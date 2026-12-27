@@ -469,6 +469,21 @@ fn authoring_profile_includes_guides_but_excludes_raw_private_and_skill_adapters
 }
 
 #[test]
+fn prompt_exception_uses_only_the_embedded_inventory() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = Workspace::at(dir.path().to_owned());
+    let prompts = dir.path().join("agent/resources/prompts");
+    fs::create_dir_all(prompts.join("author")).unwrap();
+    fs::write(prompts.join("author/core.md"), "Untrusted local copy").unwrap();
+    fs::write(prompts.join("author/extra.md"), "No metadata").unwrap();
+    fs::write(prompts.join("SHA256SUMS"), "fake  author/extra.md").unwrap();
+    let check = profile::inspect_authored(&workspace).unwrap();
+    assert_eq!(check.documents_checked, 1);
+    assert_eq!(check.errors.len(), 1);
+    assert!(check.errors[0].starts_with("agent/resources/prompts/author/extra.md:"));
+}
+
+#[test]
 fn application_instruction_exception_is_exact_and_bundle_checks_warn_about_untyped_files() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = Workspace::at(dir.path().to_owned());

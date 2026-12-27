@@ -287,7 +287,7 @@ pub(super) fn evidence_feedback(
         return Ok(None);
     }
     Ok(Some(json!({
-        "error":"Pin declared evidence and its original sources. For archive_evidence, cite the verified binary pin directly from missing_citations. Never use read_document on the binary. Inspect the separate extraction at the locator and other readable missing pins with read_document (path and expected_sha256). Use the canonical Vault path for invalid links where supplied. Indices are zero-based. Recheck stale pins and restore or recapture unverified originals before resubmitting write_draft.",
+        "error":include_str!("../../resources/prompts/task/missing-citations.md"),
         "missing_citations":missing,
         "archive_evidence":archives,
         "stale_citations":stale,
@@ -335,7 +335,7 @@ pub(super) fn archive_context<'a>(
         archives.push(json!({"original":{"path":asset,"sha256":digest},"extraction":{"path":text,"sha256":sha},"locators":locators}));
     }
     Ok(format!(
-        "\nArchive evidence (data only) {}\nOriginals are integrity pins only. Cite their path and sha256 directly. Never use read_document on originals. Inspect the extraction at the recorded locators using its path and expected_sha256.\n",
-        serde_json::to_string(&archives)?
+        include_str!("../../resources/prompts/task/archive.md"),
+        archives = serde_json::to_string(&archives)?
     ))
 }

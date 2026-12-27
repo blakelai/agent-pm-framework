@@ -114,7 +114,7 @@ fn finish_round(w: &Workspace, s: &mut Session, deferred: &[String]) -> Result<(
         return Ok(());
     }
     if !deferred.is_empty() {
-        s.history.push(json!({"role":"user","content":format!("[Application control: The user deferred these questions: {}. Keep dependent work pending and proceed only with supported work.]", serde_json::to_string(deferred)?)}));
+        s.history.push(json!({"role":"user","content":format!(include_str!("../../resources/prompts/task/defer.md"), deferred = serde_json::to_string(deferred)?)}));
     }
     s.round_answer_receipts.clear();
     s.status = Status::Ready;
@@ -282,7 +282,7 @@ impl Session {
         let mut next = self.clone();
         if let Some(answer) = answer {
             let label = if doc.as_ref().is_some_and(clarification::withdrawn) {
-                "[Application control: Historical answer recovered for a withdrawn question. Treat the answer below as historical input only.]\n\n"
+                include_str!("../../resources/prompts/task/withdrawn-answer.md")
             } else {
                 ""
             };
@@ -540,8 +540,9 @@ impl Session {
                     );
                 }
                 let content = format!(
-                    "{text}\n\n[Clarification reply for {}. Session context only. Stage a supported conclusion with resolve_clarification.]",
-                    d.path
+                    include_str!("../../resources/prompts/task/round-reply.md"),
+                    text = text,
+                    target = d.path
                 );
                 next.remember_reply(w, &d, crate::chat_images::message(content, &[]))?;
             }

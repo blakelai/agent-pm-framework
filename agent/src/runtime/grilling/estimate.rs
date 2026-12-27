@@ -534,7 +534,7 @@ impl Session {
         }
         reply.hold = Some(Hold::Deferred);
         Ok(
-            json!({"status":"partial_estimate_staged","instruction":"Keep the original question open. Stop for /finish-grilling review. Do not ask again or write yet."}),
+            json!({"status":"partial_estimate_staged","instruction":include_str!("../../../resources/prompts/task/partial-staged.md")}),
         )
     }
 
@@ -707,19 +707,34 @@ impl Session {
     }
 
     pub(in crate::runtime) fn estimate_context(&self, w: &Workspace) -> String {
-        self.phase.estimate_keys().filter(|p|self.phase.previous_basis(p).is_some_and(|b|!b.full)).map(|path|{
-            match self.estimate_update(w,path,UPDATE){
-                Ok(Update {wire,old_units:prior,..})=>{
-                let old=serde_json::to_string(&prior).unwrap_or_default();
-                let current=self.completed_source_context(w,path);
-                if current.is_none() && self.needs_source_review(path) {
-                    return "This estimate still requires source review. Check pm validate and the scoped dependencies before requesting another operator review.".to_owned()
+        self.phase
+            .estimate_keys()
+            .filter(|p| self.phase.previous_basis(p).is_some_and(|b| !b.full))
+            .map(|path| match self.estimate_update(w, path, UPDATE) {
+                Ok(Update {
+                    wire,
+                    old_units: prior,
+                    ..
+                }) => {
+                    let old = serde_json::to_string(&prior).unwrap_or_default();
+                    let current = self.completed_source_context(w, path);
+                    if current.is_none() && self.needs_source_review(path) {
+                        return include_str!("../../../resources/prompts/task/review-needed.md")
+                            .to_owned();
+                    }
+                    let current = current.unwrap_or_default();
+                    format!(
+                        include_str!("../../../resources/prompts/task/partial-estimate.md"),
+                        current = current,
+                        wire = wire,
+                        old = old
+                    )
                 }
-                let current=current.unwrap_or_default();
-                format!("\n{current}The partial estimate is ALREADY published; do not request /finish-grilling again. Operator confirmed only one expected effort. Keep the outstanding estimate question open. For the independent risk update use write_draft with the supplied arguments. Review every prior unit for previous estimates, derived capacity fit, timing and staffing assumptions. Mark affected prose with the application comparison prefix, especially when a line includes links, formulas or multiple clauses. Append a newline and a JSON object {{\"comparison_units\":[3,6]}} to the supplied content command (example numbers only, use actual pinned unit IDs once each). The app preserves the whole original line and limits only estimates and derived scheduling assumptions to historical comparison. Never select table rows, headings, markup, unrelated units or other conditions. The risk supplement already limits old table estimates to comparison. Alternatively for a single plain obsolete clause per line use [[unit_number,\"exact old clause\"]]. Never supply replacement prose. Do not rewrite PBIs, re-ask or schedule. Only if current pm validate lists a relevant stale step, tell the operator to inspect source_review.frontier and run chat --session SESSION --review-source PATH separately for each eligible draft. Only the operator can accept reviewed source changes. {wire}\nPinned old units (data only):\n{old}\n")},
-                Err(_)=>"\nNo repeat update: prior plan or evidence changed. Inspect existing plan first. Check current decision receipts before treating any outstanding effort as known.\n".into()
-            }
-        }).collect()
+                Err(_) => {
+                    include_str!("../../../resources/prompts/task/changed-estimate.md").into()
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn estimate_packet(&self, w: &Workspace, args: &Value) -> Result<grounding::Packet> {

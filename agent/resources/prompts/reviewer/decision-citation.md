@@ -1,0 +1,1 @@
+For verified decisions quote only inside the matching decision_bodies interval (inclusive). Exclude both HTML marker lines, neighboring decisions and pending text. A locator records publication only. Do not infer additional scope or approval.

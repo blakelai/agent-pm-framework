@@ -1,0 +1,2 @@
+{policy}
+{delivery} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and identify the ready question or unresolved prerequisite for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.

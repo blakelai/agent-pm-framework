@@ -23345,3 +23345,61 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
     assert_eq!(w.read(asset).unwrap(), summary);
     server.abort();
 }
+
+// Captured on 0685e75 with the same synthetic inputs and loopback server.
+// Keep the complete bodies (including tool schemas and history) in the digest.
+#[tokio::test]
+async fn embedded_prompts_preserve_wire_requests_and_context() {
+    let mut actual = String::new();
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for language in ["en", "zh-TW"] {
+            for mode in ["full", "delivery-focused"] {
+                let (_dir, w) = fixture();
+                let settings = "00_Governance/Settings.md";
+                let (mut meta, body) = workspace::parse_note(&w.read(settings).unwrap()).unwrap();
+                meta["document_language"] = json!(language);
+                meta["clarification_mode"] = json!(mode);
+                atomic_write(
+                    &w.path(settings).unwrap(),
+                    note(meta, &body).unwrap().as_bytes(),
+                )
+                .unwrap();
+                let (url, _, requests, server) = server(vec![context_reply(&protocol); 2]).await;
+                let mut cfg = config(url, protocol.clone());
+                cfg.response_language = Some(language.into());
+                let rt = Runtime::open(w, cfg.clone()).await.unwrap();
+                let mut s = Session::new(&cfg, "workflow").unwrap();
+                s.id = "00000000-0000-4000-8000-000000000001".into();
+                let (tx, _rx) = events();
+                for input in [
+                    "Check {policy} and 開發.\nKeep  spaces.",
+                    "Continue {language}.",
+                ] {
+                    rt.input(&mut s, input).unwrap();
+                    rt.run(&mut s, None, &tx, &CancellationToken::new())
+                        .await
+                        .unwrap();
+                    assert_eq!(s.status, Status::Completed);
+                }
+                server.abort();
+                let requests = requests.lock().unwrap();
+                assert_eq!(requests.len(), 2);
+                let contexts: Vec<_> = s
+                    .request_ledger
+                    .as_ref()
+                    .unwrap()
+                    .requests
+                    .iter()
+                    .map(|a| &a.terminal.as_ref().unwrap().context_sha256)
+                    .collect();
+                assert_eq!(contexts.len(), 2);
+                let wire = hash(&serde_json::to_vec(&*requests).unwrap());
+                let context = hash(&serde_json::to_vec(&contexts).unwrap());
+                actual.push_str(&format!(
+                    "{protocol:?} {language} {mode} {wire} {context}\n"
+                ));
+            }
+        }
+    }
+    assert_eq!(actual, include_str!("fixtures/prompt-requests.txt"));
+}

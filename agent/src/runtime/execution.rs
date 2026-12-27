@@ -94,22 +94,24 @@ impl Session {
             }
             Step::Rejected(Readiness::ReviseRequired { findings, .. }) => Readiness::NoProgress {
                 next: format!(
-                    "Revision limit reached. Inspect the evidence and select again before another review. {}",
-                    json!(findings)
+                    include_str!("../../resources/prompts/task/revision-limit.md"),
+                    findings = json!(findings)
                 ),
             },
             Step::Rejected(stop) | Step::Text(stop @ Readiness::NeedsPreparation { .. }) => stop,
             Step::Text(_) => match self.operation.as_ref().and_then(|op| op.pause.clone()) {
-                Some(required @ (Readiness::ReviseRequired { .. } | Readiness::NeedsDecision { .. })) => required,
+                Some(
+                    required @ (Readiness::ReviseRequired { .. } | Readiness::NeedsDecision { .. }),
+                ) => required,
                 _ => Readiness::NoProgress {
-                    next: "No preview or save. Check the selected evidence and use /continue to resume this draft or enter a separate request.".into(),
+                    next: include_str!("../../resources/prompts/task/no-save.md").into(),
                 },
             },
             Step::InvalidCandidate => Readiness::Unsupported {
-                next: "No draft preview. Check the tool result and current scope before continuing.".into(),
+                next: include_str!("../../resources/prompts/task/no-preview.md").into(),
             },
             Step::RepeatedDiscovery => Readiness::NoProgress {
-                next: "Repeated discovery returned no new information. Check the selected sources and scope before continuing.".into(),
+                next: include_str!("../../resources/prompts/task/no-progress.md").into(),
             },
         };
         self.pause_for_readiness(outcome, events);

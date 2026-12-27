@@ -1,0 +1,1 @@
+Partial overlap in unit {unit}, source {source}. Recheck the original lines and return minimal disjoint spans without expanding support. Report unsupported claims.

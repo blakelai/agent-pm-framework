@@ -270,7 +270,7 @@ pub enum ClarificationReceipt {
 }
 
 pub(super) fn staging_notice(path: &str) -> Value {
-    json!({"status":"staged_for_phase_review","question":path,"notice":"Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created."})
+    json!({"status":"staged_for_phase_review","question":path,"notice":include_str!("../../resources/prompts/task/staged.md")})
 }
 
 impl ClarificationReceipt {
@@ -459,8 +459,8 @@ pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) 
         }
     }
     Ok(format!(
-        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. Publication does not establish adoption. Apply each directly affected decision separately within task scope. For downstream dependencies recheck current upstream records and evidence without requiring a duplicate answer quote or a new Question. A pending target may still need revision or review, even when cited. Reflected means an automated reviewer judged the current draft to apply the decision. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. For historical_publication, reassess changed sources before use. Never reopen or republish solely for a draft revision. Other states are not evidence of an answer. {}\n",
-        serde_json::to_string(rows)?
+        include_str!("../../resources/prompts/task/receipts.md"),
+        receipts = serde_json::to_string(rows)?
     ))
 }
 

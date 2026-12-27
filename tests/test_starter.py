@@ -46,6 +46,8 @@ class StarterTests(unittest.TestCase):
     def test_framework_names_and_prose_are_english(self):
         for p in self.root.rglob('*'):
             self.assertTrue(p.relative_to(self.root).as_posix().isascii(), str(p))
+            if p.relative_to(self.root).as_posix() in okf.PROMPT_FILES:
+                continue
             if p.suffix in {'.md','.canvas'}:
                 self.assertIsNone(re.search(r'[\u3400-\u9fff]',p.read_text()),str(p))
             if (p.suffix=='.md' and p.name not in {'SKILL.md','index.md','log.md'}
@@ -95,6 +97,8 @@ class StarterTests(unittest.TestCase):
         save_note(prd, dict(meta, id='PRD-TEST'), body)
         for p in self.root.rglob('*'):
             if p.suffix not in {'.md','.canvas'}: continue
+            if p.relative_to(self.root).as_posix() in okf.PROMPT_FILES:
+                continue
             body=re.sub(r'```.*?```|~~~.*?~~~','',p.read_text(),flags=re.S)
             for target in re.findall(r'\[\[([^\]]+)\]\]',body):
                 with self.subTest(file=p.relative_to(self.root),target=target):
@@ -111,6 +115,9 @@ class StarterTests(unittest.TestCase):
         result=okf.export(self.root,target)
         self.assertTrue(result['conformant'])
         self.assertFalse((target/'samples').exists())
+        for prompt in okf.PROMPT_FILES:
+            self.assertFalse((target/prompt).exists())
+            self.assertEqual((target/(prompt+'.txt')).read_bytes(), (self.root/prompt).read_bytes())
         skills = target/'90_Agent/Skills'
         self.assertEqual(len(list(skills.glob('*.md'))), 10)
         self.assertTrue((skills/'pm-agent-tools.md').is_file())

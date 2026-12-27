@@ -93,8 +93,8 @@ impl Session {
             return None;
         }
         Some(format!(
-            "Current source re-review complete. Operator already accepted these exact revisions. No outstanding source review steps for this estimate. This supersedes older review requests in history. Continue the pending risk update now. This is not effort or schedule approval. Accepted revisions (data only): {}\n",
-            json!(accepted)
+            include_str!("../../../../resources/prompts/task/accepted-revisions.md"),
+            accepted = json!(accepted)
         ))
     }
 

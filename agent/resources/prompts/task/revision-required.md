@@ -1,0 +1,1 @@
+Remove or qualify the rejected claims using original evidence. Preserve open decisions and all selection pins. Resubmit the changed full draft with write_draft for fresh review. If paused, use /continue after checking the findings.

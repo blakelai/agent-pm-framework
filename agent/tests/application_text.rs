@@ -55,3 +55,53 @@ fn every_application_message_has_a_caller() {
     );
     assert!(references.is_subset(&keys));
 }
+
+#[test]
+fn prompt_inventory_matches_embedded_files_and_exact_bytes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let prompts = root.join("resources/prompts");
+    let mut files = BTreeSet::new();
+    let mut sums = BTreeSet::new();
+    for entry in walkdir::WalkDir::new(&prompts) {
+        let entry = entry.unwrap();
+        if entry.file_type().is_dir() || entry.file_name() == "SHA256SUMS" {
+            continue;
+        }
+        let path = entry.path();
+        assert!(entry.file_type().is_file());
+        let name = path
+            .strip_prefix(&prompts)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace('\\', "/");
+        assert!(name.ends_with(".md"));
+        let bytes = fs::read(path).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(!text.trim().is_empty() && !text.contains('\r'), "{name}");
+        if name == "task/discarded.md" {
+            // Embedded inside a byte-stable JSON envelope via concat!.
+            assert_eq!(serde_json::to_string(text).unwrap(), format!(r#""{text}""#));
+        }
+        sums.insert(format!("{}  {name}\n", pm_agent::workspace::hash(&bytes)));
+        files.insert(name);
+    }
+    let expected = include_str!("../resources/prompts/SHA256SUMS");
+    assert_eq!(
+        sums,
+        expected.split_inclusive('\n').map(String::from).collect()
+    );
+    let include =
+        regex::Regex::new(r#"include_str!\(\s*"(?:\.\./)+resources/prompts/([^"]+)""#).unwrap();
+    let mut referenced = BTreeSet::new();
+    for entry in walkdir::WalkDir::new(root.join("src")) {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|ext| ext == "rs") {
+            for capture in include.captures_iter(&fs::read_to_string(entry.path()).unwrap()) {
+                referenced.insert(capture[1].to_owned());
+            }
+        }
+    }
+    assert!(referenced.remove("SHA256SUMS"));
+    assert_eq!(files, referenced);
+}
