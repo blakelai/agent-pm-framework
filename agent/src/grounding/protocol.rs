@@ -113,52 +113,63 @@ impl Packet {
         let mut prior = observations
             .iter()
             .filter(|r| r.execution_id.as_deref().unwrap_or(&r.call_id) == execution);
-        let current = |r: &Observation| {
-            r.packet_sha256 == digest
-                && r.execution_scopes == scopes
-                && r.request_number > reviewed_after
+        let Some(first) = prior.next() else {
+            return Ok(ReviewStep::Request);
         };
-        let mut attempts = prior.clone();
-        let Some(first) =
-            attempts.find(|r| r.contract_repair.is_some() || !r.conflicting_units.is_empty())
-        else {
-            return match prior.rfind(|r| current(r) && r.state == "completed") {
-                Some(saved) => Ok(ReviewStep::Reuse(
-                    saved.review.as_ref().context("Missing completed review")?,
-                )),
-                None => Ok(ReviewStep::Request),
-            };
+        let current = |r: &Observation| -> Result<()> {
+            ensure!(
+                r.packet_sha256 == digest
+                    && r.execution_scopes == scopes
+                    && r.request_number > reviewed_after
+                    && r.packet.fingerprint()? == digest
+                    && r.candidate_sha256 == self.candidate_sha256,
+                "Review packet, steering or execution scope changed. Discard the pending draft and re-plan."
+            );
+            Ok(())
         };
+        current(first)?;
+        let retry = prior.next();
+        let repair = if first.contract_repair.is_some() || !first.conflicting_units.is_empty() {
+            ensure!(
+                first.state == "failed"
+                    && first.outcome == Some(ReviewOutcome::InvalidResponse)
+                    && first.review.is_none(),
+                "Invalid repair observation"
+            );
+            Some(first.verify_repair(self)?)
+        } else {
+            None
+        };
+        if first.state == "completed" {
+            ensure!(
+                retry.is_none(),
+                "Unexpected retry following completed review"
+            );
+            return Ok(ReviewStep::Reuse(first.replay(self)?));
+        }
         ensure!(
-            current(first)
-                && first.packet.fingerprint()? == digest
-                && first.candidate_sha256 == self.candidate_sha256,
-            "Review packet, steering or execution scope changed. Discard the pending draft and re-plan."
-        );
-        let feedback = first.verify_repair(self)?;
-        ensure!(
-            first.state == "failed"
-                && first.outcome == Some(ReviewOutcome::InvalidResponse)
+            matches!(first.state.as_str(), "started" | "failed" | "cancelled")
                 && first.review.is_none(),
-            "Invalid repair observation"
+            "Cannot retry a superseded review"
         );
-        let Some(retry) = attempts.next() else {
+        if let Some(last) = retry {
+            current(last)?;
+            ensure!(
+                prior.next().is_none()
+                    && last.state == "completed"
+                    && last.request_number > first.request_number
+                    && last.contract_repair.is_none(),
+                "Grounding review attempts exhausted (shared contract repair limit). Draft unwritten. Keep the pending candidate and inspect the error or discard pending and re-plan."
+            );
+            return Ok(ReviewStep::Reuse(last.replay(self)?));
+        }
+        if let Some(feedback) = repair {
             return Ok(ReviewStep::Repair(format!(
                 include_str!("../../resources/prompts/reviewer/repair.md"),
                 feedback = feedback
             )));
-        };
-        ensure!(
-            attempts.next().is_none()
-                && retry.state == "completed"
-                && current(retry)
-                && retry.packet.fingerprint()? == digest
-                && retry.candidate_sha256 == self.candidate_sha256
-                && retry.request_number > first.request_number
-                && retry.contract_repair.is_none(),
-            "Grounding contract repair already attempted; discard the pending draft and re-plan"
-        );
-        Ok(ReviewStep::Reuse(retry.replay(self)?))
+        }
+        Ok(ReviewStep::Request)
     }
 
     // Reconstruct a lost preview only from a complete, verified execution.
@@ -183,13 +194,7 @@ impl Packet {
             attempts.iter().all(|r| r.execution_id.is_none()),
             "Invalid source review execution"
         );
-        match attempts.as_slice() {
-            [single] => {
-                single.replay(self)?;
-            }
-            [first, _] if first.contract_repair.is_some() => {} // review_step replays both
-            _ => anyhow::bail!("Invalid source review history"),
-        }
+        // review_step verifies the original response before reuse.
         let ReviewStep::Reuse(review) =
             self.review_step(observations, execution, scopes, reviewed_after)?
         else {
@@ -200,6 +205,57 @@ impl Packet {
             "Missing source support"
         );
         Ok(())
+    }
+}
+
+impl ReviewTerminal {
+    pub(crate) fn failure_message(&mut self, error: &anyhow::Error, source_review: bool) -> String {
+        let reason = self.failure.get_or_insert_with(|| {
+            error
+                .downcast_ref::<ReviewFailure>()
+                .copied()
+                .unwrap_or(ReviewFailure::Contract)
+        });
+        let choices = if source_review {
+            if self.attempt >= 2 {
+                "Attempts exhausted. Inspect the error or cancel with --accept-source cancel before replanning."
+            } else {
+                "Repeat --review-source once (may incur cost) or use --accept-source cancel."
+            }
+        } else if self.attempt >= 2 {
+            "Attempts exhausted. Keep the pending candidate and inspect the error or use /discard-pending (CLI --discard-pending) to re-plan."
+        } else if repairable(error) {
+            "One contract repair allowed."
+        } else {
+            "Use /continue once to retry this candidate (may incur cost) or /discard-pending (CLI --discard-pending) to re-plan."
+        };
+        format!("{reason}. Draft unwritten. {choices}")
+    }
+
+    pub(crate) fn diagnose(
+        &self,
+        result: &Result<Completion>,
+        cancelled: bool,
+    ) -> Option<ReviewFailure> {
+        use ReviewFailure::*;
+        let t = &self.transport;
+        Some(match result {
+            _ if cancelled => Cancelled,
+            _ if t.refusal || t.finish == "content_filter" => Refusal,
+            Err(e) if e.is::<crate::provider::HttpRejection>() => Http,
+            Err(_) => match t.finish.as_str() {
+                "connection" => Connection,
+                "invalid_event" | "error" | "response.failed" => Sse,
+                "response.incomplete" | "length" | "max_output_tokens" => Incomplete,
+                _ => Interrupted,
+            },
+            Ok(c) => match c.calls.as_slice() {
+                [] => ZeroCalls,
+                [call] if call.name != spec().name => WrongCall,
+                [_] => return None,
+                _ => MultipleCalls,
+            },
+        })
     }
 }
 

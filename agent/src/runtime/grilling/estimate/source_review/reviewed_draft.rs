@@ -172,21 +172,14 @@ impl Runtime {
         draft: &mut Draft,
         prefix: &str,
     ) -> Result<()> {
-        draft.call.id = match s
-            .draft_reviews
-            .iter()
-            .rev()
-            .find(|r| r.call_id.starts_with(prefix))
-        {
-            Some(last)
-                if last.state != "completed"
-                    && s.draft_reviews
-                        .iter()
-                        .any(|r| r.call_id == last.call_id && r.contract_repair.is_some()) =>
-            {
-                last.call_id.clone()
-            }
-            _ => format!("{prefix}{}", uuid::Uuid::new_v4()),
+        draft.call.id = if let Some((target, execution)) = &s.phase.source_review {
+            ensure!(
+                target == &draft.proposal.packet.path && execution.starts_with(prefix),
+                "Pending source review changed. Use --accept-source cancel before replanning."
+            );
+            execution.clone()
+        } else {
+            format!("{prefix}{}", uuid::Uuid::new_v4())
         };
         // Persist intent alongside the observations. Only a completed support
         // can finish this handoff. Saving or cancelling the preview consumes it.
@@ -242,7 +235,10 @@ impl Runtime {
                     .source_preview
                     .as_ref()
                     .is_some_and(|(p, _)| p == path)
-                    || s.awaiting_source_preview().is_some_and(|(p, _)| p == path),
+                    || s.phase
+                        .source_review
+                        .as_ref()
+                        .is_some_and(|(p, _)| p == path),
                 "No matching source preview"
             );
             let mut next = s.clone();

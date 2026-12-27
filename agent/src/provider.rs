@@ -158,6 +158,9 @@ impl Provider {
             .build()?;
         Ok(Self { config, client })
     }
+    pub(crate) fn require_review_tool(&self) -> bool {
+        self.config.tools && self.config.require_review_tool
+    }
     pub fn request_body(&self, system: &str, history: &[Value], tools: &[ToolSpec]) -> Value {
         let mut body = match self.config.protocol {
             Protocol::Responses => {
@@ -271,6 +274,7 @@ impl Provider {
             }
             .into());
         }
+        t.finish = "invalid_event".into();
         ensure!(
             response
                 .headers()

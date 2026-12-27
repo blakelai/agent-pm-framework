@@ -118,6 +118,57 @@ impl Session {
         Flow::Pause
     }
 
+    // Advisory only. Compare consecutive substantive reviews of this path.
+    // Retry observations and reviews of unrelated drafts carry no evidence.
+    pub(super) fn evidence_diff(&self, index: usize) -> Value {
+        let (history, current) = self.draft_reviews.split_at(index);
+        let packet = &current[0].packet;
+        let pins = packet.pins().collect::<std::collections::BTreeSet<_>>();
+        let previous = history
+            .iter()
+            .rev()
+            .find(|r| r.state == "completed" && r.packet.path == packet.path)
+            .filter(|r| r.outcome == Some(grounding::ReviewOutcome::RevisionRequired));
+        let Some(prior) = previous else {
+            return json!({"current":pins.iter().map(|p|p.0).collect::<Vec<_>>()});
+        };
+        let old = prior
+            .packet
+            .pins()
+            .collect::<std::collections::BTreeSet<_>>();
+        let removed = old.difference(&pins).map(|p| p.0).collect::<Vec<_>>();
+        let added = pins.difference(&old).map(|p| p.0).collect::<Vec<_>>();
+        let mut affected = vec![];
+        if let Some(review) = &prior.review {
+            for a in &review.assessments {
+                let finding = review
+                    .findings
+                    .iter()
+                    .find(|f| f.unit_id == Some(a.unit_id));
+                let lost = a
+                    .evidence
+                    .iter()
+                    .filter(|e| removed.contains(&&e.path))
+                    .map(|e| &e.path)
+                    .collect::<Vec<_>>();
+                if (finding.is_some() || !lost.is_empty())
+                    && let Some(unit) = prior.packet.units.iter().find(|u| u.id == a.unit_id)
+                {
+                    let ids = packet
+                        .units
+                        .iter()
+                        .filter(|u| u.text == unit.text)
+                        .map(|u| u.id)
+                        .collect::<Vec<_>>();
+                    if !ids.is_empty() {
+                        affected.push(json!({"current_unit_ids":ids,"claim":unit.text.chars().take(240).collect::<String>(),"removed_sources":lost,"prior_finding":finding.map(|f|&f.reason)}));
+                    }
+                }
+            }
+        }
+        json!({"removed":removed,"added":added,"retained_claims":affected})
+    }
+
     pub(super) fn reject_candidate(
         &mut self,
         system: &str,
@@ -127,11 +178,16 @@ impl Session {
         events: &UnboundedSender<Event>,
     ) -> Result<Flow> {
         let context = self.review_context(system, call.local_id())?;
+        let diff = self
+            .draft_reviews
+            .len()
+            .checked_sub(1)
+            .map(|i| self.evidence_diff(i));
         let op = self.operation.as_mut().unwrap();
         let (disposition, result) = match &outcome {
             Readiness::ReviseRequired { findings, next } => (
                 Disposition::Revision,
-                json!({"status":"revision_required","findings":findings,"instruction":next}),
+                json!({"status":"revision_required","findings":findings,"instruction":next,"evidence_diff":diff}),
             ),
             _ => (Disposition::Blocked, json!({"readiness":outcome})),
         };

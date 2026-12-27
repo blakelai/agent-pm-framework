@@ -24,6 +24,8 @@ pub struct ProviderConfig {
     pub request_usage: bool,
     #[serde(default = "yes", skip_serializing_if = "enabled")]
     pub strict_grounding_review: bool,
+    #[serde(default = "yes", skip_serializing_if = "enabled")]
+    pub require_review_tool: bool,
     #[serde(default = "timeout")]
     pub timeout_seconds: u64,
 }

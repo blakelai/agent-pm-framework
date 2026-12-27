@@ -1082,6 +1082,54 @@ impl Session {
         })
     }
 
+    fn phase_idle(&self, store: &Store) -> Result<bool> {
+        Ok(self.pending.is_empty()
+            && self.pending_approval.is_none()
+            && !self.has_pending_round_answer()
+            && self.draft_preview.is_none()
+            && self.pending_withdrawal.is_none()
+            && !matches!(
+                self.status,
+                Status::NeedsReconciliation | Status::WaitingApproval | Status::WaitingDraftReview
+            )
+            && !(self.status == Status::Running
+                && self
+                    .request_ledger
+                    .as_ref()
+                    .and_then(|l| l.requests.last())
+                    .is_some_and(|r| matches!(r.state, crate::budget::State::Started)))
+            && self.phase.source_preview.is_none()
+            && self.phase.source_review.is_none()
+            && !self.phase.applying_source()
+            && !store.calls(&self.id)?.iter().any(|r| r.status == "started"))
+    }
+
+    // This affects the suggested next action only. Manual preview remains
+    // available with unanswered questions in the unresolved section.
+    pub(super) fn offer_phase(&self, w: &Workspace, store: &Store) -> Result<bool> {
+        if self.round_questions().next().is_some() {
+            let records = records::Records::for_edit(w)?;
+            for q in self.round_questions() {
+                let d = records::read(w, &q.path)?;
+                if self.phase.closed.get(&q.path) != Some(&d.hash)
+                    && self.later_gate_questions.get(&q.path) != Some(&d.hash)
+                    && !clarification::optional_context(&records, &d)
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(self.phase.replies.values().any(|r| r.decision.is_some())
+            && self
+                .phase
+                .replies
+                .values()
+                .all(|r| r.decision.is_some() || r.estimate.is_some() || r.hold.is_some())
+            && !self.phase.publishing()
+            && self.phase_idle(store)?
+            && self.publication(w).is_ok())
+    }
+
     /// Call while holding the workspace writer lease. Preview does not write the Vault.
     pub fn finish_grilling(
         &mut self,
@@ -1104,9 +1152,7 @@ impl Session {
             "Recover the interrupted withdrawal first"
         );
         ensure!(
-            self.pending.is_empty()
-                && !self.has_pending_round_answer()
-                && self.draft_preview.is_none(),
+            self.phase_idle(store)?,
             "Handle the pending operation first"
         );
         let recovering = self.phase.publishing.is_some();

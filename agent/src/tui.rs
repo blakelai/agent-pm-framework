@@ -3273,19 +3273,37 @@ mod tests {
                 json!({"path":q,"disposition":"decision","resolution":"Print the booking number."}),
             ))
             .unwrap();
-        replies.send(text.clone()).unwrap();
         rt.run(&mut session, None, &tx, &CancellationToken::new())
             .await
             .unwrap();
-        let phase = session.finish_grilling(&w, &rt.store, None).unwrap();
-        session
-            .finish_grilling(&w, &rt.store, phase.split_whitespace().last())
-            .unwrap();
+        assert!(session.last_output.contains("/finish-grilling"));
         let mut app = App::new(vec![]);
-        app.session = Some(session);
-        for _ in 0..3 {
+        app.session = Some(rt.store.load(&session.id).unwrap());
+        for _ in 0..2 {
             received.try_recv().unwrap();
         }
+        dispatch(
+            &w,
+            &path,
+            &mut app,
+            &rt.store,
+            "/finish-grilling".into(),
+            &tx,
+            &done,
+        )
+        .unwrap();
+        let token = app.output.split_whitespace().last().unwrap().to_owned();
+        assert_eq!(token.len(), 64);
+        dispatch(
+            &w,
+            &path,
+            &mut app,
+            &rt.store,
+            format!("/finish-grilling {token}"),
+            &tx,
+            &done,
+        )
+        .unwrap();
         dispatch(
             &w,
             &path,
@@ -4243,6 +4261,7 @@ command = "this-command-must-not-run"
                     tools: true,
                     request_usage: true,
                     strict_grounding_review: true,
+                    require_review_tool: true,
                     timeout_seconds: 1,
                 },
             )]),

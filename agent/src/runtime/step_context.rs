@@ -210,6 +210,9 @@ impl Runtime {
         Ok((g, changed))
     }
 
+    pub(super) fn review_guidance_digest(&self, s: &Session) -> Result<String> {
+        Ok(hash(self.checked_guidance(s)?.0.review_basis().as_bytes()))
+    }
     pub(super) fn validate_selected_guidance(&self, s: &Session) -> Result<()> {
         self.checked_guidance(s).map(|_| ())
     }

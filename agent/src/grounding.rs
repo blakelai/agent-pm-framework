@@ -1843,7 +1843,7 @@ fn parse_calls(
         calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
-    let value: Value = serde_json::from_str(&calls[0].arguments)?;
+    let value: Value = serde_json::from_str(&calls[0].arguments).context(ReviewFailure::Json)?;
     format.decode(packet, value)
 }
 
@@ -1995,7 +1995,10 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
         "Ambiguous source inventory"
     );
     let mut blanks = vec![];
-    let bad_roster = decode_sources(packet, &mut value, &mut blanks)?;
+    let bad_roster = decode_sources(packet, &mut value, &mut blanks).map_err(|e| {
+        let message = e.to_string();
+        e.context(ReviewFailure::Citation).context(message)
+    })?;
     // Only the validated wire format crosses this boundary. Historical observations
     // carry the derived claim; it is never accepted from the reviewer.
     for finding in value["findings"]
@@ -2664,9 +2667,44 @@ impl ReviewOutcome {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewFailure {
+    Http,
+    Connection,
+    Sse,
+    Interrupted,
+    Incomplete,
+    Refusal,
+    ZeroCalls,
+    MultipleCalls,
+    WrongCall,
+    Json,
+    Schema,
+    Citation,
+    Contract,
+    Cancelled,
+}
+impl std::fmt::Display for ReviewFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Grounding review {self:?}")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReviewTerminal {
+    pub required: bool,
+    pub attempt: usize,
+    #[serde(flatten)]
+    pub transport: crate::provider::Terminal,
+    pub failure: Option<ReviewFailure>,
+}
+
 /// Persisted with the session, before dispatch. No review receipt is a capability.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<ReviewTerminal>,
     #[serde(default, skip_serializing_if = "WireFormat::legacy")]
     pub(crate) wire_format: WireFormat,
     pub call_id: String,
