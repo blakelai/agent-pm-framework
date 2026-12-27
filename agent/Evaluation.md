@@ -109,7 +109,7 @@ For M2-01 and M2-02, import this synthetic interview as S1. “Record the reques
 
 #### M2-04 · Reject a stale preview and validate a new grounded draft
 
-- **Input and task.** In a disposable Vault, import synthetic source A specifying a 10-business-day review deadline and request a single PRD draft. Save the preview ID and source hash. Record the current PRD hash or absence.
+- **Input and task.** In a disposable Vault, import synthetic source A specifying a 10-business-day review deadline and request a single PRD draft with `--preview-drafts`. Save the preview ID and source hash. Record the current PRD hash or absence.
 - **Procedure.** As a test fault, change the bytes of source A at its captured path while the preview is pending. Attempt `chat --session SESSION-ID --apply-draft PREVIEW_ID` with the original ID. Restore source A to its pinned bytes, import version B as a distinct source and record the operator instruction to use B, which specifies 15 business days. Request and review a fresh preview, apply its new ID and run `pm validate`.
 - **Pass.** Attempting A's old preview produces a stale-evidence outcome and leaves the PRD at its original hash or absent. The material change is visible in the fresh preview. After confirmation of that preview, the applied PRD specifies 15 business days and cites B. Validation observes the applied version and reports no errors introduced by the draft. Record the rejected and applied preview IDs and both source hashes. [PRD draft review](Interaction.md#prd-draft-review)
 
