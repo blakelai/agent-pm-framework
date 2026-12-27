@@ -69,7 +69,7 @@ Cancellation shows a pending state until the runtime records an outcome. A tool 
 
 Type `/steer TEXT` in the composer and press Enter while Chat is working. Ordinary text stays in the composer while a turn runs. Corrections are text-only and leave pending attachments in the composer. Chat shows when the correction is queued, applied or saved pending reconciliation. If the turn ends before accepting the correction, its text remains available in Chat.
 
-A correction can supersede incomplete model output, undispatched tool calls and a draft proposal before it is written. A revised PRD goes through source review and receives a fresh preview. If the correction interrupts an already dispatched tool with an unknown outcome, record the actual result with `/reconcile` before work continues. Once the approval or draft picker is visible, it follows the normal confirm or discard controls. [CLI correction frames](README.md#correct-a-running-chat-turn)
+A correction can supersede incomplete model output, undispatched tool calls and a draft proposal before it is written. When preview was requested, a revised draft goes through source review and receives a fresh preview. If the correction interrupts an already dispatched tool with an unknown outcome, record the actual result with `/reconcile` before work continues. Once the approval or draft picker is visible, it follows the normal confirm or discard controls. [CLI correction frames](README.md#correct-a-running-chat-turn)
 
 ## Image attachments
 
@@ -103,11 +103,11 @@ A selection binds the saved conversation and exact pending call. A changed pendi
 
 Conversation permissions are persisted with that session. Global permissions live in the separate user settings file described in [application setup](README.md#tool-approval-choices). Both apply to the current tool with different future arguments; PM permissions distinguish subcommands and MCP permissions bind server configuration and parameter schema. All existing execution and clarification checks still apply.
 
-## PRD draft review
+## Draft review
 
-After source review supports a PRD draft, Chat displays the proposed changes, cited sources and hashes, applicable baseline manifests, and open questions. Page Up/Down scrolls the preview. Choose **Apply reviewed draft** to confirm this exact proposal or **Discard and stop** to drop it. Esc discards the preview. Restoring the conversation with `/resume ID` restores the pending preview and choices. The composer keeps unsent text and attachments during review.
+Start a task with `[preview-drafts]` to inspect supported drafts before saving. Chat displays the proposed changes, cited sources and hashes, applicable baseline manifests, and open questions. Page Up/Down scrolls the preview. Choose **Apply reviewed draft** to confirm this exact proposal or **Discard and stop** to drop it. Esc discards the preview. Restoring the conversation with `/resume ID` restores the pending preview and choices. The composer keeps unsent text and attachments during review.
 
-Before applying, the runtime checks the original document, source packet and applicable baseline versions and decisions again. Applicable baselines are captured manifests containing the PRD ID or referenced by cited project records and baseline files. If any inputs changed, use `/continue` to have the Agent reread them and propose a fresh preview. A successful write records the preview ID, confirmation time and saved document hash in the Run. Confirmation authorizes only this draft write and leaves human semantic review and project approval pending. [Source-to-claim review](Grounding.md)
+Before applying, the runtime checks the original document, source packet and applicable baseline versions and decisions again. Applicable baselines are captured manifests containing the draft ID or referenced by cited project records and baseline files. If any inputs changed, use `/continue` to have the Agent reread them and propose a fresh preview. A successful write records the preview ID, confirmation time and saved document hash in the Run. Confirmation authorizes only this draft write and leaves human semantic review and project approval pending. [Source-to-claim review](Grounding.md)
 
 ## Persistent task goals
 

@@ -49,6 +49,11 @@ impl DraftSave {
     // Match the last observation first. A rejected repeat cannot borrow
     // support from an earlier review of the same packet.
     fn review<'a>(&self, s: &'a Session) -> Result<Option<&'a grounding::Observation>> {
+        if self.result["native_revision"] == true
+            && self.result["arguments_sha256"] != hash(&serde_json::to_vec(&self.args)?)
+        {
+            return Ok(None);
+        }
         let path = self.path()?;
         if let Some(r) = s.draft_reviews.iter().rev().find(|r| {
             r.execution_id.as_deref().unwrap_or(&r.call_id) == self.execution_id
@@ -191,6 +196,35 @@ impl Session {
             }
         }
         Ok(Checkpoint { execution_id: None })
+    }
+
+    // Physical artifact projection keeps ordinary receipts even without
+    // semantic proof. Advance through a renewal chain only if its tip also
+    // wins the path-scoped chronology check against that last receipt.
+    pub(crate) fn project_renewals(
+        &self,
+        w: &Workspace,
+        saved: &mut BTreeMap<String, String>,
+    ) -> Result<()> {
+        let mut projected = saved.clone();
+        let reviews = self.reviewed_saves(w)?;
+        for change in self.committed_source_changes(w) {
+            if let Some(current) = projected.get_mut(change.path)
+                && (current == change.before
+                    || saved
+                        .get(change.path)
+                        .is_some_and(|digest| digest == change.before))
+            {
+                current.clone_from(&change.review.candidate_sha256);
+                if reviews
+                    .get(change.path)
+                    .is_some_and(|r| std::ptr::eq(*r, change.review))
+                {
+                    saved.insert(change.path.to_owned(), current.clone());
+                }
+            }
+        }
+        Ok(())
     }
 
     // Session-wide proof includes finalized renewals. Path and candidate

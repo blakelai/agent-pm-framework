@@ -675,11 +675,6 @@ impl Session {
             citations.push(json!({"path":open.path,"sha256":open.hash}));
         }
         citations.push(wire["citations"][0].clone());
-        meta["version"] = json!(
-            records::positive_version(&meta)?
-                .checked_add(1)
-                .context("Version overflow")?
-        );
         meta["pending_decisions"] = json!([{"id":open.id,"question":e.risk,"question_sha256":open.hash,"affected_path":e.plan}]);
         let body = qualify(&body, command, &w.language()?)?;
         let heading = grounding::risk_heading(&w.language()?);

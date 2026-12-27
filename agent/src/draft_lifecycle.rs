@@ -1,0 +1,151 @@
+//! Native authorship policy. Compare effective documents only to decide
+//! whether to issue a revision. All other checks use exact bytes.
+use crate::workspace::{Workspace, hash, note, parse_note};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+
+fn root(meta: &Value) -> Option<&'static str> {
+    match meta["type"].as_str()? {
+        "brd" | "prd" | "requirement" => Some("04_Requirements/"),
+        "pbi" => Some("05_Backlog/"),
+        "testcase" => Some("08_Verification/Cases/"),
+        "plan" | "delivery_plan" => Some("09_Operations/"),
+        _ => None,
+    }
+}
+
+pub(crate) fn managed(meta: &Value) -> bool {
+    root(meta).is_some()
+}
+
+fn effective(mut meta: Value) -> Value {
+    let fields = meta.as_object_mut().expect("parsed front matter");
+    for field in [
+        "version",
+        "created_at",
+        "updated_at",
+        "reviewed_at",
+        "reviewed_by",
+        "confirmed_at",
+        "confirmed_by",
+    ] {
+        fields.remove(field);
+    }
+    if let Some(generated) = fields.get_mut("generated").and_then(Value::as_object_mut) {
+        generated.remove("at");
+        if generated.is_empty() {
+            fields.remove("generated");
+        }
+    }
+    // These two arrays are writer projections of the same evidence set.
+    // Never sort domain lists such as parents, steps or work packages.
+    for key in ["sources", "evidence_paths"] {
+        if let Some(rows) = fields.get_mut(key).and_then(Value::as_array_mut) {
+            rows.sort_by_cached_key(Value::to_string);
+            rows.dedup();
+        }
+    }
+    meta
+}
+
+pub(crate) fn successor(meta: &Value) -> Result<i64> {
+    if meta["version"].is_null() {
+        return Ok(1);
+    }
+    crate::records::positive_version(meta)?
+        .checked_add(1)
+        .context("Document version overflow")
+}
+
+// Called again after adding generated decisions to provisional candidates.
+// Both passes use the original predecessor, never an intermediate version.
+pub(crate) fn prepare(
+    w: &Workspace,
+    path: &str,
+    expected: Option<&str>,
+    candidate: String,
+) -> Result<String> {
+    let (mut meta, body) = parse_note(&candidate)?;
+    let Some(section) = root(&meta) else {
+        return Ok(candidate);
+    };
+    ensure!(
+        // An existing discussion plan may live beside its BRD. Preserve
+        // that exact identity without authorizing new plans in the old section.
+        path.starts_with(section)
+            || expected.is_some() && crate::grounding::discussion_pair(&meta, path),
+        "{path}: save this draft under {section}"
+    );
+    let validate = |m: &Value| -> Result<()> {
+        if !m["version"].is_null() {
+            crate::records::positive_version(m).with_context(|| {
+                format!(
+                    "{path}: invalid version. Use a positive integer or omit the proposed version"
+                )
+            })?;
+        }
+        Ok(())
+    };
+    validate(&meta)?;
+    // Confirmation belongs to the operator receipt. Never transfer it to
+    // a changed document through copied front matter.
+    for key in ["confirmed_by", "confirmed_at"] {
+        meta.as_object_mut()
+            .context("Expected draft metadata")?
+            .remove(key);
+    }
+    let version = if let Some(digest) = expected {
+        let old = w.read(path)?;
+        ensure!(
+            hash(old.as_bytes()) == digest,
+            "Document changed; refresh and reconcile before writing"
+        );
+        let (prior, text) = parse_note(&old)?;
+        validate(&prior)?;
+        if body == text && effective(prior.clone()) == effective(meta.clone()) {
+            return Ok(old);
+        }
+        successor(&prior)?
+    } else {
+        1
+    };
+    meta["version"] = json!(version);
+    note(meta, &body)
+}
+
+// Assignment is an operation, independent of the document label. Compare
+// the actual predecessor, including moves and removal of a committed Sprint.
+pub(crate) fn changes_sprint(
+    w: &Workspace,
+    path: &str,
+    expected: Option<&str>,
+    meta: &Value,
+) -> Result<bool> {
+    let Some(digest) = expected else {
+        return Ok(!meta["sprint"].is_null());
+    };
+    let original = w.read(path)?;
+    ensure!(
+        hash(original.as_bytes()) == digest,
+        "Document changed; refresh and reconcile before writing"
+    );
+    Ok(parse_note(&original)?.0["sprint"] != meta["sprint"])
+}
+
+pub(crate) fn preview_requested(input: &str) -> bool {
+    input.split_whitespace().next() == Some("[preview-drafts]")
+}
+
+// Operator intent is taken from the active task, never from evidence or
+// author-supplied metadata. Interpreted capacity requires transcription review.
+pub(crate) fn requires_preview(
+    task: Option<&str>,
+    explicit: bool,
+    estimate: bool,
+    meta: &Value,
+) -> bool {
+    explicit
+        || estimate
+        || meta.get("capacity_observation").is_some()
+        || task.is_some_and(preview_requested)
+}

@@ -3336,6 +3336,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dispatch_keeps_explicit_skill_with_preview_control() {
+        use crate::{
+            config::Protocol,
+            session_contract::{config, fixture},
+        };
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+
+        for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+            let (_dir, w) = fixture();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (requests, mut received) = mpsc::unbounded_channel();
+            let (route, reply) = match protocol {
+                Protocol::ChatCompletions => (
+                    "/v1/chat/completions",
+                    json!({"choices":[{"delta":{"content":"Ready"},"finish_reason":"stop"}]}),
+                ),
+                Protocol::Responses => (
+                    "/v1/responses",
+                    json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Ready"}]}]}}),
+                ),
+            };
+            let routes = Router::new().route(
+                route,
+                post(move |Json(request): Json<Value>| {
+                    requests.send(request).unwrap();
+                    let mut body = format!("data: {reply}\n\n");
+                    if reply.get("choices").is_some() {
+                        body.push_str("data: [DONE]\n\n");
+                    }
+                    async move { ([("content-type", "text/event-stream")], body) }
+                }),
+            );
+            let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+            let cfg = config(format!("http://{addr}/v1"), protocol);
+            let path = w.path(".pm-agent/config.toml").unwrap();
+            crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes())
+                .unwrap();
+            let rt = Runtime::open_chat(w.clone(), cfg).await.unwrap();
+            let mut app = App::new(vec![]);
+            let (tx, _events) = mpsc::unbounded_channel();
+            let (done, mut outcomes) = mpsc::unbounded_channel();
+            dispatch(
+                &w,
+                &path,
+                &mut app,
+                &rt.store,
+                "[preview-drafts] $pm-prd Prepare requirements.".into(),
+                &tx,
+                &done,
+            )
+            .unwrap()
+            .unwrap();
+            let Outcome::Session(session) = outcomes.recv().await.unwrap() else {
+                panic!("Expected Chat session")
+            };
+            assert_eq!(session.status, Status::Completed, "{:?}", session.error);
+            assert_eq!(session.selected_skills, ["pm-prd"]);
+            assert_eq!(
+                rt.store.load::<Value>(&session.id).unwrap()["preview_drafts"],
+                true
+            );
+            let req = received.try_recv().unwrap();
+            let prompt = req["instructions"]
+                .as_str()
+                .or_else(|| req["messages"][0]["content"].as_str())
+                .unwrap();
+            assert!(prompt.contains("Hand off a linked PRD"));
+            assert!(prompt.contains("Model scenarios and target workflows"));
+            assert!(req["tools"].to_string().contains("write_draft"));
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn sending_a_rewind_edit_forks_the_saved_prefix_and_restores_images() {
         use crate::session_contract::{config, fixture};
         use axum::{Json, Router, routing::post};

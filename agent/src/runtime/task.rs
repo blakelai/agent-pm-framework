@@ -307,12 +307,14 @@ impl Session {
 
     pub(crate) fn clear_goal(&mut self) -> Result<()> {
         ensure!(self.goal.take().is_some(), "This session has no goal");
+        self.preview_drafts = false;
         self.selected_skills.clear();
         self.history.push(json!({"role":"user","content":"[Application control: the operator cleared the saved task goal.]"}));
         Ok(())
     }
 
     fn detach_task(&mut self) {
+        self.preview_drafts = false;
         self.chat_objective = None;
         if self.selection().is_some() {
             self.archive_selection();
@@ -323,11 +325,14 @@ impl Session {
         }
     }
 
-    pub(super) fn begin_chat_task(&mut self) {
-        self.detach_task();
+    pub(super) fn begin_chat_task(&mut self, input: &str) {
+        // A follow-up cannot replace an active Goal. Only clearing it or
+        // starting an independent task ends its operator preview policy.
         if !self.goal.as_ref().is_some_and(Goal::is_active) {
+            self.detach_task();
             self.chat_objective = Some(self.history.len());
         }
+        self.preview_drafts |= crate::draft_lifecycle::preview_requested(input);
     }
 
     pub(super) fn start_task_turn(&mut self, w: &Workspace) -> Result<()> {
@@ -470,8 +475,12 @@ impl Runtime {
             }
             _ => None,
         };
+        // Retain only a linked parent's preview requirement. The selected
+        // draft still requires its own confirmation, independent of this flag.
+        let parent_preview = parent.is_some() && s.preview_drafts;
         s.detach_task();
         s.chat_objective = parent;
+        s.preview_drafts = parent_preview;
         // Audit the choice without replaying a command as ordinary conversational intent.
         s.history.push(json!({"role":"user","content":"[Operator selected a single BRD operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
         s.status = Status::Ready;

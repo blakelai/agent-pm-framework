@@ -83,8 +83,8 @@ impl Runtime {
             prompt.push_str(clarification::DELIVERY_POLICY);
             prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Leave later-stage decisions pending until their work begins. When proposing a future gate alongside an independent provisional draft, mark decision_timing later_gate and identify its actual downstream target. Questions needed for the present decision are current. Do not propose incidental_management questions.\n");
         }
-        if self.preview_prd_drafts {
-            prompt.push_str("Chat pauses a supported PRD write_draft call for user review. Use one PRD candidate per call. Only the application records confirmation after showing the exact proposal. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
+        if self.interactive_chat {
+            prompt.push_str("Use one authorized draft per call. Omit version. The writer computes it and saves supported drafts automatically unless the operator requested [preview-drafts] or a controlled operation requires confirmation. A draft is never approval. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
         }
         if let Some(language) = &s.response_language {
             crate::config::validate_response_language(language)?;
@@ -127,10 +127,10 @@ impl Runtime {
                     prompt.push_str(" Example row syntax only: | 開發 | 2 | 4 | 6 |. Replace the role and all values with actual evidence. Never use example estimates.");
                 }
             }
-            if self.preview_prd_drafts {
+            if self.interactive_chat {
                 prompt.push_str("For a conditional discussion plan with developer capacity and demand ranges under a published BRD decision, compare low/high demand against available capacity and show the high shortfall. Use a new 09_Operations delivery_plan, version 1, advisory_only true, one BRD path in parents, capacity_source (archived resource asset), capacity_question (resolved BRD Question path). Pin asset, BRD, Question and publication. For a one-line development-window-v1 JSON asset use it directly. For narrative resources propose capacity_observation: {start_line, end_line, scenario: {schema: development-window-v1, condition: exact published decision body, start_month: YYYY-MM, workdays: [monthly days], developers: integer, fte_each: fraction, focus: fraction, reserve: fraction, absence_each: [monthly days per developer], development_ranges: [[verbatim label,low,high],...]}}. Use the complete 1-based resource passage. Include all scoped ranges. The application calculates and appends the comparison; operator must verify the transcription. Never invent missing values or assign a sprint.\n");
                 if s.questions.iter().any(|q| q.is_pending()) {
-                    prompt.push_str("For a standalone discussion under an explicitly deferred BRD decision, after a sibling decision was published, propose a new 09_Operations/ delivery_plan with advisory_only: true, version: 1, doc_status: draft, sole BRD parent. Pin BRD, open and resolved Questions, published decision and original sources. Include an explicit separate unknown line for pending order. Only conditional windows, no assignments, forecast or commitments. Where original inputs support it, compare low/high demand with available person-days for the same role, scope and period. Cite the assumptions, calculation and high-case gap. Capacity alone establishes neither sequence nor fit by a date. Preview requires confirmation.\n");
+                    prompt.push_str("For a standalone discussion under an explicitly deferred BRD decision, after a sibling decision was published, propose a new 09_Operations/ delivery_plan with advisory_only: true, version: 1, doc_status: draft, sole BRD parent. Pin BRD, open and resolved Questions, published decision and original sources. Include an explicit separate unknown line for pending order. Only conditional windows, no assignments, forecast or commitments. Where original inputs support it, compare low/high demand with available person-days for the same role, scope and period. Cite the assumptions, calculation and high-case gap. Capacity alone establishes neither sequence nor fit by a date.\n");
                 }
             }
         }

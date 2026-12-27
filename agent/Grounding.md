@@ -22,7 +22,11 @@ The packet also inventories every nonempty body line, including headings, tables
 
 For a first BRD or conditional plan with deferred decisions, a supported review requires original evidence and an explicit `unknown` assessment. When a line links directly to a deferred Question, at least one line linked to that Question must be assessed as unknown. The diagnostic lists the linked candidate unit IDs. Separate mixed claims before resubmitting. A rationale alone cannot change a classification. Without an explicit mapping, the reviewer remains responsible for matching the unknown to the decision. No retry or publication is triggered.
 
-A supported review permits the existing draft writer to run after the packet is checked again for changes. Interactive Chat presents supported PRD drafts for explicit confirmation first, with one pending draft preview at a time.
+A supported review permits the existing draft writer to run after the packet is checked again for changes. Ordinary authorized drafts save automatically. Request `--preview-drafts` to inspect each proposal before saving.
+
+For BRD, PRD, requirement, PBI, testcase and authored plan drafts, omit `version`. The writer assigns 1 to new documents and advances the previous positive integer once for a change to content or evidence, including a changed decision pin. A legacy unnumbered draft receives 1 on its first real change. Reordering equivalent source pins, changing a timestamp or proposing another version leaves the bytes unchanged. Ordered domain lists retain their order. The reviewer sees the exact revision that will be saved.
+
+A `draft_unchanged` response creates no save receipt. A `draft_revalidation_required` response means matching text lacks current review proof in this session. Inspect the file and supporting evidence independently. Neither response approves manual edits. Recheck downstream freshness after an upstream change. Update each affected draft only when its own content or evidence changes. Computed `REPORT-PLAN` snapshots remain under `pm plan`.
 
 The application records the selected candidate line for each finding. A review requiring an operator decision supplies an actual question and material request in the project language. The runtime creates and surfaces a scoped Question for that draft, keeps downstream work pending, cancels remaining parallel calls and pauses. No answer, owner, date or approval is invented. The user can supply the answer or explicitly continue independent work through the existing clarification workflow.
 

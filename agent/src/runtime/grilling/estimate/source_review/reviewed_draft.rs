@@ -284,6 +284,28 @@ pub(in crate::runtime::grilling) struct Journal {
     basis: String,
 }
 
+impl Journal {
+    // Only a durable confirmation can authorize the v0.2.2 digest-only
+    // rendering. Derive its bytes from the verified predecessor and the
+    // freshly authorized source rows, never from proposed replacement text.
+    fn matches_replacement(&self, w: &Workspace, fresh: Proposed, reviewed: &str) -> Result<bool> {
+        if fresh.before != self.acceptance.before || fresh.key != self.acceptance.question {
+            return Ok(false);
+        }
+        if fresh.packet.candidate == reviewed {
+            return Ok(fresh.packet.fingerprint()? == self.packet);
+        }
+        let (mut meta, body) =
+            crate::workspace::parse_note(tools::string(&fresh.args, "content")?)?;
+        let (updated, _) = crate::workspace::parse_note(&fresh.packet.candidate)?;
+        meta["sources"] = updated["sources"].clone();
+        let legacy = note(meta, &body)?;
+        Ok(legacy == reviewed
+            && grounding::Packet::from_candidate(w, &fresh.args, legacy)?.fingerprint()?
+                == self.packet)
+    }
+}
+
 impl Session {
     fn recovery_stamp(&self, w: &Workspace, path: &str) -> Result<String> {
         let journal = self
@@ -392,12 +414,8 @@ impl Runtime {
             a.path == path
                 && a.confirmation == confirmed
                 && a.review == last.call_id
-                && last.packet.path == path
-                && last.packet.fingerprint()? == journal.packet
                 && last.packet_sha256 == journal.packet
-                && last.state == "completed"
-                && last.outcome == Some(grounding::ReviewOutcome::Supported)
-                && hash(last.packet.candidate.as_bytes()) == a.after
+                && draft_history::supported_candidate(last, path, &a.after)?
                 && s.phase.source_preview.as_ref()
                     == Some(&(path.to_string(), confirmed.to_string()))
                 && !s
@@ -434,12 +452,14 @@ impl Runtime {
         if current == a.before {
             let mut original = s.clone();
             original.phase.source_journal = None;
-            let checked = original.source_proposal(w, path)?;
-            ensure!(
-                checked.packet.fingerprint()? == journal.packet && checked.before == a.before,
-                "Review changed before source replacement"
-            );
-            atomic_write(&dest, last.packet.candidate.as_bytes())?;
+            crate::workspace::atomic_write_with(&dest, last.packet.candidate.as_bytes(), |_| {
+                let checked = original.source_proposal(w, path)?;
+                ensure!(
+                    journal.matches_replacement(w, checked, &last.packet.candidate)?,
+                    "Review changed before source replacement"
+                );
+                Ok(())
+            })?;
         }
         ensure!(
             w.read(path)? == last.packet.candidate && s.recovery_stamp(w, path)? == journal.basis,

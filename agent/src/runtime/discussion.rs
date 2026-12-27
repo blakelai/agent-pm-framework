@@ -3,7 +3,6 @@
 use super::{ClarificationReceipt, Runtime, Session};
 use crate::records;
 use anyhow::Result;
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -18,7 +17,7 @@ pub(crate) struct FirstDiscussion {
 impl Runtime {
     pub(super) fn first_discussions(&self, s: &Session) -> Result<Vec<FirstDiscussion>> {
         let w = &self.workspace;
-        if !self.preview_prd_drafts || !w.delivery_focused()? {
+        if !self.interactive_chat || !w.delivery_focused()? {
             return Ok(vec![]);
         }
         let mut pairs = BTreeMap::new();
@@ -57,12 +56,15 @@ impl Runtime {
                 continue;
             }
             let lookup = |prefix: &str| {
-                paths.iter().filter_map(Value::as_str).find(|p| {
-                    p.starts_with(prefix)
-                        && p.split_once('/')
-                            .and_then(|(_, file)| file.strip_suffix(".md"))
-                            .is_some_and(|id| records::identifier(id).is_ok())
-                })
+                paths
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .find(|p| {
+                        p.starts_with(prefix)
+                            && p.split_once('/')
+                                .and_then(|(_, file)| file.strip_suffix(".md"))
+                                .is_some_and(|id| records::identifier(id).is_ok())
+                    })
             };
             let (Some(brd), Some(plan)) = (
                 lookup("04_Requirements/BRD-"),
@@ -93,13 +95,10 @@ impl Runtime {
                 pair.target = pair.plan.clone();
                 let brd = records::read(w, &pair.brd)?;
                 // A copied pending_decisions row isn't a confirmed parent.
-                if !self.store.saved_draft_results(&s.id)?.iter().any(|output| {
-                    serde_json::from_str::<Value>(output).is_ok_and(|v| {
-                        v["status"] == "draft_saved"
-                            && v["sha256"] == brd.hash
-                            && v["applied_preview"]["path"] == pair.brd
-                            && v["applied_preview"]["confirmed_at"].is_string()
-                    })
+                if !s.reviewed_save(w, &pair.brd).is_some_and(|r| {
+                    r.candidate_sha256 == brd.hash
+                        && r.packet.first_discussion()
+                        && super::grilling::adoption::current_pins(w, r)
                 }) {
                     continue;
                 }

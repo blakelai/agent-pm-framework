@@ -132,7 +132,7 @@ impl Session {
                 *citation = json!({"path":pin.path,"sha256":pin.sha256});
             }
             ensure!(
-                citation["path"] != target,
+                !w.same_document(&target, tools::string(citation, "path")?)?,
                 "citations[{index}] points to the edit target {target}. A draft cannot establish its own source support. Keep its hash only in expected_hash; choose independent evidence from other reads."
             );
         }

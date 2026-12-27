@@ -180,6 +180,11 @@ impl Session {
             citations.push(json!({"path":p,"sha256":current}));
         }
         let candidate = w.prepare_review_candidate(path, &old, Some(&d.hash), &citations)?;
+        ensure!(
+            meta["sources"] != d.metadata["sources"],
+            "No source digest changed"
+        );
+        meta["version"] = json!(crate::draft_lifecycle::successor(&d.metadata)?);
         // No user-supplied replacement. Even a metadata normalization needs ordinary editing.
         ensure!(
             candidate == note(meta, &d.body)?

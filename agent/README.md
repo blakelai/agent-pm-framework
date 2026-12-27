@@ -229,9 +229,13 @@ Global permissions are stored in `$XDG_CONFIG_HOME/pm-agent/config.toml`, or `~/
 
 Legacy `/approve` and CLI `chat --approve` allow once. `/deny` and CLI `chat --session ID --deny` stop the response; denial works using saved local state even if provider configuration is unavailable. Restoring a waiting session reopens the picker.
 
-## Review a PRD draft in Chat
+## Save or preview a draft in Chat
 
-Chat pauses a supported PRD draft before writing. Review the proposed changes, cited evidence and open questions in the transcript, then choose **Apply reviewed draft** or **Discard and stop**. The CLI prints the same preview and its ID. Reopen it with `chat --session ID`, apply it with `chat --session ID --apply-draft PREVIEW_ID`, or discard it with `chat --session ID --deny`. Changes to the target, evidence or applicable baseline require a fresh preview. [Terminal draft review](Interaction.md#prd-draft-review)
+Chat saves authorized BRD, PRD, requirement, PBI, test case and delivery plan drafts after native evidence checks and an isolated supporting review. This includes changes based on published decisions. Drafts confer no approval, sprint assignment or execution result. Selected decision drafts, estimate risk updates, narrative capacity transcription and source renewal retain their own confirmation steps.
+
+Adding, moving or clearing a Sprint assignment always requires a confirmed preview. Editing other content with the same assignment still requires an eligible work item.
+
+Use `chat --preview-drafts "Draft the requirements"` or start the task with `[preview-drafts]` in the terminal to require confirmation for each write. For an active Goal this choice applies to all follow-ups and resumptions until you clear the Goal or start a new task after completion. Without a Goal, a new ordinary prompt starts a separate task. Confirming or discarding one preview never approves the next write. For a single proposal the author can request a preview with `preview: true` on `write_draft`. Review the proposed changes, cited evidence and open questions in the transcript, then choose **Apply reviewed draft** or **Discard and stop**. The CLI prints the same preview and its ID. Reopen it with `chat --session ID`, apply it with `chat --session ID --apply-draft PREVIEW_ID`, or discard it with `chat --session ID --deny`. Changes to the target, evidence or applicable baseline require a fresh preview. [Terminal draft review](Interaction.md#draft-review)
 
 ## Stream Chat execution events
 
@@ -306,7 +310,7 @@ Schema 2 adds optional `turn.finished.continuation`. Older sessions without an o
 
 ### First drafts with a deferred question
 
-In delivery-focused Chat, use `--independent` or `/continue-independent` after reviewing a clarification round. A published decision and an explicitly deferred question can cover the same two future record paths, `04_Requirements/BRD-*.md` and `09_Operations/PLAN-*.md`. Pin both questions at their current hashes and the original evidence. Use version 1 and the filename stem as the record ID. Review and confirm the BRD preview first. The conditional `delivery_plan` with `advisory_only: true` must pin that exact confirmed BRD as its only parent and requires its own preview.
+In delivery-focused Chat, use `--independent` or `/continue-independent` after reviewing a clarification round. A published decision and an explicitly deferred question can cover the same two future record paths, `04_Requirements/BRD-*.md` and `09_Operations/PLAN-*.md`. Pin both questions at their current hashes and the original evidence. Use the filename stem as the record ID. Save the supported BRD first. The conditional `delivery_plan` with `advisory_only: true` must pin that exact reviewed BRD as its only parent.
 
 Give each deferred decision its own line with a local Markdown link to the held Question. Separate supported facts from what remains unknown. A supported rehearsal does not authorize live data, production access, staffing or delivery. The question stays open. A bare JSON session read only reports the pause.
 
