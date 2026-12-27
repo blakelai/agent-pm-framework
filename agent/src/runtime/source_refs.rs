@@ -1,5 +1,6 @@
 //! Short-lived read receipts. Only the canonical citation enters draft processing.
 use super::*;
+use crate::source_navigation::{self, EvidencePin};
 
 const LIMIT: usize = 256;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,24 +86,23 @@ impl Session {
             return None;
         }
         let index = crate::records::Records::for_edit(w).ok()?;
-        let claim = crate::source_navigation::active_evidence(&index, path)?;
-        let id = claim.id.as_deref()?;
-        if report["sha256"] != claim.hash
-            || index.by_id(id).ok()?.path != path
-            || !crate::validation::evidence_errors(&index, claim).is_empty()
+        let evidence = source_navigation::evidence_citation(&index, path)?;
+        if report["sha256"] != evidence.pin.sha256
+            || index.by_id(evidence.id).ok()?.path != path
+            || !crate::validation::evidence_errors(&index, evidence.document).is_empty()
         {
             return None;
         }
-        let originals = crate::source_navigation::evidence_originals(&index, claim, &[]).ok()?;
+        let originals = evidence.origins(&[]).ok()?.pins;
         if originals.is_empty() {
             return None;
         }
-        let mut pins = vec![json!({"path":path,"sha256":claim.hash})];
-        for (source, digest) in originals {
-            self.current_read_ref(w, &source, &digest)?;
-            pins.push(json!({"path":source,"sha256":digest}));
+        let mut pins = vec![evidence.pin];
+        for (path, sha256) in &originals {
+            self.current_read_ref(w, path, sha256)?;
+            pins.push(EvidencePin { path, sha256 });
         }
-        Some(json!({"id":id,"citations":pins}))
+        Some(json!({"id":evidence.id,"citations":pins}))
     }
 
     pub(super) fn resolve_pins(&self, w: &Workspace, args: &mut Value) -> Result<()> {
@@ -161,7 +161,7 @@ pub(super) fn evidence_feedback(
     {
         return Ok(None);
     }
-    use crate::{records, source_navigation};
+    use crate::records;
     let target = tools::string(args, "path")?;
     let citations = args["citations"].as_array().context("Missing citations")?;
     let loaded;
@@ -181,17 +181,19 @@ pub(super) fn evidence_feedback(
     let mut archives = Vec::new();
     let mut originals = std::collections::BTreeMap::new();
     let mut seen = std::collections::BTreeSet::new();
-    let mut check_pin = |path: &str, sha: &str| {
-        let pin = json!({"path":path,"sha256":sha});
-        let mut supplied = citations.iter().filter(|c| c["path"] == path).peekable();
+    let mut check_pin = |pin: EvidencePin| {
+        let mut supplied = citations
+            .iter()
+            .filter(|c| c["path"] == pin.path)
+            .peekable();
         if supplied.peek().is_none() {
-            missing.push(pin);
-        } else if supplied.any(|c| c["sha256"] != sha) {
-            stale.push(pin);
+            missing.push(json!(pin));
+        } else if supplied.any(|c| c["sha256"] != pin.sha256) {
+            stale.push(json!(pin));
         }
     };
     let evidence_at =
-        |path: &str| source_navigation::active_evidence(records, path).filter(|d| d.path != target);
+        |path: &str| source_navigation::evidence_citation(records, path).filter(|_| path != target);
     for (index, reference) in refs.iter().enumerate() {
         let Some(link) = reference.as_str() else {
             invalid.push(index);
@@ -199,30 +201,29 @@ pub(super) fn evidence_feedback(
         };
         let Ok(path) = records.resolve_path(link) else {
             invalid.push(index);
-            if let Some(doc) = records
+            if let Some(evidence) = records
                 .target_hint(link, &["evidence"])
                 .and_then(|d| evidence_at(&d.path))
             {
-                hints.push(json!({"index":index,"path":doc.path}));
+                hints.push(json!({"index":index,"path":evidence.pin.path}));
             }
             continue;
         };
-        let Some(doc) = evidence_at(&path) else {
+        let Some(evidence) = evidence_at(&path) else {
             invalid.push(index);
             continue;
         };
-        if !seen.insert(&doc.path) {
+        if !seen.insert(evidence.pin.path) {
             continue;
         }
-        check_pin(&doc.path, &doc.hash);
-        match source_navigation::evidence_originals(records, doc, citations) {
-            Ok(pins) => {
-                if let [(asset, sha), (text, text_sha)] = pins.as_slice()
-                    && crate::sources::document_archive(asset)
-                {
-                    archives.push(json!({"index":index,"original":{"path":asset,"sha256":sha},"extraction":{"path":text,"sha256":text_sha},"locator":doc.metadata["locator"]}));
+        check_pin(evidence.pin);
+        match evidence.origins(citations) {
+            Ok(origin) => {
+                if let Some(mut archive) = origin.archive {
+                    archive["index"] = json!(index);
+                    archives.push(archive);
                 }
-                originals.extend(pins);
+                originals.extend(origin.pins);
             }
             Err(_) => unverified.push(index),
         }
@@ -240,7 +241,7 @@ pub(super) fn evidence_feedback(
         {
             continue;
         }
-        check_pin(path, sha);
+        check_pin(EvidencePin { path, sha256: sha });
     }
     // Ordinary drafts retain the packet hash mismatch diagnostic. A selected
     // operation needs the exact stale pins before deciding how to pause.
@@ -302,7 +303,7 @@ pub(super) fn archive_context<'a>(
     w: &Workspace,
     pins: impl Iterator<Item = (&'a String, &'a String)> + Clone,
 ) -> Result<String> {
-    use crate::{records::Records, source_navigation, sources};
+    use crate::{records::Records, sources};
     let mut originals = pins
         .clone()
         .filter(|(p, _)| sources::document_archive(p))
