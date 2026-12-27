@@ -1,5 +1,4 @@
-//! Scope snapshots are separate from evidence. Body links always keep their
-//! ordinary publication pins, including links to an explicitly scoped draft.
+//! Scope snapshots and strict historical citations are independent of current review evidence.
 use super::*;
 use serde::Deserialize;
 
@@ -93,8 +92,9 @@ pub(crate) fn eligible(
     let Ok(old) = serde_json::from_value::<Anchor>(value[&d.path].clone()) else {
         return false;
     };
-    // Scope alone is never independent support. Any overlap still has to
-    // satisfy the ordinary body-link pin and be present in the review.
+    // The receipt verifier checked the complete published citation set.
+    // A target must independently pin live supporting evidence, not every
+    // sibling's evidence or the obsolete draft it is replacing.
     // Only reviewed text linked at publication can count. Archive pins
     // are integrity checks, and the applied decision cannot support itself.
     packet.sources.iter().any(|source| {
@@ -105,7 +105,6 @@ pub(crate) fn eligible(
             // without interpreting imported source bytes as project records.
             && !records.active.iter().any(|d| d.path == source.path && d.kind == "question")
             && !source.content.trim().is_empty()
-    }) && support.iter().all(|pin| packet.pins().any(|p| p == pin))
-        && Anchor::read(d)
-            .is_ok_and(|now| now.id == old.id && now.kind == old.kind && now.version > old.version)
+    }) && Anchor::read(d)
+        .is_ok_and(|now| now.id == old.id && now.kind == old.kind && now.version > old.version)
 }

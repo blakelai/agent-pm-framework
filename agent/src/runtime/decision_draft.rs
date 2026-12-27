@@ -99,6 +99,13 @@ impl Session {
         let records = Records::load(w)?;
         for receipt in &receipts {
             match receipt {
+                ClarificationReceipt::StaleOrChanged {
+                    question,
+                    historical_publication: Some(_),
+                    ..
+                } => options
+                    .blocked
+                    .push(format!(msg!(fmt recovery.reassess), question = question)),
                 ClarificationReceipt::StaleOrChanged { question, .. } => options
                     .blocked
                     .push(format!("Changed or unverified publication\n{question}")),

@@ -195,12 +195,24 @@ impl Runtime {
         self.refresh_questions(s)?;
         s.status = if s.has_pending_decision(&self.workspace)? || !s.blocked_questions.is_empty() {
             Status::WaitingClarification
-        } else if self.config.active()?.protocol == crate::config::Protocol::Responses
-            && s.last_output.trim().is_empty()
-        {
+        } else if s.last_output.trim().is_empty() {
             s.provider_stop(continuation::Stop::Empty);
+            let t = s
+                .request_ledger
+                .as_ref()
+                .and_then(|l| l.requests.last()?.terminal.as_ref())
+                .cloned()
+                .unwrap_or_default();
+            let guidance = if t.empty_streak > 1 {
+                msg!(recovery.repeated)
+            } else {
+                msg!(recovery.resume)
+            };
             bail!(
-                "No output from the provider. Review saved work, then use /continue or pm-agent chat --session {}",
+                msg!(fmt recovery.no_output),
+                t.published,
+                t.pending_targets,
+                guidance,
                 s.id
             );
         } else {

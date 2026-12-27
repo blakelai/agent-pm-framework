@@ -48,7 +48,7 @@ impl DraftSave {
 
     // Match the last observation first. A rejected repeat cannot borrow
     // support from an earlier review of the same packet.
-    fn review<'a>(&self, s: &'a Session) -> Result<Option<&'a grounding::Observation>> {
+    pub(super) fn review<'a>(&self, s: &'a Session) -> Result<Option<&'a grounding::Observation>> {
         if self.result["native_revision"] == true
             && self.result["arguments_sha256"] != hash(&serde_json::to_vec(&self.args)?)
         {
@@ -337,6 +337,121 @@ impl Session {
             .filter(|(_, calls)| calls.values().any(|id| id == execution));
         let (&index, _) = positions.next()?;
         positions.next().is_none().then_some(index)
+    }
+
+    /// A body citation to an affected draft is a reference to a specific
+    /// reviewed baseline. Prove its original bytes and every subsequent save.
+    pub(super) fn verify_context_revision(
+        &self,
+        w: &Workspace,
+        path: &str,
+        anchor: &Value,
+        at: usize,
+        snapshot: Option<&String>,
+        live: &str,
+    ) -> Result<()> {
+        let old = tools::string(anchor, "sha256")?;
+        let mut version = records::positive_version(anchor)?;
+        let mut digest = old.to_owned();
+        let mut original = snapshot.map(String::as_str);
+        let mut outputs = self.saved_outputs(path, at)?.into_iter();
+        let mut revisions = Vec::new();
+        let mut last_save = None;
+        let mut baseline = None;
+        let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
+        for call in store.calls(&self.id)? {
+            let Some(save) = DraftSave::completed(&call)? else {
+                continue;
+            };
+            if save.path()? != path {
+                continue;
+            }
+            let index = self
+                .execution_index(&save.execution_id)
+                .context(msg!(recovery.unbound))?;
+            last_save = Some(save.execution_id.clone());
+            if index < at {
+                baseline = last_save.clone();
+                if original.is_none() && save.result["sha256"] == old {
+                    original = save.review(self)?.map(|r| r.packet.candidate.as_str());
+                }
+                continue;
+            }
+            ensure!(
+                outputs.next()
+                    == Some((
+                        &save.execution_id,
+                        call.result.as_deref().unwrap_or_default()
+                    )),
+                msg!(recovery.inconsistent)
+            );
+            let review = save.review(self)?.context(msg!(recovery.successor))?;
+            revisions.push((
+                review,
+                tools::string(&save.args, "expected_hash")?.to_owned(),
+                save.execution_id,
+            ));
+        }
+        ensure!(outputs.next().is_none(), msg!(recovery.receipt));
+        // Only a finalized renewal may bridge ordinary writes. Its checkpoint
+        // identifies the last ordinary execution on this path.
+        let mut renewals = self
+            .committed_source_changes(w)
+            .filter(|c| c.path == path)
+            .peekable();
+        let mut prior = baseline.as_ref();
+        let mut last = None;
+        let mut advance = |review: &grounding::Observation, before: &str| -> Result<()> {
+            let meta = parse_note(&review.packet.candidate)?.0;
+            let next = records::positive_version(&meta)?;
+            ensure!(
+                before == digest
+                    && meta["id"] == anchor["id"]
+                    && meta["type"] == anchor["kind"]
+                    && crate::draft_lifecycle::editable(&meta)
+                    && last.is_none_or(|n| n < review.request_number)
+                    && if review.candidate_sha256 == digest {
+                        next == version
+                    } else {
+                        version.checked_add(1) == Some(next)
+                    },
+                msg!(recovery.chain)
+            );
+            version = next;
+            digest.clone_from(&review.candidate_sha256);
+            last = Some(review.request_number);
+            Ok(())
+        };
+        for (review, before, id) in &revisions {
+            while let Some(c) =
+                renewals.next_if(|c| c.review.request_number < review.request_number)
+            {
+                if c.checkpoint
+                    .is_some_and(|p| p.execution_id.as_ref() == prior)
+                {
+                    advance(c.review, c.before)?;
+                }
+            }
+            advance(review, before)?;
+            prior = Some(id);
+        }
+        for c in renewals {
+            if c.checkpoint.is_some_and(|p| p.execution_id == last_save) {
+                advance(c.review, c.before)?;
+            }
+        }
+        let bytes = original.context(msg!(recovery.original))?;
+        let meta = parse_note(bytes)?.0;
+        ensure!(
+            hash(bytes.as_bytes()) == old
+                && meta["id"] == anchor["id"]
+                && meta["type"] == anchor["kind"]
+                && meta["version"] == anchor["version"]
+                && last.is_some()
+                && digest == live,
+            msg!(recovery.mismatch)
+        );
+        Ok(())
     }
 
     // Unlike workflow projection, selection requires byte-identical receipts

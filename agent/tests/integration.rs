@@ -14361,7 +14361,28 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
     assert_eq!(saved.status, Status::Failed);
     assert_eq!(saved.history.last(), Some(&response_message("   ")));
     assert_eq!(saved.usage.unwrap().total_tokens, Some(12));
+    assert_eq!(last["terminal"]["empty_streak"], 1);
+    assert_eq!(last["terminal"]["final_bytes"], 3);
+    assert_eq!(last["terminal"]["tool_calls"], 0);
+    assert_eq!(last["terminal"]["published"], 1);
+    assert_eq!(last["terminal"]["pending_targets"], 1);
+    queue.lock().unwrap().push_front(response_items(json!([{"type":"reasoning","summary":[],"encrypted_content":"opaque-test-only"},response_message("")])));
+    let again = chat_json_output(resume().output().await.unwrap(), 2, "failed");
+    let again = again.last().unwrap();
+    assert_eq!(again["task"]["id"], last["task"]["id"]);
+    assert_eq!(again["continuation"]["outcome"], "no_output");
+    assert_eq!(again["terminal"]["empty_streak"], 2);
+    assert_eq!(again["terminal"]["final_bytes"], 0);
+    assert_eq!(
+        again["terminal"]["context_sha256"],
+        last["terminal"]["context_sha256"]
+    );
+    assert!(!again.to_string().contains("opaque-test-only"));
+    assert_eq!(again["clarification_receipts"], *receipt);
+    assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
+    assert_eq!(requests.lock().unwrap().len(), 5);
     let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
+    assert_eq!(events.last().unwrap()["terminal"]["empty_streak"], 0);
     assert_eq!(events.last().unwrap()["continuation"]["outcome"], "reply");
     assert_eq!(events.last().unwrap()["clarification_receipts"], *receipt);
     assert_eq!(events.last().unwrap()["status"], "completed");
@@ -14381,10 +14402,10 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
             .count(),
         1
     );
-    assert_eq!(end.request_ledger.unwrap().requests.len(), 5);
+    assert_eq!(end.request_ledger.unwrap().requests.len(), 6);
     assert_eq!(w.read(&question).unwrap(), published);
     assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
-    assert_eq!(requests.lock().unwrap().len(), 5);
+    assert_eq!(requests.lock().unwrap().len(), 6);
     task.abort();
 }
 
@@ -15605,7 +15626,7 @@ impl DecisionFixture<'_> {
         let facts = w.read(source).unwrap();
         let glossary = "02_Domain/test/CONTEXT.md";
         let content = note(
-            json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":w.language().unwrap(),"version":1,"doc_status":"draft"}),
+            json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":w.language().unwrap(),"doc_status":"draft"}),
             &format!("# Test glossary\n\n{facts}"),
         ).unwrap();
         let pin = json!({"path":source,"sha256":hash(facts.as_bytes())});
@@ -15654,6 +15675,12 @@ impl DecisionFixture<'_> {
         assert_eq!(
             end["continuation"]["saved_drafts"][0]["path"], glossary,
             "{events:?}"
+        );
+        let bytes = w.read(glossary).unwrap();
+        assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 1);
+        assert_eq!(
+            end["continuation"]["saved_drafts"][0]["sha256"],
+            hash(bytes.as_bytes())
         );
         assert!(
             w.read("01_Sources/Evidence/EVD-REG.md")
@@ -19984,7 +20011,18 @@ async fn greenfield_managed_source_supports_adoption_alongside_question() {
     .await;
 }
 
+#[tokio::test]
+async fn greenfield_manual_recovery_after_two_empty_turns_saves_both_targets() {
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
+        Greenfield::Recover,
+    )
+    .await;
+}
+
 enum Greenfield {
+    Recover,
     Independent,
     Selected,
     CustomPath,
@@ -19994,7 +20032,8 @@ enum Greenfield {
 }
 
 async fn check_greenfield_context(open: &str, published_source: Option<&str>, mode: Greenfield) {
-    let selected = !matches!(mode, Greenfield::Independent);
+    let recover = matches!(mode, Greenfield::Recover);
+    let selected = !matches!(mode, Greenfield::Independent | Greenfield::Recover);
     let chat_baseline = matches!(
         mode,
         Greenfield::ChatBaseline | Greenfield::ChatEdit | Greenfield::OperatorEdit
@@ -20157,7 +20196,15 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
     let decision = "Use manual backfill for the initial waitlist.";
     for (q, category, summary) in [
         (decided, "decision", decision),
-        (held, "deferred", "Login pending"),
+        if recover {
+            (
+                held,
+                "decision",
+                "Use synthetic pilot data only. Login remains undecided.",
+            )
+        } else {
+            (held, "deferred", "Login pending")
+        },
         (
             &start.questions[2].path,
             "decision",
@@ -20243,6 +20290,33 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
         queue: &queue,
         observed: &_observed,
     };
+    let mut recovered_task = Value::Null;
+    if recover {
+        let calls = store.calls(&id).unwrap().len();
+        for streak in 1..=2 {
+            queue.lock().unwrap().push_back(reply("", vec![]));
+            let count = _observed.lock().unwrap().len();
+            let empty = fixture.chat(&[], false).await;
+            assert_eq!(empty["terminal"]["empty_streak"], streak, "{empty}");
+            assert_eq!(empty["continuation"]["outcome"], "no_output");
+            assert_eq!(empty["terminal"]["protocol"], "chat_completions");
+            assert_eq!(_observed.lock().unwrap().len(), count + 1);
+            assert_eq!(store.calls(&id).unwrap().len(), calls);
+            assert_eq!(prior, [pin(brd), pin(plan)]);
+            if streak == 1 {
+                recovered_task = empty["task"]["id"].clone();
+                assert!(recovered_task.is_string());
+            } else {
+                assert_eq!(recovered_task, empty["task"]["id"]);
+                assert!(
+                    empty["diagnostic"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Repeated empty")
+                );
+            }
+        }
+    }
     let select = [
         "--decision-draft",
         "revise",
@@ -20549,6 +20623,9 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
         (brd, decision, true, true),
         (plan, decision, true, true),
     ] {
+        if recover && (path == other || !applied || !original) {
+            continue;
+        }
         if selected && (path != brd || !applied || !original) {
             continue;
         }
@@ -20584,12 +20661,21 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
             ),
             reply("Saved.", vec![]),
         ]);
-        let out = run(vec!["--session", &id, "--independent", "--json"]).await;
+        let out = run(if recover {
+            vec!["--session", &id, "--json"]
+        } else {
+            vec!["--session", &id, "--independent", "--json"]
+        })
+        .await;
         let rows = observe().await;
         assert_eq!(rows[0]["state"], "published", "{out}");
         let targets = &rows[0]["adoption"];
         let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
         assert_eq!(last["clarification_receipts"][0]["adoption"], *targets);
+        if recover {
+            assert_eq!(last["task"]["id"], recovered_task);
+            assert_eq!(last["terminal"]["empty_streak"], 0);
+        }
         let saves = &last["continuation"]["saved_drafts"];
         assert_eq!(saves.as_array().unwrap().len(), 1, "{out}");
         if path == brd && !applied && independent {
@@ -20634,12 +20720,16 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
         if index == 0 {
             assert_eq!(targets[1]["state"], "pending");
         }
-        assert_eq!(rows[1]["state"], "held");
-        assert_eq!(w.read(held).unwrap(), before);
+        if !recover {
+            assert_eq!(rows[1]["state"], "held");
+        }
+        if !recover {
+            assert_eq!(w.read(held).unwrap(), before);
+        }
         assert_eq!(w.read(decided).unwrap(), question);
         assert_eq!(w.read(asset).unwrap(), published);
     }
-    if !independent {
+    if !independent || recover {
         server.abort();
         return;
     }
@@ -22168,6 +22258,15 @@ async fn managed_publication_replay() {
 }
 
 async fn managed_adoption(protocol: Protocol, selected: bool) {
+    replay_adoption(protocol, selected, false).await;
+}
+
+#[tokio::test]
+async fn ordinary_five_target_publication_survives_reviewed_successors() {
+    replay_adoption(Protocol::Responses, false, true).await;
+}
+
+async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
     let (_dir, w) = fixture();
     if !selected || protocol == Protocol::Responses {
         delivery_focus(&w);
@@ -22207,7 +22306,7 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
             vec![],
         ),
     ];
-    if selected {
+    if selected || overlap {
         rows.push((
             "05_Backlog/PBI-ENABLE.md",
             "pbi",
@@ -22216,7 +22315,27 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
         ));
     }
     let affected = if selected { &rows[1..] } else { &rows[1..2] };
-    let paths = affected.iter().map(|r| r.0).collect::<Vec<_>>();
+    let paths = if overlap {
+        vec![brd, prd, rows[3].0, rows[5].0, rows[6].0]
+    } else {
+        affected.iter().map(|r| r.0).collect::<Vec<_>>()
+    };
+    let b2 = "01_Sources/Assets/acceptance.md";
+    let b3 = "01_Sources/Assets/estimates.md";
+    for (p, text) in [
+        (b2, "Preserve the existing room and time."),
+        (b3, "Estimates cover the display-only change."),
+    ] {
+        atomic_write(&w.path(p).unwrap(), text.as_bytes()).unwrap();
+    }
+    let body = if overlap {
+        format!(
+            "Receipt printing per [[{src}]] and [[{b2}]]. Estimate per [[{b3}]]. Existing pending drafts [[{brd}]], [[{prd}]] and [[{}]].",
+            rows[5].0
+        )
+    } else {
+        format!("Receipt printing per [[{src}]].")
+    };
     let draft = |path: &str, kind: &str, extra: &Value, text: &str| {
         let id = Path::new(path).file_stem().unwrap().to_str().unwrap();
         let mut m = json!({"type":kind,"id":id,"title":"Receipt printing","version":1,"language":w.language().unwrap(),"doc_status":"draft","contexts":["test"],"owner":"Operations","evidence":["EVD-REG"]});
@@ -22235,7 +22354,20 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
     for (path, kind, meta, _) in &rows {
         let file = w.path(path).unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        atomic_write(&file, draft(path, kind, meta, fact).as_bytes()).unwrap();
+        let mut initial = meta.clone();
+        if overlap {
+            let mut original = vec![src, b2];
+            if matches!(*kind, "pbi" | "delivery_plan" | "testcase") {
+                original.push(b3);
+            }
+            initial["sources"] = Value::Array(
+                original
+                    .iter()
+                    .map(|p| json!({"resource":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+                    .collect(),
+            );
+        }
+        atomic_write(&file, draft(path, kind, &initial, fact).as_bytes()).unwrap();
     }
     let reply =
         |name: &str, args: Value| fixture_reply(&protocol, "", vec![call(0, "repeat", name, args)]);
@@ -22243,7 +22375,7 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
         .iter()
         .map(|path| Path::new(path).file_stem().unwrap().to_str().unwrap())
         .collect::<Vec<_>>();
-    let (url,queue,observed,server)=server(vec![reply("ask_clarification",json!({"question":"How should legacy receipts print?","body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_ids":ids,"draft_context":paths}))]).await;
+    let (url,queue,observed,server)=server(vec![reply("ask_clarification",json!({"question":"How should legacy receipts print?","body":body,"blocking_scope":"records","decision_impact":"decision","affected_ids":ids,"draft_context":paths}))]).await;
     let cfg = config(url, protocol.clone());
     atomic_write(
         &w.path(".pm-agent/config.toml").unwrap(),
@@ -22303,7 +22435,7 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
     };
     // A published ID cannot move its pinned authority to a new path.
     let requests = observed.lock().unwrap().len();
-    for path in &paths {
+    for path in paths.iter().filter(|_| !overlap) {
         let moved = path.replace(".md", "-MOVED.md");
         let bytes = w.read(path).unwrap();
         let old = w.path(path).unwrap();
@@ -22342,7 +22474,13 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
         std::fs::rename(new, old).unwrap();
     }
     let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
-    for (i, (path, kind, meta, parents)) in rows[1..].iter().enumerate() {
+    let start = usize::from(!overlap);
+    let mut reflected = 0;
+    for (i, (path, kind, meta, parents)) in rows[start..].iter().enumerate() {
+        let direct = paths.contains(path);
+        if direct {
+            reflected += 1;
+        }
         let mut parents = parents.clone();
         if !selected && *kind == "delivery_plan" {
             parents = vec!["05_Backlog/PBI-PRINT.md", req, prd, brd];
@@ -22400,7 +22538,19 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
                 .unwrap()
                 .push(json!(parent));
         }
-        if !selected && i > 0 {
+        if overlap {
+            for source in [b2, b3] {
+                if source == b3 && !matches!(*kind, "pbi" | "delivery_plan" | "testcase") {
+                    continue;
+                }
+                args["citations"].as_array_mut().unwrap().push(pin(source));
+                review["checked_sources"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(source));
+            }
+        }
+        if !selected && !direct {
             // Indirect targets use the current parent and its evidence.
             args["citations"].as_array_mut().unwrap().remove(1);
             if protocol == Protocol::Responses {
@@ -22423,9 +22573,17 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
             let result = cli.chat(&[], true).await;
             assert_eq!(result["task"]["id"], original["id"]);
             assert_eq!(result["task"]["workflow"]["skills"], json!(["pm-workflow"]));
+            let receipt = &result["clarification_receipts"][0];
+            assert_eq!(receipt["state"], "published", "{receipt}");
             assert_eq!(
-                result["clarification_receipts"][0]["adoption"][0]["state"],
-                "reflected"
+                receipt["adoption"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|a| a["state"] == "reflected")
+                    .count(),
+                reflected,
+                "{path} {receipt}"
             );
             assert_eq!(observed.lock().unwrap().len(), count + 3);
             let current: Session = rt.store.load(&s.id).unwrap();
@@ -22562,6 +22720,52 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
         assert_eq!(w.read(asset).unwrap(), answer);
     }
     if !selected {
+        if overlap {
+            let current: Session = rt.store.load(&s.id).unwrap();
+            assert_eq!(current.draft_options(&w).unwrap().adopted.len(), 5);
+            let locked = serde_json::to_value(&current).unwrap();
+            let key = question["draft_context"][brd]["sha256"].as_str().unwrap();
+            assert!(locked["phase"]["context_versions"][key].is_string());
+            for tamper in [true, false] {
+                let mut broken = locked.clone();
+                if tamper {
+                    broken["phase"]["context_versions"][key] = json!("untrusted");
+                } else {
+                    broken["phase"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("context_versions");
+                }
+                let damaged: Session = serde_json::from_value(broken).unwrap();
+                let rows =
+                    serde_json::to_value(damaged.clarification_receipts(&w).unwrap()).unwrap();
+                assert_eq!(rows[0]["state"], "stale_or_changed");
+                assert_eq!(
+                    rows[0]["historical_publication"],
+                    "unverified_draft_lineage"
+                );
+                assert!(damaged.draft_options(&w).unwrap().adopted.is_empty());
+            }
+            let mut broken = current.clone();
+            broken.draft_reviews.retain(|r| r.packet.path != brd);
+            assert!(broken.draft_options(&w).unwrap().adopted.is_empty());
+            for damaged in [&q[..], asset] {
+                let bytes = w.read(damaged).unwrap();
+                atomic_write(&w.path(damaged).unwrap(), format!("{bytes}\n").as_bytes()).unwrap();
+                assert!(current.draft_options(&w).unwrap().adopted.is_empty());
+                atomic_write(&w.path(damaged).unwrap(), bytes.as_bytes()).unwrap();
+            }
+            let old = w.read(b3).unwrap();
+            atomic_write(&w.path(b3).unwrap(), b"Re-estimate").unwrap();
+            let stale = serde_json::to_value(current.clarification_receipts(&w).unwrap()).unwrap();
+            assert_eq!(
+                stale[0]["historical_publication"],
+                "reassess_publication_sources"
+            );
+            assert_ne!(stale[0]["state"], "published");
+            atomic_write(&w.path(b3).unwrap(), old.as_bytes()).unwrap();
+            assert_eq!(current.draft_options(&w).unwrap().adopted.len(), 5);
+        }
         server.abort();
         return;
     }

@@ -26,6 +26,7 @@ struct StepContext {
 }
 
 pub(super) struct ContextSnapshot {
+    pub(super) terminal: crate::provider::Terminal,
     stable: StableContext,
     task: String,
     step: StepContext,
@@ -45,6 +46,7 @@ impl ContextSnapshot {
     pub(super) async fn complete(
         &self,
         runtime: &Runtime,
+        terminal: &mut crate::provider::Terminal,
         events: &UnboundedSender<Event>,
         cancel: &CancellationToken,
     ) -> Result<crate::provider::Completion> {
@@ -59,12 +61,13 @@ impl ContextSnapshot {
         .concat();
         runtime
             .provider
-            .complete(
-                &instructions,
-                &self.history,
-                &self.step.tools,
+            .send_observed(
+                runtime
+                    .provider
+                    .request_body(&instructions, &self.history, &self.step.tools),
                 events,
                 cancel,
+                terminal,
             )
             .await
     }
@@ -84,7 +87,7 @@ impl Runtime {
             prompt.push_str(" For each proposed question include decision_impact (decision, operator_requested or incidental_management) and explicit blocking_scope. Use records for bounded work. Leave later-stage decisions pending until their work begins. When proposing a future gate alongside an independent provisional draft, mark decision_timing later_gate and identify its actual downstream target. Questions needed for the present decision are current. Do not propose incidental_management questions.\n");
         }
         if self.interactive_chat {
-            prompt.push_str("Use one authorized draft per call. Omit version. The writer computes it and saves supported drafts automatically unless the operator requested [preview-drafts] or a controlled operation requires confirmation. A draft is never approval. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
+            prompt.push_str("Use one authorized draft per call. Omit version for BRD, PRD, requirement, PBI, testcase, plan, delivery_plan, glossary, design and contract. The writer computes these versions and saves supported drafts automatically unless the operator requested [preview-drafts] or a controlled operation requires confirmation. A draft is never approval. If a preview goes stale, reread the current project inputs before proposing the draft again.\n");
         }
         if let Some(language) = &s.response_language {
             crate::config::validate_response_language(language)?;
@@ -362,7 +365,32 @@ impl AuthorContext {
             task.len() < available,
             "Governance context too large with clarification receipts"
         );
+        let profile = runtime.config.active()?;
+        let terminal = crate::provider::Terminal {
+            context_sha256: hash(&serde_json::to_vec(&(
+                &profile.model,
+                &guidance.stable.core,
+                &profile.protocol,
+                &s.goal,
+                &task,
+                &guidance.methods,
+                &evidence,
+                guidance.tools.iter().map(|t| &t.name).collect::<Vec<_>>(),
+                &receipts,
+            ))?),
+            published: receipts
+                .iter()
+                .filter(|r| matches!(r, grilling::ClarificationReceipt::Published { .. }))
+                .count(),
+            pending_targets: receipts
+                .iter()
+                .flat_map(|r| r.draft_targets())
+                .filter(|(_, r)| r["state"] == "pending")
+                .count(),
+            ..Default::default()
+        };
         Ok(ContextSnapshot {
+            terminal,
             stable: guidance.stable,
             task,
             step: StepContext {

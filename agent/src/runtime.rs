@@ -2850,6 +2850,10 @@ impl Runtime {
                     value["draft_evidence"] = hint;
                 }
                 if value["status"] == "draft_saved" {
+                    if args["expected_hash"].is_string() && args["expected_hash"] == value["sha256"]
+                    {
+                        value["unchanged"] = json!(true);
+                    }
                     if let Some(check) = s
                         .draft_reviews
                         .iter()
@@ -2933,14 +2937,18 @@ impl Runtime {
                 phase: Phase::WaitingForModel,
                 message: msg!(progress.waiting).into(),
             });
+            let mut terminal = snapshot.terminal.clone();
             let result = tokio::select! {
                 biased;
                 _ = steering.cancelled() => {
-                    s.request_ledger.as_mut().unwrap().finish(crate::budget::State::Cancelled, None);
+                    let ledger=s.request_ledger.as_mut().unwrap();
+                    terminal.settle(None,false,true);
+                    ledger.requests.last_mut().unwrap().terminal=Some(terminal);
+                    ledger.finish(crate::budget::State::Cancelled, None);
                     self.save(s)?;
                     return Ok(());
                 }
-                result = snapshot.complete(self, events, cancel) => result,
+                result = snapshot.complete(self, &mut terminal,events, cancel) => result,
             };
             let state = if result.is_ok() {
                 crate::budget::State::Completed
@@ -2953,6 +2961,17 @@ impl Runtime {
                 .as_mut()
                 .unwrap()
                 .finish(state, result.as_ref().ok().and_then(|c| c.usage.clone()));
+            let requests = &mut s.request_ledger.as_mut().unwrap().requests;
+            terminal.settle(
+                requests
+                    .iter()
+                    .rev()
+                    .nth(1)
+                    .and_then(|a| a.terminal.as_ref()),
+                result.as_ref().is_ok_and(|c| c.text.trim().is_empty()),
+                result.is_err() && cancel.is_cancelled(),
+            );
+            requests.last_mut().unwrap().terminal = Some(terminal);
             match self.accept_author(s, result?, events)? {
                 execution::AuthorStep::Tools => self.save(s)?,
                 execution::AuthorStep::EndTurn => return Ok(()),

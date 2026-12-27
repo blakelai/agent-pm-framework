@@ -6,7 +6,7 @@ pub(super) fn targets(
     question: &Document,
     affected: &BTreeSet<String>,
     saves: &BTreeMap<String, &grounding::Observation>,
-    support: &BTreeMap<String, String>,
+    support: &publication::Support<'_>,
 ) -> (Vec<Value>, BTreeSet<String>) {
     let mut managed = BTreeSet::new();
     let rows = affected
@@ -22,7 +22,14 @@ pub(super) fn targets(
             }
             let review = saves.get(path).copied().filter(|r| {
                 draft.is_some_and(|d| {
-                    clarification::draft_context::eligible(records, question, d, support, &r.packet)
+                    support.covers(question, path, &r.packet)
+                        && clarification::draft_context::eligible(
+                            records,
+                            question,
+                            d,
+                            support.pins,
+                            &r.packet,
+                        )
                 })
             });
             project(&records.workspace, question, path, draft, review)
