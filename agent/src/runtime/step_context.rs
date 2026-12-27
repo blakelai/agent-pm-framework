@@ -374,7 +374,8 @@ impl AuthorContext {
                 &s.goal,
                 &task,
                 &guidance.methods,
-                &evidence,
+                // A prior pause describes the last attempt, not new evidence.
+                &evidence[previous.len()..],
                 guidance.tools.iter().map(|t| &t.name).collect::<Vec<_>>(),
                 &receipts,
             ))?),

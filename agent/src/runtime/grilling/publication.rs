@@ -13,13 +13,19 @@ impl std::fmt::Display for RevisionProof {
 #[derive(Clone, Copy)]
 pub(super) enum Purpose<'a> {
     Current,
-    Receipt(&'a Session),
+    Receipt(&'a Session, &'a str),
 }
 
 impl Purpose<'_> {
-    pub(super) fn digest(self, w: &Workspace, q: &Document, path: &str) -> Result<String> {
+    pub(super) fn digest(
+        self,
+        w: &Workspace,
+        q: &Document,
+        path: &str,
+        link: &str,
+    ) -> Result<String> {
         let live = hash(w.read(path)?.as_bytes());
-        if let Self::Receipt(s) = self
+        if let Self::Receipt(s, _) = self
             && let Some(old) = q.metadata["draft_context"][path]["sha256"].as_str()
             && old != live
         {
@@ -35,12 +41,35 @@ impl Purpose<'_> {
                 w,
                 path,
                 anchor,
-                at,
-                s.phase.context_versions.get(old),
+                draft_history::PublicationWindow {
+                    history: at,
+                    review: s.phase.publication_reviews.get(&q.hash).copied(),
+                    snapshot: s.phase.context_versions.get(old).map(String::as_str),
+                },
                 &live,
             )
             .context(RevisionProof)?;
             return Ok(old.to_owned());
+        }
+        // Only an exact, unique citation line may supply the old digest.
+        // The caller still verifies the entire rendered section and answer.
+        if let Self::Receipt(_, answer) = self
+            && q.metadata["draft_context"].is_object()
+            && q.metadata["draft_context"].get(path).is_none()
+        {
+            let mut matches = answer
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix(link)?
+                        .strip_prefix(" (")?
+                        .strip_suffix(')')
+                })
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            if let Some(old) = matches.next()
+                && matches.all(|other| other == old)
+            {
+                return Ok(old.to_owned());
+            }
         }
         Ok(live)
     }
@@ -122,6 +151,29 @@ impl<'a> Support<'a> {
             }
         }
         Self { pins, origins }
+    }
+
+    /// Return only a proven subset. Unknown ownership affects every target.
+    pub(super) fn stale_targets(
+        &self,
+        w: &Workspace,
+        q: &Document,
+        affected: &BTreeSet<String>,
+    ) -> BTreeSet<String> {
+        let mut stale = BTreeSet::new();
+        for (path, digest) in self.pins {
+            if q.metadata["draft_context"].get(path).is_some()
+                || w.read(path)
+                    .is_ok_and(|bytes| hash(bytes.as_bytes()) == *digest)
+            {
+                continue;
+            }
+            let Some(users) = self.origins.get(path) else {
+                return affected.clone();
+            };
+            stale.extend(users.iter().cloned());
+        }
+        stale
     }
 
     pub(super) fn covers(&self, q: &Document, target: &str, packet: &grounding::Packet) -> bool {

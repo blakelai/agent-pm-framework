@@ -2355,7 +2355,9 @@ impl Runtime {
                         }
                     };
                     if args["expected_hash"] == packet.candidate_sha256
-                        && crate::draft_lifecycle::managed(&parse_note(&packet.candidate)?.0)
+                        && parse_note(&packet.candidate)?.0["type"]
+                            .as_str()
+                            .is_some_and(crate::draft_lifecycle::versioned)
                     {
                         let verified =
                             s.reviewed_save(&self.workspace, &packet.path)
@@ -2850,10 +2852,6 @@ impl Runtime {
                     value["draft_evidence"] = hint;
                 }
                 if value["status"] == "draft_saved" {
-                    if args["expected_hash"].is_string() && args["expected_hash"] == value["sha256"]
-                    {
-                        value["unchanged"] = json!(true);
-                    }
                     if let Some(check) = s
                         .draft_reviews
                         .iter()

@@ -15,6 +15,22 @@ pub(super) struct Checkpoint {
     execution_id: Option<String>,
 }
 
+// Tool executions have history positions. Operator source renewals do not,
+// so they need a boundary on the independent review timeline as well.
+pub(super) struct PublicationWindow<'a> {
+    pub(super) history: usize,
+    pub(super) review: Option<usize>,
+    pub(super) snapshot: Option<&'a str>,
+}
+
+impl PublicationWindow<'_> {
+    fn includes(&self, request: usize, legacy_anchor: Option<usize>) -> bool {
+        self.review
+            .or(legacy_anchor)
+            .is_none_or(|boundary| request > boundary)
+    }
+}
+
 pub(super) struct DraftSave {
     pub(super) execution_id: String,
     pub(super) args: Value,
@@ -346,14 +362,14 @@ impl Session {
         w: &Workspace,
         path: &str,
         anchor: &Value,
-        at: usize,
-        snapshot: Option<&String>,
+        window: PublicationWindow<'_>,
         live: &str,
     ) -> Result<()> {
         let old = tools::string(anchor, "sha256")?;
         let mut version = records::positive_version(anchor)?;
         let mut digest = old.to_owned();
-        let mut original = snapshot.map(String::as_str);
+        let at = window.history;
+        let mut original = window.snapshot;
         let mut outputs = self.saved_outputs(path, at)?.into_iter();
         let mut revisions = Vec::new();
         let mut last_save = None;
@@ -395,9 +411,29 @@ impl Session {
         ensure!(outputs.next().is_none(), msg!(recovery.receipt));
         // Only a finalized renewal may bridge ordinary writes. Its checkpoint
         // identifies the last ordinary execution on this path.
-        let mut renewals = self
+        let changes = self
             .committed_source_changes(w)
             .filter(|c| c.path == path)
+            .collect::<Vec<_>>();
+        let renewed_anchor = changes
+            .iter()
+            .rev()
+            .find(|c| {
+                c.review.candidate_sha256 == old
+                    && window.review.is_none_or(|r| c.review.request_number <= r)
+            })
+            .map(|c| c.review);
+        if original.is_none() {
+            original = renewed_anchor.map(|r| r.packet.candidate.as_str());
+        }
+        let mut renewals = changes
+            .into_iter()
+            .filter(|c| {
+                window.includes(
+                    c.review.request_number,
+                    renewed_anchor.map(|r| r.request_number),
+                )
+            })
             .peekable();
         let mut prior = baseline.as_ref();
         let mut last = None;
@@ -611,5 +647,24 @@ impl Session {
             }
         }
         adopted == operations.len()
+    }
+}
+
+#[cfg(test)]
+mod publication_window_tests {
+    use super::*;
+    #[test]
+    fn only_replay_source_renewals_after_the_published_revision() {
+        // v1 saved, renewal #4 creates the published v2. Renewal #8
+        // follows publication with the same ordinary execution checkpoint.
+        for (review, anchor) in [(Some(6), None), (None, Some(4))] {
+            let window = PublicationWindow {
+                history: 2,
+                review,
+                snapshot: None,
+            };
+            assert!(!window.includes(4, anchor));
+            assert!(window.includes(8, anchor));
+        }
     }
 }

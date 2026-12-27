@@ -593,6 +593,10 @@ impl Decoder {
                 }
                 "response.failed" | "response.incomplete" | "error" => {
                     self.usage = Usage::reported(&event["response"]["usage"]);
+                    self.items = event["response"]["output"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
                     self.finish_reason = Some(
                         if event["response"]["incomplete_details"]["reason"] == "max_output_tokens"
                         {

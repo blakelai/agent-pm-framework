@@ -3281,8 +3281,30 @@ async fn chat_draft_preview_rejects_changes_to_the_original_source_or_baseline()
 
 #[tokio::test]
 async fn chat_auto_saves_exact_review_once_and_distinguishes_manual_bytes() {
+    identical_save(false).await;
+}
+
+#[tokio::test]
+async fn glossary_repairs_legacy_once_without_issuing_another_review() {
+    identical_save(true).await;
+}
+
+async fn identical_save(glossary: bool) {
     let (_dir, w) = fixture();
     let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+    let (stage, objective) = if glossary {
+        let path = "02_Domain/test/CONTEXT.md";
+        args["path"] = json!(path);
+        let (_, body) = workspace::parse_note(args["content"].as_str().unwrap()).unwrap();
+        let legacy=note(json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test glossary","language":w.language().unwrap(),"doc_status":"draft"}),&body).unwrap();
+        std::fs::create_dir_all(w.path(path).unwrap().parent().unwrap()).unwrap();
+        atomic_write(&w.path(path).unwrap(), legacy.as_bytes()).unwrap();
+        args["expected_hash"] = json!(hash(legacy.as_bytes()));
+        args["content"] = json!(legacy);
+        ("workflow", "$pm-language Save the glossary.")
+    } else {
+        ("prd", "Save the PRD.")
+    };
     let path = args["path"].as_str().unwrap().to_owned();
     let source = args["citations"][0]["path"].as_str().unwrap();
     let review = supported_review(
@@ -3303,7 +3325,7 @@ async fn chat_auto_saves_exact_review_once_and_distinguishes_manual_bytes() {
     )
     .unwrap();
     let output = json_chat(&w)
-        .args(["--stage", "prd", "Save the PRD."])
+        .args(["--stage", stage, objective])
         .output()
         .await
         .unwrap();
@@ -3339,7 +3361,7 @@ async fn chat_auto_saves_exact_review_once_and_distinguishes_manual_bytes() {
             chat("No write.", vec![]),
         ]);
         let output = json_chat(&w)
-            .args(["--session", &id, "Save the PRD again."])
+            .args(["--session", &id, objective])
             .output()
             .await
             .unwrap();
@@ -14248,6 +14270,22 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
             serde_json::to_value(end.continuation(&w).unwrap()).unwrap()["decision_draft"],
             *op
         );
+        queue
+            .lock()
+            .unwrap()
+            .push_front(response_items(json!([response_message("")])));
+        let empty = chat_json_output(resume().output().await.unwrap(), 2, "failed");
+        let repeated = empty.last().unwrap();
+        assert_eq!(repeated["terminal"]["empty_streak"], 2, "{repeated}");
+        assert!(
+            repeated["diagnostic"]
+                .as_str()
+                .unwrap()
+                .contains("Repeated empty")
+        );
+        assert_eq!(repeated["continuation"]["decision_draft"], *op);
+        assert_eq!(repeated["task"]["id"], last["task"]["id"]);
+        assert_eq!(rt.store.calls(&s.id).unwrap().len(), prior);
         let events = chat_json_output(resume().output().await.unwrap(), 0, "completed");
         let resumed = events.last().unwrap();
         assert_eq!(resumed["continuation"]["decision_draft"], *op);
@@ -20016,12 +20054,19 @@ async fn greenfield_manual_recovery_after_two_empty_turns_saves_both_targets() {
     check_greenfield_context(
         "07_Decisions/Intake/Login.md",
         Some("01_Sources/Assets/G3.md"),
+        Greenfield::ResponsesRecovery,
+    )
+    .await;
+    check_greenfield_context(
+        "07_Decisions/Intake/Login.md",
+        Some("01_Sources/Assets/G3.md"),
         Greenfield::Recover,
     )
     .await;
 }
 
 enum Greenfield {
+    ResponsesRecovery,
     Recover,
     Independent,
     Selected,
@@ -20032,14 +20077,19 @@ enum Greenfield {
 }
 
 async fn check_greenfield_context(open: &str, published_source: Option<&str>, mode: Greenfield) {
-    let recover = matches!(mode, Greenfield::Recover);
-    let selected = !matches!(mode, Greenfield::Independent | Greenfield::Recover);
+    let responses = matches!(mode, Greenfield::ResponsesRecovery);
+    let recover = responses || matches!(mode, Greenfield::Recover);
+    let selected = !recover && !matches!(mode, Greenfield::Independent);
     let chat_baseline = matches!(
         mode,
         Greenfield::ChatBaseline | Greenfield::ChatEdit | Greenfield::OperatorEdit
     );
     // Fixed judgments based on participant/greenfield G2 and G3 at 5bad6f8.
-    let protocol = Protocol::ChatCompletions;
+    let protocol = if responses {
+        Protocol::Responses
+    } else {
+        Protocol::ChatCompletions
+    };
     let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
     let (_dir, w) = fixture();
     delivery_focus(&w);
@@ -20299,7 +20349,14 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
             let empty = fixture.chat(&[], false).await;
             assert_eq!(empty["terminal"]["empty_streak"], streak, "{empty}");
             assert_eq!(empty["continuation"]["outcome"], "no_output");
-            assert_eq!(empty["terminal"]["protocol"], "chat_completions");
+            assert_eq!(
+                empty["terminal"]["protocol"],
+                if responses {
+                    "responses"
+                } else {
+                    "chat_completions"
+                }
+            );
             assert_eq!(_observed.lock().unwrap().len(), count + 1);
             assert_eq!(store.calls(&id).unwrap().len(), calls);
             assert_eq!(prior, [pin(brd), pin(plan)]);
@@ -20644,6 +20701,10 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
             review["assessments"][1]["evidence"] =
                 json!([{"path":asset,"line":fixture_line(&published,decision)}]);
             review["assessments"][1]["applies_decisions"] = json!([meta["id"]]);
+        }
+        if responses {
+            review["decision_impact"] = Value::Null;
+            review["assessments"][0]["applies_decisions"] = Value::Null;
         }
         if selected {
             fixture.attempt(args, review, applied).await;
@@ -22357,6 +22418,9 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
         let mut initial = meta.clone();
         if overlap {
             let mut original = vec![src, b2];
+            if *path == prd {
+                original.push(brd);
+            }
             if matches!(*kind, "pbi" | "delivery_plan" | "testcase") {
                 original.push(b3);
             }
@@ -22474,9 +22538,45 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
         std::fs::rename(new, old).unwrap();
     }
     let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    let original_prd = pin(prd);
+    if overlap {
+        // The independent enabler can advance before refreshing the stale PRD.
+        let sibling = rows.pop().unwrap();
+        rows.insert(1, sibling);
+    }
     let start = usize::from(!overlap);
     let mut reflected = 0;
     for (i, (path, kind, meta, parents)) in rows[start..].iter().enumerate() {
+        if overlap && i == 1 {
+            assert_eq!(pin(prd), original_prd);
+            let unchanged = pin(req);
+            let calls = rt.store.calls(&s.id).unwrap().len();
+            let mut blocked = json!({"path":req,"expected_hash":unchanged["sha256"],"content":draft(req,"requirement",&json!({"requirement_kind":"FR","parents":["PRD-PRINT"]}),decision),"citations":[pin(prd),pin(src),pin(b2)]});
+            link_decision_dependencies(&w, &mut blocked, &mut json!({"checked_sources":[]}));
+            let n = observed.lock().unwrap().len();
+            queue.lock().unwrap().extend([
+                reply("write_draft", blocked),
+                fixture_reply(&protocol, "Refresh the PRD.", vec![]),
+            ]);
+            let report = cli.chat(&[], true).await;
+            assert_eq!(report["task"]["id"], original["id"]);
+            assert_eq!(observed.lock().unwrap().len(), n + 2);
+            let rejected: Session = rt.store.load(&s.id).unwrap();
+            let turn =
+                serde_json::to_string(&rejected.history[rejected.history.len() - 2]).unwrap();
+            assert!(
+                turn.contains("Source changed")
+                    || turn.contains("source_review")
+                    || turn.contains("Conflicting"),
+                "{turn}"
+            );
+            assert_eq!(pin(req), unchanged);
+            assert_eq!(pin(prd), original_prd);
+            assert_eq!(rt.store.calls(&s.id).unwrap().len(), calls);
+        }
+        if overlap && *path == req {
+            assert_ne!(pin(prd), original_prd);
+        }
         let direct = paths.contains(path);
         if direct {
             reflected += 1;
@@ -22763,6 +22863,22 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
                 "reassess_publication_sources"
             );
             assert_ne!(stale[0]["state"], "published");
+            let options = current.draft_options(&w).unwrap();
+            assert_eq!(options.adopted.len(), 2, "{stale}");
+            assert!(options.available.is_empty());
+            assert_eq!(
+                stale[0]["adoption"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["state"] == "pending")
+                    .count(),
+                3
+            );
+            let common = w.read(b2).unwrap();
+            atomic_write(&w.path(b2).unwrap(), b"Common evidence changed").unwrap();
+            assert!(current.draft_options(&w).unwrap().adopted.is_empty());
+            atomic_write(&w.path(b2).unwrap(), common.as_bytes()).unwrap();
             atomic_write(&w.path(b3).unwrap(), old.as_bytes()).unwrap();
             assert_eq!(current.draft_options(&w).unwrap().adopted.len(), 5);
         }

@@ -60,7 +60,7 @@ pub(crate) fn pin_originals(
     for (path, a) in anchors(q)? {
         ensure!(
             workspace::hash(w.read(&path)?.as_bytes()) == a.sha256,
-            "Draft context changed: {path}"
+            format!(msg!(fmt recovery.changed), path = path)
         );
         pins.insert(path, a.sha256);
     }

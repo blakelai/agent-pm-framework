@@ -27,12 +27,20 @@ impl Terminal {
         self.tool_calls = d.calls.len();
         self.refusal = d.refusal_seen || assistant_parts(&d.items).any(|p| p["type"] == "refusal");
         self.usage = d.usage.clone();
-        self.terminal_received = d.finished;
-        if d.finished {
+        self.terminal_received =
+            d.finished || (d.protocol == Protocol::Responses && d.finish_reason.is_some());
+        if self.terminal_received {
+            if !d.finished {
+                self.tool_calls = d
+                    .items
+                    .iter()
+                    .filter(|item| item["type"] == "function_call")
+                    .count();
+            }
             self.output_text_parts = assistant_parts(&d.items)
                 .filter(|p| p["type"] == "output_text")
                 .count();
-            self.final_bytes = d.text.len();
+            self.final_bytes = if d.finished { d.text.len() } else { 0 };
             self.messages = d.items.iter().filter(|i| i["type"] == "message").count();
             self.final_answers = d
                 .items
@@ -84,10 +92,15 @@ mod tests {
         t.observe(&d);
         assert_eq!((t.delta_bytes, t.final_bytes), (7, 0));
         assert_eq!(t.finish, "interrupted");
-        assert!(d.accept(&json!({"type":"response.incomplete","response":{"usage":{"output_tokens":22},"incomplete_details":{"reason":"max_output_tokens"}}}).to_string()).is_err());
+        assert!(d.accept(&json!({"type":"response.incomplete","response":{"output":[{"type":"function_call","arguments":"private"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"private"}]}],"usage":{"output_tokens":22},"incomplete_details":{"reason":"max_output_tokens"}}}).to_string()).is_err());
         t.observe(&d);
         assert!(!t.completed);
         assert_eq!(t.finish, "max_output_tokens");
+        assert!(t.terminal_received);
+        assert_eq!(
+            (t.tool_calls, t.output_text_parts, t.final_bytes),
+            (1, 1, 0)
+        );
         assert_eq!(t.usage.as_ref().unwrap().output_tokens, Some(22));
         assert!(d.finish().is_err());
         let mut d = Decoder::new(Protocol::ChatCompletions);

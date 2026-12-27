@@ -102,10 +102,21 @@ impl Session {
                 ClarificationReceipt::StaleOrChanged {
                     question,
                     historical_publication: Some(_),
+                    adoption,
                     ..
-                } => options
-                    .blocked
-                    .push(format!(msg!(fmt recovery.reassess), question = question)),
+                } => {
+                    options
+                        .blocked
+                        .push(format!(msg!(fmt recovery.reassess), question = question));
+                    let id = question
+                        .trim_start_matches("07_Decisions/")
+                        .trim_end_matches(".md");
+                    for row in adoption.iter().filter(|r| r["state"] == "reflected") {
+                        if let Some(path) = row["path"].as_str() {
+                            options.adopted.push(format!("{id} · {path}"));
+                        }
+                    }
+                }
                 ClarificationReceipt::StaleOrChanged { question, .. } => options
                     .blocked
                     .push(format!("Changed or unverified publication\n{question}")),

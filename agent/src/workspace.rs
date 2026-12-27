@@ -565,16 +565,6 @@ impl Workspace {
                 meta["doc_status"] == "draft",
                 "Only existing draft documents can be edited by the Agent"
             );
-            if [&meta, &m].iter().any(|doc| {
-                doc["type"]
-                    .as_str()
-                    .is_some_and(crate::draft_lifecycle::versioned)
-            }) {
-                ensure!(
-                    meta["type"] == m["type"] && meta["id"] == m["id"],
-                    msg!(recovery.identity)
-                );
-            }
             ensure!(
                 meta["id"] == m["id"],
                 "Preserve the existing document ID so inbound references remain valid"
