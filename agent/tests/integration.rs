@@ -22284,6 +22284,14 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
     let published = w.read(&q).unwrap();
     let question = workspace::parse_note(&published).unwrap().0;
     let id = question["id"].as_str().unwrap();
+    let digest = hash(published.as_bytes());
+    assert!(
+        serde_json::to_value(&s).unwrap()["phase"]["published_scope"][&digest]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == prd)
+    );
     let asset = question["answer_path"].as_str().unwrap();
     let answer = w.read(asset).unwrap();
     let cli = DecisionFixture {
@@ -22373,6 +22381,17 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
             }
         } else {
             decision_dependencies(&w, &mut args, &mut review).await;
+        }
+        if selected && *kind != "delivery_plan" {
+            let registry = "01_Sources/Notes/SRC-REG.md";
+            args["citations"]
+                .as_array_mut()
+                .unwrap()
+                .push(pin(registry));
+            review["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(registry));
         }
         for parent in &parents {
             args["citations"].as_array_mut().unwrap().push(pin(parent));
@@ -22546,6 +22565,38 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
         server.abort();
         return;
     }
+    // Before the later edit, each drift invalidates the corresponding proof.
+    // Reinstating the exact bytes restores it without any new review or save.
+    let requests = observed.lock().unwrap().len();
+    let current: Session = rt.store.load(&s.id).unwrap();
+    for path in [
+        q.as_str(),
+        asset,
+        src,
+        "01_Sources/Evidence/EVD-REG.md",
+        "01_Sources/Notes/SRC-REG.md",
+        brd,
+        prd,
+    ] {
+        let original = w.read(path).unwrap();
+        let altered = format!("{original}\n");
+        atomic_write(&w.path(path).unwrap(), altered.as_bytes()).unwrap();
+        let options = current.draft_options(&w).unwrap();
+        assert!(!options.adopted.iter().any(|a| a.contains(prd)), "{path}");
+        assert!(
+            !options.available.iter().any(|a| a.target() == prd),
+            "{path}"
+        );
+        cli.chat(&["--decision-draft", "revise", id, prd], false)
+            .await;
+        assert_eq!(w.read(path).unwrap(), altered);
+        atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+        assert_eq!(
+            current.draft_options(&w).unwrap().adopted.len(),
+            paths.len()
+        );
+        assert_eq!(observed.lock().unwrap().len(), requests);
+    }
     // A later ordinary edit can remove the applied unit. The Goal must
     // not finish from a save alone or carry stale children forward.
     let mut task: Session = rt.store.load(&s.id).unwrap();
@@ -22590,26 +22641,101 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
     );
     assert_eq!(w.read(asset).unwrap(), answer);
     let bytes = w.read(prd).unwrap();
-    let count = observed.lock().unwrap().len();
-    atomic_write(&w.path(src).unwrap(), b"Changed evidence").unwrap();
-    queue
-        .lock()
-        .unwrap()
-        .push_back(fixture_reply(&protocol, "Done.", vec![]));
-    let continued = cli.chat(&[], true).await;
+    let snapshot: Value = rt.store.load(&s.id).unwrap();
+    let requests = observed.lock().unwrap().len();
+    let question_file = w.path(&q).unwrap();
+    atomic_write(&question_file, b"---\ninvalid: [\n---\n").unwrap();
+    cli.chat(&[], false).await;
+    assert_eq!(w.read(&q).unwrap(), "---\ninvalid: [\n---\n");
+    std::fs::remove_file(&question_file).unwrap();
+    cli.chat(&[], false).await;
+    assert_eq!(observed.lock().unwrap().len(), requests);
+    assert!(!question_file.exists());
+    atomic_write(&question_file, published.as_bytes()).unwrap();
+    rt.store.save(&s.id, &snapshot).unwrap();
+
+    let changed = format!("{published}\n");
+    for (path, original, altered, legacy) in [
+        (q.as_str(), published.as_str(), changed.as_str(), false),
+        (q.as_str(), published.as_str(), changed.as_str(), true),
+        (src, fact, "Changed evidence", false),
+    ] {
+        let count = observed.lock().unwrap().len();
+        let mut journal = snapshot.clone();
+        if legacy {
+            journal["phase"]
+                .as_object_mut()
+                .unwrap()
+                .remove("published_scope");
+        }
+        rt.store.save(&s.id, &journal).unwrap();
+        atomic_write(&w.path(path).unwrap(), altered.as_bytes()).unwrap();
+        let options = cli.chat(&["--decision-draft", "list"], true).await;
+        assert_eq!(options["available"], json!([]));
+        cli.chat(&["--decision-draft", "revise", id, prd], false)
+            .await;
+        assert_eq!(observed.lock().unwrap().len(), count);
+        queue
+            .lock()
+            .unwrap()
+            .push_back(fixture_reply(&protocol, "Done.", vec![]));
+        let continued = cli.chat(&[], true).await;
+        assert_eq!(
+            continued["clarification_receipts"][0]["state"],
+            "stale_or_changed"
+        );
+        assert!(
+            continued["clarification_receipts"][0]
+                .get("adoption")
+                .is_none()
+        );
+        assert_eq!(continued["goal"]["status"], "active", "{path}");
+        assert_eq!(observed.lock().unwrap().len(), count + 1);
+        assert_eq!(w.read(prd).unwrap(), bytes);
+        assert_eq!(w.read(path).unwrap(), altered);
+        assert_eq!(w.read(asset).unwrap(), answer);
+        atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+    }
+    assert_eq!(w.read(&q).unwrap(), published);
+    // The same stale publication must not block an independent BRD Goal.
+    atomic_write(&question_file, changed.as_bytes()).unwrap();
+    let mut independent: Session = rt.store.load(&s.id).unwrap();
+    pm_agent::goals::clear(&mut independent).unwrap();
+    pm_agent::goals::set(
+        &w,
+        &mut independent,
+        pm_agent::goals::Criteria {
+            objective: "Update only the independent BRD.".into(),
+            drafts: vec![brd.into()],
+            require_validation: false,
+        },
+    )
+    .unwrap();
+    rt.store.save(&s.id, &independent).unwrap();
+    let content = draft(brd, "brd", &rows[0].2, "Print receipts for bookings.");
+    let mut args = json!({"path":brd,"content":content,"expected_hash":pin(brd)["sha256"],"citations":[pin(src)]});
+    let mut review = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+    link_decision_dependencies(&w, &mut args, &mut review);
+    if protocol == Protocol::Responses {
+        review["decision_impact"] = Value::Null;
+    }
+    queue.lock().unwrap().extend([
+        reply("write_draft", args),
+        reply("submit_grounding_review", review),
+        fixture_reply(&protocol, "BRD saved.", vec![]),
+    ]);
+    let result = cli.chat(&[], true).await;
+    assert_eq!(result["goal"]["status"], "completed", "{}", result["goal"]);
     assert_eq!(
-        continued["clarification_receipts"][0]["state"],
+        result["clarification_receipts"][0]["state"],
         "stale_or_changed"
     );
-    assert!(
-        continued["clarification_receipts"][0]
-            .get("adoption")
-            .is_none()
+    assert_eq!(
+        result["continuation"]["saved_drafts"][0]["sha256"],
+        pin(brd)["sha256"]
     );
-    assert_eq!(continued["goal"]["status"], "active");
-    assert_eq!(observed.lock().unwrap().len(), count + 1);
     assert_eq!(w.read(prd).unwrap(), bytes);
-    assert_eq!(w.read(&q).unwrap(), published);
+    assert_eq!(w.read(&q).unwrap(), changed);
     assert_eq!(w.read(asset).unwrap(), answer);
     server.abort();
 }

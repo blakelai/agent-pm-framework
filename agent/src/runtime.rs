@@ -372,7 +372,11 @@ impl Session {
                     if records.is_none() {
                         records = Some(crate::records::Records::load(w)?);
                     }
-                    q.resolved = clarification::cleared(records.as_ref().unwrap(), &d);
+                    let index = records.as_ref().unwrap();
+                    q.resolved = clarification::cleared(index, &d);
+                    if q.resolved && d.metadata["session_id"] == self.id {
+                        self.phase.remember_scope(index, &d);
+                    }
                 }
             } else {
                 q.resolved = d.metadata["workflow_status"] == "resolved" && q.answer.is_some();

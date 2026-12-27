@@ -4,7 +4,7 @@ pub(super) mod adoption;
 mod estimate;
 use crate::{records, workspace::Document};
 pub(crate) use estimate::{applicability, applicability_for_edit, estimate_command};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Reply {
@@ -150,6 +150,10 @@ pub(super) struct Phase {
     transitions: BTreeMap<String, estimate::Transition>,
     replies: BTreeMap<String, Reply>,
     closed: BTreeMap<String, String>,
+    // Closed Question digest -> exact paths. Historical scope can prevent
+    // completion, but can never supply current authorization or adoption.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    published_scope: BTreeMap<String, BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     held: BTreeMap<String, Reply>,
     last: Option<(String, String, String)>,
@@ -176,6 +180,16 @@ struct Publication {
 }
 
 impl Phase {
+    // Publication (including crash recovery) refreshes the verified postimages
+    // before committing the session. Older sessions fill this in on normal use.
+    pub(super) fn remember_scope(&mut self, records: &records::Records, question: &Document) {
+        if self.closed.get(&question.path) == Some(&question.hash) {
+            self.published_scope
+                .entry(question.hash.clone())
+                .or_insert_with(|| adoption::scope(records, question));
+        }
+    }
+
     fn record_publication(&mut self, digest: &str, path: String, sha: String, at: usize) {
         if let Some((_, old_path, old_sha)) = self.last.take()
             && let Some(old_at) = self.published_at
@@ -235,7 +249,7 @@ pub enum ClarificationReceipt {
         // A verified Question can still bound completion when its evidence
         // is stale. Never expose this scope as proof or a selectable target.
         #[serde(skip)]
-        affected: std::collections::BTreeSet<String>,
+        affected: BTreeSet<String>,
     },
     Published {
         question: String,
@@ -248,7 +262,7 @@ pub enum ClarificationReceipt {
         adoption: Vec<Value>,
         // UI scope only. Keep all affected records in the public receipt.
         #[serde(skip)]
-        draft_paths: std::collections::BTreeSet<String>,
+        draft_paths: BTreeSet<String>,
     },
 }
 
@@ -704,14 +718,15 @@ impl Session {
             if !self.phase.closed.contains_key(path) && !self.phase.has_reply(path) {
                 continue;
             }
-            let mut affected = Default::default();
-            let mut current = || -> Result<ClarificationReceipt> {
-                let d = records::read(w, path)?;
+            let original = self.phase.closed.get(path);
+            let document = records::read(w, path).ok();
+            let current = || -> Result<ClarificationReceipt> {
+                let d = document.as_ref().context("Question unavailable")?;
                 ensure!(d.metadata["session_id"] == self.id, "Session changed");
-                if let Some(hold) = self.held_reply(&d) {
+                if let Some(hold) = self.held_reply(d) {
                     return Ok(ClarificationReceipt::Held {
                         question: path.clone(),
-                        title: d.title,
+                        title: d.title.clone(),
                         disposition: if self
                             .phase
                             .replies
@@ -734,18 +749,15 @@ impl Session {
                         } else {
                             format!("{hold:?}")
                         },
-                        question_sha256: d.hash,
+                        question_sha256: d.hash.clone(),
                     });
                 }
-                if self.current_reply(&d) && d.metadata["workflow_status"] == "open" {
+                if self.current_reply(d) && d.metadata["workflow_status"] == "open" {
                     return Ok(ClarificationReceipt::Unpublished {
                         question: path.clone(),
                     });
                 }
-                ensure!(
-                    self.phase.closed.get(path) == Some(&d.hash),
-                    "Changed question"
-                );
+                ensure!(original == Some(&d.hash), "Changed question");
                 if d.metadata["workflow_status"] == "open" {
                     return Ok(ClarificationReceipt::Unresolved {
                         question: path.clone(),
@@ -755,8 +767,15 @@ impl Session {
                     d.metadata["workflow_status"] == "resolved",
                     "Invalid resolution"
                 );
-                affected = adoption::scope(&records, &d);
-                ensure!(clarification::cleared(&records, &d), "Invalid resolution");
+                let affected = adoption::scope(&records, d);
+                ensure!(
+                    self.phase
+                        .published_scope
+                        .get(&d.hash)
+                        .is_none_or(|paths| *paths == affected),
+                    "Published scope changed"
+                );
+                ensure!(clarification::cleared(&records, d), "Invalid resolution");
                 let file = records::string(&d.metadata, "answer_path")?;
                 ensure!(
                     file.starts_with("01_Sources/Assets/CLARIFICATION-"),
@@ -771,9 +790,9 @@ impl Session {
                     "Invalid published question identity"
                 );
                 let mut support = BTreeMap::new();
-                let text = Self::verified_decision(w, &records, &d, &mut support)?;
+                let text = Self::verified_decision(w, &records, d, &mut support)?;
                 let (adoption, draft_paths) =
-                    adoption::targets(&records, &d, &affected, &saves, &support);
+                    adoption::targets(&records, d, &affected, &saves, &support);
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
@@ -789,7 +808,7 @@ impl Session {
             rows.push(
                 current().unwrap_or_else(|_| ClarificationReceipt::StaleOrChanged {
                     question: path.clone(),
-                    affected,
+                    affected: adoption::historical_scope(self, &records, path, document.as_ref()),
                 }),
             );
         }
