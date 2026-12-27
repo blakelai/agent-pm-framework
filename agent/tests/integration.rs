@@ -9370,7 +9370,19 @@ async fn author_contract_rejects_malformed_pins_and_cycles_before_review() {
     let upstream = "04_Requirements/BRD-LOOP.md";
     let parent=note(json!({"type":"brd","doc_status":"draft","id":"BRD-LOOP","title":"Parent","language":"en","sources":[{"resource":path,"sha256":digest}]}),"# Parent").unwrap();
     atomic_write(&w.path(upstream).unwrap(), parent.as_bytes()).unwrap();
-    for source in [path, upstream] {
+    let alias = "04_Requirements/./PRD-GROUND.md";
+    let indirect = "04_Requirements/BRD-INDIRECT.md";
+    atomic_write(
+        &w.path(indirect).unwrap(),
+        parent
+            .replace(path, alias)
+            .replace("BRD-LOOP", "BRD-INDIRECT")
+            .as_bytes(),
+    )
+    .unwrap();
+    let linked = "01_Sources/Assets/linked.txt";
+    std::fs::hard_link(w.path(path).unwrap(), w.path(linked).unwrap()).unwrap();
+    for source in [path, upstream, alias, indirect, linked] {
         let mut bad = args.clone();
         bad["citations"] =
             json!([{"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())}]);
@@ -9381,6 +9393,39 @@ async fn author_contract_rejects_malformed_pins_and_cycles_before_review() {
             "{err:#}"
         );
         assert_eq!(w.read(path).unwrap(), old);
+    }
+    std::fs::remove_file(w.path(linked).unwrap()).unwrap();
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let mut bad = args.clone();
+        bad["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":alias,"sha256":digest}));
+        let (url, _, requests, server) = server(vec![
+            fixture_reply(&protocol, "", vec![call(0, "self", "write_draft", bad)]),
+            fixture_reply(&protocol, "Stopped.", vec![]),
+        ])
+        .await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol)).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let result = chat_json_output(
+            json_chat(&w).arg("Edit the draft.").output().await.unwrap(),
+            0,
+            "completed",
+        );
+        let id = result[0]["session_id"].as_str().unwrap();
+        let saved = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+            .unwrap()
+            .load::<Session>(id)
+            .unwrap();
+        assert!(saved.draft_reviews.is_empty());
+        assert!(json!(saved.history).to_string().contains("citations[1]"));
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        assert_eq!(w.read(path).unwrap(), old);
+        server.abort();
     }
     Packet::prepare(&w, &args).unwrap();
 }

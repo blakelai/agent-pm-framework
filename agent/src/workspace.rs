@@ -228,6 +228,18 @@ impl Workspace {
         }
         Ok(p)
     }
+    // Resolve both names under the Vault policy before comparing identity.
+    // Path components handle dot segments. File identity also catches hard
+    // links and case aliases on case-insensitive filesystems.
+    pub(crate) fn same_document(&self, target: &str, source: &str) -> Result<bool> {
+        let target = self.path(target)?;
+        let source = self.path(source)?;
+        Ok(target == source
+            || (target.try_exists()?
+                && source.try_exists()?
+                && same_file::is_same_file(target, source)?))
+    }
+
     pub fn read(&self, relative: &str) -> Result<String> {
         #[cfg(test)]
         tests::OBSERVED_READS.with_borrow_mut(|reads| {
@@ -521,7 +533,7 @@ impl Workspace {
         for (index, citation) in citations.iter().enumerate() {
             let path = citation["path"].as_str().context("Citation needs path")?;
             ensure!(
-                path != relative,
+                !self.same_document(relative, path)?,
                 "citations[{index}] points to the edit target {relative}. A draft cannot establish its own source support. Keep its hash only in expected_hash and cite independent evidence."
             );
             crate::clarification::correction::ensure_current_source(self, path)?;

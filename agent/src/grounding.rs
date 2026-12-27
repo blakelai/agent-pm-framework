@@ -945,7 +945,7 @@ impl Packet {
         let mut bytes = candidate.len();
         while let Some((index, source_path, expected)) = pending.pop_front() {
             ensure!(
-                source_path != path,
+                !w.same_document(path, &source_path)?,
                 "citations[{index}] leads back to the target {path}. A draft cannot establish its own source support. Use the target hash only in expected_hash and cite independent evidence, avoiding direct or transitive references back to {path}."
             );
             if let Some(previous) = sources.get(&source_path) {
