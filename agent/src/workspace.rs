@@ -939,6 +939,21 @@ mod tests {
                     .unwrap(),
                 original
             );
+            let (mut metadata, body) = parse_note(&original).unwrap();
+            for generated in [json!({}), json!({"at":"today"})] {
+                metadata["generated"] = generated;
+                let noop = note(metadata.clone(), &body).unwrap();
+                assert_eq!(
+                    w.prepare_draft(path, &noop, Some(&saved), &pins()).unwrap(),
+                    original
+                );
+            }
+            metadata["generated"]["by"] = json!("operator");
+            let changed = note(metadata, &body).unwrap();
+            let proposed = w
+                .prepare_draft(path, &changed, Some(&saved), &pins())
+                .unwrap();
+            assert_eq!(parse_note(&proposed).unwrap().0["version"], 2);
             let edit = draft.replace("# First", "# Edit");
             let second = w.save_draft(path, &edit, Some(&saved), &pins()).unwrap();
             assert_eq!(parse_note(&w.read(path).unwrap()).unwrap().0["version"], 2);

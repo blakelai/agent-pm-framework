@@ -3281,7 +3281,10 @@ async fn chat_auto_saves_exact_review_once_and_distinguishes_manual_bytes() {
             atomic_write(&w.path(&path).unwrap(), text.as_bytes()).unwrap();
         }
         args["expected_hash"] = json!(hash(text.as_bytes()));
-        args["content"] = json!(text.replace("version: 1", "version: 99"));
+        let (mut m, body) = workspace::parse_note(&text).unwrap();
+        m["version"] = json!(99);
+        m["generated"] = json!({"at":"later"});
+        args["content"] = json!(note(m, &body).unwrap());
         q.lock().unwrap().extend([
             chat("", vec![call(0, "same-wire", "write_draft", args.clone())]),
             chat("No write.", vec![]),

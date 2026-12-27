@@ -33,6 +33,9 @@ fn effective(mut meta: Value) -> Value {
     }
     if let Some(generated) = fields.get_mut("generated").and_then(Value::as_object_mut) {
         generated.remove("at");
+        if generated.is_empty() {
+            fields.remove("generated");
+        }
     }
     // These two arrays are writer projections of the same evidence set.
     // Never sort domain lists such as parents, steps or work packages.
