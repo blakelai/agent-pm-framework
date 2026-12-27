@@ -2637,7 +2637,7 @@ impl Runtime {
                     if let Some(selection) = s.selection() {
                         selection.check_write(&self.workspace, s, &args)?;
                     }
-                    if s.requires_draft_preview(&args, &parse_note(&packet.candidate)?.0) {
+                    if s.requires_draft_preview(&self.workspace, &args, &packet)? {
                         match DraftPreview::new(
                             &self.workspace,
                             &call,

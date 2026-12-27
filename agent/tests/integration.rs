@@ -21554,3 +21554,123 @@ async fn explicit_preview_survives_goal_and_reopen_for_each_candidate() {
         }
     }
 }
+#[tokio::test]
+async fn sprint_changes_require_exact_confirmation_but_same_assignment_edits_save() {
+    let (_dir, w) = fixture();
+    let path = "05_Backlog/PBI-WORK.md";
+    let source = "01_Sources/Assets/work.txt";
+    let facts = "Work, owner Pat, Dev estimate 1/2/3. Sprint options 2 or 3.";
+    let pin = hash(facts.as_bytes());
+    atomic_write(&w.path(source).unwrap(), facts.as_bytes()).unwrap();
+    let (url, queue, requests, server) = server(vec![]).await;
+    let protocol = Protocol::ChatCompletions;
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&config(url, protocol.clone()))
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    for (i, sprint) in [Some(2), Some(2), Some(2), Some(3), Some(3), None]
+        .into_iter()
+        .enumerate()
+    {
+        let before = w.read(path).ok();
+        let expected = before.as_ref().map(|s| hash(s.as_bytes()));
+        let draft=note(json!({"type":"pbi","id":"PBI-WORK","doc_status":"draft","title":format!("Work {i}"),"language":w.language().unwrap(),"delivery_status":"proposed","owner":"Pat","sprint":sprint}),"# Work\n\n## Estimates\n\n| Role | O | M | P |\n|---|---|---|---|\n| Dev | 1 | 2 | 3 |").unwrap();
+        let args = json!({"path":path,"expected_hash":expected,"content":draft,"citations":[{"path":source,"sha256":pin}]});
+        queue
+            .lock()
+            .unwrap()
+            .extend(reviewed_write(&w, &protocol, &args, "schedule"));
+        if i > 0 && i != 3 {
+            queue.lock().unwrap().push_back(chat("Saved.", vec![]));
+        }
+        let count = requests.lock().unwrap().len();
+        let out = json_chat(&w)
+            .arg("Draft the work item.")
+            .output()
+            .await
+            .unwrap();
+        let state = if i == 2 {
+            "completed"
+        } else {
+            "waiting_draft_review"
+        };
+        let result = chat_json_output(out, 0, state);
+        let id = result.last().unwrap()["session_id"].as_str().unwrap();
+        let load = || store.load::<Session>(id).unwrap();
+        let reviewed = load();
+        let candidate = &reviewed.draft_reviews[0].packet.candidate;
+        if i != 2 {
+            assert_eq!(requests.lock().unwrap().len(), count + 2);
+            assert_eq!(w.read(path).ok(), before);
+            assert!(
+                w.save_draft(
+                    path,
+                    &draft,
+                    expected.as_deref(),
+                    args["citations"].as_array().unwrap()
+                )
+                .is_err()
+            );
+            let token = &reviewed.draft_preview.unwrap().id;
+            if i == 0 {
+                assert!(
+                    json_chat(&w)
+                        .args(["--session", id, "--deny"])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert_eq!(w.read(path).ok(), before);
+                continue;
+            }
+            if i == 3 {
+                atomic_write(&w.path(source).unwrap(), b"changed").unwrap();
+                assert!(
+                    !json_chat(&w)
+                        .args(["--session", id, "--apply-draft", token])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert_eq!(w.read(path).ok(), before);
+                atomic_write(&w.path(source).unwrap(), facts.as_bytes()).unwrap();
+                assert!(
+                    !json_chat(&w)
+                        .args(["--session", id, "--apply-draft", token])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert_eq!(w.read(path).ok(), before);
+                assert_eq!(requests.lock().unwrap().len(), count + 2);
+                continue;
+            }
+            chat_json_output(
+                json_chat(&w)
+                    .args(["--session", id, "--apply-draft", token])
+                    .output()
+                    .await
+                    .unwrap(),
+                0,
+                "completed",
+            );
+        }
+        assert_eq!(requests.lock().unwrap().len(), count + 3);
+        assert_eq!(w.read(path).unwrap(), *candidate);
+        let (meta, _) = workspace::parse_note(candidate).unwrap();
+        assert_eq!(meta["sprint"], json!(sprint));
+        assert_eq!(meta["version"], i - usize::from(i > 3));
+        assert_eq!(meta["delivery_status"], "proposed");
+    }
+    server.abort();
+}

@@ -233,6 +233,8 @@ Legacy `/approve` and CLI `chat --approve` allow once. `/deny` and CLI `chat --s
 
 Chat saves authorized BRD, PRD, requirement, PBI, test case and delivery plan drafts after native evidence checks and an isolated supporting review. This includes changes based on published decisions. Drafts confer no approval, sprint assignment or execution result. Selected decision drafts, estimate risk updates, narrative capacity transcription and source renewal retain their own confirmation steps.
 
+Adding, moving or clearing a Sprint assignment always requires a confirmed preview. Editing other content with the same assignment still requires an eligible work item.
+
 Use `chat --preview-drafts "Draft the requirements"` or start the task with `[preview-drafts]` in the terminal to require confirmation for each write. For a single proposal the author can request a preview with `preview: true` on `write_draft`. Review the proposed changes, cited evidence and open questions in the transcript, then choose **Apply reviewed draft** or **Discard and stop**. The CLI prints the same preview and its ID. Reopen it with `chat --session ID`, apply it with `chat --session ID --apply-draft PREVIEW_ID`, or discard it with `chat --session ID --deny`. Changes to the target, evidence or applicable baseline require a fresh preview. [Terminal draft review](Interaction.md#draft-review)
 
 ## Stream Chat execution events

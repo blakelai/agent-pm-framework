@@ -2,8 +2,14 @@
 use super::*;
 
 impl Session {
-    pub(super) fn requires_draft_preview(&self, args: &Value, meta: &Value) -> bool {
-        crate::draft_lifecycle::requires_preview(
+    pub(super) fn requires_draft_preview(
+        &self,
+        w: &Workspace,
+        args: &Value,
+        packet: &grounding::Packet,
+    ) -> Result<bool> {
+        let meta = parse_note(&packet.candidate)?.0;
+        Ok(crate::draft_lifecycle::requires_preview(
             self.chat_objective
                 .and_then(|index| self.rewind_prompt(index))
                 .or_else(|| {
@@ -14,8 +20,13 @@ impl Session {
                 }),
             self.preview_drafts || self.selection().is_some() || args["preview"] == true,
             estimate_command(args),
-            meta,
-        )
+            &meta,
+        ) || crate::draft_lifecycle::changes_sprint(
+            w,
+            &packet.path,
+            args["expected_hash"].as_str(),
+            &meta,
+        )?)
     }
 
     pub(super) fn check_draft_support(
@@ -75,7 +86,7 @@ impl Reviewed<'_> {
                 preview.ensure_current(rt, call, args, s)?
             } else {
                 ensure!(
-                    !s.requires_draft_preview(args, &parse_note(&packet.candidate)?.0),
+                    !s.requires_draft_preview(w, args, packet)?,
                     "Missing required draft preview"
                 );
                 ensure!(

@@ -391,6 +391,15 @@ impl Workspace {
             "Capacity comparison requires a confirmed Chat preview"
         );
         let output = self.prepare_draft(relative, content, expected_hash, citations)?;
+        ensure!(
+            !crate::draft_lifecycle::changes_sprint(
+                self,
+                relative,
+                expected_hash,
+                &parse_note(&output)?.0
+            )?,
+            "Sprint assignment changes require a confirmed Chat preview"
+        );
         if expected_hash != Some(hash(output.as_bytes()).as_str()) {
             let target = self.path(relative)?;
             let check = |_: &fs::File| {

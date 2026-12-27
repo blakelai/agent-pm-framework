@@ -113,6 +113,25 @@ pub(crate) fn prepare(
     note(meta, &body)
 }
 
+// Assignment is an operation, independent of the document label. Compare
+// the actual predecessor, including moves and removal of a committed Sprint.
+pub(crate) fn changes_sprint(
+    w: &Workspace,
+    path: &str,
+    expected: Option<&str>,
+    meta: &Value,
+) -> Result<bool> {
+    let Some(digest) = expected else {
+        return Ok(!meta["sprint"].is_null());
+    };
+    let original = w.read(path)?;
+    ensure!(
+        hash(original.as_bytes()) == digest,
+        "Document changed; refresh and reconcile before writing"
+    );
+    Ok(parse_note(&original)?.0["sprint"] != meta["sprint"])
+}
+
 pub(crate) fn preview_requested(input: &str) -> bool {
     input.split_whitespace().next() == Some("[preview-drafts]")
 }
