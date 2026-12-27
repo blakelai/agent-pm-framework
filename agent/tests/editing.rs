@@ -862,8 +862,23 @@ fn assignment_checks_the_candidate_owner_and_prerequisites_on_every_path() {
     let pin = workspace::hash(w.read(path).unwrap().as_bytes());
     meta["depends_on"] = json!([]);
     meta["sprint"] = json!(1);
-    let draft = workspace::note(meta, &body).unwrap();
-    w.save_draft(path, &draft, Some(&pin), &citations).unwrap();
+    let draft = workspace::note(meta.clone(), &body).unwrap();
+    let err = w
+        .save_draft(path, &draft, Some(&pin), &citations)
+        .unwrap_err();
+    assert!(err.to_string().contains("confirmed Chat preview"), "{err}");
+    assert_eq!(workspace::hash(w.read(path).unwrap().as_bytes()), pin);
+    // Correcting the dependency authorizes no Sprint change. Save the
+    // correction first, then apply the independent scheduling preview.
+    meta["sprint"] = Value::Null;
+    let corrected = workspace::note(meta, &body).unwrap();
+    let saved = w
+        .save_draft(path, &corrected, Some(&pin), &citations)
+        .unwrap();
+    let proposal = schedule::propose(&w, path, &saved, Some(1)).unwrap();
+    let preview = proposal.preview(&w).unwrap();
+    assert_eq!(planning::calculate(&w).unwrap().items[0].sprint, None);
+    proposal.save(&w, &preview).unwrap();
     assert_eq!(planning::calculate(&w).unwrap().items[0].sprint, Some(1));
 }
 
