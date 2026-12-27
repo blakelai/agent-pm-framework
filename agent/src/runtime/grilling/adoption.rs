@@ -84,73 +84,9 @@ fn project(
     row
 }
 
-// Only a completed local execution can connect the isolated review to disk.
-// Missing audit data must never affect publication or promote a preview.
-pub(in crate::runtime) fn saves<'a>(
-    w: &'a Workspace,
-    s: &'a Session,
-) -> Result<BTreeMap<String, &'a grounding::Observation>> {
-    let mut saved = BTreeMap::new();
-    if s.draft_reviews.is_empty() {
-        return Ok(saved);
-    }
-    let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
-    for call in store.calls(&s.id)? {
-        if call.name != "write_draft" || call.status != "completed" {
-            continue;
-        }
-        let result: Value =
-            serde_json::from_str(call.result.as_deref().context("Missing result")?)?;
-        if result["status"] != "draft_saved" {
-            continue;
-        }
-        let args: Value = serde_json::from_str(&call.arguments)?;
-        let path = tools::string(&args, "path")?;
-        saved.remove(path);
-        if let Some(r) = verified_review(s, &call.call_id, path, &result)? {
-            saved.insert(path.to_owned(), r);
-        }
-    }
-    // Source renewal commits in the session, without another write_draft call.
-    // Both routes share the same ordered review log. A later ordinary save wins.
-    for (path, _, review) in s.committed_source_changes(w) {
-        if saved
-            .get(path)
-            .is_none_or(|prior| prior.request_number < review.request_number)
-        {
-            saved.insert(path.to_owned(), review);
-        }
-    }
-    Ok(saved)
-}
-
 pub(in crate::runtime) fn current_pins(w: &Workspace, r: &grounding::Observation) -> bool {
     r.packet.pins().all(|(path, sha)| {
         clarification::correction::ensure_current_source(w, path).is_ok()
             && crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
     })
-}
-
-// Both adoption and revision lineage require a completed, supported review
-// of exactly the saved candidate. Only adoption also needs an applied unit.
-pub(in crate::runtime) fn verified_review<'a>(
-    s: &'a Session,
-    execution_id: &str,
-    path: &str,
-    result: &Value,
-) -> Result<Option<&'a grounding::Observation>> {
-    if let Some(r) = s.draft_reviews.iter().rev().find(|r| {
-        r.execution_id.as_deref().unwrap_or(&r.call_id) == execution_id
-            && r.packet.path == path
-            && result["grounding_review"]["packet_sha256"] == r.packet_sha256
-    }) && r.state == "completed"
-        && r.outcome == Some(grounding::ReviewOutcome::Supported)
-        && result["sha256"] == r.candidate_sha256
-        && r.packet.candidate_sha256 == r.candidate_sha256
-        && hash(r.packet.candidate.as_bytes()) == r.candidate_sha256
-        && r.packet.fingerprint()? == r.packet_sha256
-    {
-        return Ok(Some(r));
-    }
-    Ok(None)
 }

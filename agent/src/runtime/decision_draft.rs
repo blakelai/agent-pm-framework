@@ -4,6 +4,7 @@ use crate::{
     records::{self, Records},
     workspace,
 };
+use draft_history::DraftSave;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -290,132 +291,18 @@ impl Selection {
         bail!("No current published decision for this Question in the session")
     }
 
-    // History can expose a missing or reordered ledger entry, but cannot
-    // authorize a revision. Match local executions, not reusable wire IDs.
-    pub(super) fn saved_outputs<'a>(
-        &self,
-        s: &'a Session,
-        at: usize,
-    ) -> Result<Vec<(&'a str, &'a str)>> {
-        let reviewed: std::collections::BTreeSet<_> = s
-            .draft_reviews
-            .iter()
-            .filter(|r| r.packet.path == self.target)
-            .filter_map(|r| r.execution_id.as_deref())
-            .collect();
-        let mut saves = Vec::new();
-        for (index, item) in s.history.iter().enumerate().skip(at) {
-            let Some(wire) = replay::result_id(item)? else {
-                continue;
-            };
-            let Some(output) = item["output"].as_str().or_else(|| item["content"].as_str()) else {
-                continue;
-            };
-            let Ok(result) = serde_json::from_str::<Value>(output) else {
-                continue;
-            };
-            if result["status"] != "draft_saved" {
-                continue;
-            }
-            let execution = s.tool_execution_at(index, wire);
-            // Ordinary BRDs can be saved without a preview. Their isolated
-            // review identifies the target even if the ledger row is missing.
-            if result["applied_preview"]["path"] == self.target
-                || execution.is_some_and(|id| reviewed.contains(id))
-            {
-                let id = execution.context("Missing BRD execution")?;
-                saves.push((id, output));
-            }
-        }
-        Ok(saves)
-    }
-
     // Start from the immutable publication even when disk matches it. Only
     // compare disk after consuming every confirmed successor in journal order.
     fn verify_tip(&self, w: &Workspace, s: &Session, anchor: &Value, at: usize) -> Result<()> {
         let initial = records::positive_version(anchor)?;
-        let mut cursor = Self {
+        let cursor = Self {
             version: Some(initial),
             expected_hash: Some(tools::string(anchor, "sha256")?.to_owned()),
             target_id: tools::string(anchor, "id")?.to_owned(),
             kind: tools::string(anchor, "kind")?.to_owned(),
             ..self.clone()
         };
-        // Use the same native history ordinals as the operation archive.
-        // A pre-publication save says nothing about the confirmed snapshot.
-        let mut executions = std::collections::BTreeMap::new();
-        for (&index, calls) in &s.tool_executions {
-            for id in calls.values() {
-                ensure!(
-                    executions.insert(id, index).is_none(),
-                    "Ambiguous tool execution"
-                );
-            }
-        }
-        let mut outputs = self.saved_outputs(s, at)?.into_iter();
-        let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
-        let mut last = None;
-        for call in store.calls(&s.id)? {
-            if call.name != "write_draft" {
-                continue;
-            }
-            let item = executions.get(&call.call_id).copied();
-            let operation = item.and_then(|i| s.selection_at(i));
-            if item.is_some_and(|i| i < at) {
-                ensure!(
-                    operation
-                        .is_none_or(|(_, prior)| prior.question_sha256 != self.question_sha256),
-                    "Publication boundary conflicts with an earlier selected operation"
-                );
-                continue;
-            }
-            // Apply revalidates after begin_call. Only the current pending
-            // execution may still be in flight for this target.
-            if call.status == "started" {
-                let args: Value = serde_json::from_str(&call.arguments)?;
-                ensure!(
-                    args["path"] != self.target
-                        || s.pending
-                            .first()
-                            .is_some_and(|p| p.local_id() == call.call_id),
-                    "Unresolved BRD write in the tool ledger"
-                );
-            }
-            if call.status != "completed" {
-                continue;
-            }
-            let output = call.result.as_deref().context("Missing draft receipt")?;
-            let result: Value = serde_json::from_str(output)?;
-            if result["status"] != "draft_saved" {
-                continue;
-            }
-            let args: Value = serde_json::from_str(&call.arguments)?;
-            if args["path"] != self.target {
-                continue;
-            }
-            ensure!(
-                outputs.next() == Some((call.call_id.as_str(), output)),
-                "Missing or inconsistent BRD save history"
-            );
-            ensure!(
-                operation.is_some_and(|(start, previous)| start >= at && previous == &cursor),
-                "BRD save belongs to a different decision or target"
-            );
-            let (review, version) =
-                cursor.confirmed_revision(w, s, &call.call_id, &args, &result)?;
-            cursor.expected_hash = Some(review.candidate_sha256.clone());
-            cursor.version = Some(version);
-            last = Some(call.call_id);
-        }
-        ensure!(outputs.next().is_none(), "Missing BRD save receipt");
-        if let Some(id) = last {
-            ensure!(
-                s.reviewed_save(w, &self.target)
-                    .and_then(|r| r.execution_id.as_ref())
-                    == Some(&id),
-                "Missing verified BRD save"
-            );
-        }
+        let cursor = s.replay_publication(w, at, cursor)?;
         ensure!(
             self == &cursor,
             "BRD differs from the published draft context or latest selected save"
@@ -423,24 +310,28 @@ impl Selection {
         Ok(())
     }
 
-    fn reviewed_revision<'a>(
+    pub(super) fn same_publication(&self, previous: &Self) -> bool {
+        self.question_sha256 == previous.question_sha256
+    }
+
+    pub(super) fn advance(&mut self, w: &Workspace, s: &Session, save: &DraftSave) -> Result<()> {
+        let (review, version) = self.confirmed_revision(w, s, save)?;
+        self.expected_hash = Some(review.candidate_sha256.clone());
+        self.version = Some(version);
+        Ok(())
+    }
+
+    pub(super) fn matches_draft(&self, meta: &Value) -> bool {
+        meta["id"] == self.target_id && meta["type"] == self.kind && meta["doc_status"] == "draft"
+    }
+
+    fn current_revision<'a>(
         &self,
         w: &Workspace,
         s: &'a Session,
-        id: &str,
-        result: &Value,
+        save: &DraftSave,
     ) -> Result<(&'a grounding::Observation, i64)> {
-        let review = grilling::adoption::verified_review(s, id, &self.target, result)?
-            .context("Missing verified BRD review")?;
-        let meta = parse_note(&review.packet.candidate)?.0;
-        let version = records::positive_version(&meta)?;
-        ensure!(
-            review.execution_id.as_deref() == Some(id)
-                && meta["id"] == self.target_id
-                && meta["type"] == self.kind
-                && meta["doc_status"] == "draft",
-            "Invalid BRD save identity"
-        );
+        let (review, version) = save.revision(s, self)?;
         ensure!(
             review
                 .review
@@ -456,28 +347,18 @@ impl Selection {
         &self,
         w: &Workspace,
         s: &'a Session,
-        id: &str,
-        args: &Value,
-        result: &Value,
+        save: &DraftSave,
     ) -> Result<(&'a grounding::Observation, i64)> {
-        let (review, version) = self.reviewed_revision(w, s, id, result)?;
+        let (review, version) = self.current_revision(w, s, save)?;
         ensure!(
-            self.proposed_version(args)? == version,
+            self.proposed_version(&save.args)? == version,
             "BRD save belongs to a different decision or target"
         );
         ensure!(
-            self.confirmed_preview(result)
-                && review.packet.resolved_answers.contains_key(&self.question),
+            save.confirmed_preview() && review.packet.resolved_answers.contains_key(&self.question),
             "Missing selected BRD confirmation or answer"
         );
         Ok((review, version))
-    }
-
-    fn confirmed_preview(&self, result: &Value) -> bool {
-        let preview = &result["applied_preview"];
-        preview["id"].is_string()
-            && preview["path"] == self.target
-            && preview["confirmed_at"].is_string()
     }
 
     // The native writer may save ordinary BRDs directly. A selected revision
@@ -486,35 +367,19 @@ impl Selection {
         &self,
         w: &Workspace,
         s: &'a Session,
-        save: &continuation::DraftSave,
-        prior: &continuation::DraftSave,
+        save: &DraftSave,
+        prior: &DraftSave,
         selected: bool,
     ) -> Result<&'a grounding::Observation> {
-        let before = grilling::adoption::verified_review(
-            s,
-            &prior.execution_id,
-            &self.target,
-            &prior.result,
-        )?
-        .context("Missing predecessor review")?;
-        let meta = parse_note(&before.packet.candidate)?.0;
-        ensure!(
-            save.args["expected_hash"] == before.candidate_sha256
-                && meta["id"] == self.target_id
-                && meta["type"] == self.kind
-                && meta["doc_status"] == "draft",
-            "Broken revision lineage"
-        );
+        let meta = save.predecessor(s, prior, self)?;
         if selected {
             ensure!(
                 self.version == Some(records::positive_version(&meta)?),
                 "Wrong selected predecessor"
             );
-            return Ok(self
-                .confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?
-                .0);
+            return Ok(self.confirmed_revision(w, s, save)?.0);
         }
-        let (review, version) = self.reviewed_revision(w, s, &save.execution_id, &save.result)?;
+        let (review, version) = self.current_revision(w, s, save)?;
         // The reviewed candidate includes native provenance and may include
         // pending decisions. Compare the writer-normalized revision to those
         // verified bytes without re-rendering against today's workspace.
@@ -523,8 +388,7 @@ impl Selection {
             workspace::normalize_brd_revision(&mut proposed, &meta)? == version
                 && proposed["type"] == self.kind
                 && proposed["id"] == self.target_id
-                && (save.result.get("applied_preview").is_none()
-                    || self.confirmed_preview(&save.result)),
+                && (save.result.get("applied_preview").is_none() || save.confirmed_preview()),
             "Invalid ordinary BRD successor"
         );
         Ok(review)
@@ -673,14 +537,10 @@ impl Selection {
             {
                 continue;
             }
-            let mut positions = s
-                .tool_executions
-                .iter()
-                .filter(|(_, calls)| calls.values().any(|id| id == &call.call_id));
-            let Some((&index, _)) = positions.next() else {
+            let Some(index) = s.execution_index(&call.call_id) else {
                 return Ok(false);
             };
-            if positions.next().is_some() || !(start..at).contains(&index) {
+            if !(start..at).contains(&index) {
                 return Ok(false);
             }
             for (i, item) in s.history.iter().enumerate().take(at).skip(index + 1) {
@@ -702,14 +562,13 @@ impl Selection {
         w: &Workspace,
         s: &'a Session,
         start: usize,
-        save: &continuation::DraftSave,
+        save: &DraftSave,
     ) -> Result<&'a grounding::Observation> {
         ensure!(
             self.action == Action::Create && self.belongs_to(s, w, start)?,
             "Missing originating Question"
         );
-        let (review, _) =
-            self.confirmed_revision(w, s, &save.execution_id, &save.args, &save.result)?;
+        let (review, _) = self.confirmed_revision(w, s, save)?;
         Ok(review)
     }
 

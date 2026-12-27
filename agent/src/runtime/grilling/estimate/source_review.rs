@@ -42,13 +42,7 @@ impl Session {
             }
             let review = self.draft_reviews.iter().find(|r| {
                 r.call_id == a.review
-                    && r.state == "completed"
-                    && r.outcome == Some(grounding::ReviewOutcome::Supported)
-                    && r.packet.path == a.path
-                    && r.candidate_sha256 == a.after
-                    && r.packet.candidate_sha256 == a.after
-                    && hash(r.packet.candidate.as_bytes()) == a.after
-                    && r.packet.fingerprint().is_ok_and(|h| h == r.packet_sha256)
+                    && draft_history::supported_candidate(r, &a.path, &a.after).unwrap_or(false)
             })?;
             Some((a.path.as_str(), a.before.as_str(), review))
         })

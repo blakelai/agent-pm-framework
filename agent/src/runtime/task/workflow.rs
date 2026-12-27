@@ -1,7 +1,8 @@
 //! Project ordered deliverables from the accepted input and current local saves.
 //! The input index and the existing operation archive survive history compaction.
 use super::*;
-use continuation::{ArchivedSelection, DraftSave};
+use continuation::ArchivedSelection;
+use draft_history::DraftSave;
 use std::collections::BTreeMap;
 mod window;
 
@@ -43,87 +44,6 @@ fn requested(objective: &str) -> Option<Vec<&'static str>> {
 }
 
 impl Session {
-    // Replay the workflow's completed ledger writes in order. History can
-    // disprove a missing or reordered write, never authorize one by itself.
-    fn reviewed_lineage(
-        &self,
-        w: &Workspace,
-        saves: &[DraftSave],
-        operations: &[&ArchivedSelection],
-    ) -> bool {
-        let target = &operations[0].selection;
-        let Some(start) = self.chat_objective else {
-            return false;
-        };
-        let Ok(outputs) = target.saved_outputs(self, start) else {
-            return false;
-        };
-        if saves.len() != outputs.len()
-            || saves.iter().zip(outputs).any(|(save, (id, output))| {
-                id != save.execution_id
-                    || serde_json::from_str::<Value>(output).ok().as_ref() != Some(&save.result)
-            })
-        {
-            return false;
-        }
-
-        let mut adopted = 0;
-        let mut end = start;
-        for (i, save) in saves.iter().enumerate() {
-            let mut locations = self
-                .tool_executions
-                .iter()
-                .filter(|(_, calls)| calls.values().any(|id| id == &save.execution_id));
-            let Some((&index, _)) = locations.next() else {
-                return false;
-            };
-            if locations.next().is_some() || index < end || index >= self.history.len() {
-                return false;
-            }
-            let selected = self.selection_at(index);
-            if let Some((at, selection)) = selected {
-                let Some(child) = operations.get(adopted) else {
-                    return false;
-                };
-                let Some(range) = &child.history_range else {
-                    return false;
-                };
-                if at < end || range.end > self.history.len() {
-                    return false;
-                }
-                if range.start == at && range.contains(&index) && &child.selection == selection {
-                    end = range.end;
-                    adopted += 1;
-                } else if index >= range.start || !child.selection.same_decision(selection) {
-                    // A confirmed but unapplied attempt can precede a retry
-                    // of this exact decision. It cannot satisfy the child.
-                    return false;
-                }
-            }
-            if adopted == 0 && selected.is_none() {
-                continue;
-            }
-            let identity = selected.map_or(target, |(_, selection)| selection);
-            let review = if i == 0 {
-                identity.confirmed_create(w, self, start, save)
-            } else {
-                identity.archived_revision(w, self, save, &saves[i - 1], selected.is_some())
-            };
-            let Ok(review) = review else {
-                return false;
-            };
-            // A confirmed predecessor may predate adoption. Require each applied
-            // unit from its own adoption save through every subsequent revision.
-            if !operations[..adopted]
-                .iter()
-                .all(|child| child.selection.applied_in(w, review))
-            {
-                return false;
-            }
-        }
-        adopted == operations.len()
-    }
-
     pub(super) fn project_workflow(
         &self,
         w: &Workspace,
@@ -154,7 +74,7 @@ impl Session {
         let mut current = true;
         // Use one ledger and one domain inventory for the entire projection.
         let receipts = self.clarification_receipts(w)?;
-        let reviews = grilling::adoption::saves(w, self)?;
+        let reviews = self.reviewed_saves(w)?;
         let (findings, records, freshness) = crate::validation::inspect_inventory(w)?;
         for (&path, operations) in &children {
             if let Some(a) = task.artifacts.iter_mut().find(|a| a.path == path)
@@ -169,7 +89,7 @@ impl Session {
                         &review.packet_sha256,
                     )
                 })
-                && self.reviewed_lineage(w, &history[path], operations)
+                && self.reviewed_lineage(w, start, &history[path], operations)
             {
                 a.state = ArtifactState::Reflected;
             } else {
