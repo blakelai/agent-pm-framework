@@ -72,7 +72,7 @@ impl DraftSave {
         }
         let path = self.path()?;
         if let Some(r) = s.draft_reviews.iter().rev().find(|r| {
-            r.execution_id.as_deref().unwrap_or(&r.call_id) == self.execution_id
+            r.local_id() == self.execution_id
                 && r.packet.path == path
                 && self.result["grounding_review"]["packet_sha256"] == r.packet_sha256
         }) && let Some(sha) = self.result["sha256"].as_str()
@@ -136,6 +136,7 @@ pub(super) fn supported_candidate(
     sha: &str,
 ) -> Result<bool> {
     Ok(r.state == "completed"
+        && r.valid_terminal()
         && r.outcome == Some(grounding::ReviewOutcome::Supported)
         && r.packet.path == path
         && r.candidate_sha256 == sha

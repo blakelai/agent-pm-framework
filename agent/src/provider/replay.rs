@@ -103,7 +103,7 @@ fn primitive_message(item: &Value) -> Result<Value> {
     Ok(json!({"role":item["role"], "content":content}))
 }
 
-fn function(call: &Value) -> Result<(&str, &str)> {
+pub(crate) fn function(call: &Value) -> Result<(&str, &str)> {
     let field = if call["type"] == "function_call" {
         call
     } else {

@@ -1,7 +1,7 @@
 //! Transport only. The packet spec remains the local contract and the
 //! provider's schema dialect never participates in authorization.
 use super::*;
-use crate::config::{Protocol, ProviderConfig};
+use crate::config::ProviderConfig;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,10 +13,7 @@ pub(crate) enum WireFormat {
 
 impl WireFormat {
     pub(crate) fn for_profile(profile: &ProviderConfig) -> Self {
-        if profile.protocol == Protocol::Responses
-            && profile.tools
-            && profile.strict_grounding_review
-        {
+        if profile.strict_review() {
             Self::ResponsesStrictV1
         } else {
             Self::Legacy
@@ -72,8 +69,21 @@ impl WireFormat {
     pub(super) fn decode(self, packet: &Packet, mut value: Value) -> Result<Review> {
         let schema = self.spec(packet).parameters;
         if let Err(error) = tools::validate_arguments(&schema, &value) {
-            return Err(protocol::diagnose(packet, &schema, value, self)
-                .unwrap_or_else(|| error.context(ReviewFailure::Schema)));
+            let location = jsonschema::validator_for(&schema).ok().and_then(|v| {
+                v.validate(&value).err().map(|e| {
+                    protocol::Location::Schema(
+                        e.schema_path.to_string().chars().take(128).collect(),
+                    )
+                })
+            });
+            return Err(
+                protocol::diagnose(packet, &schema, value, self).unwrap_or_else(
+                    || match location {
+                        Some(at) => error.context(at).context(ReviewFailure::Schema),
+                        None => error.context(ReviewFailure::Schema),
+                    },
+                ),
+            );
         }
         self.canonicalize(packet, &mut value)
             .context(ReviewFailure::Schema)?;

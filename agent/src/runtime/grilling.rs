@@ -211,6 +211,11 @@ impl Phase {
         (digest == sha).then_some(*at)
     }
 
+    pub(super) fn is_source_review(&self, path: &str, call: &str) -> bool {
+        self.source_review
+            .as_ref()
+            .is_some_and(|(target, id)| target == path && id == call)
+    }
     pub(super) fn applying_source(&self) -> bool {
         self.source_journal.is_some()
     }

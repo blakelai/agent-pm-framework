@@ -159,7 +159,7 @@ impl Provider {
         Ok(Self { config, client })
     }
     pub(crate) fn require_review_tool(&self) -> bool {
-        self.config.tools && self.config.require_review_tool
+        self.config.requires_review_tool()
     }
     pub fn request_body(&self, system: &str, history: &[Value], tools: &[ToolSpec]) -> Value {
         let mut body = match self.config.protocol {
@@ -551,6 +551,15 @@ impl Decoder {
                         .clone();
                     for (i, item) in self.items.iter().enumerate() {
                         if item["type"] == "function_call" {
+                            // Compatible endpoints may omit item status. An explicit
+                            // unfinished call never inherits the envelope's success.
+                            if item
+                                .get("status")
+                                .is_some_and(|status| status != "completed")
+                            {
+                                self.finish_reason = Some("response.incomplete".into());
+                                bail!("Unfinished function call in completed response");
+                            }
                             self.calls.insert(
                                 i,
                                 Call {

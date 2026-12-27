@@ -110,9 +110,7 @@ impl Packet {
         reviewed_after: usize,
     ) -> Result<ReviewStep<'a>> {
         let digest = self.fingerprint()?;
-        let mut prior = observations
-            .iter()
-            .filter(|r| r.execution_id.as_deref().unwrap_or(&r.call_id) == execution);
+        let mut prior = observations.iter().filter(|r| r.local_id() == execution);
         let Some(first) = prior.next() else {
             return Ok(ReviewStep::Request);
         };
@@ -208,6 +206,33 @@ impl Packet {
     }
 }
 
+// Only locally generated schema paths and numeric coordinates can appear
+// alongside the public reason. Validation errors can contain the entire input.
+#[derive(Debug)]
+pub(super) enum Location {
+    Schema(String),
+    Prerequisite,
+    Deferred(Vec<usize>),
+    Lines {
+        source: usize,
+        start: usize,
+        end: usize,
+        total: usize,
+    },
+}
+
+impl std::fmt::Display for Location {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Prerequisite=>f.write_str("deferred_until must match the exact text of a ready material question in this review. Restate an open prerequisite in the same scope, keep the independent questions, and resubmit the corrected review."),
+            Self::Schema(path)=>write!(f,"schema {path}"),
+            Self::Deferred(units)=>write!(f,"Explicitly retain the outstanding decision as unknown. Check candidate units {units:?}"),
+            Self::Lines{source,start,end,total}=>write!(f,"Invalid source {source} lines {start}..{end} ({total} lines)"),
+        }
+    }
+}
+impl std::error::Error for Location {}
+
 impl ReviewTerminal {
     pub(crate) fn failure_message(&mut self, error: &anyhow::Error, source_review: bool) -> String {
         let reason = self.failure.get_or_insert_with(|| {
@@ -229,7 +254,14 @@ impl ReviewTerminal {
         } else {
             "Use /continue once to retry this candidate (may incur cost) or /discard-pending (CLI --discard-pending) to re-plan."
         };
-        format!("{reason}. Draft unwritten. {choices}")
+        let detail = if let Some(location) = error.downcast_ref::<Location>() {
+            format!(" ({location})")
+        } else if let Some(json) = error.downcast_ref::<serde_json::Error>() {
+            format!(" (line {}, column {})", json.line(), json.column())
+        } else {
+            String::new()
+        };
+        format!("{reason}{detail}. Draft unwritten. {choices}")
     }
 
     pub(crate) fn diagnose(
@@ -260,6 +292,29 @@ impl ReviewTerminal {
 }
 
 impl Observation {
+    pub(crate) fn local_id(&self) -> &str {
+        self.execution_id.as_deref().unwrap_or(&self.call_id)
+    }
+
+    // Before v0.2.8 there was no terminal record. Still replay those calls
+    // through the original schema and local semantic checks.
+    pub(crate) fn valid_terminal(&self) -> bool {
+        self.terminal
+            .as_ref()
+            .map_or(self.authorization_sha256.is_none(), |terminal| {
+                let t = &terminal.transport;
+                terminal.failure.is_none()
+                    && t.completed
+                    && t.terminal_received
+                    && !t.refusal
+                    && t.tool_calls == 1
+                    && matches!(
+                        (t.protocol.as_str(), t.finish.as_str()),
+                        ("responses", "completed") | ("chat_completions", "stop" | "tool_calls")
+                    )
+            })
+    }
+
     // Restricted reviews with blank evidence may still request a wording
     // correction. Replay only this precise failure, never a generic error.
     pub(crate) fn replays_rejected_wording(&self, packet: &Packet) -> Result<bool> {
@@ -271,6 +326,10 @@ impl Observation {
     }
 
     pub(crate) fn replay(&self, packet: &Packet) -> Result<&Review> {
+        ensure!(
+            self.valid_terminal(),
+            "Invalid review terminal. Discard the pending draft and re-plan."
+        );
         let review = self.review.as_ref().context("Missing completed review")?;
         let replay = parse_calls(packet, &self.saved_calls()?, self.wire_format).map_err(|_| {
             anyhow::anyhow!(

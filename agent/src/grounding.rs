@@ -1806,8 +1806,12 @@ fn decode_sources(
             let rows = &offsets[n - 1];
             ensure!(
                 start > 0 && start <= end && end <= rows.len(),
-                "Invalid source {n} lines {start}..{end} ({} lines)",
-                rows.len()
+                protocol::Location::Lines {
+                    source: n,
+                    start,
+                    end,
+                    total: rows.len()
+                }
             );
             let quote = &source.content[rows[start - 1].start..rows[end - 1].end];
             ensure!(
@@ -1919,11 +1923,14 @@ fn check_deferred_units(
             })
             .context("Missing pinned deferred Question")?;
         if let Some(units) = linked.get(&source.path) {
-            ensure!(
-                !units.is_disjoint(&unknown),
-                "Explicitly retain the outstanding decision as unknown. {id} is linked from candidate units {:?}. Review those units and separate the open decision onto its own linked line if mixed with supported claims. Do not assume the answer.",
-                units.iter().collect::<Vec<_>>()
-            );
+            if units.is_disjoint(&unknown) {
+                return Err(anyhow::Error::new(protocol::Location::Deferred(
+                    units.iter().copied().take(16).collect(),
+                )).context(format!(
+                    "Explicitly retain the outstanding decision as unknown. {id} is linked from candidate units {:?}. Review those units and separate the open decision onto its own linked line if mixed with supported claims. Do not assume the answer.",
+                    units.iter().collect::<Vec<_>>()
+                )));
+            }
         } else {
             ensure!(
                 !unknown.is_empty(),
@@ -2587,7 +2594,7 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
             if let Some(prerequisite) = &finding.deferred_until {
                 ensure!(
                     ready_questions.contains(prerequisite.trim()),
-                    "deferred_until must match the exact text of a ready material question in this review. Restate an open prerequisite in the same scope, keep the independent questions, and resubmit the corrected review."
+                    protocol::Location::Prerequisite
                 );
                 ensure!(
                     finding.question.is_none(),
@@ -2703,6 +2710,8 @@ pub struct ReviewTerminal {
 /// Persisted with the session, before dispatch. No review receipt is a capability.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) authorization_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<ReviewTerminal>,
     #[serde(default, skip_serializing_if = "WireFormat::legacy")]

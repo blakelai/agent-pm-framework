@@ -30,6 +30,14 @@ pub struct ProviderConfig {
     pub timeout_seconds: u64,
 }
 impl ProviderConfig {
+    pub(crate) fn requires_review_tool(&self) -> bool {
+        self.tools && self.require_review_tool
+    }
+
+    pub(crate) fn strict_review(&self) -> bool {
+        self.tools && self.protocol == Protocol::Responses && self.strict_grounding_review
+    }
+
     pub(crate) fn validate_reasoning_effort(&self) -> Result<()> {
         if self
             .reasoning_effort

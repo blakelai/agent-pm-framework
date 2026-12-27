@@ -1543,6 +1543,13 @@ impl Runtime {
                 "Draft dependencies changed. Discard this preview."
             );
         }
+        let observation = s
+            .draft_reviews
+            .iter()
+            .rev()
+            .find(|r| r.local_id() == call.local_id())
+            .context("Missing draft review")?;
+        self.verify_reviewed_draft(s, call, &observation.packet)?;
         if s.selection().is_some()
             || preview.scoped_prd
             || args["content"].as_str().is_some_and(|v| {
@@ -2068,9 +2075,11 @@ impl Runtime {
                 }
                 if call.name == "write_draft"
                     && s.draft_preview.is_none()
-                    && let Some(prior) = s.draft_reviews.iter().rev().find(|r| {
-                        r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
-                    })
+                    && let Some(prior) = s
+                        .draft_reviews
+                        .iter()
+                        .rev()
+                        .find(|r| r.local_id() == call.local_id())
                 {
                     for (path, pin) in prior.packet.pins() {
                         ensure!(
@@ -2362,9 +2371,9 @@ impl Runtime {
                     let packet = match prepare(s) {
                         Ok(packet) => packet,
                         Err(error)
-                            if s.draft_reviews.iter().any(|r| {
-                                r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
-                            }) =>
+                            if s.draft_reviews
+                                .iter()
+                                .any(|r| r.local_id() == call.local_id()) =>
                         {
                             return Err(error.context("Review inputs changed. Restore them or discard pending and re-plan."));
                         }
@@ -2434,7 +2443,7 @@ impl Runtime {
                         }
                     } else if let Some(prior) = s.draft_reviews.iter().rev().find(|r| {
                         r.state == "completed"
-                            && r.execution_id.as_deref().unwrap_or(&r.call_id) != call.local_id()
+                            && r.local_id() != call.local_id()
                             && r.packet_sha256 == fingerprint
                             && r.review.as_ref().is_some_and(|review| {
                                 matches!(review.decision, grounding::Decision::ReviseDraft)
@@ -2558,7 +2567,7 @@ impl Runtime {
                         .draft_reviews
                         .iter()
                         .rposition(|r| {
-                            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
+                            r.local_id() == call.local_id()
                                 && r.packet_sha256 == fingerprint
                                 && r.state == "completed"
                         })
@@ -2675,6 +2684,7 @@ impl Runtime {
                         ) {
                             Ok(preview) => {
                                 self.check_review_guidance(s, &call)?;
+                                self.verify_reviewed_draft(s, &call, &packet)?;
                                 s.await_confirmation(preview);
                                 return Ok(());
                             }
@@ -3132,24 +3142,12 @@ impl Runtime {
             .steering
             .last()
             .map_or(0, |receipt| receipt.requests_before_correction);
-        let context_sha256 = if call.execution_id.is_some() {
-            self.review_guidance_digest(s)?
-        } else {
-            String::new()
-        };
-        let prior = s
+        let (context_sha256, authorization_sha256) = self.review_authority(s, call, packet)?;
+        let attempt = 1 + s
             .draft_reviews
             .iter()
-            .filter(|r| r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id());
-        for r in prior.clone() {
-            ensure!(
-                r.terminal
-                    .as_ref()
-                    .is_none_or(|t| t.transport.context_sha256 == context_sha256),
-                "Review instructions changed. Restore them or discard pending and re-plan."
-            );
-        }
-        let attempt = 1 + prior.count();
+            .filter(|r| r.local_id() == call.local_id())
+            .count();
         let mut history = vec![];
         match packet.review_step(&s.draft_reviews, call.local_id(), &scopes, reviewed_after)? {
             grounding::ReviewStep::Reuse(review) => return Ok(Some(review.clone())),
@@ -3183,6 +3181,7 @@ impl Runtime {
             failure: None,
         };
         s.draft_reviews.push(grounding::Observation {
+            authorization_sha256,
             terminal: Some(terminal.clone()),
             wire_format,
             call_id: call.id.clone(),
@@ -3280,7 +3279,16 @@ impl Runtime {
             } else {
                 message.clone()
             });
-            error.context(message)
+            // Only typed control flow and local HTTP hints may cross the
+            // public diagnostic boundary. Validator chains quote input.
+            if error.is::<crate::provider::HttpRejection>()
+                || error.is::<grounding::RejectedWording>()
+                || (attempt == 1 && grounding::repairable(&error))
+            {
+                error.context(message)
+            } else {
+                anyhow::anyhow!(message)
+            }
         });
         observation.terminal = Some(terminal);
         self.save(s)?;
@@ -3291,6 +3299,7 @@ impl Runtime {
             && reviewed.as_ref().err().is_none_or(grounding::repairable)
         {
             self.check_review_guidance(s, call)?;
+            self.review_authority(s, call, packet)?;
         }
         Ok(Some(reviewed?))
     }
