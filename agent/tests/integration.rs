@@ -11495,6 +11495,68 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                             save(changed, &bytes);
                         }
                         assert_eq!(status(), "reflected");
+
+                        // The native renewal above superseded the original seed.
+                        // A subsequent local execution can't borrow its packet,
+                        // even when the saved bytes and packet digest repeat.
+                        let written_after_drift = modified();
+                        let observe = || async {
+                            let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                                .arg("--vault")
+                                .arg(&w.root)
+                                .args(["eval", "observe", "--case", "brownfield", "--fixed"])
+                                .output()
+                                .await
+                                .unwrap();
+                            assert!(
+                                out.status.success(),
+                                "{}",
+                                String::from_utf8_lossy(&out.stderr)
+                            );
+                            let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+                            report["questions"][2]["adoption"][0]["state"].clone()
+                        };
+                        let record = |execution: &str, path: &str| {
+                            let args = json!({"path":path,"expected_hash":pin(path)["sha256"],"content":w.read(path).unwrap()});
+                            let receipt = json!({"status":"draft_saved","sha256":pin(path)["sha256"],"grounding_review":{"packet_sha256":last.packet_sha256}});
+                            store
+                                .begin_call(&id, execution, "write_draft", &args.to_string())
+                                .unwrap();
+                            store
+                                .finish_call(&id, execution, "completed", &receipt.to_string())
+                                .unwrap();
+                        };
+                        record("later-sibling", qa);
+                        assert_eq!(observe().await, "reflected");
+                        record("later-local", case);
+                        assert_eq!(observe().await, "pending");
+                        assert_eq!(status(), "pending");
+
+                        // Fork the ledger fixture with a supported ordinary
+                        // review that does not apply this decision. Only its
+                        // local ID and verified request order can settle credit.
+                        let original = load();
+                        let mut ordinary = last.clone();
+                        ordinary.execution_id = Some("later-local".into());
+                        ordinary.call_id = "reused-wire".into();
+                        for unit in &mut ordinary.review.as_mut().unwrap().assessments {
+                            unit.applies_decisions.clear();
+                        }
+                        for (number, expected) in [
+                            (last.request_number - 1, "reflected"),
+                            (last.request_number, "pending"),
+                            (last.request_number + 1, "pending"),
+                        ] {
+                            let mut fork = original.clone();
+                            ordinary.request_number = number;
+                            fork.draft_reviews.push(ordinary.clone());
+                            store.save(&id, &fork).unwrap();
+                            assert_eq!(status(), expected);
+                        }
+                        store.save(&id, &original).unwrap();
+                        assert_eq!(w.read(case).unwrap(), last.packet.candidate);
+                        assert_eq!(modified(), written_after_drift);
+                        assert_eq!(requests.lock().unwrap().len(), count);
                     }
                     continue;
                 }

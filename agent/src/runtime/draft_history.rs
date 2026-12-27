@@ -170,10 +170,15 @@ impl Session {
         &'a self,
         w: &'a Workspace,
     ) -> Result<BTreeMap<String, &'a grounding::Observation>> {
-        let mut saved = BTreeMap::new();
-        if self.draft_reviews.is_empty() {
-            return Ok(saved);
+        enum Latest<'a> {
+            Reviewed(&'a grounding::Observation),
+            Initial(String),
+            Unverified,
         }
+        if self.draft_reviews.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut latest = BTreeMap::new();
         let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
         for call in store.calls(&self.id)? {
             if call.name != "write_draft" || call.status != "completed" {
@@ -184,23 +189,44 @@ impl Session {
                 continue;
             };
             let path = save.path()?;
-            // Even an identical hash cannot carry credit across executions.
-            saved.remove(path);
-            if let Some(r) = save.review(self)? {
-                saved.insert(path.to_owned(), r);
-            }
-        }
-        // Source renewal commits in the session, without another write_draft call.
-        // Both routes share the same ordered review log. A later ordinary save wins.
-        for (path, _, review) in self.committed_source_changes(w) {
-            if saved
-                .get(path)
-                .is_none_or(|prior| prior.request_number < review.request_number)
+            // Ledger order decides which ordinary execution counts. Keep a
+            // missing proof distinct from a path with no ordinary writes.
+            let tip = if let Some(review) = save.review(self)? {
+                Latest::Reviewed(review)
+            } else if !latest.contains_key(path)
+                && save.args.get("expected_hash") == Some(&Value::Null)
+                && save.result.get("grounding_review").is_none()
+                && let Some(sha) = save.result["sha256"].as_str()
             {
-                saved.insert(path.to_owned(), review);
+                // A legacy create has no review ordinal. It can only be
+                // the input to a confirmed renewal, never proof on its own.
+                Latest::Initial(sha.to_owned())
+            } else {
+                Latest::Unverified
+            };
+            latest.insert(path.to_owned(), tip);
+        }
+        // Renewals have no ledger ordinal. Compare verified review requests
+        // across routes, never a ledger ID with a request number. An unmatched
+        // successor cannot be ordered by borrowing an older review's hash.
+        for (path, before, review) in self.committed_source_changes(w) {
+            let newer = match latest.get(path) {
+                None => true,
+                Some(Latest::Reviewed(prior)) => prior.request_number < review.request_number,
+                Some(Latest::Initial(sha)) => sha == before,
+                Some(Latest::Unverified) => false,
+            };
+            if newer {
+                latest.insert(path.to_owned(), Latest::Reviewed(review));
             }
         }
-        Ok(saved)
+        Ok(latest
+            .into_iter()
+            .filter_map(|(path, tip)| match tip {
+                Latest::Reviewed(review) => Some((path, review)),
+                _ => None,
+            })
+            .collect())
     }
 
     // A later review can have an identical packet but a different judgment.
