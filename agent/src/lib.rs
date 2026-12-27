@@ -1,3 +1,5 @@
+include!(concat!(env!("OUT_DIR"), "/messages.rs"));
+
 pub mod approval;
 pub mod backup;
 pub mod baselines;

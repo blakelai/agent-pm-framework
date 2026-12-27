@@ -41,7 +41,7 @@ pub struct Form {
 impl Form {
     pub fn inputs_changed(&mut self) {
         self.preview = None;
-        self.message = "Project files changed. Your draft is retained; review again. If this record changed, discard and reopen it to reconcile.".into();
+        self.message = msg!(form.project_files_changed_your_draft_is).into();
     }
     pub fn proposed(edit: Edit) -> Self {
         let mut form = Self::new(edit);
@@ -126,7 +126,7 @@ impl Form {
             return;
         };
         if self.readonly(e) {
-            self.message = "Locator pinned to the selected claim".into();
+            self.message = msg!(form.locator_pinned_to_the_selected_claim).into();
             return;
         }
         match e.target {
@@ -245,7 +245,7 @@ impl Form {
                     if self.editing {
                         self.editing = false;
                         self.load();
-                        self.message = "Field changes reverted; other edits remain".into();
+                        self.message = msg!(form.field_changes_reverted_other_edits_remain).into();
                     } else {
                         return self.leave();
                     }
@@ -411,7 +411,7 @@ impl Form {
             .split(area);
         if self.material.is_some() {
             let header = format!(
-                "Material review · {}\nEnter edit · Tab finish\nA advanced · C correction · Esc back",
+                msg!(fmt form.material_review_enter_edit_tab_finish),
                 self.edit.review_metadata().unwrap()["target_id"]
                     .as_str()
                     .unwrap_or("?")
@@ -435,9 +435,9 @@ impl Form {
                 && let Some(line) = parts[0].rows().next_back()
             {
                 let label = if mode == Some("draft") {
-                    "Confirm draft [Enter]"
+                    msg!(form.confirm_draft_enter)
                 } else {
-                    "Confirm record [Enter]"
+                    msg!(form.confirm_record_enter)
                 };
                 self.confirm_button = Rect {
                     width: line.width.min(label.len() as u16),
@@ -448,14 +448,32 @@ impl Form {
                     self.confirm_button,
                 );
             }
-            for (i, label) in ["^S Draft", "^R Record", "^D Discard"].iter().enumerate() {
+            for (i, label) in [
+                msg!(form.s_draft),
+                msg!(form.r_record),
+                msg!(form.d_discard),
+            ]
+            .iter()
+            .enumerate()
+            {
                 f.render_widget(
                     Paragraph::new(*label).style(Style::default().fg(Color::Cyan)),
                     buttons[i],
                 );
             }
         } else {
-            f.render_widget(Paragraph::new(format!("{} {}\nEnter/Tab edits a field · Esc reverts current field / returns · blank values stay unknown",if self.preview.is_some(){"Review"}else{"Edit"},self.edit.description())),parts[0]);
+            f.render_widget(
+                Paragraph::new(format!(
+                    msg!(fmt form.enter_tab_edits_a_field_esc),
+                    if self.preview.is_some() {
+                        msg!(form.review)
+                    } else {
+                        msg!(form.edit)
+                    },
+                    self.edit.description()
+                )),
+                parts[0],
+            );
             let buttons = Layout::default()
                 .direction(Direction::Horizontal)
                 .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
@@ -464,21 +482,21 @@ impl Form {
             self.discard_button = buttons[1];
             f.render_widget(
                 Paragraph::new(if self.preview.is_some() {
-                    "[Ctrl+S Save reviewed changes]"
+                    msg!(form.ctrl_s_save_reviewed_changes)
                 } else {
-                    "[Ctrl+S Review changes]"
+                    msg!(form.ctrl_s_review_changes)
                 })
                 .style(Style::default().fg(Color::Cyan)),
                 buttons[0],
             );
             f.render_widget(
-                Paragraph::new("[Ctrl+D Discard / close]")
+                Paragraph::new(msg!(form.ctrl_d_discard_close))
                     .style(Style::default().fg(Color::Yellow)),
                 buttons[1],
             );
         }
         let message = if self.discard {
-            "Discard unsaved changes? Y confirms · N / Esc keeps editing"
+            msg!(form.discard_unsaved_changes_y_confirms_n)
         } else {
             &self.message
         };
@@ -495,26 +513,26 @@ impl Form {
         if let Some(preview) = &self.preview {
             self.content_area = parts[1];
             let mut lines = vec![
-                Line::from(format!("Destination: {}", preview.path)),
+                Line::from(format!(msg!(fmt form.destination), preview.path)),
                 Line::from(match self.edit.review_metadata() {
                     Some(m) if m["workflow_status"] == "recorded" => {
-                        "Record review? Enter confirms. Esc returns."
+                        msg!(form.record_review_enter_confirms_esc_returns)
                     }
-                    Some(_) => "Save draft? Enter confirms. Esc returns.",
-                    None => "No data is written until Ctrl+S. Esc returns to the form.",
+                    Some(_) => msg!(form.save_draft_enter_confirms_esc_returns),
+                    None => msg!(form.no_data_is_written_until_ctrl),
                 }),
                 Line::default(),
             ];
             for warning in &preview.warnings {
                 lines.push(Line::styled(
-                    format!("Note: {warning}"),
+                    format!(msg!(fmt form.note), warning = warning),
                     Style::default().fg(Color::Yellow),
                 ));
             }
             lines.push(Line::default());
             if !preview.planning_changes.is_empty() {
                 lines.push(Line::styled(
-                    "Planning impact",
+                    msg!(form.planning_impact),
                     Style::default().fg(Color::Cyan),
                 ));
                 for change in &preview.planning_changes {
@@ -566,9 +584,9 @@ impl Form {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(if self.material.is_some() {
-                "Material review"
+                msg!(form.material_review)
             } else {
-                "Fields / table rows"
+                msg!(form.fields_table_rows)
             });
         self.fields_area = block.inner(panes[0]);
         f.render_widget(block, panes[0]);

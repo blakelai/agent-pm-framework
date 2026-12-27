@@ -56,7 +56,7 @@ pub struct Report {
 fn cancelled(cancel: &CancellationToken) -> Result<()> {
     ensure!(
         !cancel.is_cancelled(),
-        "Recovery operation cancelled before publication"
+        msg!(backup.recovery_operation_cancelled_before_publication)
     );
     Ok(())
 }
@@ -75,7 +75,7 @@ fn private(path: &Path, directory: bool) -> Result<()> {
 fn safe_path(path: &str) -> Result<()> {
     ensure!(
         !path.is_empty() && path.len() <= 4096,
-        "Invalid backup path length"
+        msg!(backup.invalid_backup_path_length)
     );
     ensure!(
         !path.contains(['\\', ':'])
@@ -83,7 +83,7 @@ fn safe_path(path: &str) -> Result<()> {
             && path
                 .split('/')
                 .all(|c| !c.is_empty() && c != "." && c != ".."),
-        "Unsafe backup path: {path:?}"
+        format!(msg!(fmt backup.unsafe_backup_path), path = path)
     );
     Ok(())
 }
@@ -114,25 +114,25 @@ fn inventory(workspace: &Workspace, sessions: bool) -> Result<Vec<String>> {
             .path()
             .strip_prefix(&workspace.root)?
             .to_str()
-            .context("Backup requires UTF-8 paths")?;
+            .context(msg!(backup.backup_requires_utf_paths))?;
         safe_path(path)?;
         ensure!(
             !entry.file_type().is_symlink(),
-            "Backup cannot include symlinks: {path}"
+            format!(msg!(fmt backup.backup_cannot_include_symlinks), path = path)
         );
         if entry.file_type().is_dir() {
             continue;
         }
         ensure!(
             entry.file_type().is_file(),
-            "Backup requires regular files: {path}"
+            format!(msg!(fmt backup.backup_requires_regular_files), path = path)
         );
         if Category::of(Path::new(path)).in_project_backup() {
             paths.push(path.to_string());
         }
         ensure!(
             paths.len() <= MAX_FILES,
-            "Backup exceeds the file-count limit"
+            msg!(backup.backup_exceeds_the_file_count_limit)
         );
     }
     if sessions {
@@ -141,7 +141,7 @@ fn inventory(workspace: &Workspace, sessions: bool) -> Result<Vec<String>> {
     paths.sort();
     ensure!(
         REQUIRED.iter().all(|p| paths.iter().any(|v| v == p)),
-        "Backup requires Project.md and Settings.md"
+        msg!(backup.backup_requires_project_md_and_settings)
     );
     Ok(paths)
 }
@@ -149,19 +149,20 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
         meta.is_file() && !meta.file_type().is_symlink(),
-        "Expected a regular file: {}",
-        path.display()
+        format!(msg!(fmt backup.expected_a_regular_file), path.display())
     );
     ensure!(
         meta.len() <= limit,
-        "Backup file exceeds its size limit: {}",
-        path.display()
+        format!(
+            msg!(fmt backup.backup_file_exceeds_its_size_limit),
+            path.display()
+        )
     );
     let mut bytes = vec![];
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
-        "Backup file grew beyond its size limit"
+        msg!(backup.backup_file_grew_beyond_its_size)
     );
     Ok(bytes)
 }
@@ -218,16 +219,16 @@ pub(crate) fn create_locked(
         .canonicalize()?;
     ensure!(
         !parent.starts_with(&workspace.root),
-        "Store backups outside the source Vault"
+        msg!(backup.store_backups_outside_the_source_vault)
     );
     let output = parent.join(
         output
             .file_name()
-            .context("Backup output needs a filename")?,
+            .context(msg!(backup.backup_output_needs_a_filename))?,
     );
     ensure!(
         !output.try_exists()? && fs::symlink_metadata(&output).is_err(),
-        "Backup output already exists"
+        msg!(backup.backup_output_already_exists)
     );
     let paths = inventory(workspace, include_sessions)?;
     let temporary = NamedTempFile::new_in(&parent)?;
@@ -254,11 +255,11 @@ pub(crate) fn create_locked(
         total += bytes.len() as u64;
         ensure!(
             bytes.len() as u64 <= MAX_FILE && total <= MAX_TOTAL,
-            "Backup exceeds its byte limit"
+            msg!(backup.backup_exceeds_its_byte_limit)
         );
         ensure!(
             manifest.files.len() < MAX_FILES,
-            "Backup exceeds the file-count limit"
+            msg!(backup.backup_exceeds_the_file_count_limit)
         );
         zip.start_file(format!("vault/{path}"), options)?;
         zip.write_all(bytes)?;
@@ -285,7 +286,7 @@ pub(crate) fn create_locked(
     let data = serde_json::to_vec_pretty(&manifest)?;
     ensure!(
         data.len() as u64 <= MAX_MANIFEST,
-        "Backup manifest exceeds its size limit"
+        msg!(backup.backup_manifest_exceeds_its_size_limit)
     );
     zip.start_file(MANIFEST, options)?;
     zip.write_all(&data)?;
@@ -293,21 +294,23 @@ pub(crate) fn create_locked(
     // External editors do not honor the process lock. Detect changed bytes and inventory before publishing.
     ensure!(
         paths == inventory(workspace, include_sessions)?,
-        "Project files changed during backup; retry with editors paused"
+        msg!(backup.project_files_changed_during_backup_retry)
     );
     for entry in manifest.files.iter().filter(|e| e.path != RUNTIME) {
         cancelled(cancel)?;
         ensure!(
             hash(&read_file(&workspace.path(&entry.path)?, MAX_FILE)?) == entry.sha256,
-            "Project file changed during backup: {}",
-            entry.path
+            format!(
+                msg!(fmt backup.project_file_changed_during_backup),
+                entry.path
+            )
         );
     }
     check_cancellable(temporary.path(), cancel)?;
     cancelled(cancel)?;
     temporary
         .persist_noclobber(&output)
-        .context("Cannot publish backup without overwriting an existing file")?;
+        .context(msg!(backup.cannot_publish_backup_without_overwriting_an))?;
     Ok(report(output, &manifest, include_sessions))
 }
 
@@ -315,39 +318,39 @@ fn archive(path: &Path) -> Result<ZipArchive<File>> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
         meta.is_file() && !meta.file_type().is_symlink(),
-        "Backup must be a regular archive file"
+        msg!(backup.backup_must_be_a_regular_archive)
     );
     ensure!(
         meta.len() <= MAX_TOTAL + MAX_MANIFEST + 32 * 1024 * 1024,
-        "Backup archive exceeds its size limit"
+        msg!(backup.backup_archive_exceeds_its_size_limit)
     );
     // Our bounded format needs neither ZIP64 nor multipart archives/comments. Inspect the
     // fixed trailer before the ZIP reader allocates its directory (which deduplicates names).
     let mut file = File::open(path)?;
-    ensure!(meta.len() >= 22, "Truncated backup archive");
+    ensure!(meta.len() >= 22, msg!(backup.truncated_backup_archive));
     file.seek(SeekFrom::End(-22))?;
     let mut trailer = [0u8; 22];
     file.read_exact(&mut trailer)?;
     ensure!(
         &trailer[..4] == b"PK\x05\x06" && trailer[4..8] == [0; 4] && trailer[20..22] == [0; 2],
-        "Unsupported backup ZIP trailer"
+        msg!(backup.unsupported_backup_zip_trailer)
     );
     let count = u16::from_le_bytes(trailer[10..12].try_into()?) as usize;
     ensure!(
         trailer[8..10] == trailer[10..12] && count <= MAX_FILES + 1,
-        "Invalid backup entry count"
+        msg!(backup.invalid_backup_entry_count)
     );
     let size = u32::from_le_bytes(trailer[12..16].try_into()?) as u64;
     let start = u32::from_le_bytes(trailer[16..20].try_into()?) as u64;
     ensure!(
         size <= 16 * 1024 * 1024 && start + size == meta.len() - 22,
-        "Invalid or oversized backup directory"
+        msg!(backup.invalid_or_oversized_backup_directory)
     );
     file.rewind()?;
     let zip = ZipArchive::new(file)?;
     ensure!(
         zip.len() == count && zip.offset() == 0,
-        "Duplicate entries or unsupported archive prefix"
+        msg!(backup.duplicate_entries_or_unsupported_archive_prefix)
     );
     Ok(zip)
 }
@@ -355,23 +358,29 @@ fn read_entry(zip: &mut ZipArchive<File>, name: &str, limit: u64) -> Result<Vec<
     let file = zip.by_name(name)?;
     ensure!(
         file.is_file() && !file.encrypted(),
-        "Unsupported backup entry: {name}"
+        format!(msg!(fmt backup.unsupported_backup_entry), name = name)
     );
     if let Some(mode) = file.unix_mode() {
         ensure!(
             mode & 0o170000 == 0 || mode & 0o170000 == 0o100000,
-            "Backup entry is not a regular file: {name}"
+            format!(msg!(fmt backup.backup_entry_is_not_a_regular), name = name)
         );
     }
     ensure!(
         file.size() <= limit,
-        "Backup entry exceeds its declared limit: {name}"
+        format!(
+            msg!(fmt backup.backup_entry_exceeds_its_declared_limit),
+            name = name
+        )
     );
     let mut bytes = vec![];
     file.take(limit + 1).read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
-        "Backup entry expands beyond its limit: {name}"
+        format!(
+            msg!(fmt backup.backup_entry_expands_beyond_its_limit),
+            name = name
+        )
     );
     Ok(bytes)
 }
@@ -380,25 +389,29 @@ fn manifest(zip: &mut ZipArchive<File>) -> Result<Manifest> {
     let mut folded = BTreeSet::new();
     for i in 0..zip.len() {
         let entry = zip.by_index(i)?;
-        let name = std::str::from_utf8(entry.name_raw()).context("Backup paths must be UTF-8")?;
+        let name =
+            std::str::from_utf8(entry.name_raw()).context(msg!(backup.backup_paths_must_be_utf))?;
         safe_path(name)?;
         ensure!(
             names.insert(name.to_string()) && folded.insert(name.to_lowercase()),
-            "Duplicate or case-colliding backup path: {name}"
+            format!(
+                msg!(fmt backup.duplicate_or_case_colliding_backup_path),
+                name = name
+            )
         );
     }
     let manifest: Manifest = serde_json::from_slice(&read_entry(zip, MANIFEST, MAX_MANIFEST)?)?;
     ensure!(
         (manifest.format == FORMAT || manifest.format == RETENTION_FORMAT)
             && manifest.scope == SCOPE,
-        "Unsupported backup format or scope; no automatic migration is available"
+        msg!(backup.unsupported_backup_format_or_scope_no)
     );
     ensure!(
         !manifest.app_version.is_empty() && manifest.app_version.len() < 100,
-        "Missing or invalid backup application version"
+        msg!(backup.missing_or_invalid_backup_application_version)
     );
     chrono::DateTime::parse_from_rfc3339(&manifest.created_at)
-        .context("Invalid backup creation time")?;
+        .context(msg!(backup.invalid_backup_creation_time))?;
     let mut expected = BTreeSet::from([MANIFEST.to_string()]);
     let mut total = 0u64;
     for entry in &manifest.files {
@@ -409,43 +422,48 @@ fn manifest(zip: &mut ZipArchive<File>) -> Result<Manifest> {
                     && (entry.path == RUNTIME
                         || manifest.format == RETENTION_FORMAT
                             && retained::private_path(&entry.path))),
-            "Path is outside the backup scope: {}",
-            entry.path
+            format!(
+                msg!(fmt backup.path_is_outside_the_backup_scope),
+                entry.path
+            )
         );
         ensure!(
             expected.insert(format!("vault/{}", entry.path)),
-            "Duplicate manifest entry"
+            msg!(backup.duplicate_manifest_entry)
         );
         ensure!(
             entry.bytes <= MAX_FILE,
-            "Backup file exceeds the 50 MiB limit"
+            msg!(backup.backup_file_exceeds_the_mib_limit)
         );
         total = total
             .checked_add(entry.bytes)
-            .context("Backup size overflow")?;
-        ensure!(total <= MAX_TOTAL, "Backup exceeds the 1 GiB total limit");
+            .context(msg!(backup.backup_size_overflow))?;
+        ensure!(
+            total <= MAX_TOTAL,
+            msg!(backup.backup_exceeds_the_gib_total_limit)
+        );
         ensure!(
             entry.sha256.len() == 64
                 && entry
                     .sha256
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "Invalid backup SHA-256"
+            msg!(backup.invalid_backup_sha)
         );
     }
     ensure!(
         names == expected,
-        "Backup contains missing or unexpected entries"
+        msg!(backup.backup_contains_missing_or_unexpected_entries)
     );
     ensure!(
         REQUIRED
             .iter()
             .all(|p| expected.contains(&format!("vault/{p}"))),
-        "Backup is missing Project.md or Settings.md"
+        msg!(backup.backup_is_missing_project_md_or)
     );
     ensure!(
         manifest.includes_sessions == expected.contains(&format!("vault/{RUNTIME}")),
-        "Runtime inclusion does not match the manifest"
+        msg!(backup.runtime_inclusion_does_not_match_the)
     );
     Ok(manifest)
 }
@@ -460,8 +478,7 @@ fn verify(
         let bytes = read_entry(zip, &format!("vault/{}", entry.path), entry.bytes)?;
         ensure!(
             bytes.len() as u64 == entry.bytes && hash(&bytes) == entry.sha256,
-            "Backup integrity mismatch: {}",
-            entry.path
+            format!(msg!(fmt backup.backup_integrity_mismatch), entry.path)
         );
         if retained::private_path(&entry.path) {
             retained::verify(&entry.path, &bytes, true)?;
@@ -476,7 +493,7 @@ fn verify(
                 continue;
             }
             let path = root.join(&entry.path);
-            let parent = path.parent().context("Missing restore parent")?;
+            let parent = path.parent().context(msg!(backup.missing_restore_parent))?;
             fs::create_dir_all(parent)?;
             for ancestor in parent.ancestors().take_while(|p| p.starts_with(root)) {
                 private(ancestor, true)?;
@@ -528,25 +545,28 @@ pub(crate) fn restore_cancellable(
     cancelled(cancel)?;
     let parent = parent
         .canonicalize()
-        .context("Restore parent must already exist")?;
-    ensure!(parent.is_dir(), "Restore parent must be a directory");
+        .context(msg!(backup.restore_parent_must_already_exist))?;
+    ensure!(
+        parent.is_dir(),
+        msg!(backup.restore_parent_must_be_a_directory)
+    );
     ensure!(
         !parent
             .ancestors()
             .any(|p| p.join("00_Governance/Project.md").is_file()),
-        "Restore outside existing project Vaults"
+        msg!(backup.restore_outside_existing_project_vaults)
     );
     let mut zip = archive(path)?;
     let manifest = manifest(&mut zip)?;
     if let Some(expected) = expected_manifest {
         ensure!(
             report(path.into(), &manifest, manifest.includes_sessions).manifest_sha256 == expected,
-            "Backup changed after review; check it again before restoring"
+            msg!(backup.backup_changed_after_review_check_it)
         );
     }
     ensure!(
         !include_sessions || manifest.includes_sessions,
-        "This backup does not contain sessions"
+        msg!(backup.this_backup_does_not_contain_sessions)
     );
     let staging = tempfile::Builder::new()
         .prefix("pm-restored-")

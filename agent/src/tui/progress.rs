@@ -16,7 +16,7 @@ pub(super) struct Progress {
 impl Progress {
     pub fn start(&mut self) {
         *self = Self {
-            label: "Preparing conversation".into(),
+            label: msg!(progress.preparing_conversation).into(),
             started: Some(Instant::now()),
             active: true,
             ..Self::default()
@@ -33,7 +33,7 @@ impl Progress {
         }
     }
     pub fn cancel(&mut self) {
-        self.label = "Stopping · waiting for the operation outcome".into();
+        self.label = msg!(progress.stopping_waiting_for_the_operation_outcome).into();
         self.stopping = true;
         self.active = true;
     }
@@ -47,16 +47,18 @@ impl Progress {
     }
     pub fn session(&mut self, status: &Status) {
         self.finish(match status {
-            Status::Ready => "Ready",
-            Status::Running => "Interrupted · inspect the saved session before continuing",
-            Status::Completed => "Turn finished",
-            Status::WaitingClarification => "Waiting for clarification",
-            Status::WaitingApproval => "Waiting for approval · choose an option below",
-            Status::WaitingDraftReview => "Waiting for draft review · review the proposed changes",
-            Status::NeedsReconciliation => "Outcome unconfirmed · inspect the saved diagnostic",
-            Status::Failed => "Failed · expand the error for details",
-            Status::Cancelled => "Cancelled",
-            Status::LimitReached => "Session limit reached · review /budget",
+            Status::Ready => msg!(progress.ready),
+            Status::Running => msg!(progress.interrupted_inspect_the_saved_session_before),
+            Status::Completed => msg!(progress.turn_finished),
+            Status::WaitingClarification => msg!(progress.waiting_for_clarification),
+            Status::WaitingApproval => msg!(progress.waiting_for_approval_choose_an_option),
+            Status::WaitingDraftReview => msg!(progress.waiting_for_draft_review_review_the),
+            Status::NeedsReconciliation => {
+                msg!(progress.outcome_unconfirmed_inspect_the_saved_diagnostic)
+            }
+            Status::Failed => msg!(tui.failed_expand_the_error_for_details),
+            Status::Cancelled => msg!(progress.cancelled),
+            Status::LimitReached => msg!(progress.session_limit_reached_review_budget),
         });
     }
     pub fn visible(&self) -> bool {
@@ -84,12 +86,12 @@ impl Progress {
         };
         let elapsed = self.started.map_or(self.elapsed, |t| t.elapsed()).as_secs();
         let label = if self.label.is_empty() {
-            "Preparing conversation"
+            msg!(progress.preparing_conversation)
         } else {
             &self.label
         };
         let suffix = if width >= 45 && self.active && !self.stopping && show_cancel_hint {
-            format!(" · {elapsed}s · Esc cancel")
+            format!(msg!(fmt progress.s_esc_cancel), elapsed = elapsed)
         } else if width >= 30 && self.started.is_some() {
             format!(" · {elapsed}s")
         } else {

@@ -1,0 +1,20 @@
+{
+  "questions_unavailable_r_retries_from_current": "# Questions unavailable\n\n{p}\n\nR retries from current files.",
+  "no_recorded_questions_this_does_not": "# No recorded questions\n\nThis does not establish that all requirements are complete.",
+  "scope_and_state": "# {}\n\n{}\n\n## Scope and state\n\n",
+  "legacy_question_scope_was_not_recorded": "\nLegacy question: scope was not recorded. Its originating session retains the original draft block. No project-wide scope is inferred.\n",
+  "unavailable_checks": "\n## Unavailable checks\n\n{p}\n",
+  "dependent_writes_may_be_blocked_repair": "\nDependent writes may be blocked. Repair the question or review its forced withdrawal in Chat with `/force-withdraw-question {}`.\n",
+  "affected_documents": "\n## Affected documents\n\n",
+  "no_affected_paths_available_check_state": "No affected paths available; check state and errors above.\n",
+  "recorded_question_actual_response": "\n## Recorded question\n\n{}\n\n## Actual response\n\n{}\n",
+  "no_current_verified_response_source_is": "No current, verified response source is available.",
+  "recorded_resolution": "\n## Recorded resolution\n\n{r}\n",
+  "the_clarification_request_is_closed_its": "\nThe clarification request is closed. Its missing information remains unknown.\n",
+  "next_action_return_to_chat_resume": "\n## Next action\n\nReturn to Chat, resume the originating session if needed, then use `/answer {id} TEXT` or open F12 to answer, defer or withdraw it. Receipt alone does not resolve a question. `/continue-independent` resumes supported independent work without supplying an answer. Semantic sufficiency still needs review.\n",
+  "questions_loaded_explicit_scope_and_recorded": "Questions · loaded {}\nExplicit scope and recorded dependencies; missing information stays open.",
+  "questions": "Questions",
+  "scope_evidence_and_response": "Scope, evidence and response",
+  "o_open_note": " O Open note ",
+  "r_refresh": " R Refresh "
+}

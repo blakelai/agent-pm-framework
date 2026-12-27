@@ -15,31 +15,51 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub(super) fn action(call: &Call) -> String {
     let args = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     match call.name.as_str() {
-        "query_context" => format!("Read project context · {}", text(&args, "query")),
-        "system_context" => format!("Find system context · {}", text(&args, "query")),
-        "delegate_research" => format!("Research · {}", text(&args, "objective")),
-        "query_documents_v2" => "Find project documents".into(),
-        "list_consolidation_candidates" => "Find notes for consolidation review".into(),
-        "list_documents" => "List project documents".into(),
-        "search_documents" => format!("Search documents by keyword “{}”", text(&args, "query")),
+        "query_context" => format!(
+            msg!(fmt tool_display.read_project_context),
+            text(&args, "query")
+        ),
+        "system_context" => format!(
+            msg!(fmt tool_display.find_system_context),
+            text(&args, "query")
+        ),
+        "delegate_research" => format!(msg!(fmt tool_display.research), text(&args, "objective")),
+        "query_documents_v2" => msg!(tool_display.find_project_documents).into(),
+        "list_consolidation_candidates" => {
+            msg!(tool_display.find_notes_for_consolidation_review).into()
+        }
+        "list_documents" => msg!(tool_display.list_project_documents).into(),
+        "search_documents" => format!(
+            msg!(fmt tool_display.search_documents_by_keyword),
+            text(&args, "query")
+        ),
         "list_source_files" => {
             if text(&args, "source_id").is_empty() {
-                "List registered sources".into()
+                msg!(tool_display.list_registered_sources).into()
             } else {
-                format!("List source files · {}", text(&args, "source_id"))
+                format!(
+                    msg!(fmt tool_display.list_source_files),
+                    text(&args, "source_id")
+                )
             }
         }
-        "read_document" => format!("Read document · {}", text(&args, "path")),
-        "write_draft" => format!("Save draft · {}", text(&args, "path")),
-        "ask_clarification" => format!("Ask for clarification · {}", text(&args, "question")),
-        "resolve_clarification" => format!("Resolve clarification · {}", text(&args, "path")),
+        "read_document" => format!(msg!(fmt tool_display.read_document), text(&args, "path")),
+        "write_draft" => format!(msg!(fmt tool_display.save_draft), text(&args, "path")),
+        "ask_clarification" => format!(
+            msg!(fmt tool_display.ask_for_clarification),
+            text(&args, "question")
+        ),
+        "resolve_clarification" => format!(
+            msg!(fmt tool_display.resolve_clarification),
+            text(&args, "path")
+        ),
         "pm" => pm_action(text(&args, "command")).into(),
-        _ => format!("External tool · {}", call.name),
+        _ => format!(msg!(fmt tool_display.external_tool), call.name),
     }
 }
 
 fn pm_action(command: &str) -> &'static str {
-    crate::pm_command::find(command).map_or("Run project operation", |op| op.title)
+    crate::pm_command::find(command).map_or(msg!(tool_display.run_project_operation), |op| op.title)
 }
 
 pub(super) fn failed(value: &Value) -> bool {
@@ -51,14 +71,14 @@ pub(super) fn failed(value: &Value) -> bool {
 
 fn status(value: &Value) -> String {
     if failed(value) {
-        return "Error reported".into();
+        return msg!(tool_display.error_reported).into();
     }
     match text(value, "status") {
-        "draft_saved" => "Draft saved · review required".into(),
-        "waiting_for_user" => "Waiting for your answer".into(),
-        "blocked_by_clarification" => "Blocked by clarification".into(),
-        "blocked_by_grounding" => "Blocked by source support review".into(),
-        "" => "Result recorded".into(),
+        "draft_saved" => msg!(tool_display.draft_saved_review_required).into(),
+        "waiting_for_user" => msg!(tool_display.waiting_for_your_answer).into(),
+        "blocked_by_clarification" => msg!(tool_display.blocked_by_clarification).into(),
+        "blocked_by_grounding" => msg!(tool_display.blocked_by_source_support_review).into(),
+        "" => msg!(tui.result_recorded).into(),
         other => other.replace('_', " "),
     }
 }
@@ -73,11 +93,13 @@ pub(super) fn present(
     let value = result.and_then(|s| serde_json::from_str::<Value>(s).ok());
     let outcome = value.as_ref().map(status).unwrap_or_else(|| state.into());
     let mut preview = String::new();
-    let mut body = format!("Tool: {}\n\nRequest\n{}", call.name, describe(&args));
+    let mut body = format!(
+        msg!(fmt tool_display.tool_request),
+        call.name,
+        describe(&args)
+    );
     if args.is_null() && !call.arguments.trim().is_empty() {
-        body.push_str(
-            "\nRequest could not be interpreted. Inspect the saved call before proceeding.",
-        );
+        body.push_str(msg!(tool_display.request_could_not_be_interpreted_inspect));
     }
     if let Some(value) = &value {
         body.push_str("\n\nResult\n");
@@ -86,9 +108,12 @@ pub(super) fn present(
                 let rows = value.as_array().unwrap();
                 let count = rows.len();
                 let count_label = if call.name == "search_documents" && count >= 60 {
-                    format!("{count} documents returned · search limit reached; total unknown")
+                    format!(
+                        msg!(fmt tool_display.documents_returned_search_limit_reached_total),
+                        count = count
+                    )
                 } else {
-                    format!("{count} documents found")
+                    format!(msg!(fmt tool_display.documents_found), count = count)
                 };
                 preview = count_label.clone();
                 if !rows.is_empty() {
@@ -102,7 +127,7 @@ pub(super) fn present(
             "query_documents_v2" if value["documents"].is_array() => {
                 let rows = value["documents"].as_array().unwrap();
                 preview = format!(
-                    "{} of {} documents\n{}",
+                    msg!(fmt tool_display.of_documents),
                     rows.len(),
                     value["total"],
                     names(rows)
@@ -112,27 +137,30 @@ pub(super) fn present(
             "list_source_files" if !failed(value) => {
                 let rows = value["files"].as_array().or(value["sources"].as_array());
                 if let Some(rows) = rows {
-                    preview = format!("{} entries returned", rows.len());
+                    preview = format!(msg!(fmt tool_display.entries_returned), rows.len());
                     if let Some(total) = value["total"].as_u64() {
-                        preview.push_str(&format!(" · {total} in selected scope"));
+                        preview.push_str(&format!(
+                            msg!(fmt tool_display.in_selected_scope),
+                            total = total
+                        ));
                     }
                     if !value["next_offset"].is_null() {
-                        preview.push_str(" · more pages available");
+                        preview.push_str(msg!(tool_display.more_pages_available));
                     }
                     preview.push_str(&format!("\n{}", names(rows)));
                 }
-                body.push_str("Listing only; file contents have not been read.\n");
+                body.push_str(msg!(tool_display.listing_only_file_contents_have_not));
                 body.push_str(&describe_result(value));
             }
             "read_document" if value["content"].is_string() && !failed(value) => {
                 let content = text(value, "content");
                 preview = format!(
-                    "{} lines read\n{}",
+                    msg!(fmt tool_display.lines_read),
                     content.lines().count(),
                     excerpt(content)
                 );
                 body.push_str(&format!(
-                    "File: {}\nSHA256: {}\n\nDocument content\n{}",
+                    msg!(fmt tool_display.file_sha256_document_content),
                     text(value, "path"),
                     text(value, "sha256"),
                     content
@@ -140,12 +168,12 @@ pub(super) fn present(
             }
             "write_draft" if value["status"] == "draft_saved" => {
                 preview = if args["expected_hash"].is_string() {
-                    "Draft update saved"
+                    msg!(tool_display.draft_update_saved)
                 } else {
-                    "New draft saved"
+                    msg!(tool_display.new_draft_saved)
                 }
                 .into();
-                preview.push_str(". Human semantic review is still required.");
+                preview.push_str(msg!(tool_display.human_semantic_review_is_still_required));
                 body.push_str(&preview);
                 body.push('\n');
                 body.push_str(&describe_result(value));
@@ -178,13 +206,17 @@ pub(super) fn present(
                         if let Some(fields) = report.as_object_mut()
                             && let Some(Value::String(content)) = fields.remove("content")
                         {
-                            reports.push(format!("    Report: {path}\n\n{content}"));
+                            reports.push(format!(
+                                msg!(fmt tool_display.report),
+                                path = path,
+                                content = content
+                            ));
                         }
                     }
                 }
                 body.push_str(&describe_result(&details));
                 if !reports.is_empty() {
-                    body.push_str("\n\nReport content\n");
+                    body.push_str(msg!(tool_display.report_content));
                     body.push_str(&reports.join("\n\n"));
                 }
             }
@@ -195,7 +227,7 @@ pub(super) fn present(
         if failed(value) {
             preview = value.get("error").map(describe).unwrap_or_else(|| {
                 format!(
-                    "Exit code: {}\n{}",
+                    msg!(fmt tool_display.exit_code),
                     value["exit_code"],
                     text(value, "stderr")
                 )
@@ -209,7 +241,7 @@ pub(super) fn present(
     } else if let Some(result) = result {
         // Legacy and external text results are still readable, without a JSON envelope.
         preview = excerpt(result);
-        body.push_str(&format!("\n\nResult\n{result}"));
+        body.push_str(&format!(msg!(fmt tool_display.result), result = result));
     } else {
         preview = describe(&args);
     }
@@ -241,12 +273,12 @@ fn names(rows: &[Value]) -> String {
             ["title", "source_path", "path", "id"]
                 .iter()
                 .find_map(|key| v[key].as_str())
-                .unwrap_or("Unnamed entry")
+                .unwrap_or(msg!(tool_display.unnamed_entry))
         })
         .collect::<Vec<_>>()
         .join(" · ");
     if rows.len() > 3 {
-        format!("{labels} · +{} more", rows.len() - 3)
+        format!(msg!(fmt tool_display.more), rows.len() - 3, labels = labels)
     } else {
         labels
     }
@@ -268,7 +300,10 @@ fn pm_preview(value: &Value) -> String {
     }
     if let Some(reports) = value["reports"].as_array() {
         for report in reports.iter().take(2) {
-            lines.push(format!("Report: {}", text(report, "path")));
+            lines.push(format!(
+                msg!(fmt tool_display.report_path),
+                text(report, "path")
+            ));
         }
     }
     if lines.is_empty() {
@@ -294,7 +329,7 @@ fn describe_data(value: &Value, decode_text: bool) -> String {
             return;
         }
         if depth > 12 {
-            out.push_str("Further nested details are available in saved session history.\n");
+            out.push_str(msg!(tool_display.further_nested_details_are_available_in));
             return;
         }
         match value {
@@ -321,7 +356,7 @@ fn describe_data(value: &Value, decode_text: bool) -> String {
             }
             Value::Array(rows) => {
                 if rows.is_empty() {
-                    out.push_str("No entries\n");
+                    out.push_str(msg!(tool_display.no_entries));
                 }
                 for (i, row) in rows.iter().enumerate() {
                     if out.len() > 120_000 {
@@ -348,7 +383,7 @@ fn describe_data(value: &Value, decode_text: bool) -> String {
                     out.push('\n');
                 }
             }
-            Value::Null => out.push_str("null (not provided)\n"),
+            Value::Null => out.push_str(msg!(tool_display.null_not_provided)),
             Value::Bool(b) => out.push_str(if *b { "true\n" } else { "false\n" }),
             Value::Number(n) => out.push_str(&format!("{n}\n")),
         }
@@ -366,7 +401,9 @@ fn bound(text: &mut String, limit: usize) {
             end -= 1;
         }
         text.truncate(end);
-        text.push_str("\n… Display shortened; complete data remains in saved session history.");
+        text.push_str(msg!(
+            tool_display.display_shortened_complete_data_remains_in
+        ));
     }
 }
 

@@ -1,0 +1,4 @@
+{
+  "use_apply_with_expect": "Use --apply with --expect",
+  "cannot_flush_directory": "Cannot flush directory {}"
+}

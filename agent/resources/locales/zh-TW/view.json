@@ -1,0 +1,6 @@
+{
+  "adopted": "已採用",
+  "blocked": "無法選取",
+  "no_actionable_drafts": "此對話沒有可選取的待採用草稿。請確認已在原對話發布決策，或檢查上方狀態。",
+  "pending_drafts": "待採用草稿 · ↑↓ 選取 · Enter 請求預覽 · Esc 取消"
+}

@@ -1,0 +1,16 @@
+{
+  "eval_run_requires_an_explicit_config": "eval run requires an explicit --config path",
+  "research_input_exceeds_kib": "Research input exceeds 256 KiB",
+  "no_saved_sessions_in_this_workspace": "No saved sessions in this workspace",
+  "tui_requires_a_terminal_use_scan": "TUI requires a terminal; use scan or chat for noninteractive access",
+  "session_deletion_review_changed_rerun_without": "Session deletion review changed. Rerun without --expect to review the current state.",
+  "deleted_session_and_its_tool_ledger": "Deleted session {id} and its tool ledger. Withdrawn questions: {count}",
+  "confirm_deletion_with_expect": "Confirm deletion with --expect {hash}",
+  "question_withdrawal_review_changed_rerun_without": "Question withdrawal review changed. Rerun without --expect.",
+  "force_withdrew": "Force-withdrew {}",
+  "original_question_preserved_at": "Original question preserved at {}",
+  "confirm_force_withdrawal_with_expect": "Confirm force withdrawal with --expect {}",
+  "some_skills_are_invalid_see_the": "Some Skills are invalid; see the reported errors",
+  "session": "Session {} · {:?}",
+  "no_saved_task_goal": "No saved task goal."
+}

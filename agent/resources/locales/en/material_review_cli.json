@@ -1,0 +1,18 @@
+{
+  "cannot_open_proposal": "Cannot open proposal",
+  "proposal_exceeds_kib": "Proposal exceeds 128 KiB",
+  "invalid_material_review_proposal": "Invalid material review proposal",
+  "supply_observed_extraction_sha256_exactly_when": "Supply observed_extraction_sha256 exactly when reviewing original_and_extraction",
+  "proposal_needs": "Proposal needs {key}",
+  "pm_agent_pm_review": "pm-agent pm review",
+  "proposed_review_draft_suggested_outcome_proposal": "Proposed review (draft) · {}\n{}\nSuggested outcome: {}\nProposal SHA-256: {}",
+  "record_requires_a_proposal_file_and": "Record requires a proposal file and an interactive controlling terminal",
+  "proposal_or_project_changed_preview_again": "Proposal or project changed; preview again",
+  "proposed_observations_for_suggested_outcome": "Proposed observations for {}\n{}\nSuggested outcome: {}",
+  "actual_reviewer": "Actual reviewer:",
+  "actual_review_time_rfc3339": "Actual review time (RFC3339):",
+  "your_observed_outcome_verified_follow_up": "Your observed outcome (verified / follow_up / unavailable):",
+  "final_review_for": "Final review for {}\n{}\n{}",
+  "confirm_the_scope_coverage_observations_and": "Confirm the scope, coverage, observations and outcome above. Type RECORD to save:",
+  "review_cancelled": "Review cancelled"
+}

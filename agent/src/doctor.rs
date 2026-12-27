@@ -34,8 +34,8 @@ impl Report {
         self.checks
             .iter()
             .map(|check| match &check.error {
-                Some(error) => format!("FAIL {}\n{}", check.target, error),
-                None => format!("PASS {}", check.target),
+                Some(error) => format!(msg!(fmt doctor.fail), check.target, error),
+                None => format!(msg!(fmt doctor.pass), check.target),
             })
             .collect::<Vec<_>>()
             .join("\n\n")
@@ -47,7 +47,7 @@ pub fn check_workspace(workspace: &Workspace, stage: &str) -> Report {
     let mut report = Report::default();
     let language = workspace.language().with_context(|| {
         format!(
-            "Cannot validate Chat language settings\nPath: {}",
+            msg!(fmt doctor.cannot_validate_chat_language_settings_path),
             workspace.root.join("00_Governance/Settings.md").display()
         )
     });
@@ -58,15 +58,16 @@ pub fn check_workspace(workspace: &Workspace, stage: &str) -> Report {
     }
     let Some((_, skill, playbook)) = STAGES.iter().find(|(name, _, _)| *name == stage) else {
         report.record::<()>(
-            "Chat stage",
-            Err(anyhow::anyhow!(
-                "Unknown stage {stage}; choose one of: {}",
+            msg!(doctor.chat_stage),
+            Err(anyhow::anyhow!(format!(
+                msg!(fmt doctor.unknown_stage_choose_one_of),
                 STAGES
                     .iter()
                     .map(|(name, _, _)| *name)
                     .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+                    .join(", "),
+                stage = stage
+            ))),
         );
         return report;
     };
@@ -74,13 +75,14 @@ pub fn check_workspace(workspace: &Workspace, stage: &str) -> Report {
     // Explicitly check the selected entrypoint so an absent directory has a concrete path.
     report.record(&skill_path, workspace.read(&skill_path));
     report.record(
-        "Selected Skill and declared dependencies/references",
+        msg!(doctor.selected_skill_and_declared_dependencies_references),
         Catalog::discover(workspace)
             .and_then(|catalog| catalog.resolve(&[skill.to_string()]).map(|_| ()))
             .with_context(|| {
                 format!(
-                    "Cannot load Chat stage Skill {skill}\nPath: {}",
-                    workspace.root.join(&skill_path).display()
+                    msg!(fmt doctor.cannot_load_chat_stage_skill_path),
+                    workspace.root.join(&skill_path).display(),
+                    skill = skill
                 )
             }),
     );
@@ -94,39 +96,44 @@ pub fn check_workspace(workspace: &Workspace, stage: &str) -> Report {
 /// CLI diagnostic report. All checks remain local, even when MCP servers are configured.
 pub fn run(workspace: &Workspace, config_path: &Path, stage: &str) -> Result<()> {
     let config_path = std::path::absolute(config_path)
-        .context("Cannot resolve the provider configuration path from the current directory")?;
+        .context(msg!(doctor.cannot_resolve_the_provider_configuration_path))?;
     println!(
-        "Workspace: {}\nConfiguration: {}\nChat stage: {stage}",
+        msg!(fmt doctor.workspace_configuration_chat_stage),
         workspace.root.display(),
-        config_path.display()
+        config_path.display(),
+        stage = stage
     );
     let report = check_workspace(workspace, stage);
-    println!("\nChat prerequisites:\n{}", report.display());
+    println!(msg!(fmt doctor.chat_prerequisites), report.display());
     if let Some(language) = &report.language {
-        println!("Project language: {language}");
+        println!(msg!(fmt doctor.project_language), language = language);
     }
     let mut passed = report.passed();
     match Config::load(&config_path) {
         Ok(config) => {
             let provider = config.active()?;
             println!(
-                "Provider profile: {}\nProtocol: {:?}\nModel: {}",
+                msg!(fmt doctor.provider_profile_protocol_model),
                 config.provider, provider.protocol, provider.model
             );
             if let Some(key) = &provider.api_key_env {
                 if std::env::var(key).is_ok_and(|value| !value.is_empty()) {
-                    println!("API key environment variable: present (value hidden)");
+                    println!(msg!(doctor.api_key_environment_variable_present_value));
                 } else {
                     passed = false;
                     println!(
-                        "FAIL Missing environment variable {key}; set it in the environment that launches PM Agent. Do not paste its value into diagnostics."
+                        msg!(fmt doctor.fail_missing_environment_variable_set_it),
+                        key = key
                     );
                 }
             }
         }
         Err(error) => {
             passed = false;
-            println!("FAIL Provider configuration\n{}", format_error(&error));
+            println!(
+                msg!(fmt doctor.fail_provider_configuration),
+                format_error(&error)
+            );
         }
     }
     let commands = tools::specs()
@@ -134,19 +141,17 @@ pub fn run(workspace: &Workspace, config_path: &Path, stage: &str) -> Result<()>
         .find(|tool| tool.name == "pm")
         .unwrap();
     println!(
-        "PM operations: native Rust ({} commands)",
+        msg!(fmt doctor.pm_operations_native_rust_commands),
         commands.parameters["properties"]["command"]["enum"]
             .as_array()
             .unwrap()
             .len()
     );
-    println!(
-        "Provider/MCP live compatibility has NOT been tested; no provider requests or MCP processes were started."
-    );
+    println!(msg!(doctor.provider_mcp_live_compatibility_has_not));
     ensure!(
         passed,
-        "Local Chat prerequisite checks failed; use the paths and causes above. Compare missing framework files with the version used by this binary, preserving project customizations and approved records."
+        msg!(doctor.local_chat_prerequisite_checks_failed_use)
     );
-    println!("Local configuration and selected Chat stage prerequisites passed.");
+    println!(msg!(doctor.local_configuration_and_selected_chat_stage));
     Ok(())
 }

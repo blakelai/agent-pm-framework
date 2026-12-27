@@ -61,13 +61,13 @@ pub fn list(w: &Workspace, options: &Listing) -> Result<Value> {
 #[serde(deny_unknown_fields)]
 pub struct Selection {
     pub candidate: String,
-    /// Exact source path chosen by the reviewer.
+    #[arg(help = msg!(help.exact_source_path_chosen_by_the))]
     #[arg(long)]
     pub canonical: String,
-    /// Person reviewing this retrieval summary.
+    #[arg(help = msg!(help.person_reviewing_this_retrieval_summary))]
     #[arg(long)]
     pub reviewer: String,
-    /// Optional operator-written summary to preview verbatim.
+    #[arg(help = msg!(help.optional_operator_written_summary_to_preview))]
     #[arg(long)]
     pub summary: Option<String>,
 }

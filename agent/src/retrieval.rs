@@ -280,7 +280,7 @@ pub(crate) enum Scope {
 #[derive(Default, Deserialize, Parser)]
 #[serde(default, deny_unknown_fields)]
 pub struct Query {
-    /// Literal text, stable ID, or Vault-relative path.
+    #[arg(help = msg!(help.literal_text_stable_id_or_vault))]
     #[arg(default_value = "")]
     pub(crate) query: String,
     #[arg(long, value_enum, default_value = "current")]

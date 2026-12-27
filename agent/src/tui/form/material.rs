@@ -32,31 +32,31 @@ impl Form {
         };
         let meta = self.edit.review_metadata().unwrap();
         let mut fields = vec![
-            ("coverage", "Where · Coverage"),
-            ("locator", "Where · Locator"),
-            ("review_scope", "Where · Scope"),
-            ("review_method", "How · Method"),
-            ("review_basis", "How · Basis"),
-            ("findings", "Result · Findings"),
-            ("outcome", "Result · Outcome"),
+            ("coverage", msg!(form.material_coverage)),
+            ("locator", msg!(form.material_locator)),
+            ("review_scope", msg!(form.material_review_scope)),
+            ("review_method", msg!(form.material_review_method)),
+            ("review_basis", msg!(form.material_review_basis)),
+            ("findings", msg!(form.material_findings)),
+            ("outcome", msg!(form.material_outcome)),
         ];
         if meta["coverage"] == "partial"
             || meta["outcome"].as_str().is_some_and(|v| v != "verified")
         {
-            fields.push(("follow_up", "Result · Follow-up"));
+            fields.push(("follow_up", msg!(form.material_follow_up)));
         }
         if controls.correction {
-            fields.push(("previous_records", "Correction · Previous review links"));
+            fields.push(("previous_records", msg!(form.material_previous_records)));
         }
         fields.extend([
-            ("reviewed_by", "Who · Reviewer"),
-            ("reviewed_at", "When · Actual time"),
+            ("reviewed_by", msg!(form.material_reviewed_by)),
+            ("reviewed_at", msg!(form.material_reviewed_at)),
         ]);
         if controls.advanced {
             fields.extend([
-                ("title", "Advanced · Title"),
-                ("owner", "Advanced · Owner"),
-                ("Document content (Markdown)", "Advanced · Markdown body"),
+                ("title", msg!(form.material_title)),
+                ("owner", msg!(form.material_owner)),
+                ("Document content (Markdown)", msg!(form.material_body)),
             ]);
         }
         fields
@@ -65,7 +65,7 @@ impl Form {
                 let index = entries.iter().position(|e| e.label == key)?;
                 let mut entry = entries.remove(index);
                 entry.label = if self.readonly(&entry) {
-                    format!("{label} (fixed)")
+                    format!(msg!(fmt form.fixed_field), label = label)
                 } else {
                     label.into()
                 };

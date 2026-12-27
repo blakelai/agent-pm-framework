@@ -34,7 +34,7 @@ pub(super) const SPECS: &[Spec] = &[
         aliases: &[],
         argument: "STAGE",
         optional: false,
-        description: "Choose a workflow stage for a new session",
+        description: msg!(completion.choose_a_workflow_stage_for_a),
     },
     Spec {
         kind: Known::Resume,
@@ -42,7 +42,7 @@ pub(super) const SPECS: &[Spec] = &[
         aliases: &[],
         argument: "ID",
         optional: true,
-        description: "Choose a saved session or enter its ID",
+        description: msg!(completion.choose_a_saved_session_or_enter),
     },
     Spec {
         kind: Known::Reconcile,
@@ -50,7 +50,7 @@ pub(super) const SPECS: &[Spec] = &[
         aliases: &[],
         argument: "ACTUAL_OUTCOME",
         optional: false,
-        description: "Record the actual outcome of an interrupted call",
+        description: msg!(completion.record_the_actual_outcome_of_an),
     },
 ];
 pub(super) fn known(input: &str) -> Option<(&'static Spec, &str)> {
@@ -63,79 +63,112 @@ pub(super) fn known(input: &str) -> Option<(&'static Spec, &str)> {
 pub const COMMANDS: &[(&str, &str)] = &[
     (
         "/recover-questions",
-        "Resume the exact saved question plan after repairing a conflict",
+        msg!(completion.resume_the_exact_saved_question_plan),
     ),
     (
         "/exclude-question",
-        "Skip one question outside the current scope: QUESTION-ID",
+        msg!(completion.skip_one_question_outside_the_current),
     ),
-    ("/help", "Show controls and commands"),
-    ("/attach", "Attach a PNG or JPEG from a local path"),
-    ("/cancel-answer", "Discard the pending answer correction"),
-    ("/confirm-answer", "Save the reviewed answer correction"),
-    ("/status", "Inspect this session and reported usage"),
-    ("/budget", "Inspect reported session usage and token guard"),
+    ("/help", msg!(completion.show_controls_and_commands)),
+    ("/attach", msg!(completion.attach_a_png_or_jpeg_from)),
     (
-        "/goal",
-        "Inspect the saved task goal or set it with /goal set",
+        "/cancel-answer",
+        msg!(completion.discard_the_pending_answer_correction),
     ),
-    ("/skills", "Choose a project Skill"),
-    ("/skills clear", "Clear additional Skills for this session"),
-    ("/language", "Choose the response language for new sessions"),
-    ("/search", "Filter project documents"),
-    ("/pm", "Run a native project-management command"),
-    ("/probe", "Explicitly test the configured provider"),
-    ("/probe last", "Read the last saved provider observation"),
-    ("/session", "List saved sessions"),
-    ("/sessions", "Alias for /session"),
-    ("/delete-session", "Review deletion of a saved session: ID"),
+    (
+        "/confirm-answer",
+        msg!(completion.save_the_reviewed_answer_correction),
+    ),
+    (
+        "/status",
+        msg!(completion.inspect_this_session_and_reported_usage),
+    ),
+    (
+        "/budget",
+        msg!(completion.inspect_reported_session_usage_and_token),
+    ),
+    ("/goal", msg!(completion.inspect_the_saved_task_goal_or)),
+    ("/skills", msg!(completion.choose_a_project_skill)),
+    (
+        "/skills clear",
+        msg!(completion.clear_additional_skills_for_this_session),
+    ),
+    (
+        "/language",
+        msg!(completion.choose_the_response_language_for_new),
+    ),
+    ("/search", msg!(completion.filter_project_documents)),
+    (
+        "/pm",
+        msg!(completion.run_a_native_project_management_command),
+    ),
+    (
+        "/probe",
+        msg!(completion.explicitly_test_the_configured_provider),
+    ),
+    (
+        "/probe last",
+        msg!(completion.read_the_last_saved_provider_observation),
+    ),
+    ("/session", msg!(completion.list_saved_sessions)),
+    ("/sessions", msg!(completion.alias_for_session)),
+    (
+        "/delete-session",
+        msg!(completion.review_deletion_of_a_saved_session),
+    ),
     (
         "/force-withdraw-question",
-        "Review forced withdrawal: PATH, or --all for this Chat",
+        msg!(completion.review_forced_withdrawal_path_or_all),
     ),
     (
         "/rewind",
-        "Choose an earlier user message to edit and branch",
+        msg!(completion.choose_an_earlier_user_message_to),
     ),
     (
         "/decision-draft",
-        "Choose a pending draft to create or revise in this Chat",
+        msg!(completion.choose_a_pending_draft_to_create),
     ),
-    ("/continue", "Continue a paused session"),
-    ("/steer", "Correct the active Chat turn: /steer TEXT"),
+    ("/continue", msg!(completion.continue_a_paused_session)),
+    (
+        "/steer",
+        msg!(completion.correct_the_active_chat_turn_steer),
+    ),
     (
         "/continue-independent",
-        "Continue only supported independent work",
+        msg!(completion.continue_only_supported_independent_work),
     ),
     (
         "/work-scope",
-        "Inspect what awaits clarification and what can continue",
+        msg!(completion.inspect_what_awaits_clarification_and_what),
     ),
     (
         "/finish-grilling",
-        "Preview the whole clarification phase; confirm its displayed digest to save",
+        msg!(completion.preview_the_whole_clarification_phase_confirm),
     ),
-    ("/answer", "Answer a recorded question: ID TEXT"),
+    (
+        "/answer",
+        msg!(completion.answer_a_recorded_question_id_text),
+    ),
     (
         "/questionnaire export",
-        "Save this clarification round as Markdown: PATH",
+        msg!(completion.save_this_clarification_round_as_markdown),
     ),
     (
         "/questionnaire import",
-        "Review answers from an edited questionnaire: PATH",
+        msg!(completion.review_answers_from_an_edited_questionnaire),
     ),
-    ("/approve", "Approve the exact pending external call"),
-    ("/deny", "Deny the pending call and stop the response"),
+    (
+        "/approve",
+        msg!(completion.approve_the_exact_pending_external_call),
+    ),
+    ("/deny", msg!(completion.deny_the_pending_call_and_stop)),
     (
         "/discard-pending",
-        "Clear undispatched tools before replanning",
+        msg!(completion.clear_undispatched_tools_before_replanning),
     ),
-    ("/new", "Start a fresh session"),
-    (
-        "/exit",
-        "Exit; active work is cancelled and its outcome saved",
-    ),
-    ("/quit", "Alias for /exit"),
+    ("/new", msg!(completion.start_a_fresh_session)),
+    ("/exit", msg!(completion.exit_active_work_is_cancelled_and)),
+    ("/quit", msg!(completion.alias_for_exit)),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -310,17 +343,17 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                 .iter()
                 .map(|(name, _, _)| Item {
                     value: format!("{} {name}", spec.name),
-                    description: "Workflow stage (new sessions only)".into(),
+                    description: msg!(completion.workflow_stage_new_sessions_only).into(),
                 })
                 .collect()
         } else if before.starts_with("/language ") {
             [
-                ("auto", "Follow user preference"),
-                ("en", "English"),
-                ("zh-TW", "Traditional Chinese (Taiwan)"),
-                ("zh-CN", "Simplified Chinese"),
-                ("ja-JP", "Japanese"),
-                ("ko-KR", "Korean"),
+                ("auto", msg!(completion.follow_user_preference)),
+                ("en", msg!(completion.english)),
+                ("zh-TW", msg!(completion.traditional_chinese_taiwan)),
+                ("zh-CN", msg!(completion.simplified_chinese)),
+                ("ja-JP", msg!(completion.japanese)),
+                ("ko-KR", msg!(completion.korean)),
             ]
             .into_iter()
             .map(|(tag, label)| Item {
@@ -337,7 +370,7 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
                 .iter()
                 .map(|op| Item {
                     value: format!("/pm {}", op.name),
-                    description: "Native PM command; arguments may be required".into(),
+                    description: msg!(completion.native_pm_command_arguments_may_be).into(),
                 })
                 .collect()
         } else if start == 0

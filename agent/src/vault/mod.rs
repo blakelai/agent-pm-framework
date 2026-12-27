@@ -23,34 +23,34 @@ pub(crate) fn preserve_replacement_access(path: &Path, staged: &std::fs::File) -
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Publish a clean starter to a missing or empty directory.
+    #[command(about = msg!(help.publish_a_clean_starter_to_a))]
     Init,
-    /// List offline release baselines whose managed bytes are available.
+    #[command(about = msg!(help.list_offline_release_baselines_whose_managed))]
     History {
-        /// Read the exact bytes of a managed path from this release.
+        #[arg(help = msg!(help.read_the_exact_bytes_of_a))]
         #[arg(long, requires = "path")]
         version: Option<String>,
         #[arg(long, requires = "version")]
         path: Option<String>,
     },
-    /// Show the Vault version, bundled version, and upgrade readiness.
+    #[command(about = msg!(help.show_the_vault_version_bundled_version))]
     Status,
-    /// Preview an upgrade, or apply it with terminal prompts.
+    #[command(about = msg!(help.preview_an_upgrade_or_apply_it))]
     Upgrade {
-        /// Apply the reviewed plan in place.
+        #[arg(help = msg!(help.apply_the_reviewed_plan_in_place))]
         #[arg(long)]
         apply: bool,
-        /// Apply this exact preview without prompting. Required outside an interactive terminal.
+        #[arg(help = msg!(help.apply_this_exact_preview_without_prompting))]
         #[arg(long, requires = "apply")]
         expect: Option<String>,
-        /// Keep the current contents or absence of a proposed or conflicting file. Repeat per path.
+        #[arg(help = msg!(help.keep_the_current_contents_or_absence))]
         #[arg(long, value_name = "PATH")]
         keep: Vec<String>,
-        /// Explicitly reset only the current managed inventory when no verified base exists.
+        #[arg(help = msg!(help.explicitly_reset_only_the_current_managed))]
         #[arg(long)]
         reset_managed: bool,
     },
-    /// Roll back an interrupted upgrade or acknowledge its completed commit.
+    #[command(about = msg!(help.roll_back_an_interrupted_upgrade_or))]
     Recover,
 }
 
@@ -86,7 +86,7 @@ pub fn run(path: &Path, command: &Command) -> Result<Value> {
                 keep,
                 *reset_managed,
             )?)?),
-            _ => bail!("Use --apply with --expect"),
+            _ => bail!(msg!(vault.use_apply_with_expect)),
         },
         Command::Recover => upgrade::recover(&workspace),
     }
@@ -98,7 +98,7 @@ fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     std::fs::File::open(path)?
         .sync_all()
-        .with_context(|| format!("Cannot flush directory {}", path.display()))?;
+        .with_context(|| format!(msg!(fmt vault.cannot_flush_directory), path.display()))?;
     #[cfg(not(unix))]
     let _ = path;
     Ok(())

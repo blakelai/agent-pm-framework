@@ -1,0 +1,9 @@
+{
+  "unavailable": "unavailable: {e}",
+  "linked_refresh_input_is_not_permitted": "Linked refresh input is not permitted: {}",
+  "refresh_input_path_must_be_utf": "Refresh input path must be UTF-8",
+  "refresh_input_exceeds_the_mib_limit": "Refresh input exceeds the 2 MiB limit: {path}",
+  "project_files_changed_during_refresh_retrying": "Project files changed during refresh; retrying automatically",
+  "missing_refresh_snapshot": "Missing refresh snapshot",
+  "files_checked_at": "Files checked at {}"
+}

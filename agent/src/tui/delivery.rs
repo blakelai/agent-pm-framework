@@ -55,7 +55,7 @@ impl Delivery {
         if path != self.current().map(|e| e.document.path.clone()) {
             self.scroll = 0;
         }
-        self.message = "Refreshed from project files".into();
+        self.message = msg!(delivery.refreshed_from_project_files).into();
     }
     pub fn select_path(&mut self, path: &str) {
         if let Some(n) = self.items().iter().position(|e| e.document.path == path) {
@@ -106,18 +106,25 @@ impl Delivery {
     }
     fn details(&self) -> String {
         if let Some(problem) = &self.snapshot.problem {
-            return format!("# Unavailable\n\n{problem}\n\nR refreshes from the current files.");
+            return format!(
+                msg!(fmt delivery.unavailable_r_refreshes_from_the_current),
+                problem = problem
+            );
         }
         let Some(e) = self.current() else {
-            return "# No records\n\nN creates a draft in the project language. Unknown values stay blank. No project decisions or outcomes are supplied automatically.".into();
+            return msg!(delivery.no_records_n_creates_a_draft).into();
         };
         let d = &e.document;
-        let check = e.problem.as_deref().unwrap_or(
-            "No structural errors found for the recorded state; semantic review is still required",
-        );
+        let check = e
+            .problem
+            .as_deref()
+            .unwrap_or(msg!(delivery.no_structural_errors_found_for_the));
         let mut text = format!(
-            "# {}\n\n{}\n\n## Current checks\n\n{check}\n\n## Next gate\n\n{}\n\n## Recorded fields\n\n",
-            d.title, d.path, e.next_gate
+            msg!(fmt delivery.current_checks_next_gate_recorded_fields),
+            d.title,
+            d.path,
+            e.next_gate,
+            check = check
         );
         for key in ["workflow_status", "owner"].into_iter().chain(
             crate::delivery::fields(&d.kind)
@@ -126,13 +133,13 @@ impl Delivery {
                 .filter(|k| *k != "workflow_status"),
         ) {
             let value = match &d.metadata[key] {
-                serde_json::Value::Null => "not supplied".into(),
+                serde_json::Value::Null => msg!(delivery.not_supplied).into(),
                 serde_json::Value::String(s) => s.clone(),
                 v => v.to_string(),
             };
             text.push_str(&format!("- **{key}**: {value}\n"));
         }
-        text.push_str(&format!("\n## Document\n\n{}", d.body));
+        text.push_str(&format!(msg!(fmt delivery.document), d.body));
         text
     }
     pub fn event(&mut self, event: Event) -> Command {
@@ -244,9 +251,19 @@ impl Delivery {
             .split(rows[0])
             .to_vec();
         let labels = if self.icons {
-            ["🔁 1 Changes", "☑️ 2 UAT", "🚀 3 Releases", "📈 4 Benefits"]
+            [
+                msg!(delivery.changes),
+                msg!(delivery.uat),
+                msg!(delivery.releases),
+                msg!(delivery.benefits),
+            ]
         } else {
-            ["1 Changes", "2 UAT", "3 Releases", "4 Benefits"]
+            [
+                msg!(delivery.changes_plain),
+                msg!(delivery.uat_plain),
+                msg!(delivery.releases_plain),
+                msg!(delivery.benefits_plain),
+            ]
         };
         for (i, label) in labels.into_iter().enumerate() {
             f.render_widget(
@@ -258,14 +275,20 @@ impl Delivery {
                 self.tabs[i],
             );
         }
-        f.render_widget(Paragraph::new(format!("Delivery · loaded {}\nRecorded outcomes need human evidence; checks do not approve or deploy.", self.snapshot.loaded_at)), rows[1]);
+        f.render_widget(
+            Paragraph::new(format!(
+                msg!(fmt delivery.delivery_loaded_recorded_outcomes_need_human),
+                self.snapshot.loaded_at
+            )),
+            rows[1],
+        );
         let panes = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(30), Constraint::Percentage(70)])
             .split(rows[2]);
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Records · right-click: edit")
+            .title(msg!(delivery.records_right_click_edit))
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Gray
             } else {
@@ -284,7 +307,10 @@ impl Delivery {
                     } else {
                         ""
                     },
-                    e.document.id.as_deref().unwrap_or("Missing ID"),
+                    e.document
+                        .id
+                        .as_deref()
+                        .unwrap_or(msg!(delivery.missing_id)),
                     e.document.metadata["workflow_status"]
                         .as_str()
                         .unwrap_or("unknown")
@@ -299,7 +325,7 @@ impl Delivery {
         );
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Evidence and missing inputs")
+            .title(msg!(delivery.evidence_and_missing_inputs))
             .border_style(Style::default().fg(if self.detail_focus {
                 Color::Cyan
             } else {
@@ -352,11 +378,11 @@ impl Delivery {
             .split(rows[4]);
         self.actions.clear();
         for (i, (c, label)) in [
-            ('n', "N New"),
-            ('e', "E Edit"),
-            ('o', "O Document"),
-            ('r', "R Refresh"),
-            ('x', "Esc Back"),
+            ('n', msg!(delivery.n_new)),
+            ('e', msg!(delivery.e_edit)),
+            ('o', msg!(delivery.o_document)),
+            ('r', msg!(delivery.r_refresh)),
+            ('x', msg!(delivery.esc_back)),
         ]
         .into_iter()
         .enumerate()

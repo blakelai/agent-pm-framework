@@ -48,13 +48,12 @@ impl Browser {
     pub fn review(&mut self, review: Review) {
         self.preview = Some(review);
         self.scroll = 0;
-        self.message = "Ctrl+S applies these reviewed sprint assignments".into();
+        self.message = msg!(scenarios.ctrl_s_applies_these_reviewed_sprint).into();
     }
 
     pub fn invalidate(&mut self) {
         if self.preview.take().is_some() {
-            self.message =
-                "Planning or validation files changed. Open a fresh review before applying".into();
+            self.message = msg!(scenarios.planning_or_validation_files_changed_open).into();
         }
     }
 
@@ -156,7 +155,7 @@ impl Browser {
             ])
             .split(f.area());
         f.render_widget(
-            Paragraph::new("Planning scenarios · Simulation")
+            Paragraph::new(msg!(scenarios.planning_scenarios_simulation))
                 .style(Style::default().fg(Color::Cyan)),
             layout[0],
         );
@@ -167,9 +166,9 @@ impl Browser {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(if self.comparison.is_some() {
-                "Alternatives"
+                msg!(scenarios.alternatives)
             } else {
-                "Saved comparisons"
+                msg!(scenarios.saved_comparisons)
             });
         self.list = block.inner(columns[0]);
         let items = self
@@ -186,14 +185,20 @@ impl Browser {
             columns[0],
             &mut self.row_state,
         );
-        let detail = match (&self.preview, &self.comparison, self.rows().get(self.selected)) {
+        let detail = match (
+            &self.preview,
+            &self.comparison,
+            self.rows().get(self.selected),
+        ) {
             (Some(preview), _, _) => preview.describe(),
-            (None, Some(comparison), Some(selected)) => comparison.describe(selected).unwrap_or_else(|e| format!("Scenario unavailable. {e:#}")),
-            _ => "Select a comparison with Enter. Create alternatives with scenario compare SPEC --id ID.".into(),
+            (None, Some(comparison), Some(selected)) => comparison
+                .describe(selected)
+                .unwrap_or_else(|e| format!(msg!(fmt tui.scenario_unavailable), e = e)),
+            _ => msg!(scenarios.select_a_comparison_with_enter_create).into(),
         };
         let block = Block::default()
             .borders(Borders::ALL)
-            .title("Simulation and application review");
+            .title(msg!(scenarios.simulation_and_application_review));
         let area = block.inner(columns[1]);
         f.render_widget(block, columns[1]);
         let clip = detail.floor_char_boundary(detail.len().min(200_000));
@@ -201,7 +206,7 @@ impl Browser {
         if clip < detail.len() {
             lines.extend(
                 markdown::render(
-                    "Display limited. Use scenario show or scenario review for complete data.",
+                    msg!(scenarios.display_limited_use_scenario_show_or),
                     area.width as usize,
                 )
                 .lines,
@@ -221,9 +226,9 @@ impl Browser {
             area,
         );
         let controls = if self.preview.is_some() {
-            "Ctrl+S Apply · PgUp/PgDn Scroll · Esc Back"
+            msg!(scenarios.ctrl_s_apply_pgup_pgdn_scroll)
         } else {
-            "↑/↓ Select · Enter Open or review · PgUp/PgDn Scroll · Esc Back"
+            msg!(scenarios.select_enter_open_or_review_pgup)
         };
         f.render_widget(
             Paragraph::new(format!("{controls}\n{}", self.message)).wrap(Wrap { trim: true }),

@@ -1,0 +1,7 @@
+{
+  "caused_by": "\n\nCaused by:",
+  "check_the_exact_path_or_executable": "Check the exact path or executable shown above. For a missing project file, confirm --vault and compare the required file with the matching framework version; preserve project customizations and approved records. For an MCP executable, check its configured command, PATH and script interpreter. Use pm-agent --vault <VAULT> doctor for offline prerequisite checks.",
+  "check_read_write_or_execute_permission": "Check read/write or execute permission on the reported path and its parent directories. Verify the selected Vault and the account running pm-agent; do not discard project data to bypass this error.",
+  "check_the_reported_file_s_format": "Check the reported file's format and encoding. Project instructions must be readable UTF-8 text; use the source extraction/review workflow for binary materials.",
+  "next_steps": "\n\nNext steps:\n"
+}

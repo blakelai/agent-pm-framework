@@ -1,3 +1,5 @@
+#[path = "build/messages.rs"]
+mod messages;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
@@ -55,6 +57,7 @@ fn main() {
     }
     assets.push_str("]\n");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    messages::generate(&crate_root, &output);
     fs::write(output.join("vault_starter.rs"), assets).unwrap();
     let history = crate_root.join("framework/history");
     println!("cargo:rerun-if-changed={}", history.display());

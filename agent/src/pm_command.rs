@@ -77,7 +77,7 @@ impl Operation {
 // Governance entries declare their clap variant alongside the display and approval
 // contract. Planning keeps its standalone parser for its existing help and error format.
 macro_rules! pm_commands {
-    ($( $name:literal, $title:literal, $permission:expr =>
+    ($( $name:literal, $title:expr, $permission:expr =>
         $handler:ident $( ( $variant:ident $( { $($fields:tt)* } )? ) )?; )*) => {
         #[derive(Subcommand)]
         pub(crate) enum Command {
@@ -91,34 +91,34 @@ macro_rules! pm_commands {
 }
 
 pm_commands! {
-    "validate", "Validate project documents", None => Governance(Validate {
+    "validate", msg!(pm_command.validate_project_documents), None => Governance(Validate {
         #[arg(long)]
         strict: bool,
     });
-    "coverage", "Check requirement coverage", None => Governance(Coverage);
-    "plan", "Calculate effort and capacity", None => Planning;
-    "status", "Review project status", None => Governance(Status);
-    "delivery", "Review delivery readiness", None => Governance(Delivery);
-    "questions", "Review open questions", None => Governance(Questions);
-    "materials", "Inspect source materials", None => Governance(Materials {
+    "coverage", msg!(pm_command.check_requirement_coverage), None => Governance(Coverage);
+    "plan", msg!(pm_command.calculate_effort_and_capacity), None => Planning;
+    "status", msg!(pm_command.review_project_status), None => Governance(Status);
+    "delivery", msg!(pm_command.review_delivery_readiness), None => Governance(Delivery);
+    "questions", msg!(pm_command.review_open_questions), None => Governance(Questions);
+    "materials", msg!(pm_command.inspect_source_materials), None => Governance(Materials {
         id: Option<String>,
     });
-    "inspect", "Inspect document references and versions", None => Governance(Inspect {
+    "inspect", msg!(pm_command.inspect_document_references_and_versions), None => Governance(Inspect {
         id: String,
         #[arg(long, conflicts_with = "source")]
         baseline: Option<String>,
         #[arg(long)]
         source: bool,
     });
-    "impact", "Analyze change impact", None => Governance(Impact {
+    "impact", msg!(pm_command.analyze_change_impact), None => Governance(Impact {
         id: String,
     });
-    "fingerprint", "Check document version fingerprints", None => Governance(Fingerprint {
+    "fingerprint", msg!(pm_command.check_document_version_fingerprints), None => Governance(Fingerprint {
         id: String,
         #[arg(long)]
         baseline: Option<String>,
     });
-    "settings", "Inspect or update project settings", reviewed(
+    "settings", msg!(pm_command.inspect_or_update_project_settings), reviewed(
         1,
         "This operation changes project settings or document language.",
         settings_read,
@@ -126,15 +126,15 @@ pm_commands! {
         #[arg(long)]
         document_language: Option<String>,
     });
-    "intake", "Import new and changed Inbox materials", None => Governance(Intake);
-    "ingest", "Import source material", reviewed(
+    "intake", msg!(pm_command.import_new_and_changed_inbox_materials), None => Governance(Intake);
+    "ingest", msg!(pm_command.import_source_material), reviewed(
         1,
         "This operation imports material from outside registered workspace assets.",
         registered_asset,
     ) => Governance(Ingest {
         file: String,
     });
-    "repo-add", "Register source repository", reviewed(
+    "repo-add", msg!(pm_command.register_source_repository), reviewed(
         1,
         "This operation registers an external repository source.",
         no_exemption,
@@ -148,11 +148,11 @@ pm_commands! {
         #[arg(long)]
         code_root: Vec<String>,
     });
-    "sync", "Capture repository snapshot", None => Governance(Sync {
+    "sync", msg!(pm_command.capture_repository_snapshot), None => Governance(Sync {
         #[arg(long)]
         repo: String,
     });
-    "evidence", "Capture source evidence", None => Governance(Evidence {
+    "evidence", msg!(pm_command.capture_source_evidence), None => Governance(Evidence {
         #[arg(long)]
         id: String,
         #[arg(long)]
@@ -170,18 +170,18 @@ pm_commands! {
         #[arg(long)]
         end: Option<usize>,
     });
-    "prepare", "Prepare an unexecuted work packet", None => Governance(Prepare {
+    "prepare", msg!(pm_command.prepare_an_unexecuted_work_packet), None => Governance(Prepare {
         stage: String,
         #[arg(long)]
         focus: Vec<String>,
     });
-    "baseline", "Create a baseline candidate", None => Governance(Baseline {
+    "baseline", msg!(pm_command.create_a_baseline_candidate), None => Governance(Baseline {
         #[arg(long)]
         id: String,
         #[arg(long, required = true)]
         include: Vec<String>,
     });
-    "okf-export", "Export knowledge bundle", reviewed(
+    "okf-export", msg!(pm_command.export_knowledge_bundle), reviewed(
         1,
         "This operation writes a knowledge bundle outside the Vault.",
         no_exemption,
@@ -189,7 +189,7 @@ pm_commands! {
         #[arg(long)]
         output: String,
     });
-    "okf-check", "Check knowledge bundle", None => Governance(OkfCheck {
+    "okf-check", msg!(pm_command.check_knowledge_bundle), None => Governance(OkfCheck {
         path: String,
     });
 }

@@ -76,9 +76,9 @@ impl Transcript {
             self.entries[i].body.push_str(text);
         } else {
             let title = if kind == Kind::Reasoning {
-                "Thinking · service-provided"
+                msg!(transcript.thinking_service_provided)
             } else {
-                "Agent"
+                msg!(transcript.agent)
             };
             self.push(kind, title, text);
             self.stream = Some(self.entries.len() - 1);
@@ -161,8 +161,7 @@ impl Transcript {
                 .filter(|e| e.body.len() > RETAINED_BYTES)
             {
                 if entry.kind == Kind::SessionList {
-                    const NOTICE: &str =
-                        "\n\nOlder sessions omitted. Use /resume for the full list.";
+                    const NOTICE: &str = msg!(transcript.older_sessions_omitted_use_resume_for);
                     let end = entry
                         .body
                         .floor_char_boundary(RETAINED_BYTES - NOTICE.len());
@@ -182,7 +181,7 @@ impl Transcript {
         let mut headers = vec![];
         if self.omitted {
             rendered.extend(markdown::render(
-                "*Earlier display text omitted; saved session history is unchanged.*",
+                msg!(transcript.earlier_display_text_omitted_saved_session),
                 width,
             ));
         }
@@ -217,9 +216,9 @@ impl Transcript {
                     .as_ref()
                     .is_some_and(|c| c.name == "read_document")
                 {
-                    "\n\nDocument content\n"
+                    msg!(transcript.document_content)
                 } else if entry.call.as_ref().is_some_and(|c| c.name == "pm") {
-                    "\n\nReport content\n"
+                    msg!(tool_display.report_content)
                 } else {
                     ""
                 };
@@ -340,7 +339,11 @@ impl Transcript {
                 .get(&index)
                 .filter(|s| !s.is_empty())
             {
-                self.push(Kind::Reasoning, "Thinking · service-provided", summary);
+                self.push(
+                    Kind::Reasoning,
+                    msg!(transcript.thinking_service_provided),
+                    summary,
+                );
             }
             if item["type"] == "reasoning" {
                 let summary = item["summary"]
@@ -354,7 +357,7 @@ impl Transcript {
                 if !summary.is_empty() {
                     self.push(
                         Kind::Reasoning,
-                        "Thinking · service-provided summary",
+                        msg!(transcript.thinking_service_provided_summary),
                         &summary,
                     );
                 }
@@ -374,7 +377,11 @@ impl Transcript {
                         } else {
                             Kind::Assistant
                         },
-                        if role == "user" { "You" } else { "Agent" },
+                        if role == "user" {
+                            msg!(transcript.you)
+                        } else {
+                            msg!(transcript.agent)
+                        },
                         &body,
                     );
                     if role == "user" {
@@ -391,7 +398,7 @@ impl Transcript {
                         name: item["name"].as_str().unwrap_or("").into(),
                         arguments: item["arguments"].as_str().unwrap_or("").into(),
                     },
-                    "Requested",
+                    msg!(transcript.requested),
                     None,
                 );
             }
@@ -404,7 +411,7 @@ impl Transcript {
                         name: call["function"]["name"].as_str().unwrap_or("").into(),
                         arguments: call["function"]["arguments"].as_str().unwrap_or("").into(),
                     },
-                    "Requested",
+                    msg!(transcript.requested),
                     None,
                 );
             }
@@ -434,7 +441,7 @@ impl Transcript {
             if let Some(call) = call {
                 self.tool(
                     &call,
-                    "Result recorded",
+                    msg!(tui.result_recorded),
                     Some(value.as_str().unwrap_or(&value.to_string())),
                 );
             }
@@ -449,12 +456,20 @@ impl Transcript {
             self.apply_result(session, index, item);
         }
         for call in &session.pending {
-            self.tool(call, &format!("Pending · {:?}", session.status), None);
+            self.tool(
+                call,
+                &format!(msg!(fmt transcript.pending), session.status),
+                None,
+            );
         }
         if session.status == crate::runtime::Status::WaitingDraftReview
             && let Some(preview) = &session.draft_preview
         {
-            self.push(Kind::DraftPreview, "Draft preview", &preview.text);
+            self.push(
+                Kind::DraftPreview,
+                msg!(transcript.draft_preview),
+                &preview.text,
+            );
         }
         self.changed();
     }

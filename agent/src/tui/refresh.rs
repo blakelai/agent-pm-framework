@@ -118,7 +118,7 @@ fn fingerprint(w: &Workspace, docs: &Snapshot) -> Result<String> {
         if let Some(path) = d.metadata["answer_path"].as_str() {
             let fingerprint = match w.read(path) {
                 Ok(text) => workspace::hash(text.as_bytes()),
-                Err(e) => format!("unavailable: {e}"),
+                Err(e) => format!(msg!(fmt refresh.unavailable), e = e),
             };
             hashes.insert(format!("answer:{path}"), fingerprint);
         }
@@ -135,8 +135,10 @@ fn fingerprint(w: &Workspace, docs: &Snapshot) -> Result<String> {
             let entry = entry?;
             ensure!(
                 !entry.file_type().is_symlink(),
-                "Linked refresh input is not permitted: {}",
-                entry.path().display()
+                format!(
+                    msg!(fmt refresh.linked_refresh_input_is_not_permitted),
+                    entry.path().display()
+                )
             );
             if !entry.file_type().is_file()
                 || !matches!(
@@ -150,12 +152,15 @@ fn fingerprint(w: &Workspace, docs: &Snapshot) -> Result<String> {
                 .path()
                 .strip_prefix(&w.root)?
                 .to_str()
-                .context("Refresh input path must be UTF-8")?
+                .context(msg!(refresh.refresh_input_path_must_be_utf))?
                 .to_string();
             let safe = w.path(&path)?;
             ensure!(
                 entry.metadata()?.len() <= workspace::MAX_FILE,
-                "Refresh input exceeds the 2 MiB limit: {path}"
+                format!(
+                    msg!(fmt refresh.refresh_input_exceeds_the_mib_limit),
+                    path = path
+                )
             );
             hashes.insert(path, workspace::hash(&std::fs::read(safe)?));
         }
@@ -178,7 +183,7 @@ pub fn scan(w: &Workspace, request: &Request) -> Result<Option<Update>> {
     // This is an optimistic check, not a filesystem transaction or an attestation.
     ensure!(
         fingerprint(w, &retrieval::refresh(w, false)?.0)? == signature,
-        "Project files changed during refresh; retrying automatically"
+        msg!(refresh.project_files_changed_during_refresh_retrying)
     );
     Ok(Some(Update {
         signature,
@@ -198,7 +203,7 @@ pub fn manual(w: &Workspace, app: &mut App, rebuild: bool) {
         rebuild,
     };
     let result = scan(w, &request)
-        .and_then(|update| update.context("Missing refresh snapshot"))
+        .and_then(|update| update.context(msg!(refresh.missing_refresh_snapshot)))
         .map(|update| apply(update, app));
     if let Err(e) = result {
         unavailable(format!("{e:#}"), app);
@@ -208,7 +213,7 @@ pub fn manual(w: &Workspace, app: &mut App, rebuild: bool) {
 fn apply(update: Update, app: &mut App) {
     app.replace_documents(update.docs);
     app.refresh_error = None;
-    app.refresh_status = format!("Files checked at {}", records::timestamp());
+    app.refresh_status = format!(msg!(fmt refresh.files_checked_at), records::timestamp());
     if let (Panel::Planner(p), Some(snapshot)) = (&mut app.panel, update.planning) {
         p.replace(snapshot);
     }

@@ -1,0 +1,18 @@
+{
+  "this_session_is_on_hold": "This session is on hold",
+  "saved_session_identity_mismatch": "Saved session identity mismatch",
+  "reconcile_the_uncertain_tool_outcome_before": "Reconcile the uncertain tool outcome before deleting this session",
+  "a_clarification_withdrawal_is_pending_resume": "A clarification withdrawal is pending. Resume this session and open F12 to recover it first.",
+  "repair_the_question_state_before_deleting": "Repair the question state before deleting its session: {}",
+  "pending_questions_changed_reopen_the_deletion": "Pending questions changed. Reopen the deletion review.",
+  "session_changed_reopen_the_deletion_review": "Session changed. Reopen the deletion review.",
+  "could_not_recover_the_pending_answer": "Could not recover the pending answer. The session is still saved.",
+  "could_not_record_the_reviewed_deletion": "Could not record the reviewed deletion plan",
+  "the_session_is_still_saved_reopen": "The session is still saved. Reopen its deletion review to finish",
+  "a_pending_answer_still_needs_recovery": "A pending answer still needs recovery",
+  "review_newly_open_questions_before_deleting": "Review newly open questions before deleting the session: {}",
+  "could_not_finish_deleting_the_session": "Could not finish deleting the session. Reopen its deletion review to check the current state.\n{}",
+  "delete_saved_session_and_its_tool": "Delete saved session {} and its tool ledger",
+  "recover_the_pending_answer_before_deletion": "Recover the pending answer before deletion",
+  "open_questions_to_withdraw": "Open questions to withdraw ({})"
+}

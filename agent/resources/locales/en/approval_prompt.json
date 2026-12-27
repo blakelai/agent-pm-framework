@@ -1,0 +1,17 @@
+{
+  "allow_once": "1. Allow once",
+  "allow_for_this_conversation": "2. Allow for this conversation",
+  "always_allow_global_settings": "3. Always allow (global settings)",
+  "deny_and_stop": "4. Deny and stop",
+  "apply_reviewed_draft": "1. Apply reviewed draft",
+  "discard_and_stop": "2. Discard and stop",
+  "review_the_diff_and_citations_above": "Review the diff and citations above · Page Up to scroll",
+  "why": "Why",
+  "content": "Content",
+  "future_use": "Future use",
+  "any_future_arguments_for_options": "Any future arguments for {}; options 2–3.",
+  "draft_review": " Draft review ",
+  "tool_approval": " Tool approval ",
+  "select_enter_confirm_esc_discard": "↑↓ / 1–2 select · Enter confirm · Esc discard",
+  "select_enter_confirm_esc_deny": "↑↓ / 1–4 select · Enter confirm · Esc deny"
+}
