@@ -391,7 +391,21 @@ impl Workspace {
             "Capacity comparison requires a confirmed Chat preview"
         );
         let output = self.prepare_draft(relative, content, expected_hash, citations)?;
-        atomic_write(&self.path(relative)?, output.as_bytes())?;
+        if expected_hash != Some(hash(output.as_bytes()).as_str()) {
+            let target = self.path(relative)?;
+            let check = |_: &fs::File| {
+                ensure!(
+                    self.prepare_draft(relative, content, expected_hash, citations)? == output,
+                    "Draft changed before commit"
+                );
+                Ok(())
+            };
+            if expected_hash.is_some() {
+                atomic_write_with(&target, output.as_bytes(), check)?;
+            } else {
+                atomic_create_with(&target, output.as_bytes(), check)?;
+            }
+        }
         Ok(hash(output.as_bytes()))
     }
     /// Check the complete write contract without changing a file.
@@ -427,7 +441,11 @@ impl Workspace {
             relative.ends_with(".md") && content.len() <= MAX_FILE as usize,
             "Expected a Markdown draft under 2 MiB"
         );
-        let (mut m, body) = parse_note(content)?;
+        let (m, body) = parse_note(content)?;
+        ensure!(
+            m["id"] != "REPORT-PLAN" && m["type"] != "report",
+            "Use the computed report command for reports"
+        );
         ensure!(
             m["type"] != "question" && m.get("clarification_schema").is_none(),
             "Use ask_clarification to surface questions to the user"
@@ -493,6 +511,10 @@ impl Workspace {
         );
         for citation in citations {
             let path = citation["path"].as_str().context("Citation needs path")?;
+            ensure!(
+                path != relative,
+                "A draft cannot cite itself. Choose independent evidence for {relative}"
+            );
             crate::clarification::correction::ensure_current_source(self, path)?;
             let current = crate::sources::citation_digest(self, path)?;
             ensure!(
@@ -540,24 +562,25 @@ impl Workspace {
                 expected_hash == Some(hash(old.as_bytes()).as_str()),
                 "Document changed; refresh and reconcile before writing"
             );
-            if meta["type"] == "brd" || m["type"] == "brd" {
+            ensure!(
+                meta["type"] == m["type"],
+                "Preserve the existing document type"
+            );
+            if crate::draft_lifecycle::managed(&meta) {
                 ensure!(
-                    meta["type"] == m["type"],
-                    "Preserve the existing BRD record type"
+                    draft_workflow(&meta)
+                        && meta["verified"].is_null()
+                        && meta["decision"].is_null()
+                        && (meta["delivery_status"].is_null()
+                            || meta["delivery_status"] == "proposed"),
+                    "Protected document {relative}. Use the governed change procedure"
                 );
-                normalize_brd_revision(&mut m, &meta)?;
             }
         } else {
             ensure!(
                 expected_hash.is_none(),
                 "Expected document no longer exists"
             );
-            if m["type"] == "brd" {
-                if m["version"].is_null() {
-                    m["version"] = json!(1);
-                }
-                crate::records::positive_version(&m)?;
-            }
         }
         let id = m["id"].as_str().unwrap();
         ensure!(
@@ -579,7 +602,6 @@ impl Workspace {
             ensure!(
                 crate::grounding::standalone_discussion(&m, relative)
                     && !dest.exists()
-                    && m["version"] == 1
                     && [
                         "owner",
                         "sprint",
@@ -650,7 +672,12 @@ impl Workspace {
             );
             body = format!("{}\n\n{line}", body.trim_end());
         }
-        let output = sourced_note(m, &body, citations)?;
+        let output = crate::draft_lifecycle::prepare(
+            self,
+            relative,
+            expected_hash,
+            sourced_note(m, &body, citations)?,
+        )?;
         let candidate = crate::records::parse_document(relative, &output)?;
         crate::validation::inspect_draft_links(
             &mut crate::records::Records::for_edit(self)?,
@@ -883,6 +910,98 @@ mod tests {
         assert!(w.read(".pm-agent/config.toml").is_err());
     }
     #[test]
+    fn native_revisions_track_content_and_effective_pins() {
+        let (_dir, w) = workspace();
+        let source = "00_Governance/Project.md";
+        let other = "01_Sources/Assets/a.txt";
+        atomic_write(&w.path(other).unwrap(), b"one").unwrap();
+        let pins = || {
+            [source, other].map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+        };
+        for (kind, root, id) in [
+            ("brd", "04_Requirements", "BRD-V"),
+            ("prd", "04_Requirements", "PRD-V"),
+            ("requirement", "04_Requirements", "REQ-V"),
+            ("pbi", "05_Backlog", "PBI-V"),
+            ("testcase", "08_Verification/Cases", "TC-V"),
+            ("plan", "09_Operations", "PLAN-V"),
+            ("delivery_plan", "09_Operations", "PLAN-D"),
+        ] {
+            let path = &format!("{root}/{id}.md");
+            let draft=note(json!({"id":id,"type":kind,"title":"Test","doc_status":"draft","language":"en","version":88}),"# First").unwrap();
+            let saved = w.save_draft(path, &draft, None, &pins()).unwrap();
+            let original = w.read(path).unwrap();
+            assert_eq!(parse_note(&original).unwrap().0["version"], 1, "{kind}");
+            let mut reversed = pins();
+            reversed.reverse();
+            assert_eq!(
+                w.prepare_draft(path, &draft, Some(&saved), &reversed)
+                    .unwrap(),
+                original
+            );
+            let edit = draft.replace("# First", "# Edit");
+            let second = w.save_draft(path, &edit, Some(&saved), &pins()).unwrap();
+            assert_eq!(parse_note(&w.read(path).unwrap()).unwrap().0["version"], 2);
+            let stale = pins();
+            atomic_write(&w.path(other).unwrap(), id.as_bytes()).unwrap();
+            assert!(w.save_draft(path, &edit, Some(&second), &stale).is_err());
+            assert_eq!(hash(w.read(path).unwrap().as_bytes()), second);
+            w.save_draft(path, &edit, Some(&second), &pins()).unwrap();
+            assert_eq!(parse_note(&w.read(path).unwrap()).unwrap().0["version"], 3);
+        }
+    }
+    #[test]
+    fn draft_metadata_only_changes_preserve_legacy_bytes_and_protected_targets() {
+        let (_dir, w) = workspace();
+        let path = "04_Requirements/PRD-PAPER.md";
+        let source = "00_Governance/Project.md";
+        let pins = [json!({"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())})];
+        let meta = json!({"type":"prd","id":"PRD-PAPER","doc_status":"draft","title":"Paper","language":"en","steps":["review","print"],"generated":{"by":"agent","at":"old"}});
+        let original = sourced_note(meta.clone(), "# Paper", &pins).unwrap();
+        let persist = |bytes: &str| {
+            atomic_write(&w.path(path).unwrap(), bytes.as_bytes()).unwrap();
+            hash(bytes.as_bytes())
+        };
+        let mut proposed = meta.clone();
+        proposed["generated"]["at"] = json!("later");
+        proposed["updated_at"] = json!("later");
+        proposed["confirmed_at"] = json!("later");
+        let prepare = |m: Value, digest: &str| {
+            w.prepare_draft(path, &note(m, "# Paper").unwrap(), Some(digest), &pins)
+        };
+        let old = persist(&original);
+        assert_eq!(prepare(proposed.clone(), &old).unwrap(), original);
+        proposed["steps"] = json!(["print", "review"]);
+        let changed = prepare(proposed.clone(), &old).unwrap();
+        assert_eq!(parse_note(&changed).unwrap().0["version"], 1);
+        assert_eq!(w.read(path).unwrap(), original);
+        for (key, value) in [
+            ("version", json!(-1)),
+            ("baseline_id", json!("BL-1")),
+            ("doc_status", json!("approved")),
+            ("workflow_status", json!("approved")),
+            ("id", json!("PRD-OTHER")),
+        ] {
+            let mut invalid = meta.clone();
+            invalid[key] = value;
+            let bytes = note(invalid, "# Paper").unwrap();
+            let error = prepare(proposed.clone(), &persist(&bytes))
+                .unwrap_err()
+                .to_string();
+            if key == "version" {
+                assert!(
+                    error.contains(path) && error.contains("positive integer"),
+                    "{error}"
+                );
+            }
+            assert_eq!(w.read(path).unwrap(), bytes);
+        }
+        assert!(
+            w.prepare_draft("05_Backlog/PRD-PAPER.md", &original, None, &pins)
+                .is_err()
+        );
+    }
+    #[test]
     fn brd_initial_version_uses_front_matter_and_preserves_legacy_state() {
         let (_dir, w) = workspace();
         let path = "04_Requirements/BRD-V.md";
@@ -896,7 +1015,7 @@ mod tests {
         for invalid in [json!(0), json!(-1), json!("1"), json!(true), json!(1.5)] {
             assert!(ready(invalid, None).is_err());
         }
-        for (v, n) in [(Value::Null, 1), (json!(6), 6)] {
+        for (v, n) in [(Value::Null, 1), (json!(6), 1)] {
             let (m, body) = parse_note(&ready(v, None).unwrap()).unwrap();
             assert_eq!(m["version"], n);
             assert!(body.contains("> version: 9"));
@@ -904,12 +1023,20 @@ mod tests {
         let old = draft(Value::Null);
         atomic_write(&w.path(path).unwrap(), old.as_bytes()).unwrap();
         let old_hash = hash(old.as_bytes());
-        assert!(ready(Value::Null, Some(&old_hash)).is_err());
+        assert_eq!(
+            parse_note(&ready(Value::Null, Some(&old_hash)).unwrap())
+                .unwrap()
+                .0["version"],
+            1
+        );
         assert!(ready(json!(4), Some("stale")).is_err());
         let saved = w
             .save_draft(path, &draft(json!(4)), Some(&old_hash), &citations)
             .unwrap();
-        assert!(ready(json!(1), Some(&saved)).is_err());
+        assert_eq!(
+            ready(json!(1), Some(&saved)).unwrap(),
+            w.read(path).unwrap()
+        );
     }
     #[test]
     fn rejects_stale_source_and_overwriting_external_edit() {

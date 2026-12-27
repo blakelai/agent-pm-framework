@@ -434,12 +434,14 @@ impl Runtime {
         if current == a.before {
             let mut original = s.clone();
             original.phase.source_journal = None;
-            let checked = original.source_proposal(w, path)?;
-            ensure!(
-                checked.packet.fingerprint()? == journal.packet && checked.before == a.before,
-                "Review changed before source replacement"
-            );
-            atomic_write(&dest, last.packet.candidate.as_bytes())?;
+            crate::workspace::atomic_write_with(&dest, last.packet.candidate.as_bytes(), |_| {
+                let checked = original.source_proposal(w, path)?;
+                ensure!(
+                    checked.packet.fingerprint()? == journal.packet && checked.before == a.before,
+                    "Review changed before source replacement"
+                );
+                Ok(())
+            })?;
         }
         ensure!(
             w.read(path)? == last.packet.candidate && s.recovery_stamp(w, path)? == journal.basis,

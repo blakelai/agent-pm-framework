@@ -695,7 +695,6 @@ impl Packet {
             let prior = crate::records::read(w, path)?;
             ensure!(
                 prior.kind == identity.1
-                    && prior.metadata["version"] == meta["version"]
                     && meta["doc_status"] == "draft"
                     && meta["workflow_status"].is_null(),
                 "Preserve existing versioned discussion draft"
@@ -894,7 +893,16 @@ impl Packet {
         }
         let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
-        let mut packet = Self::from_candidate(w, args, crate::workspace::note(meta, &body)?)?;
+        let mut packet = Self::from_candidate(
+            w,
+            args,
+            crate::draft_lifecycle::prepare(
+                w,
+                path,
+                args["expected_hash"].as_str(),
+                crate::workspace::note(meta, &body)?,
+            )?,
+        )?;
         if advisory || standalone || first.is_some() {
             for (path, digest) in advisory_pins {
                 let answer = packet

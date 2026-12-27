@@ -10821,6 +10821,9 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                 ("QA", "0.5 | 1 | 1.5", json!(["PBI-DEV"]))
             };
             let mut m = json!({"type":"pbi","id":id,"title":id,"language":"en","doc_status":"draft","delivery_status":"proposed","sprint":null,"owner":null,"contexts":["test"],"work_type":"enabler","origins":["07_Decisions/DEC-TEST.md"],"depends_on":dependencies});
+            if handoff && path == dev {
+                m["version"] = json!(7);
+            }
             if handoff || design {
                 save(input, &requirement("# Paper\n\nAC-01: Verify."));
                 m["work_type"] = json!("feature");
@@ -11791,6 +11794,17 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                     assert_eq!(w.read(p).unwrap(), old);
                 }
                 let preview = run(vec!["--session", &id, "--review-source", p]).await;
+                let checked = load();
+                let reviewed = &checked.draft_reviews.last().unwrap().packet.candidate;
+                let (expected, body) = workspace::parse_note(&old).unwrap();
+                let (candidate, revised_body) = workspace::parse_note(reviewed).unwrap();
+                assert_eq!(body, revised_body);
+                assert_eq!(candidate["version"], if p == dev { 8 } else { 1 });
+                assert_ne!(candidate["sources"], expected["sources"]);
+                let mut exact = expected;
+                exact["sources"] = candidate["sources"].clone();
+                exact["version"] = candidate["version"].clone();
+                assert_eq!(&note(exact, &body).unwrap(), reviewed);
                 if p == qa {
                     assert_eq!(requests.lock().unwrap().len(), count + 2);
                 }
