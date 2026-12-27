@@ -374,9 +374,6 @@ impl Session {
                     }
                     let index = records.as_ref().unwrap();
                     q.resolved = clarification::cleared(index, &d);
-                    if q.resolved && d.metadata["session_id"] == self.id {
-                        self.phase.remember_scope(index, &d);
-                    }
                 }
             } else {
                 q.resolved = d.metadata["workflow_status"] == "resolved" && q.answer.is_some();

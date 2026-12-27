@@ -155,6 +155,9 @@ pub(super) struct Phase {
     // completion, but can never supply current authorization or adoption.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     published_scope: BTreeMap<String, BTreeSet<String>>,
+    // Only IDs without an existing draft_context anchor need a separate binding.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    published_bindings: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     held: BTreeMap<String, Reply>,
     last: Option<(String, String, String)>,
@@ -181,16 +184,6 @@ struct Publication {
 }
 
 impl Phase {
-    // Publication (including crash recovery) refreshes the verified postimages
-    // before committing the session. Older sessions fill this in on normal use.
-    pub(super) fn remember_scope(&mut self, records: &records::Records, question: &Document) {
-        if self.closed.get(&question.path) == Some(&question.hash) {
-            self.published_scope
-                .entry(question.hash.clone())
-                .or_insert_with(|| scope::current(records, question));
-        }
-    }
-
     fn record_publication(&mut self, digest: &str, path: String, sha: String, at: usize) {
         if let Some((_, old_path, old_sha)) = self.last.take()
             && let Some(old_at) = self.published_at
@@ -770,14 +763,7 @@ impl Session {
                     d.metadata["workflow_status"] == "resolved",
                     "Invalid resolution"
                 );
-                let affected = scope::current(&records, d);
-                ensure!(
-                    self.phase
-                        .published_scope
-                        .get(&d.hash)
-                        .is_none_or(|paths| *paths == affected),
-                    "Published scope changed"
-                );
+                let affected = self.phase.current_scope(&records, d)?;
                 ensure!(clarification::cleared(&records, d), "Invalid resolution");
                 let file = records::string(&d.metadata, "answer_path")?;
                 ensure!(
@@ -1173,11 +1159,16 @@ impl Session {
             clarification::write_version(w, &d, &text)?;
             checkpoint(i + 1)?;
         }
+        let index = records::Records::load(w)?;
         for (q, expected) in &final_hashes {
+            let question = records::read(w, q)?;
             ensure!(
-                records::read(w, q)?.hash == *expected,
+                question.hash == *expected,
                 "Question changed during publication: {q}"
             );
+            if p.notes.iter().any(|(path, _, _)| path == q) {
+                next.phase.capture_scope(&index, &question)?;
+            }
         }
         next.phase.closed.extend(final_hashes);
         next.complete_publication(&p, digest);

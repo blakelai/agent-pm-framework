@@ -282,7 +282,7 @@ A `goal` keeps its exact scope across messages until it completes or you explici
 
 If a published Question or its evidence changes, check the original Question, answer and cited sources. A stale receipt keeps a Goal open for the affected paths. It cannot authorize a revision or prove adoption. Older sessions can recover those paths from an exact copy of the published Question or its matching section in the verified conclusion. If no verified copy or scope survives, restore the original records before relying on the decision.
 
-A legacy Question that identifies a draft only by ID can select the unique current file with that ID, even after a move. A different ID is refused. This lookup establishes neither the original path nor adoption. A publication with a draft snapshot stays bound to its original path and ID. Restore a moved draft there before selecting it.
+A decision can name different targets by path and ID. Publication records each ID’s path, and every affected draft must account for that decision before its Goal can complete. A legacy Question that identifies a draft only by ID can select the unique current file with that ID, even after a move. A different ID is refused. This lookup establishes neither the original path nor adoption. A publication with a draft snapshot stays bound to its original path and ID. Restore a moved draft there before selecting it.
 
 #### Continue a workflow across a draft revision
 

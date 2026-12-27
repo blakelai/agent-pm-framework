@@ -22758,6 +22758,24 @@ async fn published_scope_upgrade() {
     }
 }
 
+#[tokio::test]
+async fn mixed_publication_scope() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for case in [
+            "mixed-current",
+            "mixed-source",
+            "mixed-conflict",
+            "mixed-path-cache",
+            "mixed-unmapped",
+            "mixed-question",
+            "mixed-path",
+            "mixed-unrelated",
+        ] {
+            upgrade_scope(protocol.clone(), case).await;
+        }
+    }
+}
+
 async fn upgrade_scope(protocol: Protocol, case: &str) {
     let (_dir, w) = fixture();
     if protocol == Protocol::Responses {
@@ -22765,18 +22783,29 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
     }
     let target = "04_Requirements/BRD-PAPER.md";
     let other = "04_Requirements/BRD-EXPORT.md";
-    let path = if case == "unrelated" { other } else { target };
+    let mixed = case.starts_with("mixed-");
+    let path = match case {
+        "mixed-path" | "unrelated" => other,
+        "mixed-unrelated" => "04_Requirements/BRD-FREE.md",
+        _ => target,
+    };
+    let citation = "01_Sources/Assets/paper-brief.md";
     let reply =
         |name: &str, args: Value| fixture_reply(&protocol, "", vec![call(0, "repeat", name, args)]);
     let mut ask = json!({"question":"How should blank numbers print?","body":"Printing receipts.","blocking_scope":"records","decision_impact":"decision","affected_paths":[target]});
     if case == "multiple" {
         ask["related"] = json!([{"question":"Which format for export?","body":"Separate export.","blocking_scope":"records","decision_impact":"decision","affected_paths":[other]}]);
     }
-    if case == "id-only" {
-        let first=note(json!({"id":"BRD-PAPER","type":"brd","doc_status":"draft","version":1,"language":"en","title":"Receipts"}),"# Receipts").unwrap();
+    if case == "id-only" || mixed {
+        let first=note(json!({"id":"BRD-PAPER","type":"brd","doc_status":"draft","version":1,"language":w.language().unwrap(),"title":"Receipts"}),"# Receipts").unwrap();
         atomic_write(&w.path(target).unwrap(), first.as_bytes()).unwrap();
         ask.as_object_mut().unwrap().remove("affected_paths");
         ask["affected_ids"] = json!(["BRD-PAPER"]);
+        if mixed {
+            atomic_write(&w.path(citation).unwrap(), b"Paper brief.").unwrap();
+            ask["body"] = json!(format!("Receipt format per [[{citation}]]."));
+            ask["affected_paths"] = json!([other]);
+        }
     }
     let (url, queue, observed, server) = server(vec![reply("ask_clarification", ask)]).await;
     atomic_write(
@@ -22786,7 +22815,7 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
             .as_bytes(),
     )
     .unwrap();
-    let old = std::env::var_os("PM_AGENT_OLD_CLI");
+    let old = std::env::var_os("PM_AGENT_OLD_CLI").filter(|_| !mixed);
     let run = |args: Vec<&str>| {
         let mut cmd = tokio::process::Command::new(
             old.as_deref()
@@ -22840,7 +22869,11 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
     if old.is_some() {
         assert!(journal["phase"].get("published_scope").is_none());
     }
-    if old.is_none() {
+    if old.is_none() && !mixed {
+        journal["phase"]
+            .as_object_mut()
+            .unwrap()
+            .remove("published_bindings");
         journal["phase"]
             .as_object_mut()
             .unwrap()
@@ -22889,14 +22922,41 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
     ])
     .await;
     journal = store.load(&id).unwrap();
+    if mixed {
+        let digest = hash(published.as_bytes());
+        assert_eq!(
+            journal["phase"]["published_bindings"][&digest]["BRD-PAPER"],
+            target
+        );
+        assert_eq!(
+            journal["phase"]["published_scope"][&digest],
+            json!([other, target])
+        );
+        if matches!(case, "mixed-path-cache" | "mixed-unmapped") {
+            journal["phase"]
+                .as_object_mut()
+                .unwrap()
+                .remove("published_bindings");
+            if case == "mixed-unmapped" {
+                journal["phase"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("published_scope");
+            }
+            store.save(&id, &journal).unwrap();
+        }
+    }
     if case.ends_with("conflict") {
         journal["phase"]["published_scope"] = json!({(hash(published.as_bytes())):[other]});
         store.save(&id, &journal).unwrap();
     }
-    if case != "conflict" {
+    if case == "mixed-source" {
+        atomic_write(&w.path(citation).unwrap(), b"Revised paper brief.").unwrap();
+    } else if !matches!(case, "conflict" | "mixed-current") {
         atomic_write(&w.path(&q).unwrap(), format!("{published}\n").as_bytes()).unwrap();
     }
     let before = w.read(&q).unwrap();
+    let existing = w.read(target).ok();
     let count = observed.lock().unwrap().len();
     cli.chat(
         &[
@@ -22909,12 +22969,12 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
     )
     .await;
     assert_eq!(observed.lock().unwrap().len(), count);
-    assert!(!w.path(target).unwrap().exists());
+    assert_eq!(w.read(target).ok(), existing);
     let fact = "Print a paper receipt.";
     let src = format!("01_Sources/Assets/{}.md", hash(fact.as_bytes()));
     atomic_write(&w.path(&src).unwrap(), fact.as_bytes()).unwrap();
     let content=note(json!({"type":"brd","title":"Receipts","doc_status":"draft","id":Path::new(path).file_stem().unwrap().to_str().unwrap(),"language":w.language().unwrap()}),"# Receipts\n\nPrint a paper receipt.").unwrap();
-    let mut args = json!({"path":path,"content":content,"expected_hash":null,"citations":[{"path":src,"sha256":hash(fact.as_bytes())}]});
+    let mut args = json!({"path":path,"content":content,"expected_hash":w.read(path).ok().map(|v| hash(v.as_bytes())),"citations":[{"path":src,"sha256":hash(fact.as_bytes())}]});
     let mut review = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&content,&src,fact),"findings":[],"question":"","body":""});
     decision_dependencies(&w, &mut args, &mut review).await;
     if protocol == Protocol::Responses {
@@ -22935,7 +22995,7 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
     );
     assert_eq!(
         result["goal"]["status"],
-        if case == "unrelated" {
+        if matches!(case, "unrelated" | "mixed-unrelated") {
             "completed"
         } else {
             "active"
@@ -22943,14 +23003,22 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
         "{case} {protocol:?}"
     );
     assert_eq!(
-        result["clarification_receipts"][0]["state"],
-        "stale_or_changed"
+        result["continuation"]["saved_drafts"][0]["sha256"],
+        hash(w.read(path).unwrap().as_bytes())
     );
-    assert!(
-        result["clarification_receipts"][0]
-            .get("adoption")
-            .is_none()
-    );
+    let receipt = &result["clarification_receipts"][0];
+    if case == "mixed-current" {
+        assert_eq!(receipt["state"], "published");
+        let rows = receipt["adoption"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r["state"] == "pending"));
+    } else {
+        assert_eq!(receipt["state"], "stale_or_changed");
+        assert!(receipt.get("adoption").is_none());
+    }
+    if path != target {
+        assert_eq!(w.read(target).ok(), existing);
+    }
     assert_eq!(w.read(&q).unwrap(), before);
     assert_eq!(w.read(asset).unwrap(), summary);
     server.abort();

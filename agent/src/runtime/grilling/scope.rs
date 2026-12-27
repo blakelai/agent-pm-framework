@@ -2,27 +2,125 @@
 //! publication may supply targets to selection and adoption.
 use super::*;
 
-// Capture requires a complete snapshot. Only Questions predating that
-// snapshot (or scoping a planned write) need lookup by current record ID.
-pub(super) fn current(records: &records::Records, question: &Document) -> BTreeSet<String> {
-    if let Some(context) = question.metadata.get("draft_context") {
-        return context
-            .as_object()
-            .into_iter()
-            .flat_map(|a| a.keys().cloned())
-            .collect();
+// None denotes unknown scope. A known scope remains partial until each
+// declared ID has a binding. Explicit paths alone never discharge an ID.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Targets {
+    paths: BTreeSet<String>,
+    unbound: BTreeSet<String>,
+}
+
+impl Targets {
+    fn declared(ids: Vec<String>, paths: Vec<String>) -> Self {
+        Self {
+            paths: paths.into_iter().collect(),
+            unbound: ids.into_iter().collect(),
+        }
     }
-    let strings = |field: &str| {
-        question.metadata[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-    };
-    let paths = strings("affected_paths").filter_map(|p| records.scope_path(p).ok());
-    let ids =
-        strings("affected_ids").filter_map(|id| records.by_id(id).ok().map(|d| d.path.clone()));
-    paths.chain(ids).collect()
+
+    fn question(d: &Document) -> Self {
+        let values =
+            |key: &str| serde_json::from_value(d.metadata[key].clone()).unwrap_or_default();
+        let mut targets = Self::declared(values("affected_ids"), values("affected_paths"));
+        if let Some(anchors) = d.metadata["draft_context"].as_object() {
+            for (path, anchor) in anchors {
+                if let Some(id) = anchor["id"].as_str() {
+                    targets.bind(id, path);
+                }
+            }
+        }
+        targets
+    }
+
+    fn bind(&mut self, id: &str, path: &str) {
+        if self.unbound.remove(id) {
+            self.paths.insert(path.to_owned());
+        }
+    }
+
+    fn resolve(&self, records: &records::Records) -> BTreeMap<String, String> {
+        self.unbound
+            .iter()
+            .filter_map(|id| records.by_id(id).ok().map(|d| (id.clone(), d.path.clone())))
+            .collect()
+    }
+
+    fn bind_all(&mut self, bindings: &BTreeMap<String, String>) {
+        for (id, path) in bindings {
+            self.bind(id, path);
+        }
+    }
+
+    // Old path-only journals can fill gaps, but must not override a complete
+    // signed-off declaration. They cannot tell which ID owned each path.
+    fn supplement(
+        &mut self,
+        bindings: Option<&BTreeMap<String, String>>,
+        saved: Option<&BTreeSet<String>>,
+    ) {
+        if let Some(bindings) = bindings {
+            self.bind_all(bindings);
+        }
+        if !self.unbound.is_empty()
+            && let Some(paths) = saved
+        {
+            self.paths.extend(paths.iter().cloned());
+        }
+    }
+}
+
+impl Phase {
+    // Capture once at publication, including recovery. A later session
+    // refresh must never turn today's ID lookup into a historical binding.
+    pub(super) fn capture_scope(
+        &mut self,
+        records: &records::Records,
+        question: &Document,
+    ) -> Result<()> {
+        let mut targets = Targets::question(question);
+        let bindings = targets.resolve(records);
+        targets.bind_all(&bindings);
+        ensure!(
+            targets.unbound.is_empty(),
+            "Cannot bind every affected record at publication"
+        );
+        if !bindings.is_empty() {
+            self.published_bindings
+                .insert(question.hash.clone(), bindings);
+        }
+        self.published_scope
+            .insert(question.hash.clone(), targets.paths);
+        Ok(())
+    }
+
+    pub(super) fn current_scope(
+        &self,
+        records: &records::Records,
+        d: &Document,
+    ) -> Result<BTreeSet<String>> {
+        let mut targets = Targets::question(d);
+        ensure!(
+            targets.unbound.is_empty() || d.metadata.get("draft_context").is_none(),
+            "Incomplete draft snapshot"
+        );
+        let bindings = targets.resolve(records);
+        ensure!(
+            self.published_bindings
+                .get(&d.hash)
+                .is_none_or(|saved| *saved == bindings),
+            "Published identity changed"
+        );
+        targets.bind_all(&bindings);
+        ensure!(
+            targets.unbound.is_empty()
+                && self
+                    .published_scope
+                    .get(&d.hash)
+                    .is_none_or(|saved| *saved == targets.paths),
+            "Published scope changed"
+        );
+        Ok(targets.paths)
+    }
 }
 
 // A stale receipt grants no authority. None means no attributable path
@@ -54,24 +152,31 @@ pub(super) fn historical(
             .find(verified)
     };
 
-    // A legacy ID can resolve to a different path today. Only explicit
-    // paths and captured anchors in the original bytes establish history.
-    let original = |d: &Document| {
-        if d.metadata.get("draft_context").is_some() {
-            return Some(current(records, d));
-        }
-        let paths: BTreeSet<String> =
-            serde_json::from_value(d.metadata["affected_paths"].clone()).ok()?;
-        (!paths.is_empty() || d.metadata["blocking_scope"] == "project").then_some(paths)
-    };
-    live.filter(|d| verified(d))
-        .and_then(original)
-        .or_else(|| archived().as_ref().and_then(original))
+    // The verified Question and its original summary describe the same
+    // declaration. Both retain every path AND every unbound ID.
+    let saved = phase.published_scope.get(sha);
+    let bindings = phase.published_bindings.get(sha);
+    let Some(mut targets) = live
+        .filter(|d| verified(d))
+        .map(Targets::question)
+        .or_else(|| archived().as_ref().map(Targets::question))
         .or_else(|| from_publications(phase, &records.workspace, path))
-        .or_else(|| phase.published_scope.get(sha).cloned())
+    else {
+        if saved.is_none() && bindings.is_none() {
+            return None;
+        }
+        let mut paths = saved.cloned().unwrap_or_default();
+        paths.extend(bindings.into_iter().flat_map(|b| b.values().cloned()));
+        return Some(paths);
+    };
+    targets.supplement(bindings, saved);
+    // With legacy ID-only evidence we can still recognize work on the
+    // same unique ID. This intersection is never saved as an original path.
+    targets.paths.extend(targets.resolve(records).into_values());
+    Some(targets.paths)
 }
 
-fn from_publications(phase: &Phase, w: &Workspace, path: &str) -> Option<BTreeSet<String>> {
+fn from_publications(phase: &Phase, w: &Workspace, path: &str) -> Option<Targets> {
     let latest = phase.last.iter().map(|(_, file, digest)| (file, digest));
     let prior = phase
         .prior_publications
@@ -96,7 +201,7 @@ fn from_publications(phase: &Phase, w: &Workspace, path: &str) -> Option<BTreeSe
 
 // Parse the exact legacy published_section format. A decision may itself
 // contain Markdown, so neither a title nor a path mention identifies scope.
-fn section(text: &str, path: &str) -> Option<BTreeSet<String>> {
+fn section(text: &str, path: &str) -> Option<Targets> {
     let id = path.strip_prefix("07_Decisions/")?.strip_suffix(".md")?;
     records::identifier(id).ok()?;
     clarification::conclusion_section(text, id).ok()?;
@@ -122,12 +227,12 @@ fn section(text: &str, path: &str) -> Option<BTreeSet<String>> {
     let paths: Vec<String> =
         serde_json::from_str(lists[values.byte_offset()..].strip_prefix(" / ")?).ok()?;
     if kind == "project" && paths.is_empty() && ids.is_empty() {
-        return Some(BTreeSet::new());
+        return Some(Targets::default());
     }
     if kind != "records" || paths.is_empty() && ids.is_empty() {
         return None;
     }
-    let mut paths: BTreeSet<_> = paths.into_iter().collect();
+    let mut targets = Targets::declared(ids, paths);
     // ID-only legacy entries do not attest to a historical file location.
     for line in context
         .lines()
@@ -142,11 +247,9 @@ fn section(text: &str, path: &str) -> Option<BTreeSet<String>> {
         {
             return None;
         }
-        if ids.iter().any(|i| i == id) {
-            paths.insert(target.into());
-        }
+        targets.bind(id, target);
     }
-    (!paths.is_empty()).then_some(paths)
+    Some(targets)
 }
 
 #[cfg(test)]
@@ -160,6 +263,90 @@ mod tests {
     }
 
     #[test]
+    fn every_combination_of_ids_and_paths_survives_publication_and_recovery() {
+        // Enumerate every overlap for three targets, including the same
+        // target named both ways, distinct siblings and partial mappings.
+        let names = ["BRD-A", "BRD-B", "PRD-C"];
+        let path = |id: &str| format!("04_Requirements/{id}.md");
+        let subset = |mask: usize| {
+            names
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .map(|(_, id)| id.to_string())
+                .collect::<Vec<_>>()
+        };
+        let paths = |mask| {
+            subset(mask)
+                .iter()
+                .map(|id| path(id))
+                .collect::<BTreeSet<_>>()
+        };
+        let bindings = |mask| {
+            subset(mask)
+                .into_iter()
+                .map(|id| {
+                    let file = path(&id);
+                    (id, file)
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        for ids in 0..8 {
+            for explicit in 0..8 {
+                let all = ids | explicit;
+                let kind = if all == 0 { "project" } else { "records" };
+                let meta = json!({"type":"question","affected_paths":paths(explicit),"affected_ids":subset(ids),"blocking_scope":kind});
+                let mut q = records::parse_document(
+                    "07_Decisions/Q-A.md",
+                    &note(meta, "Question").unwrap(),
+                )
+                .unwrap();
+                let line = format!(
+                    r#""{kind}" / {} / {}"#,
+                    q.metadata["affected_ids"], q.metadata["affected_paths"]
+                );
+                let summary = decision("Q-A", &line);
+                let partial = section(&summary, &q.path).unwrap();
+                assert_eq!(partial, Targets::question(&q));
+                assert_eq!(partial.paths, paths(explicit));
+                assert_eq!(partial.unbound.is_empty(), ids == 0);
+                for known in 0..8 {
+                    let mut recovered = Targets::question(&q);
+                    recovered.supplement(Some(&bindings(known)), None);
+                    assert_eq!(recovered.paths, paths(explicit | (ids & known)));
+                    assert_eq!(
+                        recovered.unbound,
+                        subset(ids & !known).into_iter().collect()
+                    );
+                    recovered.supplement(
+                        Some(&bindings(ids)),
+                        Some(&BTreeSet::from([path("UNRELATED")])),
+                    );
+                    assert_eq!(recovered.paths, paths(all));
+                    assert!(recovered.unbound.is_empty());
+                }
+                let mut legacy = Targets::question(&q);
+                legacy.supplement(None, Some(&paths(all)));
+                assert_eq!(legacy.paths, paths(all));
+                assert_eq!(legacy.unbound, partial.unbound);
+                let mut contexts = String::new();
+                for (id, file) in bindings(all) {
+                    q.metadata["draft_context"][&file] = json!({"id":id});
+                    contexts += &format!(
+                        "Draft context (scope only) {file} · {id} v1 ({})\n",
+                        "a".repeat(64)
+                    );
+                }
+                let pinned = summary.replace("\n\n\n<!--", &format!("\n\n{contexts}\n<!--"));
+                let anchored = section(&pinned, &q.path).unwrap();
+                assert_eq!(anchored, Targets::question(&q));
+                assert_eq!(anchored.paths, paths(all));
+                assert!(anchored.unbound.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn summary_distinguishes_unavailable_ambiguous_and_empty_scope() {
         let q = "07_Decisions/Q-A.md";
         let a = decision("Q-A", r#""records" / [] / ["04_Requirements/BRD-A.md"]"#);
@@ -167,15 +354,20 @@ mod tests {
         let text = format!("{a}{b}");
         assert_eq!(
             section(&text, q),
-            Some(BTreeSet::from(["04_Requirements/BRD-A.md".into()]))
+            Some(Targets::declared(
+                vec![],
+                vec!["04_Requirements/BRD-A.md".into()]
+            ))
         );
-        assert_eq!(section(&text, "07_Decisions/Q-B.md"), Some(BTreeSet::new()));
+        assert_eq!(
+            section(&text, "07_Decisions/Q-B.md"),
+            Some(Targets::default())
+        );
         for invalid in [
             b,
             format!("{a}{a}"),
             a.replace(q, "07_Decisions/Q-B.md"),
             a.replace("Scope: ", "Scope: malformed "),
-            decision("Q-A", r#""records" / ["BRD-A"] / []"#),
         ] {
             assert_eq!(section(&invalid, q), None);
         }
