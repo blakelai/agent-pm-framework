@@ -99,7 +99,7 @@ impl Session {
         let records = Records::load(w)?;
         for receipt in &receipts {
             match receipt {
-                ClarificationReceipt::StaleOrChanged { question } => options
+                ClarificationReceipt::StaleOrChanged { question, .. } => options
                     .blocked
                     .push(format!("Changed or unverified publication\n{question}")),
                 ClarificationReceipt::Published { question_id, .. } => {
@@ -223,11 +223,15 @@ impl Selection {
             if question_id != id || &q.path != question || &q.hash != question_sha256 {
                 continue;
             }
+            let anchor = &q.metadata["draft_context"][target];
+            ensure!(
+                q.metadata.get("draft_context").is_none() || anchor.is_object(),
+                "Use --decision-draft list and restore the published draft at its original path"
+            );
             let row = adoption
                 .iter()
                 .find(|r| r["path"] == target && r["state"] == "pending")
                 .context("Select a pending affected target of this published decision")?;
-            let anchor = &q.metadata["draft_context"][target];
             let exists = w.path(target)?.try_exists()?;
             ensure!(
                 exists || anchor.is_null(),

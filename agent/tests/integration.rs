@@ -22239,7 +22239,11 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
     }
     let reply =
         |name: &str, args: Value| fixture_reply(&protocol, "", vec![call(0, "repeat", name, args)]);
-    let (url,queue,observed,server)=server(vec![reply("ask_clarification",json!({"question":"How should legacy receipts print?","body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":paths,"draft_context":paths}))]).await;
+    let ids = paths
+        .iter()
+        .map(|path| Path::new(path).file_stem().unwrap().to_str().unwrap())
+        .collect::<Vec<_>>();
+    let (url,queue,observed,server)=server(vec![reply("ask_clarification",json!({"question":"How should legacy receipts print?","body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_ids":ids,"draft_context":paths}))]).await;
     let cfg = config(url, protocol.clone());
     atomic_write(
         &w.path(".pm-agent/config.toml").unwrap(),
@@ -22289,6 +22293,46 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
         queue: &queue,
         observed: &observed,
     };
+    // A published ID cannot move its pinned authority to a new path.
+    let requests = observed.lock().unwrap().len();
+    for path in &paths {
+        let moved = path.replace(".md", "-MOVED.md");
+        let bytes = w.read(path).unwrap();
+        let old = w.path(path).unwrap();
+        let new = w.path(&moved).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let choices = cli.chat(&["--decision-draft", "list"], true).await;
+        assert!(
+            !choices["available"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["target"] == moved),
+            "{moved}"
+        );
+        assert!(
+            choices["blocked"].as_array().unwrap().iter().any(|r| r
+                .as_str()
+                .is_some_and(|r| r.contains(path) && r.contains("Restore"))),
+            "{choices}"
+        );
+        cli.chat(&["--decision-draft", "revise", id, &moved], false)
+            .await;
+        assert_eq!(observed.lock().unwrap().len(), requests);
+        assert!(!old.exists());
+        if *path == prd {
+            // The original path is also unusable with a different or duplicate ID.
+            for replacement in [bytes.replace("PRD-PRINT", "PRD-OTHER"), bytes.clone()] {
+                atomic_write(&old, replacement.as_bytes()).unwrap();
+                cli.chat(&["--decision-draft", "revise", id, path], false)
+                    .await;
+                assert_eq!(w.read(path).unwrap(), replacement);
+                assert_eq!(observed.lock().unwrap().len(), requests);
+            }
+        }
+        assert_eq!(w.read(&moved).unwrap(), bytes);
+        std::fs::rename(new, old).unwrap();
+    }
     let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
     for (i, (path, kind, meta, parents)) in rows[1..].iter().enumerate() {
         let mut parents = parents.clone();
@@ -22544,6 +22588,28 @@ async fn managed_adoption(protocol: Protocol, selected: bool) {
             .count(),
         2 // Independent enabler and advisory plan still apply the answer.
     );
+    assert_eq!(w.read(asset).unwrap(), answer);
+    let bytes = w.read(prd).unwrap();
+    let count = observed.lock().unwrap().len();
+    atomic_write(&w.path(src).unwrap(), b"Changed evidence").unwrap();
+    queue
+        .lock()
+        .unwrap()
+        .push_back(fixture_reply(&protocol, "Done.", vec![]));
+    let continued = cli.chat(&[], true).await;
+    assert_eq!(
+        continued["clarification_receipts"][0]["state"],
+        "stale_or_changed"
+    );
+    assert!(
+        continued["clarification_receipts"][0]
+            .get("adoption")
+            .is_none()
+    );
+    assert_eq!(continued["goal"]["status"], "active");
+    assert_eq!(observed.lock().unwrap().len(), count + 1);
+    assert_eq!(w.read(prd).unwrap(), bytes);
+    assert_eq!(w.read(&q).unwrap(), published);
     assert_eq!(w.read(asset).unwrap(), answer);
     server.abort();
 }

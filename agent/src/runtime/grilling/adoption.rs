@@ -1,12 +1,16 @@
 use super::*;
 use std::collections::BTreeSet;
 
-pub(super) fn targets(
-    records: &records::Records,
-    question: &Document,
-    saves: &BTreeMap<String, &grounding::Observation>,
-    support: &BTreeMap<String, String>,
-) -> (Vec<Value>, BTreeSet<String>) {
+// Capture requires a complete snapshot. Only Questions predating that
+// snapshot (or scoping a planned write) need lookup by current record ID.
+pub(super) fn scope(records: &records::Records, question: &Document) -> BTreeSet<String> {
+    if let Some(context) = question.metadata.get("draft_context") {
+        return context
+            .as_object()
+            .into_iter()
+            .flat_map(|a| a.keys().cloned())
+            .collect();
+    }
     let strings = |field: &str| {
         question.metadata[field]
             .as_array()
@@ -17,26 +21,34 @@ pub(super) fn targets(
     let paths = strings("affected_paths").filter_map(|p| records.scope_path(p).ok());
     let ids =
         strings("affected_ids").filter_map(|id| records.by_id(id).ok().map(|d| d.path.clone()));
+    paths.chain(ids).collect()
+}
+
+pub(super) fn targets(
+    records: &records::Records,
+    question: &Document,
+    affected: &BTreeSet<String>,
+    saves: &BTreeMap<String, &grounding::Observation>,
+    support: &BTreeMap<String, String>,
+) -> (Vec<Value>, BTreeSet<String>) {
     let mut managed = BTreeSet::new();
-    let rows = paths
-        .chain(ids)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
+    let rows = affected
+        .iter()
         .map(|path| {
-            let draft = records.active.iter().find(|d| d.path == path);
+            let draft = records.active.iter().find(|d| &d.path == path);
             // Keep missing and changed anchored drafts visible for repair.
-            if question.metadata["draft_context"].get(&path).is_some()
+            if question.metadata["draft_context"].get(path).is_some()
                 || draft.is_some_and(|d| crate::draft_lifecycle::managed(&d.metadata))
-                || crate::draft_lifecycle::planned_kind(&path).is_some()
+                || crate::draft_lifecycle::planned_kind(path).is_some()
             {
                 managed.insert(path.clone());
             }
-            let review = saves.get(&path).copied().filter(|r| {
+            let review = saves.get(path).copied().filter(|r| {
                 draft.is_some_and(|d| {
                     clarification::draft_context::eligible(records, question, d, support, &r.packet)
                 })
             });
-            project(&records.workspace, question, &path, draft, review)
+            project(&records.workspace, question, path, draft, review)
         })
         .collect();
     (rows, managed)

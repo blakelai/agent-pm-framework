@@ -232,6 +232,10 @@ pub enum ClarificationReceipt {
     },
     StaleOrChanged {
         question: String,
+        // A verified Question can still bound completion when its evidence
+        // is stale. Never expose this scope as proof or a selectable target.
+        #[serde(skip)]
+        affected: std::collections::BTreeSet<String>,
     },
     Published {
         question: String,
@@ -271,7 +275,13 @@ impl ClarificationReceipt {
     }
 
     pub(super) fn pending_for(&self, path: &str) -> bool {
-        matches!(self,Self::Published{adoption,..} if adoption.iter().any(|r| r["path"]==path && r["state"]!="reflected"))
+        match self {
+            Self::Published { adoption, .. } => adoption
+                .iter()
+                .any(|r| r["path"] == path && r["state"] != "reflected"),
+            Self::StaleOrChanged { affected, .. } => affected.contains(path),
+            _ => false,
+        }
     }
 
     pub fn has_pending_draft(&self) -> bool {
@@ -325,7 +335,7 @@ impl ClarificationReceipt {
                 (if zh { "尚未發布" } else { "Unpublished" }, question)
             }
             Self::Unresolved { question } => (if zh { "仍待釐清" } else { "Unresolved" }, question),
-            Self::StaleOrChanged { question } => (
+            Self::StaleOrChanged { question, .. } => (
                 if zh {
                     "已變更或無法核驗"
                 } else {
@@ -694,7 +704,8 @@ impl Session {
             if !self.phase.closed.contains_key(path) && !self.phase.has_reply(path) {
                 continue;
             }
-            let current = || -> Result<ClarificationReceipt> {
+            let mut affected = Default::default();
+            let mut current = || -> Result<ClarificationReceipt> {
                 let d = records::read(w, path)?;
                 ensure!(d.metadata["session_id"] == self.id, "Session changed");
                 if let Some(hold) = self.held_reply(&d) {
@@ -741,10 +752,11 @@ impl Session {
                     });
                 }
                 ensure!(
-                    d.metadata["workflow_status"] == "resolved"
-                        && clarification::cleared(&records, &d),
+                    d.metadata["workflow_status"] == "resolved",
                     "Invalid resolution"
                 );
+                affected = adoption::scope(&records, &d);
+                ensure!(clarification::cleared(&records, &d), "Invalid resolution");
                 let file = records::string(&d.metadata, "answer_path")?;
                 ensure!(
                     file.starts_with("01_Sources/Assets/CLARIFICATION-"),
@@ -760,7 +772,8 @@ impl Session {
                 );
                 let mut support = BTreeMap::new();
                 let text = Self::verified_decision(w, &records, &d, &mut support)?;
-                let (adoption, draft_paths) = adoption::targets(&records, &d, &saves, &support);
+                let (adoption, draft_paths) =
+                    adoption::targets(&records, &d, &affected, &saves, &support);
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
@@ -776,6 +789,7 @@ impl Session {
             rows.push(
                 current().unwrap_or_else(|_| ClarificationReceipt::StaleOrChanged {
                     question: path.clone(),
+                    affected,
                 }),
             );
         }
@@ -1207,6 +1221,24 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_scope_only_blocks_known_targets_and_never_supplies_proof() {
+        let original = "04_Requirements/PRD-A.md";
+        for known in [false, true] {
+            let receipt = ClarificationReceipt::StaleOrChanged {
+                question: "07_Decisions/Q-A.md".into(),
+                affected: known.then(|| original.to_owned()).into_iter().collect(),
+            };
+            assert_eq!(receipt.pending_for(original), known);
+            assert!(!receipt.pending_for("04_Requirements/PRD-B.md"));
+            assert!(receipt.draft_targets().next().is_none());
+            assert_eq!(
+                serde_json::to_value(receipt).unwrap(),
+                json!({"state":"stale_or_changed","question":"07_Decisions/Q-A.md"})
+            );
+        }
+    }
 
     #[test]
     fn publication_boundaries_follow_exact_assets_across_rounds_and_reopen() {

@@ -537,7 +537,7 @@ impl Runtime {
                             .iter()
                             .find(|path| receipts.iter().any(|r| r.pending_for(path)))
                     }) {
-                        let _=events.send(Event::Notice(format!("Decision adoption pending for {path}. Continue with the current published answer and review the affected draft.")));
+                        let _=events.send(Event::Notice(format!("Decision adoption pending for {path}. Check the published answer and its sources before continuing the affected draft.")));
                     } else if let Some(goal) = &mut s.goal {
                         goal.record_completion();
                         goal_completed = true;
