@@ -565,12 +565,6 @@ impl Workspace {
                 meta["doc_status"] == "draft",
                 "Only existing draft documents can be edited by the Agent"
             );
-            if meta["type"] == "prd" || m["type"] == "prd" {
-                ensure!(
-                    meta["type"] == m["type"] && meta["id"] == m["id"],
-                    "A PRD draft update must preserve its record type and ID"
-                );
-            }
             ensure!(
                 meta["id"] == m["id"],
                 "Preserve the existing document ID so inbound references remain valid"
@@ -927,6 +921,68 @@ mod tests {
         assert!(w.read(".pm-agent/config.toml").is_err());
     }
     #[test]
+    fn controlled_drafts_repair_only_the_requested_legacy_record() {
+        let (_dir, w) = workspace();
+        let src = "00_Governance/Project.md";
+        let pins = [json!({"path":src,"sha256":hash(w.read(src).unwrap().as_bytes())})];
+        for kind in ["glossary", "design", "contract"] {
+            let path = format!("02_Domain/{kind}/CONTEXT.md");
+            let mut m = json!({"type":kind,"title":"Terms","id":format!("DOC-{kind}"),"language":"en","doc_status":"draft"});
+            assert!(!crate::draft_lifecycle::managed(&m));
+            let draft = note(m.clone(), "# Terms").unwrap();
+            let dest = w.path(&path).unwrap();
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            let first = w.save_draft(&path, &draft, None, &pins).unwrap();
+            let (mut prior, body) = parse_note(&w.read(&path).unwrap()).unwrap();
+            assert_eq!(prior["version"], 1);
+            prior.as_object_mut().unwrap().remove("version");
+            let legacy = note(prior, &body).unwrap();
+            atomic_write(&dest, legacy.as_bytes()).unwrap();
+            let old = hash(legacy.as_bytes());
+            assert!(w.save_draft(&path, &draft, Some(&first), &pins).is_err());
+            let prepared = w.prepare_draft(&path, &draft, Some(&old), &pins).unwrap();
+            assert_eq!(w.read(&path).unwrap(), legacy);
+            assert_eq!(
+                w.save_draft(&path, &draft, Some(&old), &pins).unwrap(),
+                first
+            );
+            assert_eq!(w.read(&path).unwrap(), prepared);
+            #[cfg(unix)]
+            let inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&dest).unwrap());
+            assert_eq!(
+                w.save_draft(&path, &draft, Some(&first), &pins).unwrap(),
+                first
+            );
+            #[cfg(unix)]
+            assert_eq!(
+                inode,
+                std::os::unix::fs::MetadataExt::ino(&fs::metadata(&dest).unwrap())
+            );
+            for bad in [json!(0), json!(-1), json!("1")] {
+                m["version"] = bad;
+                assert!(
+                    w.save_draft(
+                        &path,
+                        &note(m.clone(), "# Terms").unwrap(),
+                        Some(&first),
+                        &pins
+                    )
+                    .is_err()
+                );
+            }
+            m["version"] = json!(1);
+            m["doc_status"] = json!("approved");
+            assert!(
+                w.save_draft(&path, &note(m, "# Terms").unwrap(), Some(&first), &pins)
+                    .is_err()
+            );
+            assert_eq!(w.read(&path).unwrap(), prepared);
+        }
+        for kind in ["decision", "system_analysis", "question", "report"] {
+            assert!(!crate::draft_lifecycle::versioned(kind));
+        }
+    }
+    #[test]
     fn native_revisions_track_content_and_effective_pins() {
         let (_dir, w) = workspace();
         let source = "00_Governance/Project.md";
@@ -936,6 +992,9 @@ mod tests {
             [source, other].map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
         };
         for (kind, root, id) in [
+            ("glossary", "02_Domain", "LANG-V"),
+            ("design", "03_Systems/Analysis", "DESIGN-V"),
+            ("contract", "04_Requirements", "CONTRACT-V"),
             ("brd", "04_Requirements", "BRD-V"),
             ("prd", "04_Requirements", "PRD-V"),
             ("requirement", "04_Requirements", "REQ-V"),
@@ -1002,7 +1061,13 @@ mod tests {
             w.prepare_draft(path, &note(m, "# Paper").unwrap(), Some(digest), &pins)
         };
         let old = persist(&original);
-        assert_eq!(prepare(proposed.clone(), &old).unwrap(), original);
+        // A missing controlled version is not a valid no-op. Preparation alone never edits the legacy file.
+        let repaired = prepare(proposed.clone(), &old).unwrap();
+        assert_eq!(parse_note(&repaired).unwrap().0["version"], 1);
+        assert_eq!(w.read(path).unwrap(), original);
+        let valid = persist(&repaired);
+        assert_eq!(prepare(proposed.clone(), &valid).unwrap(), repaired);
+        persist(&original);
         proposed["steps"] = json!(["print", "review"]);
         let changed = prepare(proposed.clone(), &old).unwrap();
         assert_eq!(parse_note(&changed).unwrap().0["version"], 1);

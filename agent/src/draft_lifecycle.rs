@@ -14,6 +14,11 @@ fn root(kind: &str) -> Option<&'static str> {
     }
 }
 
+// Version ownership does not confer decision selection or a new write root.
+pub(crate) fn versioned(kind: &str) -> bool {
+    root(kind).is_some() || crate::baselines::DOCUMENT_TYPES.contains(&kind)
+}
+
 pub(crate) fn managed(meta: &Value) -> bool {
     meta["type"].as_str().and_then(root).is_some()
 }
@@ -103,15 +108,17 @@ pub(crate) fn prepare(
 ) -> Result<String> {
     let (mut meta, body) = parse_note(&candidate)?;
     let kind = meta["type"].as_str().unwrap_or_default();
-    let Some(section) = root(kind) else {
+    if !versioned(kind) {
         return Ok(candidate);
-    };
-    ensure!(
-        // An existing discussion plan may live beside its BRD. Preserve
-        // that exact identity without authorizing new plans in the old section.
-        accepts(path, kind, expected.map(|_| &meta)),
-        "{path}: save this draft under {section}"
-    );
+    }
+    if let Some(section) = root(kind) {
+        ensure!(
+            // An existing discussion plan may live beside its BRD. Preserve
+            // that exact identity without authorizing new plans in the old section.
+            accepts(path, kind, expected.map(|_| &meta)),
+            "{path}: save this draft under {section}"
+        );
+    }
     let validate = |m: &Value| -> Result<()> {
         if !m["version"].is_null() {
             crate::records::positive_version(m).with_context(|| {
@@ -138,7 +145,10 @@ pub(crate) fn prepare(
         );
         let (prior, text) = parse_note(&old)?;
         validate(&prior)?;
-        if body == text && effective(prior.clone()) == effective(meta.clone()) {
+        if !prior["version"].is_null()
+            && body == text
+            && effective(prior.clone()) == effective(meta.clone())
+        {
             return Ok(old);
         }
         successor(&prior)?

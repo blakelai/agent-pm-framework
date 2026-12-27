@@ -7,4 +7,4 @@ description: "Define a disputed domain term, revise its contextual meaning or ma
 
 Identify the context, source terminology and competing meanings. Read the [stage procedure](../../../90_Agent/Playbooks/03-Language.md) and apply the [project authoring checks](../../../AGENTS.md#project-authoring).
 
-Hand off versioned definitions, evidenced aliases and unresolved mappings.
+For a native glossary draft, omit `version` and check the saved revision. Reassess dependents with stale pins before using them. Hand off versioned definitions, evidenced aliases and unresolved mappings.

@@ -183,10 +183,7 @@ impl Runtime {
         }
 
         if s.selection().is_some() && s.last_output.trim().is_empty() {
-            s.provider_stop(continuation::Stop::Empty);
-            bail!(
-                "No output for the selected draft. Inspect saved work and use /continue to resume."
-            );
+            return Err(s.empty_response(true));
         }
         if let Some(selection) = s.selection() {
             s.advance(Step::Text(selection.discovery(&self.workspace)), events);
@@ -195,14 +192,8 @@ impl Runtime {
         self.refresh_questions(s)?;
         s.status = if s.has_pending_decision(&self.workspace)? || !s.blocked_questions.is_empty() {
             Status::WaitingClarification
-        } else if self.config.active()?.protocol == crate::config::Protocol::Responses
-            && s.last_output.trim().is_empty()
-        {
-            s.provider_stop(continuation::Stop::Empty);
-            bail!(
-                "No output from the provider. Review saved work, then use /continue or pm-agent chat --session {}",
-                s.id
-            );
+        } else if s.last_output.trim().is_empty() {
+            return Err(s.empty_response(false));
         } else {
             Status::Completed
         };
@@ -213,5 +204,34 @@ impl Runtime {
             ));
         }
         Ok(AuthorStep::EndTurn)
+    }
+}
+
+impl Session {
+    fn empty_response(&mut self, selected: bool) -> anyhow::Error {
+        self.provider_stop(continuation::Stop::Empty);
+        let t = self
+            .request_ledger
+            .as_ref()
+            .and_then(|l| l.requests.last()?.terminal.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        let guidance = if t.empty_streak > 1 {
+            msg!(recovery.repeated)
+        } else {
+            msg!(recovery.resume)
+        };
+        anyhow::anyhow!(
+            msg!(fmt recovery.no_output),
+            if selected {
+                msg!(recovery.empty_selected)
+            } else {
+                msg!(recovery.empty_response)
+            },
+            t.published,
+            t.pending_targets,
+            guidance,
+            self.id
+        )
     }
 }

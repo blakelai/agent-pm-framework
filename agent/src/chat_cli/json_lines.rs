@@ -68,6 +68,8 @@ enum Line<'a> {
     #[serde(rename = "turn.finished")]
     Finished {
         #[serde(skip_serializing_if = "Option::is_none")]
+        terminal: Option<&'a pm_agent::provider::Terminal>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         continuation: Option<&'a pm_agent::runtime::Continuation>,
         #[serde(skip_serializing_if = "Option::is_none")]
         task: Option<&'a pm_agent::runtime::Task>,
@@ -200,6 +202,7 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
 }
 
 pub(super) struct Stream {
+    initial_attempts: usize,
     output: io::Stdout,
     session_id: Option<String>,
     turn_id: String,
@@ -211,6 +214,7 @@ impl Stream {
     pub(super) fn new(turn_id: &str) -> Self {
         Self {
             output: io::stdout(),
+            initial_attempts: 0,
             session_id: None,
             turn_id: turn_id.into(),
             sequence: 0,
@@ -237,6 +241,10 @@ impl Stream {
     }
 
     pub(super) fn start(&mut self, session: &Session) -> Result<()> {
+        self.initial_attempts = session
+            .request_ledger
+            .as_ref()
+            .map_or(0, |l| l.requests.len());
         self.session_id = Some(session.id.clone());
         self.emit(Line::Started {
             stage: Some(&session.stage),
@@ -320,6 +328,11 @@ impl Stream {
             receipts: clarification_receipts,
         } = session.progress(w)?;
         self.emit(Line::Finished {
+            terminal: session
+                .request_ledger
+                .as_ref()
+                .filter(|l| l.requests.len() > self.initial_attempts)
+                .and_then(|l| l.requests.last()?.terminal.as_ref()),
             task: task.as_ref(),
             turn_result: session.turn_result(),
             continuation: continuation.as_ref(),
@@ -339,6 +352,7 @@ impl Stream {
         }
         let artifacts: Vec<_> = std::mem::take(&mut self.artifacts).into_values().collect();
         self.emit(Line::Finished {
+            terminal: None,
             continuation: None,
             task: None,
             turn_result: None,

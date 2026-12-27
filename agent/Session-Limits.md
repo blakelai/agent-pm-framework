@@ -35,6 +35,12 @@ For a token-guard pause, inspect recorded work and usage, explicitly change or d
 
 Older sessions remain readable. Missing historical counts and usage stay unknown, and new observations are recorded without reconstructing the past. Probes, direct PM operations and other sessions have separate accounting. See [interaction controls](Interaction.md) and [application setup](README.md).
 
+### Empty provider turns
+
+For a completed blank response without a refusal or tools, inspect the current clarification receipts and saved drafts. Use `/continue` or `pm-agent chat --session SESSION` to resume the same task. Open clarification and selected-operation gates still apply. A repeated empty result with unchanged context calls for inspecting the endpoint and session before deliberately retrying. No retry is scheduled.
+
+The author request ledger and JSON `turn.finished.terminal` expose counts, protocol, finish classification, reported usage and a fingerprint of task instructions, evidence and tools. Count tokens once from the request ledger. A completed stream can contain an empty final answer. Delta bytes, commentary and an opaque reasoning item do not prove a final answer. These observations cannot identify which upstream component produced an empty answer. Legacy requests may have no diagnostic.
+
 ## Workflow handoff
 
 After you confirm a linked BRD revision and continue the workflow, Chat checks the actual save, review, published decisions and current evidence again. The next author request carries the task objective, progress, current BRD version and hashes, decision receipts and evidence locators. Use `read_document` with the recorded path and `expected_sha256` to inspect readable inputs. For imported DOCX, PPTX and PDF materials, keep the original as an integrity pin and read the separately verified extraction at its own hash. Historical reads may be stale. A read reference identifies a prior read and grants no permission.

@@ -26,6 +26,8 @@ pub enum State {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<crate::provider::Terminal>,
     pub started_at: String,
     pub finished_at: Option<String>,
     pub state: State,
@@ -44,6 +46,7 @@ pub struct Summary {
 impl Ledger {
     pub fn begin(&mut self) {
         self.requests.push(Attempt {
+            terminal: None,
             started_at: crate::records::timestamp(),
             finished_at: None,
             state: State::Started,

@@ -1,3 +1,5 @@
+mod terminal;
+pub use terminal::Terminal;
 pub(crate) mod replay;
 
 use crate::{
@@ -225,6 +227,22 @@ impl Provider {
         events: &UnboundedSender<Event>,
         cancel: &CancellationToken,
     ) -> Result<Completion> {
+        self.send_observed(body, events, cancel, &mut Terminal::default())
+            .await
+    }
+    pub(crate) async fn send_observed(
+        &self,
+        body: Value,
+        events: &UnboundedSender<Event>,
+        cancel: &CancellationToken,
+        t: &mut Terminal,
+    ) -> Result<Completion> {
+        t.finish = "connection".into();
+        t.protocol = match self.config.protocol {
+            Protocol::Responses => "responses",
+            Protocol::ChatCompletions => "chat_completions",
+        }
+        .into();
         let _ = events.send(Event::Usage(None));
         let endpoint = match self.config.protocol {
             Protocol::Responses => "responses",
@@ -260,6 +278,7 @@ impl Provider {
                 .is_some_and(|v| v.to_str().unwrap_or("").contains("text/event-stream")),
             "Provider did not return an SSE stream; verify protocol support"
         );
+        t.finish = "interrupted".into();
         let mut bytes = response.bytes_stream();
         let mut sse = Sse::default();
         let mut decoded = Decoder::new(self.config.protocol.clone());
@@ -274,7 +293,12 @@ impl Provider {
             size += part.len();
             ensure!(size <= 16 * 1024 * 1024, "Provider output exceeded 16 MiB");
             for data in sse.feed(&part)? {
-                let text = decoded.accept(&data)?;
+                let step = decoded.accept(&data);
+                t.observe(&decoded);
+                if step.is_err() && t.finish == "interrupted" {
+                    t.finish = "invalid_event".into();
+                }
+                let text = step?;
                 let reasoning = std::mem::take(&mut decoded.reasoning_delta);
                 if !reasoning.is_empty() {
                     let _ = events.send(Event::Reasoning(reasoning));
@@ -298,6 +322,7 @@ impl Provider {
             "Provider emitted tool calls while tools are disabled"
         );
         let _ = events.send(Event::Usage(completion.usage.clone()));
+        t.completed = true;
         Ok(completion)
     }
 }
@@ -352,6 +377,7 @@ struct TextAddress {
 }
 
 pub struct Decoder {
+    delta_bytes: usize,
     spans: Vec<(TextAddress, usize)>,
     replace_bytes: Option<usize>,
     protocol: Protocol,
@@ -369,6 +395,7 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(protocol: Protocol) -> Self {
         Self {
+            delta_bytes: 0,
             protocol,
             spans: vec![],
             replace_bytes: None,
@@ -565,6 +592,20 @@ impl Decoder {
                     self.finished = true;
                 }
                 "response.failed" | "response.incomplete" | "error" => {
+                    self.usage = Usage::reported(&event["response"]["usage"]);
+                    self.items = event["response"]["output"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    self.finish_reason = Some(
+                        if event["response"]["incomplete_details"]["reason"] == "max_output_tokens"
+                        {
+                            "max_output_tokens"
+                        } else {
+                            event["type"].as_str().unwrap_or("error")
+                        }
+                        .into(),
+                    );
                     bail!("Provider response failed or was incomplete; no tools were executed")
                 }
                 _ => {}
@@ -619,6 +660,7 @@ impl Decoder {
         }
         self.reasoning.push_str(&self.reasoning_delta);
         if self.protocol != Protocol::Responses || !self.finished {
+            self.delta_bytes += delta.len();
             self.text.push_str(&delta);
         }
         Ok(delta)
