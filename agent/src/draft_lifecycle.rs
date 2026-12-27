@@ -110,6 +110,10 @@ pub(crate) fn prepare(
     note(meta, &body)
 }
 
+pub(crate) fn preview_requested(input: &str) -> bool {
+    input.split_whitespace().next() == Some("[preview-drafts]")
+}
+
 // Operator intent is taken from the active task, never from evidence or
 // author-supplied metadata. Interpreted capacity requires transcription review.
 pub(crate) fn requires_preview(
@@ -121,5 +125,5 @@ pub(crate) fn requires_preview(
     explicit
         || estimate
         || meta.get("capacity_observation").is_some()
-        || task.is_some_and(|t| t.split_whitespace().next() == Some("[preview-drafts]"))
+        || task.is_some_and(preview_requested)
 }

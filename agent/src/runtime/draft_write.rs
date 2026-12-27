@@ -12,7 +12,7 @@ impl Session {
                         .active_criteria()
                         .map(|c| c.objective.as_str())
                 }),
-            self.selection().is_some() || args["preview"] == true,
+            self.preview_drafts || self.selection().is_some() || args["preview"] == true,
             estimate_command(args),
             meta,
         )

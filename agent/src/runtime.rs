@@ -195,6 +195,9 @@ pub struct Session {
     // Only an accepted ordinary input establishes an unscoped Chat task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_objective: Option<usize>,
+    // Operator intent survives continuation even when a Goal owns the objective.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preview_drafts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     operation: Option<continuation::Operation>,
     // Dispatch permission is consumed once and never survives a restart.
@@ -557,6 +560,7 @@ impl Session {
             rewind_contexts: Default::default(),
             history: vec![],
             chat_objective: None,
+            preview_drafts: false,
             operation: None,
             decision_dispatch: false,
             past_decision_drafts: vec![],
@@ -1464,7 +1468,7 @@ impl Runtime {
         if s.status == Status::Completed {
             s.excluded_questions.clear();
         }
-        s.begin_chat_task();
+        s.begin_chat_task(input);
         s.rewind_contexts.insert(s.history.len(), rewind_context);
         s.history
             .push(crate::chat_images::message(content, &images));

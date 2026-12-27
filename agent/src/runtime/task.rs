@@ -313,6 +313,7 @@ impl Session {
     }
 
     fn detach_task(&mut self) {
+        self.preview_drafts = false;
         self.chat_objective = None;
         if self.selection().is_some() {
             self.archive_selection();
@@ -323,8 +324,9 @@ impl Session {
         }
     }
 
-    pub(super) fn begin_chat_task(&mut self) {
+    pub(super) fn begin_chat_task(&mut self, input: &str) {
         self.detach_task();
+        self.preview_drafts = crate::draft_lifecycle::preview_requested(input);
         if !self.goal.as_ref().is_some_and(Goal::is_active) {
             self.chat_objective = Some(self.history.len());
         }

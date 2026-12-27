@@ -21450,3 +21450,104 @@ async fn brd_target_discovery_and_scope_require_exact_unique_identity() {
     args["expected_hash"] = json!(hash(other.as_bytes()));
     assert!(Packet::prepare(&w, &args).is_err());
 }
+fn reviewed_write(w: &Workspace, protocol: &Protocol, args: &Value, id: &str) -> [String; 2] {
+    let source = args["citations"][0]["path"].as_str().unwrap();
+    let review = json!({"decision":"supported","checked_sources":[source],"assessments":assessment_values(args["content"].as_str().unwrap(),source,&w.read(source).unwrap()),"findings":[],"question":"","body":""});
+    [
+        fixture_reply(protocol, "", vec![call(0, id, "write_draft", args.clone())]),
+        fixture_reply(
+            protocol,
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn explicit_preview_survives_goal_and_reopen_for_each_candidate() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for goal in [true, false] {
+            let (_dir, w) = fixture();
+            let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+            let path = args["path"].as_str().unwrap();
+            let mut plan = args.clone();
+            let next = "09_Operations/PLAN-GROUND.md";
+            plan["path"] = json!(next);
+            plan["content"] = json!(
+                args["content"]
+                    .as_str()
+                    .unwrap()
+                    .replace("PRD-GROUND", "PLAN-GROUND")
+                    .replace("\"prd\"", "\"plan\"")
+            );
+            let (url, _, requests, server) = server(
+                [
+                    reviewed_write(&w, &protocol, &args, "prd"),
+                    reviewed_write(&w, &protocol, &plan, "plan"),
+                ]
+                .concat(),
+            )
+            .await;
+            atomic_write(
+                &w.path(".pm-agent/config.toml").unwrap(),
+                toml::to_string(&config(url, protocol.clone()))
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap();
+            let mut cmd = json_chat(&w);
+            if goal {
+                let set = goal_output(goal_command(&w).args([
+                    "set",
+                    "--objective",
+                    "Prepare both drafts.",
+                    "--draft",
+                    path,
+                    "--draft",
+                    next,
+                    "--json",
+                ]))
+                .await;
+                cmd.args(["--session", set["session_id"].as_str().unwrap()]);
+            }
+            let out = cmd
+                .args(["--preview-drafts", "Prepare both drafts."])
+                .output()
+                .await
+                .unwrap();
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            assert!(!w.path(path).unwrap().exists());
+            chat_json_output(out, 0, "waiting_draft_review");
+            let first = load().draft_preview.unwrap();
+            let resume = |options: &[&str]| {
+                let mut cmd = json_chat(&w);
+                cmd.args(["--session", &id]).args(options);
+                async move { cmd.output().await.unwrap() }
+            };
+            chat_json_output(resume(&[]).await, 0, "waiting_draft_review");
+            assert_eq!(load().draft_preview.unwrap().id, first.id);
+            assert_eq!(requests.lock().unwrap().len(), 2);
+            chat_json_output(
+                resume(&["--apply-draft", &first.id]).await,
+                0,
+                "waiting_draft_review",
+            );
+            let saved = load();
+            assert_eq!(
+                w.read(path).unwrap(),
+                saved.draft_reviews[0].packet.candidate
+            );
+            let second = saved.draft_preview.unwrap();
+            assert_eq!(second.path, next);
+            assert_ne!(second.id, first.id);
+            assert!(!resume(&["--apply-draft", &first.id]).await.status.success());
+            assert!(resume(&["--deny"]).await.status.success());
+            assert!(load().draft_preview.is_none());
+            assert!(!w.path(next).unwrap().exists());
+            assert_eq!(requests.lock().unwrap().len(), 4);
+            server.abort();
+        }
+    }
+}
