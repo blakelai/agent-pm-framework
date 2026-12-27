@@ -509,11 +509,11 @@ impl Workspace {
             !citations.is_empty(),
             "At least one traceable source is required; ask for missing information"
         );
-        for citation in citations {
+        for (index, citation) in citations.iter().enumerate() {
             let path = citation["path"].as_str().context("Citation needs path")?;
             ensure!(
                 path != relative,
-                "A draft cannot cite itself. Choose independent evidence for {relative}"
+                "citations[{index}] points to the edit target {relative}. A draft cannot establish its own source support. Keep its hash only in expected_hash and cite independent evidence."
             );
             crate::clarification::correction::ensure_current_source(self, path)?;
             let current = crate::sources::citation_digest(self, path)?;
