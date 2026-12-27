@@ -1,3 +1,9 @@
+---
+type: "Reference"
+title: "Application text"
+language: "en"
+---
+
 # Application text
 
 For terminal copy, start at the caller in `src/main.rs` or `src/tui/`. The first name in `msg!(view.help)` identifies `locales/en/view.json`. The last name identifies the message. A shared phrase has one owner. The same macro is available in the binary and library.
