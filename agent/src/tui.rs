@@ -942,11 +942,11 @@ fn show_continuation(workspace: &Workspace, app: &mut App) {
     let mut hint = None;
     let summary = match session.continuation_and_receipts(workspace) {
         Ok((result, receipts)) => {
-            if receipts.iter().any(|r| r.has_pending_brd()) {
+            if receipts.iter().any(|r| r.has_pending_draft()) {
                 hint = Some(if session.clarification_zh(workspace) {
-                    "/decision-draft · 查看待採用的 BRD 與可用操作"
+                    "/decision-draft · 查看待採用的草稿與可用操作"
                 } else {
-                    "/decision-draft · Check pending BRDs and available actions"
+                    "/decision-draft · Check pending drafts and available actions"
                 });
             }
             result.and_then(|r| r.summary())
@@ -1676,7 +1676,7 @@ fn dispatch(
             let (Some(action), Some(id), Some(path)) =
                 (fields.next(), fields.next(), fields.next())
             else {
-                bail!("Use /decision-draft create|revise|revise-only QUESTION_ID BRD_PATH")
+                bail!("Use /decision-draft create|revise|revise-only QUESTION_ID DRAFT_PATH")
             };
             Action::DecisionDraft(action.into(), id.into(), path.into())
         }
@@ -3193,6 +3193,127 @@ mod tests {
         );
         assert!(events.try_recv().is_err());
         assert!(outcomes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn decision_picker_dispatches_only_the_published_prd() {
+        use crate::{
+            config::Protocol,
+            session_contract::{config, fixture},
+            workspace::atomic_write,
+        };
+        use axum::{Json, Router, routing::post};
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers};
+        use serde_json::{Value, json};
+        let (_dir, w) = fixture();
+        let target = "04_Requirements/PRD-PRINT.md";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = config(
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            Protocol::ChatCompletions,
+        );
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let (tx, _events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        let (requests, mut received) = mpsc::unbounded_channel();
+        let (replies, queue) = mpsc::unbounded_channel::<Value>();
+        let tool = |name: &str, args: Value| json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"same","function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]});
+        let text = json!({"choices":[{"delta":{"content":"Review the evidence."},"finish_reason":"stop"}]});
+        let queue = std::sync::Arc::new(std::sync::Mutex::new(queue));
+        let routes = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(input): Json<Value>| {
+                requests.send(input).unwrap();
+                let response = queue.lock().unwrap().try_recv().unwrap();
+                async move {
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!("data: {response}\n\ndata: [DONE]\n\n"),
+                    )
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+        let mut session = Session::new(&cfg, "workflow").unwrap();
+        replies.send(tool("ask_clarification",json!({"question":"What should print?","body":"Receipt wording depends on this choice.","decision_impact":"decision","blocking_scope":"records","affected_paths":[target]}))).unwrap();
+        rt.input(&mut session, "Draft the printing PRD.").unwrap();
+        rt.run(&mut session, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        let q = session.questions[0].path.clone();
+        rt.answer(&mut session, &q, "Print the booking number.")
+            .unwrap();
+        replies
+            .send(tool(
+                "resolve_clarification",
+                json!({"path":q,"disposition":"decision","resolution":"Print the booking number."}),
+            ))
+            .unwrap();
+        replies.send(text.clone()).unwrap();
+        rt.run(&mut session, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        let phase = session.finish_grilling(&w, &rt.store, None).unwrap();
+        session
+            .finish_grilling(&w, &rt.store, phase.split_whitespace().last())
+            .unwrap();
+        let mut app = App::new(vec![]);
+        app.session = Some(session);
+        for _ in 0..3 {
+            received.try_recv().unwrap();
+        }
+        dispatch(
+            &w,
+            &path,
+            &mut app,
+            &rt.store,
+            "/decision-draft".into(),
+            &tx,
+            &done,
+        )
+        .unwrap();
+        assert!(received.try_recv().is_err());
+        let Command::DecisionDraft(choice) = app.event(TerminalEvent::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        ))) else {
+            panic!("Missing picker selection")
+        };
+        assert_eq!(choice.target(), target);
+        assert_eq!(choice.action(), "create");
+        let label = choice.command();
+        replies.send(text).unwrap();
+        dispatch_inference(
+            &w,
+            cfg,
+            &mut app,
+            Action::SelectedDraft(choice),
+            label,
+            &tx,
+            &done,
+        )
+        .unwrap()
+        .unwrap();
+        let Outcome::Session(session) = outcomes.recv().await.unwrap() else {
+            panic!("Expected selected task")
+        };
+        let author = received.try_recv().unwrap();
+        let system = author["messages"][0]["content"].as_str().unwrap();
+        assert!(system.contains(target) && system.contains("Operator-selected draft operation"));
+        assert!(
+            session
+                .skill_history
+                .last()
+                .unwrap()
+                .skills
+                .iter()
+                .any(|s| s.name == "pm-prd")
+        );
+        assert!(!w.path(target).unwrap().exists());
+        assert!(received.try_recv().is_err());
+        server.abort();
     }
 
     #[tokio::test]

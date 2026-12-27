@@ -55,7 +55,7 @@ Native Skill adapters retain their runtime metadata format. Their knowledge repr
 
 ## Evidence and execution limits
 
-Each runtime invocation records the active Skills, declared dependencies, versions and SHA256 hashes of the exact loaded instruction files. Each native stage Skill brings its Playbook, including through `requires`. Shared files appear once in the instructions. A selected BRD operation loads the BRD method independently of prior selections. The author receives the verified decision section, current task, exact pins and live dependency status. The grounding reviewer sees its own policy and review packet.
+Each runtime invocation records the active Skills, declared dependencies, versions and SHA256 hashes of the exact loaded instruction files. Each native stage Skill brings its Playbook, including through `requires`. Shared files appear once in the instructions. A selected decision draft loads the target method (BRD, PRD for PRD/REQ, Backlog for PBI/TC, Estimate for plans). A linked task retains its explicitly requested Skills. An independent operation loads only the target method and its dependencies. The author receives the verified decision section, current task, exact pins and live dependency status. The grounding reviewer sees its own policy and review packet.
 
 When the BRD needs prerequisites, inspect the missing inputs. In a separate Chat, select `$pm-agent-tools` for a scoped evidence command or `$pm-language` for a sourced glossary. Specify the permitted source, locator and output. Check the saved records before continuing the original paused session. Continue rechecks applicability and leaves human decisions and draft confirmation to the operator.
 

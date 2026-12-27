@@ -423,9 +423,16 @@ impl Records {
     }
     /// Identity only. A valid target conveys no permission to read, edit or approve.
     pub(crate) fn brd_target<'a>(&'a self, path: &'a str) -> Result<&'a str> {
+        let (kind, id) = self.draft_target(path).context(BRD_TARGET)?;
+        ensure!(kind == "brd", "{BRD_TARGET}");
+        Ok(id)
+    }
+
+    pub(crate) fn draft_target<'a>(&'a self, path: &'a str) -> Result<(&'a str, &'a str)> {
+        use crate::draft_lifecycle::{accepts, planned_kind};
+        let message = "Select a unique managed draft in its own section or use an unused BRD-, PRD-, REQ-, PBI-, TC- or PLAN- filename stem";
         ensure!(
-            path.starts_with("04_Requirements/")
-                && path.ends_with(".md")
+            path.ends_with(".md")
                 && !path.contains(['\\', '#', '|', '[', ']'])
                 && !path.chars().any(char::is_control)
                 && self.scope_path(path)? == path
@@ -433,7 +440,7 @@ impl Records {
                     .iter()
                     .any(|part| crate::vault_paths::excluded_document_component(part)
                         || part.to_string_lossy().starts_with('.')),
-            "{BRD_TARGET}"
+            "{message}"
         );
         self.require_usable(path)?;
         if self.workspace.path(path)?.try_exists()? {
@@ -441,30 +448,32 @@ impl Records {
                 .active
                 .iter()
                 .find(|d| d.path == path)
-                .context(BRD_TARGET)?;
-            let id = d.id.as_deref().context(BRD_TARGET)?;
+                .context(message)?;
+            let id = d.id.as_deref().context(message)?;
             ensure!(
-                d.kind == "brd" && self.by_id(id)?.path == path,
-                "{BRD_TARGET}"
+                id != "REPORT-PLAN"
+                    && accepts(path, &d.kind, Some(&d.metadata))
+                    && self.by_id(id)?.path == path,
+                "{message}"
             );
-            return Ok(id);
+            return Ok((&d.kind, id));
         }
         let id = Path::new(path)
             .file_stem()
             .and_then(|s| s.to_str())
-            .context(BRD_TARGET)?;
-        identifier(id).context(BRD_TARGET)?;
+            .context(message)?;
+        identifier(id).context(message)?;
+        let kind = planned_kind(path).context(message)?;
         ensure!(
-            id.starts_with("BRD-")
-                && id.len() > 4
+            accepts(path, kind, None)
                 && !self
                     .active
                     .iter()
                     .chain(self.invalid.iter().map(|(d, _)| d))
                     .any(|d| d.id.as_deref() == Some(id)),
-            "{BRD_TARGET}"
+            "{message}"
         );
-        Ok(id)
+        Ok((kind, id))
     }
 
     pub(crate) fn require_usable(&self, path: &str) -> Result<()> {

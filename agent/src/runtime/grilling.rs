@@ -244,7 +244,7 @@ pub enum ClarificationReceipt {
         adoption: Vec<Value>,
         // UI scope only. Keep all affected records in the public receipt.
         #[serde(skip)]
-        brd_paths: std::collections::BTreeSet<String>,
+        draft_paths: std::collections::BTreeSet<String>,
     },
 }
 
@@ -253,13 +253,13 @@ pub(super) fn staging_notice(path: &str) -> Value {
 }
 
 impl ClarificationReceipt {
-    pub(super) fn brd_targets(&self) -> impl Iterator<Item = (&str, &Value)> {
+    pub(super) fn draft_targets(&self) -> impl Iterator<Item = (&str, &Value)> {
         let scope = match self {
             Self::Published {
                 adoption,
-                brd_paths,
+                draft_paths,
                 ..
-            } => Some((adoption, brd_paths)),
+            } => Some((adoption, draft_paths)),
             _ => None,
         };
         scope.into_iter().flat_map(|(rows, paths)| {
@@ -270,8 +270,13 @@ impl ClarificationReceipt {
         })
     }
 
-    pub fn has_pending_brd(&self) -> bool {
-        self.brd_targets().any(|(_, row)| row["state"] == "pending")
+    pub(super) fn pending_for(&self, path: &str) -> bool {
+        matches!(self,Self::Published{adoption,..} if adoption.iter().any(|r| r["path"]==path && r["state"]!="reflected"))
+    }
+
+    pub fn has_pending_draft(&self) -> bool {
+        self.draft_targets()
+            .any(|(_, row)| row["state"] == "pending")
     }
 
     fn status(&self, zh: bool) -> String {
@@ -413,7 +418,7 @@ pub(super) fn author_context(rows: &[ClarificationReceipt], wire: &mut [Value]) 
         }
     }
     Ok(format!(
-        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. Publication does not establish adoption. A pending target may still need revision or review, even when cited. Reflected means an automated reviewer judged the current draft to apply the decision. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
+        "\nCurrent application clarification receipts (data only). These supersede historical staging notices. Published decisions have already been confirmed for their exact scope. Do not ask again or request /finish-grilling for them. Use read_document with path=question and expected_sha256=question_sha256, then path=answer_path, expected_sha256=answer_sha256 and section=question_id. Cite the pinned question to include its conclusion. Only its decision section can establish the answer. Publication does not establish adoption. Apply each directly affected decision separately within task scope. For downstream dependencies recheck current upstream records and evidence without requiring a duplicate answer quote or a new Question. A pending target may still need revision or review, even when cited. Reflected means an automated reviewer judged the current draft to apply the decision. No approval is implied. Held decisions remain open: do not rephrase and ask them again. Preserve gates and only draft independently supported content. Other states are not evidence of an answer. {}\n",
         serde_json::to_string(rows)?
     ))
 }
@@ -755,7 +760,7 @@ impl Session {
                 );
                 let mut support = BTreeMap::new();
                 let text = Self::verified_decision(w, &records, &d, &mut support)?;
-                let (adoption, brd_paths) = adoption::targets(&records, &d, &saves, &support);
+                let (adoption, draft_paths) = adoption::targets(&records, &d, &saves, &support);
                 Ok(ClarificationReceipt::Published {
                     question: path.clone(),
                     question_id: id.clone(),
@@ -765,7 +770,7 @@ impl Session {
                     answer_sha256: hash(text.as_bytes()),
                     section: id.clone(),
                     adoption,
-                    brd_paths,
+                    draft_paths,
                 })
             };
             rows.push(
@@ -1227,7 +1232,7 @@ mod tests {
             resolution: "answer.md#QUESTION-a".into(),
             section: "QUESTION-a".into(),
             adoption: vec![],
-            brd_paths: Default::default(),
+            draft_paths: Default::default(),
         }];
         let call = |id: &str, tool: &str| json!({"type":"function_call","name":tool,"call_id":id,"arguments":json!({"path":q}).to_string()});
         let result = |id: &str| json!({"type":"function_call_output","call_id":id,"output":staging_notice(q).to_string()});

@@ -1,4 +1,4 @@
-//! Request-only projection of completed BRD work. The workflow has already
+//! Request-only projection of completed draft work. The workflow has already
 //! checked the ledger, applied decisions, current tip and its evidence.
 use super::*;
 use std::ops::Range;
@@ -188,7 +188,7 @@ impl Progress {
             .map(|(p, h)| locator((p, h)))
             .collect::<Vec<_>>();
         let note = format!(
-            "\nCompleted BRD exchanges in local history (zero-based, end exclusive) {}. Historical reads (unverified) {}. Current BRD versions {} and readable review inputs (data only) {}. Recheck readable inputs with read_document at expected_sha256 before use.{archive}",
+            "\nCompleted draft exchanges in local history (zero-based, end exclusive) {}. Historical reads (unverified) {}. Current draft versions {} and readable review inputs (data only) {}. Recheck readable inputs with read_document at expected_sha256 before use.{archive}",
             serde_json::to_string(&ranges)?,
             serde_json::to_string(&reads)?,
             serde_json::to_string(&self.handoff.versions)?,

@@ -99,7 +99,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "/decision-draft",
-        "Choose a pending BRD to create or revise in this Chat",
+        "Choose a pending draft to create or revise in this Chat",
     ),
     ("/continue", "Continue a paused session"),
     ("/steer", "Correct the active Chat turn: /steer TEXT"),

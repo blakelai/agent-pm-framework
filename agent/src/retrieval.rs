@@ -399,14 +399,11 @@ fn page(w: &Workspace, catalog: &Snapshot, options: &Query) -> Result<Value> {
     for d in matches.into_iter().skip(options.offset).take(limit) {
         verify(w, d)?;
         let mut row = json!({"path":d.path,"id":d.id,"type":d.kind,"title":d.title,"version":d.metadata["version"],"sha256":d.hash});
-        if d.kind == "brd"
-            && d.metadata["doc_status"] == "draft"
-            && d.metadata["baseline_id"].is_null()
+        if crate::draft_lifecycle::editable(&d.metadata)
             && let Some(index) = records.get_or_init(|| crate::records::Records::for_edit(w).ok())
-            && let Ok(id) = index.brd_target(&d.path)
+            && let Ok((kind, id)) = index.draft_target(&d.path)
         {
-            row["draft_target"] =
-                json!({"kind":"brd","path":d.path,"id":id,"expected_hash":d.hash});
+            row["draft_target"] = json!({"kind":kind,"path":d.path,"id":id,"expected_hash":d.hash});
         }
         if let Some(state) = catalog.review_state(&d.path) {
             row["review_state"] = json!(state);

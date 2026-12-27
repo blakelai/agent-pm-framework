@@ -75,8 +75,23 @@ pub enum TurnResult {
 
 impl Session {
     pub(super) fn task_skills(&self) -> Result<Vec<String>> {
-        if self.selection().is_some() {
-            return Ok(vec!["pm-brd".into()]);
+        if let Some(selection) = self.selection() {
+            let method = match selection.kind.as_str() {
+                "brd" => "pm-brd",
+                "prd" | "requirement" => "pm-prd",
+                "pbi" | "testcase" => "pm-backlog",
+                "delivery_plan" | "plan" => "pm-estimate",
+                _ => bail!("Unsupported selected draft"),
+            };
+            let mut active = if self.chat_objective.is_some() {
+                self.selected_skills.clone()
+            } else {
+                vec![]
+            };
+            if !active.iter().any(|s| s == method) {
+                active.push(method.into());
+            }
+            return Ok(active);
         }
         if !self.selected_skills.is_empty() {
             return Ok(self.selected_skills.clone());
@@ -354,7 +369,7 @@ impl Session {
                             ..
                         })
                     ),
-                    "Workflow paused. Review the current Question and BRD and select a draft again. Only a current reflected decision can resume this workflow."
+                    "Workflow paused. Review the current Question and draft and select a draft again. Only a current reflected decision can resume this workflow."
                 );
             }
             if self.selection().is_some() && self.status == Status::Running {
@@ -415,7 +430,7 @@ impl Session {
             if task.workflow.is_some() {
                 ensure!(
                     !matches!(task.state, State::Blocked),
-                    "The workflow decision is no longer current. Review the Question and BRD before continuing."
+                    "The workflow decision is no longer current. Review the Question and draft before continuing."
                 );
                 prompt.push_str("\nResume the exact workflow objective using current receipts. Work on the next unfinished requested deliverable, checking dependencies and scope first. If no explicit order is supplied, choose the next missing work from the objective. Do not rewrite reflected work or treat a reply, one artifact per kind or validation alone as completion. Stop for unresolved human decisions.\n");
             }
@@ -482,14 +497,15 @@ impl Runtime {
         s.chat_objective = parent;
         s.preview_drafts = parent_preview;
         // Audit the choice without replaying a command as ordinary conversational intent.
-        s.history.push(json!({"role":"user","content":"[Operator selected a single BRD operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
+        s.history.push(json!({"role":"user","content":"[Operator selected a single draft operation. Only the current application instructions specify its scope. This history entry authorizes no future work.]"}));
         s.status = Status::Ready;
         s.last_output.clear();
         s.begin_operation();
         let op = s.operation.as_mut().unwrap();
-        op.selection = Some(selection);
         // Even the first attempt can fail while assembling its instructions.
-        op.pause = Some(decision_draft::Selection::discovery(&self.workspace));
+        op.pause = Some(selection.discovery(&self.workspace));
+        op.selection = Some(selection);
+
         s.decision_dispatch = true;
         self.save(s)
     }
@@ -501,18 +517,31 @@ impl Runtime {
     ) -> bool {
         let mut goal_completed = false;
         if s.status == Status::Completed
-            && let Some(goal) = &mut s.goal
+            && let Some(goal) = &s.goal
             && goal.evidence_complete(&self.workspace)
         {
-            match goal.blocked_questions(&self.workspace) {
-                Ok(questions) if questions.is_empty() => {
-                    goal.record_completion();
-                    goal_completed = true;
-                }
-                Ok(questions) => {
+            let checks = goal
+                .blocked_questions(&self.workspace)
+                .and_then(|questions| Ok((questions, s.clarification_receipts(&self.workspace)?)));
+            match checks {
+                Ok((questions, _)) if !questions.is_empty() => {
                     s.blocked_questions = questions.into_iter().collect();
                     s.status = Status::WaitingClarification;
                     let _ = events.send(Event::Notice("Open questions still affect this task goal. Review Questions before continuing.".into()));
+                }
+                Ok((_, receipts)) => {
+                    // A later save can drop the applied unit without reopening
+                    // the Question. Keep the Goal active for ordinary Continue.
+                    if let Some(path) = goal.active_criteria().and_then(|c| {
+                        c.drafts
+                            .iter()
+                            .find(|path| receipts.iter().any(|r| r.pending_for(path)))
+                    }) {
+                        let _=events.send(Event::Notice(format!("Decision adoption pending for {path}. Continue with the current published answer and review the affected draft.")));
+                    } else if let Some(goal) = &mut s.goal {
+                        goal.record_completion();
+                        goal_completed = true;
+                    }
                 }
                 Err(error) => {
                     s.status = Status::Failed;

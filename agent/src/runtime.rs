@@ -2001,7 +2001,7 @@ impl Runtime {
                     attempted_decision_write = s.pending[0].name == "write_draft";
                     ensure!(
                         !attempted_decision_write || s.pending.len() == 1,
-                        "Submit a single BRD write as the final call"
+                        "Submit a single draft write as the final call"
                     );
                 }
                 let mut call = s.pending[0].clone();

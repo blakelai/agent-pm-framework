@@ -232,7 +232,7 @@ impl Session {
         let decision_draft = op.selection.as_ref().map(|selection| {
             let adopted = saved_drafts.iter().any(|d| {
                 d.path == selection.target
-                    && d.kind == "brd"
+                    && d.kind == selection.kind
                     && self.reviewed_save(w, &d.path).is_some_and(|r| {
                         r.execution_id.as_ref() == Some(&d.execution_id)
                             && r.candidate_sha256 == d.sha256

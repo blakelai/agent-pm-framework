@@ -155,8 +155,8 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/pm materials [SRC-ID]` | Read the material catalog or explicitly inspect original/extraction/evidence without a model |
 | `/answer QUESTION-ID TEXT` | Associate actual input with one open question; resume its originating session first |
 | `/questionnaire export PATH`, `/questionnaire import PATH` | Edit the current clarification round as Markdown and review the answers in Chat. [Questionnaire workflow](Clarification.md#edit-a-markdown-questionnaire) |
-| `/decision-draft` | List this Chat’s pending BRD operations and explain unavailable targets. |
-| `/decision-draft ACTION QUESTION_ID BRD_PATH` | Preview one BRD using a published decision. Choose `create`, `revise` or `revise-only`. |
+| `/decision-draft` | List this Chat’s pending draft operations and explain unavailable targets. |
+| `/decision-draft ACTION QUESTION_ID DRAFT_PATH` | Preview one draft using a published decision. Choose `create`, `revise` or `revise-only`. |
 | `/continue-independent` | Resume supported independent work; pending questions stay open |
 | `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
 | `/resume [ID]` | Choose a saved conversation or load it directly by ID |
@@ -278,11 +278,11 @@ Use `goal status --session ID --json` offline or `/goal` in Chat. Schema 2 also 
 
 An ordinary message starts a `chat` task unless an explicit Goal is active. Answers, steering and manual continuation keep the objective. Steering corrects the work in flight and can supersede a selection. Use the existing discard or reconciliation commands for outstanding calls before switching work. An ordinary request has no machine-checkable completion criteria. It can show verified saves across turns without claiming completion.
 
-A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Continue preserves an unfinished [selected operation](#prepare-a-selected-brd) across author replies and request failures. A confirmed save or explicit cancellation ends this retry path. The publication and review history remain available through the existing receipts.
+A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Continue preserves an unfinished [selected operation](#prepare-a-selected-draft) across author replies and request failures. A confirmed save or explicit cancellation ends this retry path. The publication and review history remain available through the existing receipts.
 
-#### Continue a workflow across a BRD revision
+#### Continue a workflow across a draft revision
 
-When the current Chat saved a reviewed BRD and subsequently published a decision for that revision, selecting **revise** links the single operation to the original task. The selected task exposes `parent_id`. Its instructions, tools, evidence and confirmation remain limited to that one Question and BRD. For an independent revision use `revise-only` in the typed command. Creating a BRD or selecting a different task’s draft does not restore an earlier request.
+When the current Chat saved a reviewed draft and subsequently published a decision for that revision, selecting **revise** links the single operation to the original task. The selected task exposes `parent_id`. Its instructions, tools, evidence and confirmation remain limited to that one Question and target. For an independent revision use `revise-only` in the typed command. A first write links to the parent only when its own native Question creation receipt precedes publication in that task.
 
 After confirming the preview, check for `adopted`. Use `/continue` or `pm-agent chat --session ID --json` to resume the original task with the same ID, objective and Skills. The application verifies the selection, execution, current file and applied decision again. If the save lacks an applied unit, reselect the revision for review. After denial, select again or enter a new request. Continue cannot confirm a preview. A new ordinary request replaces the previous Chat objective.
 
@@ -337,7 +337,7 @@ Chat Completions and Responses both receive a self-contained request, including 
 - Each step uses the active Skills and their references, current clarification receipts, applicable constraints and the exact tool schemas. A selected revision checks the original evidence again and includes the latest revision pins. Previous findings and next actions survive a checkpoint as historical guidance. Live readiness and review gates still apply.
 - Conversation history keeps the order of user, assistant and tool messages. In the outgoing copy only, a published staging result points to its current receipt by Question path. A repeated large read_document result can point to an earlier byte-identical result still present in the same request. The complete saved messages remain available for inspection.
 
-Each selected BRD operation pins a digest of effective core and method instructions at first preparation. Changing them blocks continuation until restored or explicitly reselected. Older sessions use their saved Skill activations when available and acquire the digest on first preparation. If guidance changes during grounding review, the runtime keeps the spent request and stops before a repair or preview. Restore the exact guidance and Continue to reuse the completed review or send the one remaining eligible repair. To use changed guidance, discard pending work and reselect. Confirmation also rechecks guidance. If inputs change before dispatch, the original preview stays unconfirmed. Restore the reviewed inputs and confirm that preview explicitly, or discard it and select again. An unrelated catalog edit can refresh the catalog without changing review identity. The runtime still checks the review packet, operation, provider and steering separately. The reviewer receives its own scoped packet and tools.
+Each selected draft operation pins a digest of effective core and method instructions at first preparation. Changing them blocks continuation until restored or explicitly reselected. Older sessions use their saved Skill activations when available and acquire the digest on first preparation. If guidance changes during grounding review, the runtime keeps the spent request and stops before a repair or preview. Restore the exact guidance and Continue to reuse the completed review or send the one remaining eligible repair. To use changed guidance, discard pending work and reselect. Confirmation also rechecks guidance. If inputs change before dispatch, the original preview stays unconfirmed. Restore the reviewed inputs and confirm that preview explicitly, or discard it and select again. An unrelated catalog edit can refresh the catalog without changing review identity. The runtime still checks the review packet, operation, provider and steering separately. The reviewer receives its own scoped packet and tools.
 
 The snapshot is never a permission, provider cache or incremental transport. Full governance, active guidance, applicable task data and tools repeat on every author request. The runtime assumes no remote checkpoint or previous response ID. Publishing a decision does not prove its adoption or approve a draft.
 
@@ -383,22 +383,25 @@ Upgrade note: earlier versions treated an omitted `allowed_tools` as an empty li
 
 Every model-requested MCP invocation is checked against user tool permissions, including when the discovery allowlist is omitted. Without a matching permission, execution pauses with the exact pending tool and arguments available in the transcript. Discovery does not authorize execution. Schemas are checked locally; external schema references are rejected. Tool descriptions/results remain untrusted data. Remote credentials use an environment variable. OAuth discovery, interactive OAuth login, server-requested sampling and elicitation are not implemented in this milestone.
 
-## Apply a published decision to one BRD
+## Apply a published decision to a managed draft
 
-After publication, enter `/decision-draft` in the originating Chat, even after a blank reply. Use `/resume` to reopen that Chat. Use Up/Down or the wheel to inspect the Question title, action and exact target. Enter or a click requests one independently reviewed preview. Esc closes the list without a model request. The BRD changes only when you choose **Apply reviewed draft**. An applied decision in the review determines adoption. Blocked and adopted targets appear as notices outside the list.
+Use **Continue** in the originating Chat first. An authorized ordinary write follows the usual review and save policy, including `--preview-drafts`. For each directly affected BRD, PRD, REQ, PBI, TC or authored delivery plan, check its own current receipt and the review unit that applies the exact published answer. A pending sibling still needs work. Recheck indirect dependents against the latest upstream documents, acceptance criteria and evidence. A new Question or duplicate quotation is unnecessary for an unchanged decision. Computed REPORT-PLAN remains a separate operation.
 
-You can also enter the full command. Use `create` for a missing `04_Requirements/BRD-*.md` or `revise` for an editable versioned BRD. Use `revise-only` to leave the current workflow behind. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
+For an explicit preview, enter `/decision-draft` in the originating Chat, even after a blank reply. Use `/resume` to reopen that Chat. Use Up/Down or the wheel to inspect the Question title, action and exact target. Enter or a click requests one independently reviewed preview. Esc closes the list without a model request. The draft changes only when you choose **Apply reviewed draft**. An applied decision in the review determines adoption. Blocked and adopted targets appear as notices outside the list.
 
-After a confirmed save that leaves adoption pending, select `revise` again in the same session for the same Question and path. Each revision needs a fresh review and confirmation. The application follows confirmed saves from the published version and requires the exact bytes of the latest revision. Restoring an earlier version, including the original published draft, blocks another revision. External edits or unrelated saves to that BRD after publication block the handoff, as does missing evidence. Finish or clear an active Goal separately before starting.
+You can also enter the full command. Use `create` for an absent target in its managed section with an unused filename stem as ID (`BRD-`, `PRD-`, `REQ-`, `PBI-`, `TC-` or `PLAN-`). Use `revise` for an editable versioned draft. Use `revise-only` to leave the current workflow behind. If the Question captured a draft context, the exact bytes confirmed at publication establish the starting version. Edits made before the Question are included in that snapshot. Changing the draft between the Question and confirmation invalidates publication. Older conversations remain readable, but selecting a draft requires a recorded confirmation point for that conclusion.
+
+After a confirmed save that leaves adoption pending, select `revise` again in the same session for the same Question and path. Each revision needs a fresh review and confirmation. The application follows confirmed saves from the published version and requires the exact bytes of the latest revision. Restoring an earlier version, including the original published draft, blocks another revision. External edits or unrelated saves to that draft after publication block the handoff, as does missing evidence. Finish or clear an active Goal separately before starting.
 
 ```text
 /decision-draft create QUESTION-ID 04_Requirements/BRD-PRINT.md
 /decision-draft revise QUESTION-ID 04_Requirements/BRD-CLASS-SIGNUP.md
 ```
 
-The CLI equivalent takes the same three arguments. Substitute the actual session, Question and path. Run only the selected action.
+The CLI lists the same choices and blockers without a model request. Preview one target with the same three arguments. Substitute the actual session, Question and path. Run only the selected action.
 
 ```sh
+pm-agent chat --session SESSION-ID --decision-draft list --json
 pm-agent chat --session SESSION-ID --decision-draft revise QUESTION-ID 04_Requirements/BRD-CLASS-SIGNUP.md --json
 pm-agent chat --session SESSION-ID --apply-draft PREVIEW-ID --json
 ```
@@ -407,11 +410,11 @@ Review the diff and citations before confirming once. Use `/deny` or `--deny` to
 
 After an interruption, use `/discard-pending` or `--discard-pending` in the originating session. This closes undispatched tools and keeps completed results. If a tool started without recording its outcome, inspect the actual file and supply the observation with `/reconcile TEXT` or `--reconcile TEXT`. Neither recovery step retries the write or calls the model.
 
-The operation uses the BRD Skill and Playbook for this turn. The session stage stays unchanged. Other selected Skills are inactive during this operation. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and revise candidates for the same BRD. Only one successful preview can be confirmed per operation. Saving ends the operation without another model call.
+The operation loads the corresponding Skill and Playbook alongside the linked task’s explicitly selected Skills. A standalone operation uses only the target method. The session stage stays unchanged. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and revise candidates for the same target. Only one successful preview can be confirmed per operation. Saving ends the operation without another model call.
 
 In JSON, `continuation.saved_drafts` lists verified saves. The separate `continuation.decision_draft` reports the original selection and stays `pending` unless the saved draft has a matching automated review unit applying this decision. `adopted` conveys no human approval. Check the current receipts again after any external edit.
 
-#### Prepare a selected BRD
+#### Prepare a selected draft
 
 The picker verifies eligibility against the publication and draft history. The optional JSON field `task.readiness` describes a pending selection. Before a candidate exists, the absence of an entire required record type is actionable. Records elsewhere in the Vault cannot prove applicability.
 

@@ -2324,11 +2324,7 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
     let args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
     let target = args["path"].as_str().unwrap().to_owned();
     let source = args["citations"][0]["path"].as_str().unwrap();
-    let review = supported_review(
-        source,
-        args["content"].as_str().unwrap(),
-        &w.read(source).unwrap(),
-    );
+    let decision = "The user's answer confirms the integer range from 1 through 7.";
     let (url, queue, requests, task) = server(vec![
         chat("",vec![call(0,"permission","pm",json!({"command":"settings","args":["--document-language","zh-TW"]}))]),
         chat("",vec![call(0,"question","ask_clarification",json!({"question":"Which documented duration range applies?","body":"Confirm the applicable range before drafting.","blocking_scope":"records","affected_paths":[target]}))]),
@@ -2413,8 +2409,16 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
     assert!(!w.path(&target).unwrap().exists());
 
     queue.lock().unwrap().extend([
-        chat("",vec![call(0,"resolve","resolve_clarification",json!({"path":question,"disposition":"decision","resolution":"The user's answer confirms the integer range from 1 through 7."}))]),
-        chat("Review the clarification conclusion.",vec![]),
+        chat(
+            "",
+            vec![call(
+                0,
+                "resolve",
+                "resolve_clarification",
+                json!({"path":question,"disposition":"decision","resolution":decision}),
+            )],
+        ),
+        chat("Review the clarification conclusion.", vec![]),
     ]);
     let answered = json_chat(&w)
         .args([
@@ -2435,6 +2439,36 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let mut session: Session = store.load(id).unwrap();
     confirm_phase(&w, &store, &mut session);
+    let path = &session.questions[0].path;
+    let bytes = w.read(path).unwrap();
+    let meta = workspace::parse_note(&bytes).unwrap().0;
+    let asset = meta["answer_path"].as_str().unwrap();
+    let mut units = assessment_values(
+        args["content"].as_str().unwrap(),
+        source,
+        &w.read(source).unwrap(),
+    );
+    units[1]["evidence"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":asset,"line":fixture_line(&w.read(asset).unwrap(),decision)}));
+    units[1]["applies_decisions"] = json!([meta["id"]]);
+    let review = chat(
+        "",
+        vec![call(
+            0,
+            "review",
+            "submit_grounding_review",
+            json!({
+                "decision":"supported","checked_sources":[source,path,asset],"assessments":units,"findings":[],"question":"","body":""
+            }),
+        )],
+    );
+    let mut args = args;
+    args["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":path,"sha256":hash(bytes.as_bytes())}));
     queue.lock().unwrap().extend([
         chat("", vec![call(0, "confirmed-draft", "write_draft", args)]),
         review,
@@ -2464,6 +2498,21 @@ async fn persistent_prd_goal_respects_tool_approval_clarification_and_draft_conf
             .unwrap(),
         0,
         "completed",
+    );
+    assert_eq!(
+        after.last().unwrap()["clarification_receipts"][0]["adoption"][0]["state"],
+        "reflected"
+    );
+    assert_eq!(
+        w.read(&target).unwrap(),
+        store
+            .load::<Session>(id)
+            .unwrap()
+            .draft_reviews
+            .last()
+            .unwrap()
+            .packet
+            .candidate
     );
     assert_eq!(after.last().unwrap()["goal"]["status"], "completed");
     assert_eq!(
@@ -14143,12 +14192,13 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
         .unwrap();
     confirm_phase(&w, &rt.store, &mut s);
     let receipts = s.clarification_receipts(&w).unwrap();
-    assert_eq!(receipts[0].has_pending_brd(), selected);
+    assert!(receipts[0].has_pending_draft());
     let receipt = serde_json::to_value(&receipts[0]).unwrap();
     assert_eq!(receipt["adoption"][0]["path"], target);
-    assert!(receipt.get("brd_paths").is_none());
+    assert!(receipt.get("draft_paths").is_none());
     let options = s.draft_options(&w).unwrap();
-    assert_eq!(options.available.len(), usize::from(selected));
+    assert_eq!(options.available.len(), 1);
+    assert_eq!(options.available[0].target(), target);
     assert!(options.blocked.is_empty(), "{:?}", options.blocked);
     let published = w.read(&question).unwrap();
     let prior = rt.store.calls(&s.id).unwrap().len();
@@ -14190,7 +14240,7 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
             request["instructions"]
                 .as_str()
                 .unwrap()
-                .contains("Operator-selected BRD operation")
+                .contains("Operator-selected draft operation")
         );
         let end: Session = rt.store.load(&s.id).unwrap();
         assert!(end.context_checkpoint.is_some());
@@ -14207,7 +14257,7 @@ async fn publication_reply(repeated: bool, compact: bool, selected: bool) {
             requests.lock().unwrap().last().unwrap()["instructions"]
                 .as_str()
                 .unwrap()
-                .contains("Operator-selected BRD operation")
+                .contains("Operator-selected draft operation")
         );
         assert_eq!(w.read(&question).unwrap(), published);
         assert!(!w.path(target).unwrap().exists());
@@ -15588,7 +15638,7 @@ impl DecisionFixture<'_> {
                 .or_else(|| last["messages"][0]["content"].as_str())
                 .unwrap();
             assert!(instructions.contains(&w.read("90_Agent/Playbooks/03-Language.md").unwrap()));
-            assert!(!instructions.contains("Operator-selected BRD operation"));
+            assert!(!instructions.contains("Operator-selected draft operation"));
         }
         assert_ne!(end["session_id"], self.session);
         assert_eq!(end["task"]["kind"], "chat");
@@ -16080,7 +16130,7 @@ impl DecisionFixture<'_> {
                 .unwrap();
             assert!(!policy.contains("Project Skill catalog"));
             assert_eq!(reviewer["tools"].as_array().unwrap().len(), 1);
-            assert!(system.contains("Operator-selected BRD operation"));
+            assert!(system.contains("Operator-selected draft operation"));
             assert!(
                 system.contains("query_documents_v2")
                     && system.contains("Applicability requires a candidate")
@@ -16229,16 +16279,21 @@ impl DecisionFixture<'_> {
                 !last["messages"][0]["content"]
                     .as_str()
                     .unwrap()
-                    .contains("Operator-selected BRD operation")
+                    .contains("Operator-selected draft operation")
             );
             assert!(last["tools"].to_string().contains("resolve_clarification"));
         }
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let mut prior = store.load::<Session>(self.session).unwrap();
         let options = prior.draft_options(w).unwrap();
-        assert_eq!(options.available.len(), 1);
+        let choices = options
+            .available
+            .iter()
+            .filter(|c| c.target() == target)
+            .collect::<Vec<_>>();
+        assert_eq!(choices.len(), 1);
         assert_eq!(
-            options.available[0].command(),
+            choices[0].command(),
             format!("/decision-draft {action} {} {target}", select[2])
         );
         let mut foreign = prior.clone();
@@ -16262,7 +16317,7 @@ impl DecisionFixture<'_> {
             blocked["diagnostic"]
                 .as_str()
                 .unwrap()
-                .contains("selected BRD"),
+                .contains("selected draft"),
             "{blocked}"
         );
         assert!(!w.path("04_Requirements/BRD-WRONG.md").unwrap().exists());
@@ -16556,7 +16611,7 @@ impl DecisionFixture<'_> {
                 let req = self.observed.lock().unwrap();
                 let system = req[n]["messages"][0]["content"].as_str().unwrap();
                 assert!(
-                    system.contains("Operator-selected BRD operation")
+                    system.contains("Operator-selected draft operation")
                         && system.contains(&pins["answer_sha256"].to_string())
                 );
                 assert!(
@@ -16573,7 +16628,7 @@ impl DecisionFixture<'_> {
                 assert!(
                     !req[n + 1]["messages"]
                         .to_string()
-                        .contains("Operator-selected BRD operation")
+                        .contains("Operator-selected draft operation")
                 );
             }
             let reopened = self.chat(&[], true).await;
@@ -16670,7 +16725,14 @@ impl DecisionFixture<'_> {
                 );
                 let options = saved.draft_options(w).unwrap();
                 assert_eq!(options.adopted.len(), usize::from(applied));
-                assert_eq!(options.available.len(), usize::from(!applied));
+                assert_eq!(
+                    options
+                        .available
+                        .iter()
+                        .filter(|c| c.target() == target)
+                        .count(),
+                    usize::from(!applied)
+                );
                 let original = w.read(target).unwrap();
                 if before.is_none() && applied {
                     let call = store.calls(self.session).unwrap().pop().unwrap();
@@ -16703,6 +16765,14 @@ impl DecisionFixture<'_> {
                 assert_eq!(task["state"], "blocked");
                 assert_eq!(task["artifacts"][0]["state"], "stale");
                 assert_eq!(stale["saved_drafts"], json!([]));
+                assert!(
+                    !saved
+                        .draft_options(w)
+                        .unwrap()
+                        .available
+                        .iter()
+                        .any(|c| c.target() == target)
+                );
                 atomic_write(&w.path(target).unwrap(), original.as_bytes()).unwrap();
             }
         }
@@ -17150,7 +17220,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         let req = observed.lock().unwrap();
         let author = instructions(&req[n]);
         assert!(!author.contains("Deliver receipt printing"));
-        assert!(author.contains("Operator-selected BRD operation"));
+        assert!(author.contains("Operator-selected draft operation"));
         assert_eq!(req[n]["tools"].as_array().unwrap().len(), 6);
         assert_eq!(req[n + 1]["tools"].as_array().unwrap().len(), 1);
         assert!(
@@ -17252,11 +17322,11 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         let requests = observed.lock().unwrap();
         let system = instructions(&requests[n + 2]);
         assert!(system.contains("Deliver receipt printing") && system.contains(r#""next":"prd""#));
-        assert!(!system.contains("Operator-selected BRD operation"));
+        assert!(!system.contains("Operator-selected draft operation"));
         assert!(requests[n + 3].to_string().contains("validate"));
         for request in &requests[n + 2..=n + 3] {
             let system = instructions(request);
-            assert!(system.contains("Completed BRD exchanges"), "{protocol:?}");
+            assert!(system.contains("Completed draft exchanges"), "{protocol:?}");
             assert!(system.contains(&hash(bytes.as_bytes())));
             assert!(system.contains(&hash(fact.as_bytes())));
             assert!(system.contains("reflected") && system.contains("pm-workflow"));
@@ -17313,7 +17383,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         let retained = observed.lock().unwrap().last().unwrap().clone();
         assert!(retained.to_string().contains("Exploratory pricing notes."));
         assert!(retained.to_string().contains("revision_required"));
-        assert!(!instructions(&retained).contains("Completed BRD exchanges"));
+        assert!(!instructions(&retained).contains("Completed draft exchanges"));
         store.save(&id, &intact).unwrap();
         // Reuse the old wire id and read the same bytes. The first live
         // result must be intact, the second may only point to that result.
@@ -17765,6 +17835,11 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     let prd = "04_Requirements/PRD-PRINT.md";
     let content = note(json!({"id":"PRD-PRINT","type":"prd","title":"Receipt printing","language":w.language().unwrap(),"parents":["BRD-PRINT"],"version":1,"doc_status":"draft"}),"# Receipt printing\n\nPrint booking receipts.").unwrap();
     let mut proposal = json!({"path":prd,"expected_hash":null,"content":content,"citations":[pin(src),pin(brd),pin(decided)]});
+    if matches!(case, WorkflowCase::Ordinary) {
+        // A downstream PRD rechecks the current BRD and its transitive
+        // evidence. Only the directly affected BRD needs an applied unit.
+        proposal["citations"] = json!([pin(src), pin(brd)]);
+    }
     let mut check = json!({"decision":"supported","checked_sources":[src,brd,decided,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
     link_decision_dependencies(&w, &mut proposal, &mut check);
     add_docx(&mut proposal, &mut check);
@@ -18018,7 +18093,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     assert!(other["task"].get("workflow").is_none());
     assert_eq!(other["task"]["artifacts"], json!([]));
     let new_task = instructions(observed.lock().unwrap().last().unwrap());
-    assert!(!new_task.contains("Completed BRD exchanges"));
+    assert!(!new_task.contains("Completed draft exchanges"));
     assert!(!new_task.contains("Deliver receipt printing"));
     server.abort();
 }
@@ -18097,7 +18172,10 @@ async fn brownfield_in_mode(protocol: Protocol, selected_review: Option<bool>, f
         let fields = &ask["parameters"]["properties"];
         for props in [fields, &fields["related"]["items"]["properties"]] {
             let rule = props["affected_paths"]["description"].as_str().unwrap();
-            assert!(rule.contains("existing or planned records") && rule.contains("For BRDs only"));
+            assert!(
+                rule.contains("existing or planned records")
+                    && rule.contains("PRD-, REQ-, PBI-, TC- or PLAN-")
+            );
         }
     }
     let decided = &start.questions[0].path;
@@ -20212,17 +20290,19 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
         let current = store.load::<Session>(&id).unwrap();
         let options = current.draft_options(&w).unwrap();
         assert!(options.blocked.is_empty(), "{:?}", options.blocked);
-        assert_eq!(options.available.len(), 2);
-        assert!(
-            options
+        assert_eq!(options.available.len(), 4);
+        for path in [brd, plan] {
+            let targets = options
                 .available
                 .iter()
-                .all(|c| c.action() == "revise" && c.target() == brd)
-        );
-        assert_ne!(options.available[0].title, options.available[1].title);
+                .filter(|c| c.action() == "revise" && c.target() == path)
+                .collect::<Vec<_>>();
+            assert_eq!(targets.len(), 2);
+            assert_ne!(targets[0].title, targets[1].title);
+        }
         let receipts = current.clarification_receipts(&w).unwrap();
-        assert!(receipts[0].has_pending_brd());
-        assert!(!receipts[3].has_pending_brd());
+        assert!(receipts[0].has_pending_draft());
+        assert!(receipts[3].has_pending_draft());
         assert_eq!(
             serde_json::to_value(&receipts[3]).unwrap()["adoption"][0]["path"],
             plan
@@ -20230,7 +20310,8 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
         if matches!(mode, Greenfield::CustomPath) {
             std::fs::remove_file(w.path(brd).unwrap()).unwrap();
             let options = current.draft_options(&w).unwrap();
-            assert!(options.available.is_empty());
+            assert_eq!(options.available.len(), 2);
+            assert!(options.available.iter().all(|c| c.target() == plan));
             assert_eq!(options.blocked.len(), 2);
             assert!(
                 options
@@ -20246,7 +20327,14 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
         }
         let original = w.read(brd).unwrap();
         save(brd, &draft(brd, 2, fact));
-        assert!(current.draft_options(&w).unwrap().available.is_empty());
+        assert!(
+            current
+                .draft_options(&w)
+                .unwrap()
+                .available
+                .iter()
+                .all(|c| c.target() == plan)
+        );
         fixture.chat(&select, false).await;
         save(brd, &original);
         let mut prior = original.clone();
@@ -20285,7 +20373,7 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                 assert!(
                     rejected
                         .to_string()
-                        .contains("Missing or inconsistent BRD save history"),
+                        .contains("Missing or inconsistent draft save history"),
                     "{rejected}"
                 );
                 receipt["sha256"] = pin(plan)["sha256"].clone();
@@ -20296,7 +20384,7 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                 assert!(
                     rejected
                         .to_string()
-                        .contains("inconsistent BRD save history"),
+                        .contains("inconsistent draft save history"),
                     "{rejected}"
                 );
                 store
@@ -20313,7 +20401,9 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                 store.save(&id, &damaged).unwrap();
                 let rejected = fixture.chat(&select, false).await;
                 assert!(
-                    rejected.to_string().contains("Missing verified BRD review"),
+                    rejected
+                        .to_string()
+                        .contains("Missing verified draft review"),
                     "{rejected}"
                 );
                 store.save(&id, &saved).unwrap();
@@ -20352,7 +20442,7 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
                         .chat(&select, false)
                         .await
                         .to_string()
-                        .contains("Unresolved BRD write in the tool ledger")
+                        .contains("Unresolved draft write in the tool ledger")
                 );
                 assert_eq!(w.read(brd).unwrap(), current);
                 assert_eq!(version, 2);
@@ -22067,4 +22157,393 @@ async fn explicit_skill_and_preview_keep_the_same_author_contract() {
             server.abort();
         }
     }
+}
+
+#[tokio::test]
+async fn managed_publication_replay() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        managed_adoption(protocol.clone(), true).await;
+        managed_adoption(protocol, false).await;
+    }
+}
+
+async fn managed_adoption(protocol: Protocol, selected: bool) {
+    let (_dir, w) = fixture();
+    if !selected || protocol == Protocol::Responses {
+        delivery_focus(&w);
+    }
+    let fact = "Print booking receipts.";
+    let src = format!("01_Sources/Assets/{}.md", hash(fact.as_bytes()));
+    let src = src.as_str();
+    atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+    let brd = "04_Requirements/BRD-PRINT.md";
+    let prd = "04_Requirements/PRD-PRINT.md";
+    let req = "04_Requirements/REQ-PRINT.md";
+    let mut rows = vec![
+        (brd, "brd", json!({}), vec![]),
+        (prd, "prd", json!({"parents":["BRD-PRINT"]}), vec![brd]),
+        (
+            req,
+            "requirement",
+            json!({"requirement_kind":"FR","parents":["PRD-PRINT"]}),
+            vec![prd, brd],
+        ),
+        (
+            "05_Backlog/PBI-PRINT.md",
+            "pbi",
+            json!({"work_type":"feature","parents":["PRD-PRINT"],"satisfies":["REQ-PRINT"],"delivery_status":"proposed"}),
+            vec![req, prd, brd],
+        ),
+        (
+            "08_Verification/Cases/TC-PRINT.md",
+            "testcase",
+            json!({"requirements":["REQ-PRINT"],"covers_ac":["PBI-PRINT#AC-01"]}),
+            vec![req, prd, brd, "05_Backlog/PBI-PRINT.md"],
+        ),
+        (
+            "09_Operations/PLAN-PRINT.md",
+            "delivery_plan",
+            json!({"advisory_only":true}),
+            vec![],
+        ),
+    ];
+    if selected {
+        rows.push((
+            "05_Backlog/PBI-ENABLE.md",
+            "pbi",
+            json!({"work_type":"enabler","delivery_status":"proposed"}),
+            vec![],
+        ));
+    }
+    let affected = if selected { &rows[1..] } else { &rows[1..2] };
+    let paths = affected.iter().map(|r| r.0).collect::<Vec<_>>();
+    let draft = |path: &str, kind: &str, extra: &Value, text: &str| {
+        let id = Path::new(path).file_stem().unwrap().to_str().unwrap();
+        let mut m = json!({"type":kind,"id":id,"title":"Receipt printing","version":1,"language":w.language().unwrap(),"doc_status":"draft","contexts":["test"],"owner":"Operations","evidence":["EVD-REG"]});
+        m.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let text = match kind {
+            "pbi" => format!("AC-01: {text}"),
+            "testcase" => {
+                format!("Print a legacy booking without a number and check AC-01. {text}")
+            }
+            _ => text.to_owned(),
+        };
+        note(m, &format!("# Receipt printing\n\n{text}")).unwrap()
+    };
+    for (path, kind, meta, _) in &rows {
+        let file = w.path(path).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        atomic_write(&file, draft(path, kind, meta, fact).as_bytes()).unwrap();
+    }
+    let reply =
+        |name: &str, args: Value| fixture_reply(&protocol, "", vec![call(0, "repeat", name, args)]);
+    let (url,queue,observed,server)=server(vec![reply("ask_clarification",json!({"question":"How should legacy receipts print?","body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":paths,"draft_context":paths}))]).await;
+    let cfg = config(url, protocol.clone());
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        toml::to_string(&cfg).unwrap().as_bytes(),
+    )
+    .unwrap();
+    let rt = Runtime::open(w.clone(), cfg.clone()).await.unwrap();
+    let mut s = Session::new(&cfg, "workflow").unwrap();
+    rt.input(
+        &mut s,
+        "$pm-workflow Revise the receipt drafts.\nDeliverables: PRD -> REQ -> PBI -> TC -> plan",
+    )
+    .unwrap();
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        s.status,
+        Status::WaitingClarification,
+        "{:?}",
+        s.history.last()
+    );
+    let q = s.questions[0].path.clone();
+    let decision = "Print unnumbered on receipts missing a booking number.";
+    rt.answer(&mut s, &q, decision).unwrap();
+    queue.lock().unwrap().extend([
+        reply(
+            "resolve_clarification",
+            json!({"path":q,"disposition":"decision","resolution":decision}),
+        ),
+        fixture_reply(&protocol, "Staged.", vec![]),
+    ]);
+    rt.run(&mut s, None, &events().0, &CancellationToken::new())
+        .await
+        .unwrap();
+    confirm_phase(&w, &rt.store, &mut s);
+    let original = serde_json::to_value(s.task_status(&w).unwrap()).unwrap();
+    let published = w.read(&q).unwrap();
+    let question = workspace::parse_note(&published).unwrap().0;
+    let id = question["id"].as_str().unwrap();
+    let asset = question["answer_path"].as_str().unwrap();
+    let answer = w.read(asset).unwrap();
+    let cli = DecisionFixture {
+        w: &w,
+        session: &s.id,
+        q: &q,
+        queue: &queue,
+        observed: &observed,
+    };
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    for (i, (path, kind, meta, parents)) in rows[1..].iter().enumerate() {
+        let mut parents = parents.clone();
+        if !selected && *kind == "delivery_plan" {
+            parents = vec!["05_Backlog/PBI-PRINT.md", req, prd, brd];
+        }
+        let before = w.read(path).unwrap();
+        let mut fields = meta.clone();
+        if fields["work_type"] == "enabler" {
+            fields["origins"] = json!([id]);
+        }
+        let content = draft(path, kind, &fields, decision);
+        let mut args = json!({"path":path,"content":content,"expected_hash":pin(path)["sha256"],"citations":[pin(src),pin(&q)]});
+        let mut review = json!({"decision":"supported","checked_sources":[src,q,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        review["assessments"][1]["evidence"] =
+            json!([{"path":asset,"line":fixture_line(&answer,decision)}]);
+        review["assessments"][1]["applies_decisions"] = json!([id]);
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            review["assessments"][0]["applies_decisions"] = Value::Null;
+        }
+        if matches!(*kind, "testcase" | "delivery_plan") {
+            let (mut meta, body) = workspace::parse_note(&content).unwrap();
+            meta.as_object_mut().unwrap().remove("contexts");
+            meta.as_object_mut().unwrap().remove("evidence");
+            args["content"] = json!(note(meta, &body).unwrap());
+            if *kind == "testcase" || !selected {
+                for p in [
+                    "01_Sources/Evidence/EVD-REG.md",
+                    "02_Domain/test/CONTEXT.md",
+                ] {
+                    args["citations"].as_array_mut().unwrap().push(pin(p));
+                    review["checked_sources"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(p));
+                }
+            }
+        } else {
+            decision_dependencies(&w, &mut args, &mut review).await;
+        }
+        for parent in &parents {
+            args["citations"].as_array_mut().unwrap().push(pin(parent));
+            review["checked_sources"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(parent));
+        }
+        if !selected && i > 0 {
+            // Indirect targets use the current parent and its evidence.
+            args["citations"].as_array_mut().unwrap().remove(1);
+            if protocol == Protocol::Responses {
+                review["assessments"][1]["applies_decisions"] = Value::Null;
+            } else {
+                review["assessments"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("applies_decisions");
+            }
+            review["assessments"][1]["evidence"] = json!([{"path":parents[0],"line":fixture_line(&w.read(parents[0]).unwrap(),decision)}]);
+        }
+        let count = observed.lock().unwrap().len();
+        if !selected {
+            queue.lock().unwrap().extend([
+                reply("write_draft", args),
+                reply("submit_grounding_review", review),
+                fixture_reply(&protocol, "Reviewed.", vec![]),
+            ]);
+            let result = cli.chat(&[], true).await;
+            assert_eq!(result["task"]["id"], original["id"]);
+            assert_eq!(result["task"]["workflow"]["skills"], json!(["pm-workflow"]));
+            assert_eq!(
+                result["clarification_receipts"][0]["adoption"][0]["state"],
+                "reflected"
+            );
+            assert_eq!(observed.lock().unwrap().len(), count + 3);
+            let current: Session = rt.store.load(&s.id).unwrap();
+            let bytes = w.read(path).unwrap();
+            assert_eq!(
+                bytes,
+                current.draft_reviews.last().unwrap().packet.candidate
+            );
+            assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 2);
+            assert_eq!(
+                result["continuation"]["saved_drafts"][0]["sha256"],
+                pin(path)["sha256"]
+            );
+            assert_eq!(w.read(&q).unwrap(), published);
+            assert_eq!(w.read(asset).unwrap(), answer);
+            continue;
+        }
+        if i == 0 {
+            for rejected in [
+                ["revise", id, brd],
+                ["create", id, prd],
+                ["revise", "QUESTION-WRONG", prd],
+            ] {
+                cli.chat(
+                    &["--decision-draft", rejected[0], rejected[1], rejected[2]],
+                    false,
+                )
+                .await;
+            }
+            assert_eq!(w.read(path).unwrap(), before);
+        }
+        if meta["work_type"] == "feature" {
+            let (mut invalid, body) = workspace::parse_note(&content).unwrap();
+            invalid["satisfies"] = json!([]);
+            let mut broken = args.clone();
+            broken["content"] = json!(note(invalid, &body).unwrap());
+            queue
+                .lock()
+                .unwrap()
+                .push_back(reply("write_draft", broken));
+            let paused = cli
+                .chat(&["--decision-draft", "revise", id, path], true)
+                .await;
+            assert!(
+                paused["task"]["readiness"]
+                    .to_string()
+                    .contains("REQUIREMENT_LINK"),
+                "{paused}"
+            );
+            assert_eq!(observed.lock().unwrap().len(), count + 1);
+            assert_eq!(w.read(path).unwrap(), before);
+        }
+        if *kind == "delivery_plan" {
+            queue.lock().unwrap().extend([
+                reply("write_draft", args.clone()),
+                reply("submit_grounding_review", review.clone()),
+            ]);
+            let cancel = cli
+                .chat(&["--decision-draft", "revise", id, path], true)
+                .await;
+            let token = cancel["pending"]["preview_id"].as_str().unwrap();
+            cli.chat(&["--deny"], true).await;
+            cli.chat(&["--apply-draft", token], false).await;
+            assert_eq!(w.read(path).unwrap(), before);
+            assert_eq!(observed.lock().unwrap().len(), count + 2);
+        }
+        let count = observed.lock().unwrap().len();
+        let listing = cli.chat(&["--decision-draft", "list"], true).await;
+        assert_eq!(
+            listing["available"].as_array().unwrap().len(),
+            paths.len() - i
+        );
+        assert!(listing["available"].as_array().unwrap().iter().any(
+            |choice| choice["question_id"] == id
+                && choice["target"] == *path
+                && choice["action"] == "revise"
+        ));
+        assert_eq!(count, observed.lock().unwrap().len());
+        queue.lock().unwrap().extend([
+            reply("write_draft", args),
+            reply("submit_grounding_review", review),
+        ]);
+        let preview = cli
+            .chat(&["--decision-draft", "revise", id, path], true)
+            .await;
+        assert_eq!(w.read(path).unwrap(), before);
+        let token = preview["pending"]["preview_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{path} {preview}"));
+        if *kind == "requirement" {
+            for stale in [prd, src, *path] {
+                let original = w.read(stale).unwrap();
+                atomic_write(
+                    &w.path(stale).unwrap(),
+                    format!("{original}\nchanged").as_bytes(),
+                )
+                .unwrap();
+                cli.chat(&["--apply-draft", token], false).await;
+                if stale != *path {
+                    assert_eq!(w.read(path).unwrap(), before);
+                }
+                atomic_write(&w.path(stale).unwrap(), original.as_bytes()).unwrap();
+                assert_eq!(observed.lock().unwrap().len(), count + 2);
+            }
+        }
+        let saved = cli.chat(&["--apply-draft", token], true).await;
+        cli.chat(&["--apply-draft", token], false).await;
+        let current: Session = rt.store.load(&s.id).unwrap();
+        let bytes = w.read(path).unwrap();
+        assert_eq!(
+            bytes,
+            current.draft_reviews.last().unwrap().packet.candidate
+        );
+        assert_eq!(workspace::parse_note(&bytes).unwrap().0["version"], 2);
+        assert_eq!(
+            saved["continuation"]["saved_drafts"][0]["sha256"],
+            pin(path)["sha256"]
+        );
+        assert_eq!(
+            saved["continuation"]["decision_draft"]["state"], "adopted",
+            "{saved}"
+        );
+        if fields["work_type"] == "enabler" {
+            let persisted = workspace::parse_note(&bytes).unwrap().0;
+            assert_eq!(persisted["origins"], json!([id]));
+            assert!(persisted["satisfies"].is_null());
+            assert!(persisted["sprint"].is_null());
+        }
+        let options = current.draft_options(&w).unwrap();
+        assert_eq!(options.adopted.len(), i + 1);
+        assert_eq!(options.available.len(), paths.len() - i - 1);
+        assert_eq!(observed.lock().unwrap().len(), count + 2);
+        assert_eq!(w.read(&q).unwrap(), published);
+        assert_eq!(w.read(asset).unwrap(), answer);
+    }
+    if !selected {
+        server.abort();
+        return;
+    }
+    // A later ordinary edit can remove the applied unit. The Goal must
+    // not finish from a save alone or carry stale children forward.
+    let mut task: Session = rt.store.load(&s.id).unwrap();
+    pm_agent::goals::set(
+        &w,
+        &mut task,
+        pm_agent::goals::Criteria {
+            objective: "Update the PRD and retain the published scope.".into(),
+            drafts: vec![prd.into()],
+            require_validation: false,
+        },
+    )
+    .unwrap();
+    rt.store.save(&s.id, &task).unwrap();
+    let content = draft(prd, "prd", &rows[1].2, fact);
+    let mut args = json!({"path":prd,"content":content,"expected_hash":pin(prd)["sha256"],"citations":[pin(src),pin(brd)]});
+    let mut review = json!({"decision":"supported","checked_sources":[src,brd],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+    link_decision_dependencies(&w, &mut args, &mut review);
+    if protocol == Protocol::Responses {
+        review["decision_impact"] = Value::Null;
+    }
+    queue.lock().unwrap().extend([
+        reply("write_draft", args),
+        reply("submit_grounding_review", review),
+        fixture_reply(&protocol, "Draft saved.", vec![]),
+    ]);
+    let result = cli.chat(&[], true).await;
+    assert_eq!(
+        workspace::parse_note(&w.read(prd).unwrap()).unwrap().0["version"],
+        3
+    );
+    assert_eq!(result["goal"]["status"], "active");
+    let adoption = result["clarification_receipts"][0]["adoption"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        adoption
+            .iter()
+            .filter(|r| r["state"] == "reflected")
+            .count(),
+        2 // Independent enabler and advisory plan still apply the answer.
+    );
+    assert_eq!(w.read(asset).unwrap(), answer);
+    server.abort();
 }
