@@ -307,6 +307,7 @@ impl Session {
 
     pub(crate) fn clear_goal(&mut self) -> Result<()> {
         ensure!(self.goal.take().is_some(), "This session has no goal");
+        self.preview_drafts = false;
         self.selected_skills.clear();
         self.history.push(json!({"role":"user","content":"[Application control: the operator cleared the saved task goal.]"}));
         Ok(())
@@ -325,11 +326,13 @@ impl Session {
     }
 
     pub(super) fn begin_chat_task(&mut self, input: &str) {
-        self.detach_task();
-        self.preview_drafts = crate::draft_lifecycle::preview_requested(input);
+        // A follow-up cannot replace an active Goal. Only clearing it or
+        // starting an independent task ends its operator preview policy.
         if !self.goal.as_ref().is_some_and(Goal::is_active) {
+            self.detach_task();
             self.chat_objective = Some(self.history.len());
         }
+        self.preview_drafts |= crate::draft_lifecycle::preview_requested(input);
     }
 
     pub(super) fn start_task_turn(&mut self, w: &Workspace) -> Result<()> {

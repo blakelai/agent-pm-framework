@@ -21528,7 +21528,7 @@ async fn explicit_preview_survives_goal_and_reopen_for_each_candidate() {
                     .replace("PRD-GROUND", "PLAN-GROUND")
                     .replace("\"prd\"", "\"plan\"")
             );
-            let (url, _, requests, server) = server(
+            let (url, queue, requests, server) = server(
                 [
                     reviewed_write(&w, &protocol, &args, "prd"),
                     reviewed_write(&w, &protocol, &plan, "plan"),
@@ -21595,6 +21595,25 @@ async fn explicit_preview_survives_goal_and_reopen_for_each_candidate() {
             assert!(load().draft_preview.is_none());
             assert!(!w.path(next).unwrap().exists());
             assert_eq!(requests.lock().unwrap().len(), 4);
+            if !goal {
+                queue
+                    .lock()
+                    .unwrap()
+                    .extend(reviewed_write(&w, &protocol, &plan, "independent"));
+                queue
+                    .lock()
+                    .unwrap()
+                    .push_back(fixture_reply(&protocol, "Saved.", vec![]));
+                chat_json_output(
+                    resume(&["Start a separate plan task."]).await,
+                    0,
+                    "completed",
+                );
+                assert_eq!(
+                    w.read(next).unwrap(),
+                    load().draft_reviews.last().unwrap().packet.candidate
+                );
+            }
             server.abort();
         }
     }
@@ -21718,4 +21737,139 @@ async fn sprint_changes_require_exact_confirmation_but_same_assignment_edits_sav
         assert_eq!(meta["delivery_status"], "proposed");
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn active_goal_keeps_preview_across_ordinary_followups_until_replaced() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let path = args["path"].as_str().unwrap().to_owned();
+        let summary = fixture_reply(&protocol, "Ready to draft.", vec![]);
+        let (url, queue, requests, server) = server(vec![summary.clone()]).await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol.clone()))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let set = goal_output(goal_command(&w).args([
+            "set",
+            "--objective",
+            "Prepare and validate.",
+            "--draft",
+            &path,
+            "--validate",
+            "--json",
+        ]))
+        .await;
+        let id = set["session_id"].as_str().unwrap();
+        let task = &set["task"]["id"];
+        let run = |options: &[&str]| {
+            let mut cmd = json_chat(&w);
+            cmd.args(["--session", id]).args(options);
+            async move { cmd.output().await.unwrap() }
+        };
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let load = || store.load::<Session>(id).unwrap();
+        let events = chat_json_output(
+            run(&["--preview-drafts", "Summarize first."]).await,
+            0,
+            "completed",
+        );
+        assert_eq!(&events.last().unwrap()["task"]["id"], task);
+        let denied = run(&[
+            "--decision-draft",
+            "create",
+            "QUESTION-1",
+            "04_Requirements/BRD-A.md",
+        ])
+        .await;
+        assert!(!denied.status.success());
+        assert!(String::from_utf8_lossy(&denied.stdout).contains("active Goal"));
+        let mut cancelled = None;
+        for compact in [false, true] {
+            if compact {
+                let mut session = load();
+                compact_fixture_exchange(
+                    &mut session.history,
+                    &protocol,
+                    "old",
+                    Some(json!({"content":"obsolete transcript data ".repeat(32000)})),
+                );
+                store.save(id, &session).unwrap();
+            }
+            let count = requests.lock().unwrap().len();
+            queue
+                .lock()
+                .unwrap()
+                .extend(reviewed_write(&w, &protocol, &args, "proposal"));
+            queue.lock().unwrap().push_back(summary.clone());
+            let out = run(&["繼續同一個 Goal，依剛才的來源起草需求"]).await;
+            assert!(!w.path(&path).unwrap().exists());
+            let events = chat_json_output(out, 0, "waiting_draft_review");
+            if compact {
+                assert!(events.iter().any(|e| e["type"] == "context.compacted"));
+            }
+            assert_eq!(&events.last().unwrap()["task"]["id"], task);
+            assert_eq!(requests.lock().unwrap().len(), count + 2);
+            if !compact {
+                assert!(run(&["--deny"]).await.status.success());
+                cancelled = Some(
+                    events.last().unwrap()["pending"]["preview_id"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+                let resumed = chat_json_output(run(&[]).await, 0, "completed");
+                assert_eq!(&resumed.last().unwrap()["task"]["id"], task);
+                continue;
+            }
+            let saved = load();
+            let preview = saved.draft_preview.unwrap();
+            let stale = cancelled.as_deref().unwrap();
+            assert_ne!(preview.id, stale);
+            assert!(!run(&["--apply-draft", stale]).await.status.success());
+            assert!(!w.path(&path).unwrap().exists());
+            let candidate = &saved.draft_reviews.last().unwrap().packet.candidate;
+            let events =
+                chat_json_output(run(&["--apply-draft", &preview.id]).await, 0, "completed");
+            let end = events.last().unwrap();
+            assert_eq!(&end["task"]["id"], task);
+            assert_eq!(w.read(&path).unwrap(), *candidate);
+            assert_eq!(
+                end["goal"]["drafts"][0]["receipt"]["sha256"],
+                hash(candidate.as_bytes())
+            );
+        }
+        goal_output(goal_command(&w).args(["clear", "--session", id, "--json"])).await;
+        let next = goal_output(goal_command(&w).args([
+            "set",
+            "--session",
+            id,
+            "--objective",
+            "Revise the draft.",
+            "--draft",
+            &path,
+            "--json",
+        ]))
+        .await;
+        assert_ne!(&next["task"]["id"], task);
+        let old = w.read(&path).unwrap();
+        args["content"] = json!(old.replace("Grounding fixture", "Updated fixture"));
+        args["expected_hash"] = json!(hash(old.as_bytes()));
+        queue
+            .lock()
+            .unwrap()
+            .extend(reviewed_write(&w, &protocol, &args, "revision"));
+        queue.lock().unwrap().push_back(summary);
+        chat_json_output(run(&["Revise the title."]).await, 0, "completed");
+        assert!(load().draft_preview.is_none());
+        assert_eq!(
+            workspace::parse_note(&w.read(&path).unwrap()).unwrap().0["version"],
+            2
+        );
+        server.abort();
+    }
 }
