@@ -1,1 +1,1 @@
-Revise the unsupported incidental statement using the supplied evidence. Resubmit the full draft for review. Preserve all outstanding decisions.
+Revise the unsupported incidental statement using the supplied evidence. Resubmit the full draft for review. Preserve all outstanding decisions. Check every retained claim against the revised evidence, especially dropped sources in evidence_diff. Remove or qualify unsupported claims or provide current support. Do not restore irrelevant citations.

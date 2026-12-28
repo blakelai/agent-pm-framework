@@ -6,6 +6,7 @@ mod domain_policy;
 mod draft_history;
 mod draft_write;
 mod execution;
+mod review_receipt;
 pub use continuation::Continuation;
 pub use decision_draft::{DraftChoice, DraftOptions};
 pub use domain_policy::Readiness;
@@ -1543,6 +1544,13 @@ impl Runtime {
                 "Draft dependencies changed. Discard this preview."
             );
         }
+        let observation = s
+            .draft_reviews
+            .iter()
+            .rev()
+            .find(|r| r.local_id() == call.local_id())
+            .context("Missing draft review")?;
+        self.verify_reviewed_draft(s, call, &observation.packet)?;
         if s.selection().is_some()
             || preview.scoped_prd
             || args["content"].as_str().is_some_and(|v| {
@@ -1994,6 +2002,7 @@ impl Runtime {
             let batch_start = s.history.len();
             let mut reads = Vec::new();
             let mut attempted_decision_write = false;
+            let mut phase_changed = false;
             while !s.pending.is_empty() {
                 ensure!(!cancel.is_cancelled(), "Cancelled before the next tool");
                 if steering.is_cancelled() {
@@ -2064,6 +2073,21 @@ impl Runtime {
                         call.name
                     )));
                     return Ok(());
+                }
+                if call.name == "write_draft"
+                    && s.draft_preview.is_none()
+                    && let Some(prior) = s
+                        .draft_reviews
+                        .iter()
+                        .rev()
+                        .find(|r| r.local_id() == call.local_id())
+                {
+                    for (path, pin) in prior.packet.pins() {
+                        ensure!(
+                            crate::sources::citation_digest(&self.workspace, path)? == *pin,
+                            "Review source changed. Restore it or discard pending and re-plan."
+                        );
+                    }
                 }
                 let mut gate = None;
                 let mut provisional_identity = None;
@@ -2347,6 +2371,13 @@ impl Runtime {
                     };
                     let packet = match prepare(s) {
                         Ok(packet) => packet,
+                        Err(error)
+                            if s.draft_reviews
+                                .iter()
+                                .any(|r| r.local_id() == call.local_id()) =>
+                        {
+                            return Err(error.context("Review inputs changed. Restore them or discard pending and re-plan."));
+                        }
                         Err(error) => {
                             record_tool(
                                 &mut s.history,
@@ -2413,7 +2444,7 @@ impl Runtime {
                         }
                     } else if let Some(prior) = s.draft_reviews.iter().rev().find(|r| {
                         r.state == "completed"
-                            && r.execution_id.as_deref().unwrap_or(&r.call_id) != call.local_id()
+                            && r.local_id() != call.local_id()
                             && r.packet_sha256 == fingerprint
                             && r.review.as_ref().is_some_and(|review| {
                                 matches!(review.decision, grounding::Decision::ReviseDraft)
@@ -2537,7 +2568,7 @@ impl Runtime {
                         .draft_reviews
                         .iter()
                         .rposition(|r| {
-                            r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
+                            r.local_id() == call.local_id()
                                 && r.packet_sha256 == fingerprint
                                 && r.state == "completed"
                         })
@@ -2576,6 +2607,7 @@ impl Runtime {
                         || matches!(review.decision, grounding::Decision::ReviseDraft)
                     {
                         let mut output = json!({"status":"revision_required","findings":review.findings,"instruction":include_str!("../resources/prompts/task/revise.md")});
+                        output["evidence_diff"] = s.evidence_diff(observation_index);
                         if let Some(scope) = repair {
                             output["instruction"] = json!(include_str!(
                                 "../resources/prompts/task/execution-revision.md"
@@ -2653,6 +2685,7 @@ impl Runtime {
                         ) {
                             Ok(preview) => {
                                 self.check_review_guidance(s, &call)?;
+                                self.verify_reviewed_draft(s, &call, &packet)?;
                                 s.await_confirmation(preview);
                                 return Ok(());
                             }
@@ -2886,6 +2919,11 @@ impl Runtime {
                 s.pending.remove(0);
                 s.draft_preview = None;
                 self.save(s)?;
+                phase_changed |= call.name == "resolve_clarification"
+                    && matches!(
+                        value["status"].as_str(),
+                        Some("staged_for_phase_review" | "still_open")
+                    );
                 if call.name == "write_draft" && s.selection().is_some() {
                     ensure!(
                         value["status"] == "draft_saved",
@@ -2904,6 +2942,22 @@ impl Runtime {
                 }
             }
             if steering.is_cancelled() {
+                return Ok(());
+            }
+            if phase_changed && s.offer_phase(&self.workspace, &self.store)? {
+                s.status = Status::WaitingClarification;
+                s.last_output = if s.clarification_zh(&self.workspace) {
+                    format!(
+                        "答覆已暫存，尚未發布。請用 /finish-grilling 或 chat --session {} --finish-grilling 預覽並核對摘要，或用 /continue-independent（CLI --independent）繼續獨立工作。",
+                        s.id
+                    )
+                } else {
+                    format!(
+                        "Answers staged, unpublished. Preview with /finish-grilling or chat --session {} --finish-grilling and confirm the exact digest, or use /continue-independent (CLI --independent).",
+                        s.id
+                    )
+                };
+                let _ = events.send(Event::Text(s.last_output.clone()));
                 return Ok(());
             }
             if attempted_decision_write {
@@ -3085,12 +3139,11 @@ impl Runtime {
         self.check_review_guidance(s, call)?;
         let digest = packet.fingerprint()?;
         let scopes = self.design_bindings(s, packet, &serde_json::from_str(&call.arguments)?)?;
-        let reviewed_after = s
-            .steering
-            .last()
-            .map_or(0, |receipt| receipt.requests_before_correction);
+        let chain = s.review_chain(call.local_id())?;
+        let (context_sha256, authorization_sha256) = self.review_authority(s, call, packet)?;
+        let attempt = 1 + chain.len();
         let mut history = vec![];
-        match packet.review_step(&s.draft_reviews, call.local_id(), &scopes, reviewed_after)? {
+        match packet.review_step(&chain, &scopes, s.review_boundary())? {
             grounding::ReviewStep::Reuse(review) => return Ok(Some(review.clone())),
             grounding::ReviewStep::Repair(feedback) => {
                 history.push(json!({"role":"user","content":feedback}))
@@ -3112,7 +3165,19 @@ impl Runtime {
 
         let _ = events.send(Event::Usage(None));
         let wire_format = grounding::WireFormat::for_profile(self.config.active()?);
+        let mut terminal = grounding::ReviewTerminal {
+            required: self.provider.require_review_tool(),
+            attempt,
+            transport: crate::provider::Terminal {
+                protocol: self.config.active()?.protocol.name().into(),
+                context_sha256,
+                ..Default::default()
+            },
+            failure: None,
+        };
         s.draft_reviews.push(grounding::Observation {
+            authorization_sha256,
+            terminal: Some(terminal.clone()),
             wire_format,
             call_id: call.id.clone(),
             execution_id: call.execution_id.clone(),
@@ -3134,6 +3199,7 @@ impl Runtime {
             response: None,
             error: None,
         });
+        s.bind_review_dispatch()?;
         self.save(s)?;
         // Fresh context: no author conversation, custom Skills, MCP or write tools.
         // Review text is private audit data, never streamed into the user's answer.
@@ -3149,11 +3215,12 @@ impl Runtime {
                 s.request_ledger.as_mut().unwrap().finish(crate::budget::State::Cancelled, None);
                 let observation=s.draft_reviews.last_mut().unwrap();
                 observation.state = "superseded".into();
+                observation.terminal.as_mut().unwrap().failure=Some(grounding::ReviewFailure::Cancelled);
                 observation.outcome=Some(grounding::ReviewOutcome::Cancelled);
                 self.save(s)?;
                 return Ok(None);
             }
-            result = wire_format.complete(&self.provider,packet,&history,&tx,cancel) => result,
+            result = wire_format.complete(&self.provider,packet,&history,&tx,cancel,&mut terminal.transport) => result,
         };
         drop(tx);
         while let Ok(event) = rx.try_recv() {
@@ -3175,19 +3242,27 @@ impl Runtime {
         s.usage = result.as_ref().ok().and_then(|c| c.usage.clone());
         use grounding::ReviewOutcome;
         let observation = s.draft_reviews.last_mut().unwrap();
+        terminal.failure = terminal.diagnose(&result, cancel.is_cancelled());
         let (reviewed, failure) = match result {
             _ if cancel.is_cancelled() => (
                 Err(anyhow::anyhow!("Grounding review cancelled")),
                 ReviewOutcome::Cancelled,
             ),
             Err(error) => (Err(error), ReviewOutcome::ProviderFailure),
+            Ok(_) if terminal.transport.refusal => (
+                Err(anyhow::anyhow!("Reviewer refused")),
+                ReviewOutcome::InvalidResponse,
+            ),
             Ok(completion) => (
                 observation.assess(&completion),
                 ReviewOutcome::InvalidResponse,
             ),
         };
         let reviewed = reviewed.map_err(|error| {
-            let message = format!("{} {error:#}", failure.guidance());
+            let message = terminal.failure_message(
+                &error,
+                call.execution_id.is_none() && call.id.starts_with("source-review-"),
+            );
             observation.state = if failure == ReviewOutcome::Cancelled {
                 "cancelled"
             } else {
@@ -3195,18 +3270,32 @@ impl Runtime {
             }
             .into();
             observation.outcome = Some(failure);
-            observation.error = Some(message.clone());
-            error.context(message)
+            observation.error = Some(if failure == ReviewOutcome::InvalidResponse {
+                format!("{message} {error:#}")
+            } else {
+                message.clone()
+            });
+            // Only typed control flow and local HTTP hints may cross the
+            // public diagnostic boundary. Validator chains quote input.
+            if error.is::<crate::provider::HttpRejection>()
+                || error.is::<grounding::RejectedWording>()
+                || (attempt == 1 && grounding::repairable(&error))
+            {
+                error.context(message)
+            } else {
+                anyhow::anyhow!(message)
+            }
         });
+        observation.terminal = Some(terminal);
         self.save(s)?;
         // Account for the completed request even if its guidance went stale.
-        // Only a reusable review or a verified repair can resume here. Terminal
-        // errors retain their normal recovery and cannot gain a retry.
+        // Revalidate successful receipts and automatic repair eligibility before use.
         if !cancel.is_cancelled()
             && !steering.is_cancelled()
             && reviewed.as_ref().err().is_none_or(grounding::repairable)
         {
             self.check_review_guidance(s, call)?;
+            self.review_authority(s, call, packet)?;
         }
         Ok(Some(reviewed?))
     }

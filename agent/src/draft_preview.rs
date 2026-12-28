@@ -164,6 +164,7 @@ impl Preview {
             self.baselines_sha256 == hash(&serde_json::to_vec(&baselines)?),
             "Applicable baseline versions or decisions changed"
         );
+        runtime.verify_reviewed_draft(session, call, &packet)?;
         Ok(packet)
     }
 }

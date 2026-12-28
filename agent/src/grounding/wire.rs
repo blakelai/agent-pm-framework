@@ -1,7 +1,7 @@
 //! Transport only. The packet spec remains the local contract and the
 //! provider's schema dialect never participates in authorization.
 use super::*;
-use crate::config::{Protocol, ProviderConfig};
+use crate::config::ProviderConfig;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -13,10 +13,7 @@ pub(crate) enum WireFormat {
 
 impl WireFormat {
     pub(crate) fn for_profile(profile: &ProviderConfig) -> Self {
-        if profile.protocol == Protocol::Responses
-            && profile.tools
-            && profile.strict_grounding_review
-        {
+        if profile.strict_review() {
             Self::ResponsesStrictV1
         } else {
             Self::Legacy
@@ -36,18 +33,24 @@ impl WireFormat {
         history: &[Value],
         events: &tokio::sync::mpsc::UnboundedSender<crate::provider::Event>,
         cancel: &tokio_util::sync::CancellationToken,
+        terminal: &mut crate::provider::Terminal,
     ) -> Result<Completion> {
         let mut request = provider.request_body(&packet.policy(), history, &[self.spec(packet)]);
-        if self.legacy() {
-            return provider.send(request, events, cancel).await;
+        if provider.require_review_tool() {
+            request["tool_choice"] = json!("required");
         }
-        let tool = request
-            .pointer_mut("/tools/0")
-            .context("Strict grounding review requires tool support")?;
-        tool["strict"] = json!(true);
-        provider.send(request,events,cancel).await.map_err(|error| {
+        if !self.legacy() {
+            let tool = request
+                .pointer_mut("/tools/0")
+                .context("Strict grounding review requires tool support")?;
+            tool["strict"] = json!(true);
+        }
+        provider.send_observed(request, events, cancel, terminal).await.map_err(|error| {
             if error.downcast_ref::<crate::provider::HttpRejection>().is_some_and(|r|r.invalid_request()) {
-                error.context("Strict Responses grounding review rejected. Check provider schema support or explicitly set strict_grounding_review = false in the provider profile.")
+                let mut hint=String::from("Grounding review rejected. Check endpoint support.");
+                if provider.require_review_tool(){hint.push_str(" For gateways without required tool choice set require_review_tool = false.");}
+                if !self.legacy(){hint.push_str(" For incompatible schemas set strict_grounding_review = false.");}
+                error.context(hint)
             } else { error }
         })
     }
@@ -65,10 +68,22 @@ impl WireFormat {
 
     pub(super) fn decode(self, packet: &Packet, mut value: Value) -> Result<Review> {
         let schema = self.spec(packet).parameters;
-        if let Err(error) = tools::validate_arguments(&schema, &value) {
-            return Err(protocol::diagnose(packet, &schema, value, self).unwrap_or(error));
+        let validator = tools::argument_validator(&schema)?;
+        if let Err(error) = validator.validate(&value) {
+            let location = protocol::Location::Schema(
+                error.schema_path.to_string().chars().take(128).collect(),
+            );
+            let detail = anyhow::anyhow!(
+                "Tool arguments fail schema validation at {}: {}",
+                error.instance_path,
+                error
+            );
+            drop(error);
+            return Err(protocol::diagnose(packet, &validator, value, self)
+                .unwrap_or_else(|| detail.context(location).context(ReviewFailure::Schema)));
         }
-        self.canonicalize(packet, &mut value)?;
+        self.canonicalize(packet, &mut value)
+            .context(ReviewFailure::Schema)?;
         check_review(packet, value)
     }
 

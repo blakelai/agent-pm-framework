@@ -116,6 +116,17 @@ pub fn run(workspace: &Workspace, config_path: &Path, stage: &str) -> Result<()>
                 msg!(fmt doctor.provider_profile_protocol_model),
                 config.provider, provider.protocol, provider.model
             );
+            println!(
+                "Isolated grounding review · tool_choice={} · strict={} (configured, unprobed)",
+                if !provider.tools {
+                    "disabled"
+                } else if provider.requires_review_tool() {
+                    "required"
+                } else {
+                    "omitted"
+                },
+                provider.strict_review()
+            );
             if let Some(key) = &provider.api_key_env {
                 if std::env::var(key).is_ok_and(|value| !value.is_empty()) {
                     println!(msg!(doctor.api_key_environment_variable_present_value));

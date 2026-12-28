@@ -158,6 +158,9 @@ impl Provider {
             .build()?;
         Ok(Self { config, client })
     }
+    pub(crate) fn require_review_tool(&self) -> bool {
+        self.config.requires_review_tool()
+    }
     pub fn request_body(&self, system: &str, history: &[Value], tools: &[ToolSpec]) -> Value {
         let mut body = match self.config.protocol {
             Protocol::Responses => {
@@ -238,11 +241,7 @@ impl Provider {
         t: &mut Terminal,
     ) -> Result<Completion> {
         t.finish = "connection".into();
-        t.protocol = match self.config.protocol {
-            Protocol::Responses => "responses",
-            Protocol::ChatCompletions => "chat_completions",
-        }
-        .into();
+        t.protocol = self.config.protocol.name().into();
         let _ = events.send(Event::Usage(None));
         let endpoint = match self.config.protocol {
             Protocol::Responses => "responses",
@@ -271,6 +270,7 @@ impl Provider {
             }
             .into());
         }
+        t.finish = "invalid_event".into();
         ensure!(
             response
                 .headers()
@@ -547,6 +547,15 @@ impl Decoder {
                         .clone();
                     for (i, item) in self.items.iter().enumerate() {
                         if item["type"] == "function_call" {
+                            // Compatible endpoints may omit item status. An explicit
+                            // unfinished call never inherits the envelope's success.
+                            if item
+                                .get("status")
+                                .is_some_and(|status| status != "completed")
+                            {
+                                self.finish_reason = Some("response.incomplete".into());
+                                bail!("Unfinished function call in completed response");
+                            }
                             self.calls.insert(
                                 i,
                                 Call {

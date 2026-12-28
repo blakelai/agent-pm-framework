@@ -78,6 +78,15 @@ impl Draft {
                 && rt.design_bindings(s, &proposal.packet, &proposal.args)? == self.scopes,
             "Missing or stale source review"
         );
+        ensure!(
+            last.execution_id.is_none()
+                && s.phase
+                    .source_review
+                    .as_ref()
+                    .is_none_or(|(target, execution)| target == path && execution == &last.call_id),
+            "Invalid source review execution"
+        );
+        s.replay_support(&proposal.packet, &last.call_id, &self.scopes)?;
         let token = hash(&serde_json::to_vec(&(
             &proposal.context,
             &proposal.before,
@@ -146,14 +155,6 @@ impl Runtime {
                 target == path && execution.starts_with(&prefix),
                 "Source review changed. Cancel the pending review before reviewing again"
             );
-            draft.proposal.packet.verify_support(
-                &s.draft_reviews,
-                execution,
-                &draft.scopes,
-                s.steering
-                    .last()
-                    .map_or(0, |r| r.requests_before_correction),
-            )?;
         } else {
             self.request_source_support(s, &mut draft, &prefix).await?;
         }
@@ -172,21 +173,14 @@ impl Runtime {
         draft: &mut Draft,
         prefix: &str,
     ) -> Result<()> {
-        draft.call.id = match s
-            .draft_reviews
-            .iter()
-            .rev()
-            .find(|r| r.call_id.starts_with(prefix))
-        {
-            Some(last)
-                if last.state != "completed"
-                    && s.draft_reviews
-                        .iter()
-                        .any(|r| r.call_id == last.call_id && r.contract_repair.is_some()) =>
-            {
-                last.call_id.clone()
-            }
-            _ => format!("{prefix}{}", uuid::Uuid::new_v4()),
+        draft.call.id = if let Some((target, execution)) = &s.phase.source_review {
+            ensure!(
+                target == &draft.proposal.packet.path && execution.starts_with(prefix),
+                "Pending source review changed. Use --accept-source cancel before replanning."
+            );
+            execution.clone()
+        } else {
+            format!("{prefix}{}", uuid::Uuid::new_v4())
         };
         // Persist intent alongside the observations. Only a completed support
         // can finish this handoff. Saving or cancelling the preview consumes it.
@@ -242,7 +236,10 @@ impl Runtime {
                     .source_preview
                     .as_ref()
                     .is_some_and(|(p, _)| p == path)
-                    || s.awaiting_source_preview().is_some_and(|(p, _)| p == path),
+                    || s.phase
+                        .source_review
+                        .as_ref()
+                        .is_some_and(|(p, _)| p == path),
                 "No matching source preview"
             );
             let mut next = s.clone();
@@ -426,6 +423,11 @@ impl Runtime {
                 && s.recovery_stamp(w, path)? == journal.basis,
             "Source journal, session or reviewed evidence changed. Stop and reconcile"
         );
+        ensure!(
+            last.execution_id.is_none(),
+            "Invalid source review execution"
+        );
+        s.replay_support(&last.packet, &a.review, &last.execution_scopes)?;
         let mut next = s.clone();
         next.phase.source_preview = None;
         next.phase.source_journal = None;

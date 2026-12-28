@@ -25,7 +25,15 @@ pub enum State {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ReviewDispatch {
+    pub execution: String,
+    pub identity_sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review: Option<ReviewDispatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<crate::provider::Terminal>,
     pub started_at: String,
@@ -46,6 +54,7 @@ pub struct Summary {
 impl Ledger {
     pub fn begin(&mut self) {
         self.requests.push(Attempt {
+            review: None,
             terminal: None,
             started_at: crate::records::timestamp(),
             finished_at: None,

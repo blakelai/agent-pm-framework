@@ -2,6 +2,48 @@
 use super::*;
 
 impl Session {
+    // A provider ID is reusable across responses. Locate this response first,
+    // then require its native execution, including the legacy no-ID case.
+    fn verify_dispatch(&self, w: &Workspace, call: &Call, args: &Value) -> Result<()> {
+        let (index, wire) = self
+            .history
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, item)| {
+                replay::calls(item)
+                    .find(|c| replay::call_id(c).ok() == Some(call.id.as_str()))
+                    .map(|c| (i, c))
+            })
+            .context("Missing original draft dispatch")?;
+        let (name, raw) = replay::function(wire)?;
+        let execution = self.tool_execution_at(index, &call.id);
+        ensure!(
+            name == "write_draft" && call.name == name && execution == call.execution_id.as_deref(),
+            "Draft execution changed. Discard pending and re-plan."
+        );
+        if let Some(id) = execution {
+            let dispatch = self
+                .execution_index(id)
+                .context("Ambiguous draft execution")?;
+            ensure!(
+                self.tool_executions
+                    .last_key_value()
+                    .is_some_and(|(&latest, _)| dispatch == latest),
+                "Draft execution superseded. Discard pending and re-plan."
+            );
+        }
+        let mut original: Value = serde_json::from_str(raw)?;
+        if &original != args && !estimate_command(&original) {
+            self.resolve_pins(w, &mut original)?;
+        }
+        ensure!(
+            &original == args,
+            "Draft arguments changed. Discard pending and re-plan."
+        );
+        Ok(())
+    }
+
     pub(super) fn requires_draft_preview(
         &self,
         w: &Workspace,
@@ -39,10 +81,7 @@ impl Session {
             .draft_reviews
             .iter()
             .rev()
-            .find(|r| {
-                r.execution_id.as_deref().unwrap_or(&r.call_id) == call.local_id()
-                    && r.packet_sha256 == fingerprint
-            })
+            .find(|r| r.local_id() == call.local_id() && r.packet_sha256 == fingerprint)
             .context("Missing review for this draft execution")?;
         ensure!(
             draft_history::supported_candidate(
@@ -53,6 +92,66 @@ impl Session {
             "Missing supported review for this draft execution"
         );
         Ok(())
+    }
+}
+
+impl Runtime {
+    // Source renewals have no author dispatch and carry their own approval
+    // prefix and journal. Native drafts pin the effective permission, not just
+    // the optional preview argument, and only baselines covering this packet.
+    pub(super) fn review_authority(
+        &self,
+        s: &Session,
+        call: &Call,
+        packet: &grounding::Packet,
+    ) -> Result<(String, Option<String>)> {
+        if call.execution_id.is_none() && s.phase.is_source_review(&packet.path, &call.id) {
+            return Ok((String::new(), None));
+        }
+        let args: Value = serde_json::from_str(&call.arguments)?;
+        s.verify_dispatch(&self.workspace, call, &args)?;
+        let guidance = self.review_guidance_digest(s)?;
+        let preview = s.requires_draft_preview(&self.workspace, &args, packet)?;
+        let applicable = baseline(&self.workspace, packet)?;
+        let authorization = hash(&serde_json::to_vec(&(call, preview, &applicable))?);
+        for r in s
+            .draft_reviews
+            .iter()
+            .filter(|r| r.local_id() == call.local_id())
+        {
+            ensure!(
+                r.call_id == call.id && r.execution_id == call.execution_id,
+                "Review dispatch changed"
+            );
+            ensure!(
+                r.terminal.is_some() || r.authorization_sha256.is_none(),
+                "Missing review terminal"
+            );
+            if let Some(t) = &r.terminal {
+                ensure!(
+                    t.transport.context_sha256 == guidance,
+                    "Review instructions changed. Restore them or discard pending and re-plan."
+                );
+                ensure!(
+                    r.authorization_sha256.as_ref() == Some(&authorization),
+                    "Review permission or applicable baseline changed. Restore it or discard pending and re-plan."
+                );
+            }
+        }
+        Ok((guidance, Some(authorization)))
+    }
+
+    pub(crate) fn verify_reviewed_draft(
+        &self,
+        s: &Session,
+        call: &Call,
+        packet: &grounding::Packet,
+    ) -> Result<()> {
+        self.review_authority(s, call, packet)?;
+        let args = serde_json::from_str(&call.arguments)?;
+        let scopes = self.design_bindings(s, packet, &args)?;
+        s.replay_support(packet, call.local_id(), &scopes)?;
+        s.check_draft_support(call, packet)
     }
 }
 
@@ -104,7 +203,7 @@ impl Reviewed<'_> {
                     && current.candidate == packet.candidate,
                 "Draft or evidence changed before write"
             );
-            s.check_draft_support(call, packet)
+            rt.verify_reviewed_draft(s, call, packet)
         };
         if args["expected_hash"].is_null() && !estimate_command(args) {
             crate::workspace::atomic_create_with(&target, packet.candidate.as_bytes(), check)?;

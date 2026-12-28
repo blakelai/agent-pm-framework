@@ -144,3 +144,44 @@ fn doctor_reports_missing_skill_references_and_configuration_without_hiding_othe
     assert!(output.contains("PASS 00_Governance/Schema.md"));
     assert!(!dir.path().join(".pm-agent/workspace.lock").exists());
 }
+
+#[test]
+fn isolated_review_configuration_is_never_probed() {
+    for (protocol, settings, choice, strict) in [
+        ("responses", "", "required", true),
+        ("responses", "require_review_tool = false", "omitted", true),
+        (
+            "responses",
+            "strict_grounding_review = false",
+            "required",
+            false,
+        ),
+        ("responses", "tools = false", "disabled", false),
+        ("chat_completions", "", "required", false),
+    ] {
+        let dir = fixture();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let path = ".pm-agent/config.toml";
+        let config = std::fs::read_to_string(dir.path().join(path))
+            .unwrap()
+            .replace("chat_completions", protocol)
+            .replace("127.0.0.1:9", &socket.local_addr().unwrap().to_string())
+            .replace(
+                "timeout_seconds = 1",
+                &format!("timeout_seconds = 1\n{settings}"),
+            );
+        write(dir.path(), path, &config);
+        let (_, text) = doctor(dir.path(), &[]);
+        assert!(
+            text.contains(&format!(
+                "tool_choice={choice} · strict={strict} (configured, unprobed)"
+            )),
+            "{text}"
+        );
+        assert_eq!(
+            socket.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}

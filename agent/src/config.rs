@@ -9,6 +9,15 @@ pub enum Protocol {
     ChatCompletions,
 }
 
+impl Protocol {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::ChatCompletions => "chat_completions",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
@@ -24,10 +33,20 @@ pub struct ProviderConfig {
     pub request_usage: bool,
     #[serde(default = "yes", skip_serializing_if = "enabled")]
     pub strict_grounding_review: bool,
+    #[serde(default = "yes", skip_serializing_if = "enabled")]
+    pub require_review_tool: bool,
     #[serde(default = "timeout")]
     pub timeout_seconds: u64,
 }
 impl ProviderConfig {
+    pub(crate) fn requires_review_tool(&self) -> bool {
+        self.tools && self.require_review_tool
+    }
+
+    pub(crate) fn strict_review(&self) -> bool {
+        self.tools && self.protocol == Protocol::Responses && self.strict_grounding_review
+    }
+
     pub(crate) fn validate_reasoning_effort(&self) -> Result<()> {
         if self
             .reasoning_effort
