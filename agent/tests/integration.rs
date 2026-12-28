@@ -16277,7 +16277,7 @@ impl DecisionFixture<'_> {
         assert_eq!(requests[n - 2]["tools"], requests[n]["tools"]);
         assert_eq!(requests[n]["tools"].as_array().unwrap().len(), 6);
         assert_eq!(requests[n - 1]["tools"].as_array().unwrap().len(), 1);
-        let wire = requests[n].to_string();
+        let wire = projected_context(&requests[n]);
         assert!(
             wire.contains("revision_required")
                 && wire.contains("Remove unsupported phase two schedule.")
@@ -17350,6 +17350,14 @@ enum WorkflowCase {
     Dropped,
 }
 
+// The write_draft description names revision_required on every request.
+// Only the projected instructions and history can show a prior result.
+fn projected_context(request: &Value) -> String {
+    let mut context = request.clone();
+    context.as_object_mut().unwrap().remove("tools");
+    context.to_string()
+}
+
 async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     let short = matches!(case, WorkflowCase::Short);
     let preview_parent = matches!(case, WorkflowCase::Preview | WorkflowCase::LatePreview);
@@ -17681,11 +17689,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         server.abort();
         return;
     }
-    assert!(
-        observed.lock().unwrap()[n]
-            .to_string()
-            .contains("revision_required")
-    );
+    assert!(projected_context(&observed.lock().unwrap()[n]).contains("revision_required"));
     let preview_id = preview["pending"]["preview_id"].as_str().expect("preview");
     assert_eq!(preview["task"]["parent_id"], task["id"]);
     let instructions = |request: &Value| {
@@ -17811,7 +17815,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             assert!(system.contains(&hash(bytes.as_bytes())));
             assert!(system.contains(&hash(fact.as_bytes())));
             assert!(system.contains("reflected") && system.contains("pm-workflow"));
-            let wire = request.to_string();
+            let wire = projected_context(request);
             assert!(!wire.contains("revision_required"));
             assert!(!wire.contains("Exploratory pricing notes."));
         }
@@ -17863,7 +17867,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         fixture.chat(&[], true).await;
         let retained = observed.lock().unwrap().last().unwrap().clone();
         assert!(retained.to_string().contains("Exploratory pricing notes."));
-        assert!(retained.to_string().contains("revision_required"));
+        assert!(projected_context(&retained).contains("revision_required"));
         assert!(!instructions(&retained).contains("Completed draft exchanges"));
         store.save(&id, &intact).unwrap();
         // Reuse the old wire id and read the same bytes. The first live
@@ -18013,7 +18017,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                 );
                 assert_eq!(continued["task"]["artifacts"][0]["state"], "reflected");
                 let request = observed.lock().unwrap().last().unwrap().clone();
-                assert!(!request.to_string().contains("revision_required"));
+                assert!(!projected_context(&request).contains("revision_required"));
                 assert!(!request.to_string().contains("Receipt printing edit"));
                 assert!(instructions(&request).contains(&hash(current.as_bytes())));
                 let calls = store.calls(&id).unwrap();
@@ -18221,7 +18225,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             assert_eq!(continued["task"]["workflow"]["next"], "prd");
             assert_eq!(continued["task"]["artifacts"], end["task"]["artifacts"]);
             let request = observed.lock().unwrap().last().unwrap().clone();
-            assert!(!request.to_string().contains("revision_required"));
+            assert!(!projected_context(&request).contains("revision_required"));
             assert!(instructions(&request).contains(&hash(third.as_bytes())));
             let reopened = store.load::<Session>(&id).unwrap();
             for stale in [bytes.clone(), format!("{third}\nManual edit.")] {
