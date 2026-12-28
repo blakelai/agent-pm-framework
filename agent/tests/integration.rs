@@ -12097,6 +12097,56 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                     assert_eq!(load().draft_reviews.len(), exhausted.draft_reviews.len());
                     assert_eq!(w.read(dev).unwrap(), old);
                     store.save(&id, &checkpoint).unwrap();
+                    if decision_case {
+                        // Replay this same native handoff via the other API.
+                        // Restore the synthetic checkpoint for the Chat branch.
+                        let mut responses = Config::load(&cfg).unwrap();
+                        responses
+                            .providers
+                            .get_mut(&responses.provider)
+                            .unwrap()
+                            .protocol = Protocol::Responses;
+                        let rt = Runtime::open_chat(w.clone(), responses).await.unwrap();
+                        let n = requests.lock().unwrap().len();
+                        let mut strict = v.clone();
+                        strict["decision_impact"] = Value::Null;
+                        queue.lock().unwrap().push_back(fixture_reply(
+                            &Protocol::Responses,
+                            "",
+                            vec![call(0, "renew", "submit_grounding_review", strict)],
+                        ));
+                        let mut active = load();
+                        let text = rt.review_source(&mut active, dev, None).await.unwrap();
+                        let token = text
+                            .split("--accept-source ")
+                            .last()
+                            .unwrap()
+                            .split_whitespace()
+                            .next()
+                            .unwrap();
+                        for bad in review_controls::invalid_proofs(&active) {
+                            store.save(&id, &bad).unwrap();
+                            rt.review_source(&mut load(), dev, Some(token))
+                                .await
+                                .unwrap_err();
+                            assert!(
+                                serde_json::to_value(load()).unwrap()["phase"]["source_journal"]
+                                    .is_null()
+                            );
+                            assert_eq!(w.read(dev).unwrap(), old);
+                        }
+                        store.save(&id, &active).unwrap();
+                        rt.review_source(&mut active, dev, Some(token))
+                            .await
+                            .unwrap();
+                        assert_ne!(w.read(dev).unwrap(), old);
+                        rt.review_source(&mut active, dev, Some(token))
+                            .await
+                            .unwrap_err();
+                        assert_eq!(requests.lock().unwrap().len(), n + 1);
+                        save(dev, &old);
+                        store.save(&id, &checkpoint).unwrap();
+                    }
                 }
                 if p == qa {
                     let mut malformed = v.clone();
@@ -12211,6 +12261,29 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                 assert_eq!(token.len(), 64);
                 assert_eq!(w.read(p).unwrap(), old);
                 let apply = vec!["--review-source", p, "--accept-source", token];
+                if p == dev && decision_case {
+                    let n = requests.lock().unwrap().len();
+                    for broken in review_controls::invalid_proofs(&checked) {
+                        store.save(&id, &broken).unwrap();
+                        rejected(apply.clone()).await;
+                        assert!(
+                            serde_json::to_value(load()).unwrap()["phase"]["source_journal"]
+                                .is_null()
+                        );
+                        assert_eq!(w.read(p).unwrap(), old);
+                    }
+                    run(vec![
+                        "--session",
+                        &id,
+                        "--review-source",
+                        p,
+                        "--accept-source",
+                        "cancel",
+                    ])
+                    .await;
+                    assert_eq!(requests.lock().unwrap().len(), n);
+                    store.save(&id, &checked).unwrap();
+                }
                 rejected(vec!["--review-source", p, "--accept-source", "declined"]).await;
                 rejected(vec!["--review-source", p, "--independent"]).await;
                 assert_eq!(w.read(p).unwrap(), old);
@@ -14723,6 +14796,7 @@ async fn decision_draft_repeated_retry_then_ordinary_successor() {
 
 #[derive(Clone, Copy)]
 enum RevisionFixture {
+    ReviewRetry,
     Successor { keep: bool },
     Retry,
     NoHold,
@@ -14735,6 +14809,11 @@ enum RevisionFixture {
     Normal,
     Budget,
     ChangedPlaybook,
+}
+
+#[tokio::test]
+async fn selected_review_retry_on_restart() {
+    greenfield_create(RevisionFixture::ReviewRetry).await;
 }
 
 async fn greenfield_create(case: RevisionFixture) {
@@ -14857,6 +14936,45 @@ async fn greenfield_create(case: RevisionFixture) {
         }
         decision_dependencies(&w, &mut args, &mut review).await;
         let mut select = ["--decision-draft", "create", id, target];
+        if matches!(case, RevisionFixture::ReviewRetry) {
+            queue.lock().unwrap().extend([
+                tool("draft", "write_draft", args),
+                reply("", vec![]),
+                tool("good", "submit_grounding_review", review),
+            ]);
+            let failed = fixture.chat(&select, false).await;
+            let before = observed.lock().unwrap().len();
+            let saved: Session = rt.store.load(&s.id).unwrap();
+            // Fork the read-only pause. A second failure consumes the final
+            // attempt, even after another CLI restart.
+            queue.lock().unwrap().push_front(reply("", vec![]));
+            fixture.chat(&[], false).await;
+            fixture.chat(&[], false).await;
+            assert_eq!(observed.lock().unwrap().len(), before + 1);
+            assert!(!w.path(target).unwrap().exists());
+            rt.store.save(&s.id, &saved).unwrap();
+            let before = observed.lock().unwrap().len();
+            let preview = fixture.chat(&[], true).await;
+            assert_eq!(preview["task"]["id"], failed["task"]["id"]);
+            assert_eq!(observed.lock().unwrap().len(), before + 1);
+            let token = preview["pending"]["preview_id"].as_str().unwrap();
+            let ready: Session = rt.store.load(&s.id).unwrap();
+            assert_eq!(
+                ready.draft_reviews.last().unwrap().execution_id,
+                saved.draft_reviews.last().unwrap().execution_id
+            );
+            for invalid in review_controls::invalid_proofs(&ready) {
+                rt.store.save(&s.id, &invalid).unwrap();
+                fixture.chat(&["--apply-draft", token], false).await;
+                assert!(!w.path(target).unwrap().exists());
+            }
+            rt.store.save(&s.id, &ready).unwrap();
+            fixture.chat(&["--apply-draft", token], true).await;
+            assert!(w.path(target).unwrap().exists());
+            assert_eq!(observed.lock().unwrap().len(), before + 1);
+            server.abort();
+            continue;
+        }
         if retry {
             let mut first = args.clone();
             let (mut meta, body) =

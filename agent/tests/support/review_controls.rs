@@ -64,7 +64,10 @@ async fn recovery(protocol: Protocol, case: &str) {
         args["preview"] = json!(true);
     }
     let [author, valid] = reviewed_write(&w, &protocol, &args, "draft");
-    let paused = matches!(case, "terminal" | "legacy" | "failure" | "missing_terminal");
+    let paused = matches!(
+        case,
+        "attempt" | "protocol_pair" | "terminal" | "legacy" | "failure" | "missing_terminal"
+    );
     let budget = |body: String| {
         if protocol == Protocol::ChatCompletions && paused {
             body.replace(
@@ -139,6 +142,10 @@ data: [DONE]"#,
         let r = data["draft_reviews"][0].as_object_mut().unwrap();
         r.remove("terminal");
         r.remove("authorization_sha256");
+        data["request_ledger"]["requests"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("review");
     }
     match case {
         "args" | "legacy_args" => {
@@ -149,6 +156,22 @@ data: [DONE]"#,
         "execution" | "legacy_execution" => {
             data["pending"][0]["execution_id"] = json!("pm-exec-fake")
         }
+        "attempt" => data["draft_reviews"][0]["terminal"]["attempt"] = json!(2),
+        "protocol_pair" => {
+            let t = &mut data["draft_reviews"][0]["terminal"];
+            let (name, end) = if protocol == Protocol::Responses {
+                ("chat_completions", "tool_calls")
+            } else {
+                ("responses", "completed")
+            };
+            t["protocol"] = json!(name);
+            t["finish"] = json!(end);
+        }
+        "lost_owner" | "legacy_lost_owner" => {
+            data["draft_reviews"][0]["execution_id"] = Value::Null
+        }
+        "changed_owner" => data["draft_reviews"][0]["execution_id"] = json!("pm-exec-other"),
+        "lost_record" => data["draft_reviews"] = json!([]),
         "permission" => data["preview_drafts"] = json!(true),
         "terminal" => data["draft_reviews"][0]["terminal"]["completed"] = json!(false),
         "failure" => data["draft_reviews"][0]["terminal"]["failure"] = json!("incomplete"),
@@ -243,6 +266,12 @@ macro_rules! controls {
     };
 }
 controls!(
+    attempt,
+    protocol_pair,
+    lost_owner,
+    legacy_lost_owner,
+    changed_owner,
+    lost_record,
     args,
     execution,
     permission,
@@ -259,3 +288,103 @@ controls!(
     mapping,
     missing_terminal
 );
+
+pub(super) fn invalid_proofs(saved: &Session) -> Vec<Value> {
+    let original = serde_json::to_value(saved).unwrap();
+    let mut cases = vec![];
+    for (field, value) in [
+        ("response", Value::Null),
+        ("review", Value::Null),
+        ("execution_scopes", json!([{"changed":true}])),
+        ("terminal", Value::Null),
+    ] {
+        let mut data = original.clone();
+        data["draft_reviews"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap()[field] = value;
+        cases.push(data);
+    }
+    for field in ["args", "completed", "attempt", "calls"] {
+        let mut data = original.clone();
+        let last = data["draft_reviews"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        match field {
+            "args" => last["response"]["calls"][0]["arguments"] = json!("{}"),
+            "calls" => last["response"]["calls"] = json!([]),
+            "attempt" => {
+                last["terminal"]["attempt"] = if last["terminal"]["attempt"] == 1 {
+                    json!(2)
+                } else {
+                    json!(1)
+                }
+            }
+            _ => last["terminal"]["completed"] = json!(false),
+        }
+        cases.push(data);
+    }
+    let mut steered = original;
+    steered["steering"] = json!([{"correction_id":"change","turn_id":"turn","received_at":"now","sha256":"changed","requests_before_correction":saved.draft_reviews.last().unwrap().request_number,"superseded_calls":[]}]);
+    cases.push(steered);
+    cases
+}
+
+#[tokio::test]
+async fn confirmation_and_commit_require_replayed_support() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for retry in [false, true] {
+            let (_dir, w) = fixture();
+            let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+            args["preview"] = json!(true);
+            let [author, good] = reviewed_write(&w, &protocol, &args, "draft");
+            let mut replies = vec![author];
+            if retry {
+                replies.push(fixture_reply(&protocol, "", vec![]));
+            }
+            replies.extend([good, fixture_reply(&protocol, "Done.", vec![])]);
+            let (url, _, requests, server) = server(replies).await;
+            let cfg = config(url, protocol.clone());
+            let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+            let mut s = Session::new(&cfg, "prd").unwrap();
+            rt.input(&mut s, "Create draft.").unwrap();
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            if retry {
+                s = rt.store.load(&s.id).unwrap();
+                s.request_continue();
+                rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                    .await
+                    .unwrap();
+            }
+            let token = s.draft_preview.as_ref().unwrap().id.clone();
+            let before = requests.lock().unwrap().len();
+            for data in invalid_proofs(&s) {
+                let mut broken = serde_json::from_value(data).unwrap();
+                assert!(rt.confirm_draft(&mut broken, &token).is_err());
+            }
+            rt.confirm_draft(&mut s, &token).unwrap();
+            let path = w.path(args["path"].as_str().unwrap()).unwrap();
+            for data in invalid_proofs(&s) {
+                let mut broken = serde_json::from_value(data).unwrap();
+                rt.run(&mut broken, None, &events().0, &CancellationToken::new())
+                    .await
+                    .unwrap();
+                assert!(!path.exists() && rt.store.calls(&s.id).unwrap().is_empty());
+                assert_eq!(requests.lock().unwrap().len(), before);
+            }
+            rt.save(&s).unwrap();
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(path.exists());
+            assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
+            assert_eq!(requests.lock().unwrap().len(), before + 1);
+            server.abort();
+        }
+    }
+}

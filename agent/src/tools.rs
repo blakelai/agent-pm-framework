@@ -190,7 +190,7 @@ fn guide_section<'a>(text: &'a str, name: &str) -> Result<&'a str> {
     Ok(section)
 }
 
-pub fn validate_arguments(schema: &Value, args: &Value) -> Result<()> {
+pub(crate) fn argument_validator(schema: &Value) -> Result<jsonschema::Validator> {
     fn local_refs(value: &Value) -> bool {
         match value {
             Value::Object(map) => map.iter().all(|(key, v)| {
@@ -208,7 +208,11 @@ pub fn validate_arguments(schema: &Value, args: &Value) -> Result<()> {
         local_refs(schema),
         "Tool schema contains an external reference; external schema retrieval is disabled"
     );
-    let validator = jsonschema::validator_for(schema).context("Invalid tool schema")?;
+    jsonschema::validator_for(schema).context("Invalid tool schema")
+}
+
+pub fn validate_arguments(schema: &Value, args: &Value) -> Result<()> {
+    let validator = argument_validator(schema)?;
     if let Err(e) = validator.validate(args) {
         if schema
             .pointer(&e.schema_path.to_string())

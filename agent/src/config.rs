@@ -9,6 +9,15 @@ pub enum Protocol {
     ChatCompletions,
 }
 
+impl Protocol {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::ChatCompletions => "chat_completions",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {

@@ -78,6 +78,15 @@ impl Draft {
                 && rt.design_bindings(s, &proposal.packet, &proposal.args)? == self.scopes,
             "Missing or stale source review"
         );
+        ensure!(
+            last.execution_id.is_none()
+                && s.phase
+                    .source_review
+                    .as_ref()
+                    .is_none_or(|(target, execution)| target == path && execution == &last.call_id),
+            "Invalid source review execution"
+        );
+        s.replay_support(&proposal.packet, &last.call_id, &self.scopes)?;
         let token = hash(&serde_json::to_vec(&(
             &proposal.context,
             &proposal.before,
@@ -146,14 +155,6 @@ impl Runtime {
                 target == path && execution.starts_with(&prefix),
                 "Source review changed. Cancel the pending review before reviewing again"
             );
-            draft.proposal.packet.verify_support(
-                &s.draft_reviews,
-                execution,
-                &draft.scopes,
-                s.steering
-                    .last()
-                    .map_or(0, |r| r.requests_before_correction),
-            )?;
         } else {
             self.request_source_support(s, &mut draft, &prefix).await?;
         }
@@ -422,6 +423,11 @@ impl Runtime {
                 && s.recovery_stamp(w, path)? == journal.basis,
             "Source journal, session or reviewed evidence changed. Stop and reconcile"
         );
+        ensure!(
+            last.execution_id.is_none(),
+            "Invalid source review execution"
+        );
+        s.replay_support(&last.packet, &a.review, &last.execution_scopes)?;
         let mut next = s.clone();
         next.phase.source_preview = None;
         next.phase.source_journal = None;

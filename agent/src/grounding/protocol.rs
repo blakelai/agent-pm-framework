@@ -24,7 +24,7 @@ pub(crate) fn repairable(error: &anyhow::Error) -> bool {
 // a retry, never produce a receipt. The observation keeps the original bytes.
 pub(super) fn diagnose(
     packet: &Packet,
-    schema: &Value,
+    validator: &jsonschema::Validator,
     mut view: Value,
     format: WireFormat,
 ) -> Option<anyhow::Error> {
@@ -39,7 +39,6 @@ pub(super) fn diagnose(
     {
         return None;
     }
-    let validator = jsonschema::validator_for(schema).ok()?;
     let mut defects = Vec::new();
     for error in validator.iter_errors(&view) {
         let ValidationErrorKind::AdditionalProperties { unexpected } = error.kind else {
@@ -104,13 +103,12 @@ impl Packet {
     /// Even an interrupted second dispatch consumes it.
     pub(crate) fn review_step<'a>(
         &self,
-        observations: &'a [Observation],
-        execution: &str,
+        observations: &[&'a Observation],
         scopes: &[Value],
         reviewed_after: usize,
     ) -> Result<ReviewStep<'a>> {
         let digest = self.fingerprint()?;
-        let mut prior = observations.iter().filter(|r| r.local_id() == execution);
+        let mut prior = observations.iter().copied();
         let Some(first) = prior.next() else {
             return Ok(ReviewStep::Request);
         };
@@ -168,41 +166,6 @@ impl Packet {
             )));
         }
         Ok(ReviewStep::Request)
-    }
-
-    // Reconstruct a lost preview only from a complete, verified execution.
-    // This path must never dispatch, even if the history is incomplete.
-    pub(crate) fn verify_support(
-        &self,
-        observations: &[Observation],
-        execution: &str,
-        scopes: &[Value],
-        reviewed_after: usize,
-    ) -> Result<()> {
-        let last = observations.last().context("Missing source review")?;
-        ensure!(
-            last.call_id == execution && last.candidate_sha256 == self.candidate_sha256,
-            "Superseded source review"
-        );
-        let attempts: Vec<_> = observations
-            .iter()
-            .filter(|r| r.call_id == execution || r.execution_id.as_deref() == Some(execution))
-            .collect();
-        ensure!(
-            attempts.iter().all(|r| r.execution_id.is_none()),
-            "Invalid source review execution"
-        );
-        // review_step verifies the original response before reuse.
-        let ReviewStep::Reuse(review) =
-            self.review_step(observations, execution, scopes, reviewed_after)?
-        else {
-            anyhow::bail!("Incomplete source review")
-        };
-        ensure!(
-            matches!(review.decision, Decision::Supported),
-            "Missing source support"
-        );
-        Ok(())
     }
 }
 

@@ -285,6 +285,14 @@ impl Session {
                 if call.name == "write_draft"
                     && self.operation.as_ref().and_then(|op| op.guidance_pause.as_deref())
                         == Some(call.local_id()));
+        // Continue may re-enter the selected operation for a failed
+        // read-only review. The tool ledger still takes precedence over
+        // review recovery, including any uncertain write.
+        let review_pause = self.status == Status::Failed
+            && self.selection().is_some()
+            && self.draft_preview.is_none()
+            && matches!(self.pending.as_slice(), [call] if call.name=="write_draft"
+                && self.retryable_selected_review(call));
         let budget_pause = self.status == Status::LimitReached && self.draft_preview.is_none();
         if matches!(
             self.status,
@@ -294,7 +302,7 @@ impl Session {
                 | Status::Running
                 | Status::Ready
         ) && self.selection().is_some()
-            && (self.pending.is_empty() || budget_pause || guidance_pause)
+            && (self.pending.is_empty() || budget_pause || guidance_pause || review_pause)
             && self.operation.as_ref().is_some_and(|op| op.pause.is_some())
         {
             self.decision_dispatch = true;

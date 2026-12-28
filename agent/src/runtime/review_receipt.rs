@@ -1,0 +1,174 @@
+//! Join the original request reservation to the observation before deciding
+//! whether another request, a preview, or a write is possible.
+use super::*;
+use crate::budget::{ReviewDispatch, State};
+
+impl Session {
+    pub(super) fn review_boundary(&self) -> usize {
+        self.steering
+            .last()
+            .map_or(0, |r| r.requests_before_correction)
+    }
+
+    // Exclude the response, which does not exist at reservation time. Replay
+    // validates it independently against the live packet and the saved verdict.
+    fn dispatch_digest(&self, r: &grounding::Observation) -> Result<String> {
+        let t = r.terminal.as_ref().context("Missing review terminal")?;
+        let selected = self
+            .operation
+            .as_ref()
+            .and_then(|op| op.selection.as_ref().map(|selection| (op.start, selection)));
+        Ok(hash(&serde_json::to_vec(&(
+            &self.id,
+            selected,
+            r.request_number,
+            &r.call_id,
+            &r.execution_id,
+            &r.authorization_sha256,
+            &r.packet_sha256,
+            &r.execution_scopes,
+            r.wire_format,
+            t.required,
+            t.attempt,
+            &t.transport.protocol,
+            &t.transport.context_sha256,
+        ))?))
+    }
+
+    pub(super) fn bind_review_dispatch(&mut self) -> Result<()> {
+        let r = self
+            .draft_reviews
+            .last()
+            .context("Missing review reservation")?;
+        let dispatch = ReviewDispatch {
+            execution: r.local_id().to_owned(),
+            identity_sha256: self.dispatch_digest(r)?,
+        };
+        let row = self
+            .request_ledger
+            .as_mut()
+            .and_then(|l| l.requests.last_mut())
+            .context("Missing request reservation")?;
+        row.review = Some(dispatch);
+        Ok(())
+    }
+
+    pub(super) fn review_chain(&self, execution: &str) -> Result<Vec<&grounding::Observation>> {
+        let requests = self
+            .request_ledger
+            .as_ref()
+            .map_or(&[][..], |l| l.requests.as_slice());
+        // Older sessions recorded the author terminal but no independent
+        // reviewer owner. Only calls issued since the last author response
+        // belong to this dispatch. Earlier wire IDs can legitimately recur.
+        if let Some(call) = self
+            .pending
+            .first()
+            .filter(|call| call.local_id() == execution)
+            && let Some(author) = requests.iter().rposition(|row| row.terminal.is_some())
+        {
+            ensure!(
+                self.draft_reviews
+                    .iter()
+                    .filter(|r| r.call_id == call.id && r.request_number > author + 1)
+                    .all(|r| r.execution_id == call.execution_id),
+                "Review owner changed. Discard pending and re-plan."
+            );
+        }
+
+        // Check both directions. A missing or renamed observation cannot
+        // make the reserved execution look new. Other executions (including
+        // later uses of the same provider call ID) own independent allowances.
+        let mut bound = 0;
+        for (i, row) in requests.iter().enumerate() {
+            if let Some(dispatch) = &row.review
+                && dispatch.execution == execution
+            {
+                let r = self
+                    .draft_reviews
+                    .iter()
+                    .find(|r| r.request_number == i + 1)
+                    .context("Missing reserved review observation. Discard pending and re-plan.")?;
+                ensure!(
+                    r.local_id() == execution
+                        && self.dispatch_digest(r)? == dispatch.identity_sha256,
+                    "Review dispatch changed. Discard pending and re-plan."
+                );
+                ensure!(
+                    r.state != "completed" || matches!(row.state, State::Completed),
+                    "Review request did not complete"
+                );
+                bound += 1;
+            }
+        }
+        let mut chain = Vec::new();
+        for r in self
+            .draft_reviews
+            .iter()
+            .filter(|r| r.local_id() == execution)
+        {
+            if let Some(t) = &r.terminal {
+                let row = r
+                    .request_number
+                    .checked_sub(1)
+                    .and_then(|i| requests.get(i));
+                ensure!(
+                    t.attempt == chain.len() + 1
+                        && row
+                            .and_then(|a| a.review.as_ref())
+                            .is_some_and(|d| d.execution == execution),
+                    "Review attempt does not match its reservation"
+                );
+            } else {
+                // Pre-terminal receipts retain their original JSON, including
+                // when used to recover a previously confirmed source journal.
+                ensure!(r.authorization_sha256.is_none(), "Missing review terminal");
+            }
+            chain.push(r);
+        }
+        ensure!(
+            chain.iter().filter(|r| r.terminal.is_some()).count() == bound,
+            "Missing or duplicated review attempt"
+        );
+        Ok(chain)
+    }
+
+    pub(super) fn retryable_selected_review(&self, call: &Call) -> bool {
+        let Ok(chain) = self.review_chain(call.local_id()) else {
+            return false;
+        };
+        let [review] = chain.as_slice() else {
+            return false;
+        };
+        review.call_id == call.id
+            && review.execution_id == call.execution_id
+            && review.state == "failed"
+            && review.review.is_none()
+            && matches!(
+                review.outcome,
+                Some(
+                    grounding::ReviewOutcome::InvalidResponse
+                        | grounding::ReviewOutcome::ProviderFailure
+                )
+            )
+    }
+
+    pub(super) fn replay_support(
+        &self,
+        packet: &grounding::Packet,
+        execution: &str,
+        scopes: &[Value],
+    ) -> Result<()> {
+        let chain = self.review_chain(execution)?;
+        let grounding::ReviewStep::Reuse(review) =
+            packet.review_step(&chain, scopes, self.review_boundary())?
+        else {
+            bail!("Missing completed review. Discard the pending preview and re-plan.");
+        };
+        ensure!(
+            matches!(review.decision, grounding::Decision::Supported),
+            "Missing supported review"
+        );
+        Ok(())
+    }
+}

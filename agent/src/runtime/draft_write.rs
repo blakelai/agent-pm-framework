@@ -148,6 +148,9 @@ impl Runtime {
         packet: &grounding::Packet,
     ) -> Result<()> {
         self.review_authority(s, call, packet)?;
+        let args = serde_json::from_str(&call.arguments)?;
+        let scopes = self.design_bindings(s, packet, &args)?;
+        s.replay_support(packet, call.local_id(), &scopes)?;
         s.check_draft_support(call, packet)
     }
 }

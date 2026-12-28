@@ -68,22 +68,19 @@ impl WireFormat {
 
     pub(super) fn decode(self, packet: &Packet, mut value: Value) -> Result<Review> {
         let schema = self.spec(packet).parameters;
-        if let Err(error) = tools::validate_arguments(&schema, &value) {
-            let location = jsonschema::validator_for(&schema).ok().and_then(|v| {
-                v.validate(&value).err().map(|e| {
-                    protocol::Location::Schema(
-                        e.schema_path.to_string().chars().take(128).collect(),
-                    )
-                })
-            });
-            return Err(
-                protocol::diagnose(packet, &schema, value, self).unwrap_or_else(
-                    || match location {
-                        Some(at) => error.context(at).context(ReviewFailure::Schema),
-                        None => error.context(ReviewFailure::Schema),
-                    },
-                ),
+        let validator = tools::argument_validator(&schema)?;
+        if let Err(error) = validator.validate(&value) {
+            let location = protocol::Location::Schema(
+                error.schema_path.to_string().chars().take(128).collect(),
             );
+            let detail = anyhow::anyhow!(
+                "Tool arguments fail schema validation at {}: {}",
+                error.instance_path,
+                error
+            );
+            drop(error);
+            return Err(protocol::diagnose(packet, &validator, value, self)
+                .unwrap_or_else(|| detail.context(location).context(ReviewFailure::Schema)));
         }
         self.canonicalize(packet, &mut value)
             .context(ReviewFailure::Schema)?;

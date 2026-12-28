@@ -241,11 +241,7 @@ impl Provider {
         t: &mut Terminal,
     ) -> Result<Completion> {
         t.finish = "connection".into();
-        t.protocol = match self.config.protocol {
-            Protocol::Responses => "responses",
-            Protocol::ChatCompletions => "chat_completions",
-        }
-        .into();
+        t.protocol = self.config.protocol.name().into();
         let _ = events.send(Event::Usage(None));
         let endpoint = match self.config.protocol {
             Protocol::Responses => "responses",

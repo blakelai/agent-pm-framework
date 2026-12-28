@@ -6,6 +6,7 @@ mod domain_policy;
 mod draft_history;
 mod draft_write;
 mod execution;
+mod review_receipt;
 pub use continuation::Continuation;
 pub use decision_draft::{DraftChoice, DraftOptions};
 pub use domain_policy::Readiness;
@@ -3138,18 +3139,11 @@ impl Runtime {
         self.check_review_guidance(s, call)?;
         let digest = packet.fingerprint()?;
         let scopes = self.design_bindings(s, packet, &serde_json::from_str(&call.arguments)?)?;
-        let reviewed_after = s
-            .steering
-            .last()
-            .map_or(0, |receipt| receipt.requests_before_correction);
+        let chain = s.review_chain(call.local_id())?;
         let (context_sha256, authorization_sha256) = self.review_authority(s, call, packet)?;
-        let attempt = 1 + s
-            .draft_reviews
-            .iter()
-            .filter(|r| r.local_id() == call.local_id())
-            .count();
+        let attempt = 1 + chain.len();
         let mut history = vec![];
-        match packet.review_step(&s.draft_reviews, call.local_id(), &scopes, reviewed_after)? {
+        match packet.review_step(&chain, &scopes, s.review_boundary())? {
             grounding::ReviewStep::Reuse(review) => return Ok(Some(review.clone())),
             grounding::ReviewStep::Repair(feedback) => {
                 history.push(json!({"role":"user","content":feedback}))
@@ -3175,6 +3169,7 @@ impl Runtime {
             required: self.provider.require_review_tool(),
             attempt,
             transport: crate::provider::Terminal {
+                protocol: self.config.active()?.protocol.name().into(),
                 context_sha256,
                 ..Default::default()
             },
@@ -3204,6 +3199,7 @@ impl Runtime {
             response: None,
             error: None,
         });
+        s.bind_review_dispatch()?;
         self.save(s)?;
         // Fresh context: no author conversation, custom Skills, MCP or write tools.
         // Review text is private audit data, never streamed into the user's answer.
