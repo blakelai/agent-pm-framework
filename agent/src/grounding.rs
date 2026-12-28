@@ -1848,6 +1848,24 @@ fn parse_calls(
     format.decode(packet, value)
 }
 
+// This is a write invariant. Historical review replay still checks the
+// original response against the original packet, without granting a new save.
+pub(crate) fn check_plan_holds(
+    packet: &Packet,
+    review: &Review,
+    remainder: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let (meta, body) = parse_note(&packet.candidate)?;
+    if meta.get("pending_decisions").is_some()
+        && standalone_discussion(&meta, &packet.path)
+        && !packet.first_discussion()
+        && packet.partial_line.is_none()
+    {
+        check_deferred_units(packet, &meta, &body, review, Some(&remainder))?;
+    }
+    Ok(())
+}
+
 // Only explicit local links can narrow the existing unknown-unit guard.
 // A link identifies a candidate line for review. It never proves the claim.
 fn check_deferred_units(
@@ -1855,6 +1873,7 @@ fn check_deferred_units(
     metadata: &Value,
     body: &str,
     review: &Review,
+    standalone: Option<&dyn Fn(&str) -> Option<String>>,
 ) -> Result<()> {
     use pulldown_cmark::{Event, Tag};
     let parent = std::path::Path::new(&packet.path)
@@ -1871,7 +1890,20 @@ fn check_deferred_units(
         offset += line.len();
     }
     let mut linked = BTreeMap::<String, BTreeSet<usize>>::new();
+    let mut visible = BTreeMap::<usize, String>::new();
+    let mut in_link = false;
     for (event, range) in prose.parser().into_offset_iter() {
+        match &event {
+            Event::Start(Tag::Link { .. }) => in_link = true,
+            Event::End(pulldown_cmark::TagEnd::Link) => in_link = false,
+            Event::Text(text) if !in_link && standalone.is_some() => {
+                if let Some(span) = prose.source_range(range.clone()) {
+                    let unit = starts.partition_point(|offset| *offset <= span.start);
+                    visible.entry(unit).or_default().push_str(text);
+                }
+            }
+            _ => {}
+        }
         let Event::Start(Tag::Link {
             dest_url,
             link_type,
@@ -1919,7 +1951,28 @@ fn check_deferred_units(
                         .is_ok_and(|(meta, _)| meta["id"] == id && meta["type"] == "question")
             })
             .context("Missing pinned deferred Question")?;
-        if let Some(units) = linked.get(&source.path) {
+        if let Some(remainder) = standalone {
+            let scope =
+                remainder(&source.path).unwrap_or(crate::records::string(pending, "question")?);
+            ensure!(
+                !scope.trim().is_empty()
+                    && linked.get(&source.path).is_some_and(|units| units
+                        .intersection(&unknown)
+                        .any(|unit| {
+                            visible.get(unit).is_some_and(|line| line.contains(&scope))
+                                && !linked.iter().any(|(path, ids)| {
+                                    path != &source.path
+                                        && ids.contains(unit)
+                                        && packet
+                                            .sources
+                                            .iter()
+                                            .any(|s| s.path == *path && s.question_context())
+                                })
+                        })),
+                "Retain each held decision on its own unknown line. Include the exact outstanding scope {scope:?} outside the link to {}.",
+                source.path
+            );
+        } else if let Some(units) = linked.get(&source.path) {
             if units.is_disjoint(&unknown) {
                 return Err(anyhow::Error::new(protocol::Location::Deferred(
                     units.iter().copied().take(16).collect(),
@@ -2377,7 +2430,7 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
         "Ground a conditional premise in the verified published decision section for the affected work"
     );
     if first {
-        check_deferred_units(packet, &metadata, &body, &review)?;
+        check_deferred_units(packet, &metadata, &body, &review, None)?;
     }
     ensure!(
         !(standalone || first)

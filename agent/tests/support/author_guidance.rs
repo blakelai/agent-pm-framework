@@ -327,14 +327,14 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
 }
 
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full d25597672c678835b281613fb11350afd5f492d56782fcf3dc7ebea927a3b6bc c8861bcbf3be2be3e5b709260e8d278b129c8b792fdd1f4d222aa87240cd77e6
-ChatCompletions en delivery-focused f079544d35182aec61e7e22c506b8d80d4d87a695af7ae967583621d2b835161 eb6820905a532eaa591323912451fe3bbbc51045f69d268c302c6243b71a182f
-ChatCompletions zh-TW full 07ed1cc9f2927dfd3ce22247cc6df9d0925a6e48cb54dd09ee2bb391bee9d138 8c7e1a6fe9af6bbbd5990140d68c49f24a74be15cffe2052bc3be1cb736ea33c
-ChatCompletions zh-TW delivery-focused 7c85587b5cebe54e09db4ca090a8fb27022e814720d0c55d74fb961f3fd04767 4cf0a4004b3fc238e8c2b6017b482b54132db9c2a300e8cca0fdf2aba5bb19f5
-Responses en full 69194292a69d73cf6c6954cf0d52457fc2b5a5b6ca1d0f67a35e6d756bfc6a4d 201db45de79601eae8697be572f565f3cec0c3864242c269a381c613237d1c7b
-Responses en delivery-focused f030c6c414a7205b7d4d1e8db03de57af4010a1156fbf1cf0a8ca2d647a29e69 616240e12440fd2c4a74965e97bf4e3ab51825bc70fd5a305b89e2fdd1ba630b
-Responses zh-TW full dc9b11ebc1f8fc032e0189c43fe1219052a1dc22ba8238bb9ca6140adb39e5df 3d70f43c1563b60fbcd142e1f35d4bef34d4f528a790a07dff529fc24f093e81
-Responses zh-TW delivery-focused 65c61dec8770df125edd34aa32f88a9a98fa149d429a120a86f73478add4ba38 ee7c048dc659832fe8732130e0b48c9cdfa2db8c4889b4c3a56a4c5d7c937009
+pub(super) const REQUESTS: &str = "ChatCompletions en full bf5d56fa2b960061601eef116147349494bb82845beb8fbee06810217f0704b9 c8861bcbf3be2be3e5b709260e8d278b129c8b792fdd1f4d222aa87240cd77e6
+ChatCompletions en delivery-focused 166b901acec1ec37f723fda97dd1f3e1c5f996445f27cc67d14a5771e40b348e eb6820905a532eaa591323912451fe3bbbc51045f69d268c302c6243b71a182f
+ChatCompletions zh-TW full 86e8b1319e269ce7ef48e5f781364a6b4cd40a495e909b159dbf580ad9c34a2c 8c7e1a6fe9af6bbbd5990140d68c49f24a74be15cffe2052bc3be1cb736ea33c
+ChatCompletions zh-TW delivery-focused 5581d28c206c7b814c0b88d91dad9938ad8e38d8ff8e27045cfc9e1ed286a906 4cf0a4004b3fc238e8c2b6017b482b54132db9c2a300e8cca0fdf2aba5bb19f5
+Responses en full ffe7e1f427d6deaf04f2dec73d09d1fd9b4e92733e307b7f41ebfa52220350c0 201db45de79601eae8697be572f565f3cec0c3864242c269a381c613237d1c7b
+Responses en delivery-focused 5d6d61cf1aeb54b7dfe619e36e14c99df3b6d3fe966aeff9f52bc3092506ab78 616240e12440fd2c4a74965e97bf4e3ab51825bc70fd5a305b89e2fdd1ba630b
+Responses zh-TW full 365a6ec0d4779f287a124cd071fcf8b458a3657cbeb5ee677a4975e3018aa915 3d70f43c1563b60fbcd142e1f35d4bef34d4f528a790a07dff529fc24f093e81
+Responses zh-TW delivery-focused 623a2b13fdb665bab24f4c161293dc4d0c7367a473860d5d7f02b1c0062acee1 ee7c048dc659832fe8732130e0b48c9cdfa2db8c4889b4c3a56a4c5d7c937009
 ";
 
 // Run against actual selected PRD saves from this CLI and optional older CLIs.
@@ -582,7 +582,7 @@ async fn replay_answers(original: bool) {
             let src = "01_Sources/Assets/input.md";
             atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
             let ask = json!({"question":question,"body":format!("See [[{src}]]."),"decision_impact":"decision","blocking_scope":"records","affected_paths":[target]});
-            let from_review = original && answer == WAIT_REPLY;
+            let from_review = answer == WAIT_REPLY;
             let initial = if from_review {
                 greenfield_review_round(&w, &protocol, question, target, src)
             } else {
@@ -658,16 +658,58 @@ async fn replay_answers(original: bool) {
                 server.abort();
                 continue;
             }
+            if from_review {
+                let eligibility = load().questions[1].path.clone();
+                let reply = "尚未定案；請標明影響、負責決策角色與最晚決策點，不要預填答案。";
+                queue.lock().unwrap().extend([
+                    fixture_reply(
+                        &protocol,
+                        "",
+                        vec![call(
+                            0,
+                            "hold",
+                            "resolve_clarification",
+                            json!({"path":eligibility,"disposition":"deferred","resolution":reply}),
+                        )],
+                    ),
+                    fixture_reply(&protocol, "Pending.", vec![]),
+                ]);
+                cli(
+                    vec!["--session", &id, "--answer", &eligibility, reply],
+                    true,
+                )
+                .await;
+            }
             let resolution = format!("{scope}：{answer}");
             queue.lock().unwrap().extend([fixture_reply(&protocol,"",vec![call(0,"resolve","resolve_clarification",json!({"path":q,"disposition":"partial_decision","resolution":resolution,"unresolved":open}))]),fixture_reply(&protocol,"Held.",vec![])]);
             cli(vec!["--session", &id, "--answer", &q, answer], true).await;
-            assert!(requests.lock().unwrap()[1].to_string().contains(answer));
+            assert!(
+                requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.to_string().contains(answer))
+            );
+            if from_review {
+                let settings = "00_Governance/Settings.md";
+                let (mut meta, body) = workspace::parse_note(&w.read(settings).unwrap()).unwrap();
+                meta["document_language"] = json!("zh-TW");
+                atomic_write(
+                    &w.path(settings).unwrap(),
+                    note(meta, &body).unwrap().as_bytes(),
+                )
+                .unwrap();
+                atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
+                cli(vec!["--session", &id, "--finish-grilling"], false).await;
+                atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            }
             let preview = cli(vec!["--session", &id, "--finish-grilling"], true).await;
             assert!(
                 preview.contains(&resolution) && preview.contains(open),
                 "{preview}"
             );
-            assert_eq!(load().questions.len(), 1);
+            let held = if from_review { 2 } else { 1 };
+            assert_eq!(load().questions.len(), held);
             eprintln!("{protocol:?} {preview}");
             let confirm = || {
                 vec![
@@ -680,16 +722,30 @@ async fn replay_answers(original: bool) {
             atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
             cli(confirm(), false).await;
             atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            atomic_write(
+                &w.path("01_Sources/Assets/unrelated.md").unwrap(),
+                b"Unrelated",
+            )
+            .unwrap();
             let saved = cli(confirm(), true).await;
             assert_eq!(cli(confirm(), true).await, saved);
             let s = load();
-            assert_eq!(s.questions.len(), 2);
+            assert_eq!(s.questions.len(), held + 1);
             assert_eq!(w.read(&q).unwrap(), before);
             let rows = serde_json::to_value(s.clarification_receipts(&w).unwrap()).unwrap();
             assert_eq!(rows[0]["state"], "held");
             assert_eq!(rows[0]["title"], open);
-            assert_eq!(rows[1]["state"], "published", "{rows}");
-            let child = pm_agent::records::read(&w, &s.questions[1].path).unwrap();
+            assert_eq!(rows[held]["state"], "published", "{rows}");
+            let child = s
+                .questions
+                .iter()
+                .map(|item| pm_agent::records::read(&w, &item.path).unwrap())
+                .find(|d| d.metadata["partial_of"]["path"] == q)
+                .unwrap();
+            assert_eq!(
+                child.metadata["partial_of"]["sha256"],
+                hash(before.as_bytes())
+            );
             assert_eq!(child.metadata["affected_paths"], json!([target]));
             assert_eq!(
                 pm_agent::clarification::answer(&w, &child).unwrap(),
@@ -700,6 +756,21 @@ async fn replay_answers(original: bool) {
                 .unwrap();
             assert_eq!(asset.matches("<!-- decision:").count(), 1);
             assert!(asset.contains(&hash(b"Input")));
+            if from_review {
+                assert!(preview.contains(&hash(b"Input")));
+                assert_eq!(
+                    child.metadata["reviewed_sources"],
+                    json!({(src):hash(b"Input")})
+                );
+                assert_eq!(child.metadata["language"], "zh-TW");
+                assert!(child.title.ends_with("部分決策") && child.body.contains("原問題"));
+                assert_eq!(workspace::parse_note(&before).unwrap().0["language"], "en");
+                atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
+                let stale = serde_json::to_value(s.clarification_receipts(&w).unwrap()).unwrap();
+                assert_eq!(stale[held]["state"], "stale_or_changed", "{stale}");
+                assert_eq!(stale[0]["state"], "stale_or_changed", "{stale}");
+                atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            }
             queue.lock().unwrap().clear();
             deliver_under_hold(&w, &protocol, &queue, &s, answer == WAIT_REPLY).await;
             server.abort();
@@ -715,7 +786,13 @@ async fn deliver_under_hold(
     green: bool,
 ) {
     let q = &session.questions[0].path;
-    let sibling = &session.questions[1].path;
+    let sibling = &session
+        .questions
+        .iter()
+        .find(|item| item.resolved)
+        .unwrap()
+        .path;
+    let eligibility = (session.questions.len() == 3).then(|| session.questions[1].path.as_str());
     let d = pm_agent::records::read(w, sibling).unwrap();
     let asset = d.metadata["answer_path"].as_str().unwrap();
     let decision = pm_agent::clarification::answer(w, &d).unwrap();
@@ -742,6 +819,7 @@ async fn deliver_under_hold(
         sibling.as_str(),
         "01_Sources/Assets/input.md",
     ];
+    paths.extend(eligibility);
     let tool = |id, name, args| fixture_reply(protocol, "", vec![call(0, id, name, args)]);
     let run = || {
         let mut cmd = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), w);
@@ -754,18 +832,20 @@ async fn deliver_under_hold(
     };
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let load = || store.load::<Session>(&session.id).unwrap();
-    let pending = if green {
-        "Eligibility, cancellation trigger and notifications remain unknown."
+    let pending = if let Some(e) = eligibility {
+        format!("取消觸發與通知仍待決。 [[{q}]]\n\n{ELIGIBILITY} 仍待決。 [[{e}]]")
+    } else if green {
+        format!("Eligibility? Still unknown. [[{q}]]")
     } else {
-        "Missing-number reprint remains unknown."
+        format!("Missing-number reprint remains unknown. [[{q}]]")
     };
     let mut drafts = vec![(
         brd,
         json!({"type":"brd","id":"BRD-SCOPE"}),
-        format!("{decision}\n\n{pending} [[{q}]]"),
+        format!("{decision}\n\n{pending}"),
     )];
     if green {
-        drafts.push((plan,json!({"type":"delivery_plan","id":"PLAN-CLASS-SIGNUP","advisory_only":true,"parents":[brd]}),format!("{decision}\n\nConditional March–June synthetic rehearsal only. 56–89 developer days vs 80.58 capacity, high-end shortage 8.42 days.\n\nQA effort unknown. July onward uncommitted. No approval.\n\n{pending} [[{q}]]")));
+        drafts.push((plan,json!({"type":"delivery_plan","id":"PLAN-CLASS-SIGNUP","advisory_only":true,"parents":[brd]}),format!("{decision}\n\nConditional March–June synthetic rehearsal only. 56–89 developer days vs 80.58 capacity, high-end shortage 8.42 days.\n\nQA effort unknown. July onward uncommitted. No approval.\n\n{pending}")));
     } else {
         drafts.extend([
             (prd,json!({"type":"prd","id":"PRD-BOOK-PRINT","parents":[brd]}),facts.into()),
@@ -798,7 +878,7 @@ async fn deliver_under_hold(
             if path == brd {
                 units[1]["applies_decisions"] = json!([d.id]);
             }
-            for i in if path == brd { 2..3 } else { 3..5 } {
+            for i in (if path == brd { 2 } else { 3 })..units.as_array().unwrap().len() {
                 units[i] = json!({"unit_id":i+1,"classification":"unknown","rationale":"Explicitly pending.","evidence":[]});
             }
         }
@@ -810,6 +890,52 @@ async fn deliver_under_hold(
                     .unwrap()
                     .entry("applies_decisions")
                     .or_insert(Value::Null);
+            }
+        }
+        if path == plan {
+            let mut substitutes = vec![
+                String::new(),
+                format!("[[{q}]]"),
+                format!("QA effort unknown. [[{q}]]"),
+            ];
+            if let Some(e) = eligibility {
+                substitutes.extend([
+                    format!("取消觸發與通知仍待決。 [[{q}]]"),
+                    format!("{ELIGIBILITY} 仍待決。 [[{e}]]"),
+                    format!("取消觸發與通知及 {ELIGIBILITY} 仍待決。 [[{q}]] [[{e}]]"),
+                ]);
+            }
+            for substitute in substitutes {
+                let mut generic = args.clone();
+                generic["content"] = json!(
+                    note(
+                        meta.clone(),
+                        &format!(
+                            "# Scope\n\n{}",
+                            body.replace(&pending, &substitute).trim_end()
+                        )
+                    )
+                    .unwrap()
+                );
+                let mut qa = review.clone();
+                qa["assessments"]
+                    .as_array_mut()
+                    .unwrap()
+                    .truncate(if substitute.is_empty() { 4 } else { 5 });
+                let start = load().history.len();
+                queue.lock().unwrap().extend([
+                    tool("generic", "write_draft", generic),
+                    tool("unrelated", "submit_grounding_review", qa),
+                    fixture_reply(protocol, "Pending.", vec![]),
+                ]);
+                run().await;
+                assert!(
+                    !w.path(path).unwrap().exists(),
+                    "accepted unrelated unknown {substitute}"
+                );
+                let history = serde_json::to_string(&load().history[start..]).unwrap();
+                assert!(history.contains("Retain each held decision"), "{history}");
+                queue.lock().unwrap().clear();
             }
         }
         let count = load().draft_reviews.len();
@@ -865,10 +991,24 @@ async fn deliver_under_hold(
         assert_eq!(s.draft_reviews.len(), count + 1);
         assert_eq!(s.draft_reviews.last().unwrap().packet.candidate, saved);
         assert!(saved.contains(&body));
+        if applies {
+            let metadata = workspace::parse_note(&saved).unwrap().0;
+            let holds = metadata["pending_decisions"].as_array().unwrap();
+            assert_eq!(holds.len(), session.questions.len() - 1);
+            for held in session.questions.iter().filter(|item| !item.resolved) {
+                assert!(
+                    holds
+                        .iter()
+                        .any(|row| row["question_sha256"] == pin(&held.path)["sha256"])
+                );
+                assert!(saved.contains(&format!("[[{}]]", held.path)));
+            }
+        }
         if path == brd {
             let receipts = serde_json::to_value(s.clarification_receipts(w).unwrap()).unwrap();
             assert_eq!(
-                receipts[1]["adoption"][0]["state"], "reflected",
+                receipts[session.questions.len() - 1]["adoption"][0]["state"],
+                "reflected",
                 "{receipts}"
             );
         }

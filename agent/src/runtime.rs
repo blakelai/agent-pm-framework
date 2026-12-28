@@ -2656,6 +2656,23 @@ impl Runtime {
                                 }
                                 Err(error) => return Err(error),
                             };
+                        // Bind only the checked source roster of this candidate.
+                        // The reviewer supplies no evidence spans for an unknown.
+                        // Do not invent a quote or treat another Question as evidence.
+                        let reviewed: std::collections::BTreeMap<_, _> = packet
+                            .sources
+                            .iter()
+                            .filter(|src| !src.requires_decision_span())
+                            .map(|src| (&src.path, &src.sha256))
+                            .collect();
+                        if !reviewed.is_empty() {
+                            for planned in &mut plan.questions {
+                                let (mut meta, body) = parse_note(&planned.document)?;
+                                meta["reviewed_sources"] = json!(reviewed);
+                                planned.document = note(meta, &body)?;
+                                planned.sha256 = hash(planned.document.as_bytes());
+                            }
+                        }
                         // Reuse verified existing decisions individually. Unmatched
                         // siblings retain normal publication and blocking semantics.
                         plan.questions.retain(|question| {
@@ -2686,6 +2703,19 @@ impl Runtime {
                     }
                     if let Some(selection) = s.selection() {
                         selection.check_write(&self.workspace, s, &args)?;
+                    }
+                    if let Err(error) =
+                        grounding::check_plan_holds(&packet, &review, |path| s.held_remainder(path))
+                    {
+                        record_tool(
+                            &mut s.history,
+                            &call,
+                            &json!({"status":"revision_required","instruction":error.to_string()})
+                                .to_string(),
+                        );
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
                     }
                     if s.requires_draft_preview(&self.workspace, &args, &packet)? {
                         match DraftPreview::new(
@@ -3551,7 +3581,7 @@ impl Runtime {
             args.get("pending_question").is_none()
                 && args.get("pbi_path").is_none()
                 && args.get("expected_days").is_none(),
-            "Use partial_estimate for a partial reply"
+            "Use partial_estimate for partial sizing with pbi_path and expected_days"
         );
         if partial {
             s.stage_partial(

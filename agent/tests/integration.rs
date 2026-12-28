@@ -10398,10 +10398,13 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
         m["capacity_source"] = json!(scenario);
         m["capacity_question"] = json!(decided);
     }
+    let conditional = format!(
+        "# Discussion\n\n首波人工補位\n\n3–6 月討論階段，交付先後與正式資料使用仍待決。Delivery order? [[{held}]]"
+    );
     let candidate = note(
         m,
         if new {
-            "# Discussion\n\n首波人工補位\n\n3–6 月討論階段，交付先後與正式資料使用仍待決。"
+            &conditional
         } else {
             "# Discussion\n\n首波人工補位\n\nEligibility and live data authorization pending."
         },
@@ -23340,7 +23343,11 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
             assert_eq!(observed.lock().unwrap().len(), n + 2);
             cli.chat(&["--deny"], true).await;
         }
-        let bin = previous
+        // An intermediate CLI with the same selected guidance may also
+        // create the requirement preview. Apply it with today's verifier.
+        let compatible = std::env::var_os("PM_AGENT_COMPATIBLE_REVIEW_CLI");
+        let bin = previous.or_else(|| compatible.clone());
+        let bin = bin
             .as_deref()
             .filter(|_| i == 0)
             .unwrap_or_else(|| std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")));
@@ -23360,8 +23367,9 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
             reply("write_draft", args),
             reply("submit_grounding_review", review),
         ]);
+        let preview_bin = compatible.as_deref().filter(|_| i == 1).unwrap_or(bin);
         let preview = cli
-            .chat_with(bin, &["--decision-draft", "revise", id, path], true)
+            .chat_with(preview_bin, &["--decision-draft", "revise", id, path], true)
             .await;
         assert_eq!(w.read(path).unwrap(), before);
         let token = preview["pending"]["preview_id"]

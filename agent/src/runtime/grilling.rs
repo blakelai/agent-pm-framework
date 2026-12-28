@@ -41,13 +41,14 @@ impl PartialDecision {
         format!("07_Decisions/{}.md", self.id)
     }
 
-    fn sibling(&self, original: &Document) -> Result<Document> {
+    fn sibling(&self, original: &Document, language: &str) -> Result<Document> {
         let mut meta = original.metadata.clone();
         meta["id"] = json!(self.id);
+        meta["language"] = json!(language);
         meta["title"] = json!(format!(
             "{} · {}",
             original.id.as_deref().context("Missing original ID")?,
-            if original.metadata["language"] == "zh-TW" {
+            if language == "zh-TW" {
                 "部分決策"
             } else {
                 "Partial decision"
@@ -55,7 +56,7 @@ impl PartialDecision {
         ));
         meta["partial_of"] = json!({"path":original.path,"sha256":original.hash});
         meta.as_object_mut().unwrap().remove("suggestion");
-        let label = if original.metadata["language"] == "zh-TW" {
+        let label = if language == "zh-TW" {
             "原問題"
         } else {
             "Original Question"
@@ -581,6 +582,15 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn held_remainder(&self, path: &str) -> Option<String> {
+        self.phase
+            .held
+            .get(path)?
+            .partial
+            .as_ref()
+            .map(|p| p.unresolved.clone())
+    }
+
     pub(super) fn held_reply(&self, d: &Document) -> Option<Hold> {
         let r = self
             .phase
@@ -771,6 +781,22 @@ impl Session {
         Ok(text)
     }
 
+    // A body link may add context but can never replace a reviewed version.
+    fn reviewed_sources(w: &Workspace, d: &Document) -> Result<BTreeMap<String, String>> {
+        let Some(value) = d.metadata.get("reviewed_sources") else {
+            return Ok(BTreeMap::new());
+        };
+        let reviewed: BTreeMap<String, String> = serde_json::from_value(value.clone())?;
+        ensure!(!reviewed.is_empty(), "Missing reviewed sources");
+        for (path, digest) in &reviewed {
+            ensure!(
+                hash(w.read(path)?.as_bytes()) == *digest,
+                "Reviewed source changed: {path}"
+            );
+        }
+        Ok(reviewed)
+    }
+
     fn published_section(
         w: &Workspace,
         records: &records::Records,
@@ -781,6 +807,13 @@ impl Session {
         let id = d.id.as_ref().context("Question has no stable ID")?;
         let prose = crate::markdown::Prose::new(&d.body);
         let mut citations = std::collections::BTreeSet::new();
+        for (path, digest) in Self::reviewed_sources(w, d)? {
+            citations.insert(format!(
+                "[Source](</{}>) ({digest})",
+                crate::okf::encode(&path)
+            ));
+            pins.insert(path, digest);
+        }
         for (event, range) in prose.parser().into_offset_iter() {
             let (path, link) = if let Some((_, reference)) = prose.wiki_link(&event, range) {
                 let path = records.resolve_body_link(&d.path, reference)?;
@@ -894,6 +927,7 @@ impl Session {
                 let d = document.as_ref().context("Question unavailable")?;
                 ensure!(d.metadata["session_id"] == self.id, "Session changed");
                 if let Some(hold) = self.held_reply(d) {
+                    Self::reviewed_sources(w, d)?;
                     return Ok(ClarificationReceipt::Held {
                         question: path.clone(),
                         title: self
@@ -1161,7 +1195,7 @@ impl Session {
                         .decision
                         .as_deref()
                         .context("Missing partial decision")?;
-                    let child = partial.sibling(&d)?;
+                    let child = partial.sibling(&d, &w.language()?)?;
                     let section_child = Self::published_section(
                         w,
                         &records,
@@ -1399,7 +1433,7 @@ impl Session {
                     .decision
                     .as_deref()
                     .context("Missing partial decision")?;
-                let child = partial.sibling(&original)?;
+                let child = partial.sibling(&original, &w.language()?)?;
                 ensure!(
                     p.notes.contains(&(
                         child.path.clone(),
@@ -1426,6 +1460,14 @@ impl Session {
             } else {
                 records::read(w, path)?
             };
+            if recovering {
+                for (source, digest) in Self::reviewed_sources(w, &d)? {
+                    ensure!(
+                        p.pins.get(&source) == Some(&digest),
+                        "Changed reviewed source pin: {source}"
+                    );
+                }
+            }
             let decision = p.notes.iter().find(|(q, _, _)| q == path);
             if let Some((_, before, answer)) = decision {
                 let reply = self

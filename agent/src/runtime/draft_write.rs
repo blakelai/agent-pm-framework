@@ -87,7 +87,11 @@ impl Session {
             draft_history::supported_response(observation, &packet.path, &packet.candidate_sha256)?,
             "Missing supported review for this draft execution"
         );
-        Ok(())
+        grounding::check_plan_holds(
+            packet,
+            observation.review.as_ref().context("Missing review")?,
+            |path| self.held_remainder(path),
+        )
     }
 }
 

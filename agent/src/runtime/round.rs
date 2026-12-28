@@ -801,9 +801,17 @@ mod tests {
     #[tokio::test]
     async fn partial_confirmation_recovers_one_sibling_and_keeps_original_open() {
         for boundary in 0..=1 {
-            let (_dir, rt, mut session, replies) = round_fixture().await;
+            let (_dir, rt, mut session, mut replies) = round_fixture().await;
             let w = &rt.workspace;
             let store = &rt.store;
+            let src = "01_Sources/Assets/reviewed.md";
+            atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            let path = &replies[1].path;
+            let (mut meta, body) = parse_note(&w.read(path).unwrap()).unwrap();
+            meta["reviewed_sources"] = json!({(src):hash(b"Input")});
+            let updated = note(meta, &body).unwrap();
+            atomic_write(&w.path(path).unwrap(), updated.as_bytes()).unwrap();
+            replies[1].hash = hash(updated.as_bytes());
             session.submit_round(w, store, &replies).unwrap();
             let q = &replies[1].path;
             let before = w.read(q).unwrap();
@@ -820,6 +828,9 @@ mod tests {
                 })
                 .unwrap_err();
             let mut reopened: Session = store.load(&session.id).unwrap();
+            atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
+            assert!(reopened.finish_grilling(w, store, Some(token)).is_err());
+            atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
             for _ in 0..2 {
                 reopened.finish_grilling(w, store, Some(token)).unwrap();
                 assert_eq!(reopened.questions.len(), 3);
