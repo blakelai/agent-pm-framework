@@ -327,14 +327,14 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
 }
 
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full 63bbdaebe68dd1f824d94d2bba911dc45af0b21068e74bd36c760654b5212b03 c700f3d4d4c1c8f7ffa7141dde0eb9a9ecd3d1727c2624bd27c4680eef8defe1
-ChatCompletions en delivery-focused a71ff9607559823acdff278ed00ec083883b1f018c5da734a389f67c6892b8d3 32472a8a63479385457ba527833dfd202a7ef7ed1579e9a83ed22193f36a1e5d
-ChatCompletions zh-TW full f5707468a5a8f1b8f3bd9aa12eebdd9c4b69a582f1b2e80c3a3f8980cd079f2a b4eebd1e7a88a0ce49d12d07b98990b3b635d1f34e43a7dbadc4e7041a6198ed
-ChatCompletions zh-TW delivery-focused 55d53a0a3dd4c3320aac55cf7abbaf5e19f446fbcbbeb2f67a04bc761cc6868f 4271cb24dfc8caddf2b86cd6fbb957407e9dc960e9e8460896a4057be65191b6
-Responses en full 8bfd9e8c25cd5efcd4c12bccf9465a4062291209fb6b6843f57d721f3c1fc69b ab341b0b3e2616c9c5425a9299bab1284c6a3a52c4d7a27630b85206e0c668c0
-Responses en delivery-focused f72e5b4bd06ee63fd1b7786138f8d8cc0d1f8e7ced0c996505cf2ed1c8e513d5 73acd655d3f5b601b013a05d12b686dd912fc5f219f96214009bbe92cd48548a
-Responses zh-TW full a925086d65b33e41919a7abd967063e23d72505e9095361fe084579f3c1e1351 3c10fa33286564021caf174070ec6c13f3bafeddbc4da662635bc484456f4176
-Responses zh-TW delivery-focused 0c97c7c1cf6af1e7da2ff59e28fc417c2d8d81040b31c04549043a2eb6302a13 37b37f8bd78cd200f7a76c3be06fba02bf96b584402fe7c562f62fc86cddcf75
+pub(super) const REQUESTS: &str = "ChatCompletions en full d25597672c678835b281613fb11350afd5f492d56782fcf3dc7ebea927a3b6bc c8861bcbf3be2be3e5b709260e8d278b129c8b792fdd1f4d222aa87240cd77e6
+ChatCompletions en delivery-focused f079544d35182aec61e7e22c506b8d80d4d87a695af7ae967583621d2b835161 eb6820905a532eaa591323912451fe3bbbc51045f69d268c302c6243b71a182f
+ChatCompletions zh-TW full 07ed1cc9f2927dfd3ce22247cc6df9d0925a6e48cb54dd09ee2bb391bee9d138 8c7e1a6fe9af6bbbd5990140d68c49f24a74be15cffe2052bc3be1cb736ea33c
+ChatCompletions zh-TW delivery-focused 7c85587b5cebe54e09db4ca090a8fb27022e814720d0c55d74fb961f3fd04767 4cf0a4004b3fc238e8c2b6017b482b54132db9c2a300e8cca0fdf2aba5bb19f5
+Responses en full 69194292a69d73cf6c6954cf0d52457fc2b5a5b6ca1d0f67a35e6d756bfc6a4d 201db45de79601eae8697be572f565f3cec0c3864242c269a381c613237d1c7b
+Responses en delivery-focused f030c6c414a7205b7d4d1e8db03de57af4010a1156fbf1cf0a8ca2d647a29e69 616240e12440fd2c4a74965e97bf4e3ab51825bc70fd5a305b89e2fdd1ba630b
+Responses zh-TW full dc9b11ebc1f8fc032e0189c43fe1219052a1dc22ba8238bb9ca6140adb39e5df 3d70f43c1563b60fbcd142e1f35d4bef34d4f528a790a07dff529fc24f093e81
+Responses zh-TW delivery-focused 65c61dec8770df125edd34aa32f88a9a98fa149d429a120a86f73478add4ba38 ee7c048dc659832fe8732130e0b48c9cdfa2db8c4889b4c3a56a4c5d7c937009
 ";
 
 // Run against actual selected PRD saves from this CLI and optional older CLIs.
@@ -506,6 +506,15 @@ const WAIT_REPLY: &str = "首波包含登記候補與櫃台人工補位；不承
 
 #[tokio::test]
 async fn compound_reply_publishes_only_reviewed_part() {
+    replay_answers(false).await;
+}
+
+#[tokio::test]
+async fn unconfirmed_compound_previews_are_not_authority() {
+    replay_answers(true).await;
+}
+
+async fn replay_answers(original: bool) {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
         for (question, answer, scope, open) in [
             (
@@ -550,6 +559,40 @@ async fn compound_reply_publishes_only_reviewed_part() {
             let load = || store.load::<Session>(&id).unwrap();
             let q = load().questions[0].path.clone();
             let before = w.read(&q).unwrap();
+            if original {
+                let (kind, summary) = if answer == PRINT_REPLY {
+                    (
+                        "decision",
+                        "主持人確認：已成立舊單沒有案件編號時仍可列印，案件編號欄顯示「未編號」；不回填資料、不阻擋列印。此答覆適用所問紙本首印與重印；不改變既有編號的要求。",
+                    )
+                } else {
+                    (
+                        "ambiguous",
+                        "答覆明確選定首波登記候補與櫃台人工補位，不承諾自動遞補；未來自動遞補仍待決，第二期僅可評估順位例外及候補保留時限，未承諾實作。但原問題另問六月兩門課試辦的「取消補位」及人工通知／補位；答覆未明確確認取消觸發補位或首波通知要求，故僅部分回答，原問題維持未決，不推定其餘部分。",
+                    )
+                };
+                queue.lock().unwrap().extend([
+                    fixture_reply(
+                        &protocol,
+                        "",
+                        vec![call(
+                            0,
+                            "original",
+                            "resolve_clarification",
+                            json!({"path":q,"disposition":kind,"resolution":summary}),
+                        )],
+                    ),
+                    fixture_reply(&protocol, "Pending.", vec![]),
+                ]);
+                cli(vec!["--session", &id, "--answer", &q, answer], true).await;
+                let preview = cli(vec!["--session", &id, "--finish-grilling"], true).await;
+                assert_eq!(preview.contains("<!-- decision:"), kind == "decision");
+                assert_eq!(preview.contains(summary), kind == "decision");
+                assert_eq!(w.read(&q).unwrap(), before);
+                assert!(!load().questions[0].resolved);
+                server.abort();
+                continue;
+            }
             let resolution = format!("{scope}：{answer}");
             queue.lock().unwrap().extend([fixture_reply(&protocol,"",vec![call(0,"resolve","resolve_clarification",json!({"path":q,"disposition":"partial_decision","resolution":resolution,"unresolved":open}))]),fixture_reply(&protocol,"Held.",vec![])]);
             cli(vec!["--session", &id, "--answer", &q, answer], true).await;
@@ -560,6 +603,7 @@ async fn compound_reply_publishes_only_reviewed_part() {
                 "{preview}"
             );
             assert_eq!(load().questions.len(), 1);
+            eprintln!("{protocol:?} {preview}");
             let confirm = || {
                 vec![
                     "--session",
@@ -614,6 +658,7 @@ async fn deliver_under_hold(
     let brd = "04_Requirements/BRD-SCOPE.md";
     let prd = "04_Requirements/PRD-BOOK-PRINT.md";
     let req = "04_Requirements/REQ-BOOK-PRINT-VALUE.md";
+    let unchanged = "04_Requirements/REQ-BOOK-PRINT-UNCHANGED.md";
     let pbi = "05_Backlog/PBI-BOOK-PRINT-DEV.md";
     let tc = "08_Verification/Cases/TC-BOOK-PRINT.md";
     let plan = "09_Operations/PLAN-CLASS-SIGNUP.md";
@@ -660,7 +705,7 @@ async fn deliver_under_hold(
         drafts.extend([
             (prd,json!({"type":"prd","id":"PRD-BOOK-PRINT","parents":[brd]}),facts.into()),
             (req,json!({"type":"requirement","id":"REQ-BOOK-PRINT-VALUE","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),facts.into()),
-            ("04_Requirements/REQ-BOOK-PRINT-UNCHANGED.md",json!({"type":"requirement","id":"REQ-BOOK-PRINT-UNCHANGED","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),"Reprint creates no new booking.".into()),
+            (unchanged,json!({"type":"requirement","id":"REQ-BOOK-PRINT-UNCHANGED","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),"Reprint creates no new booking.".into()),
             (pbi,json!({"type":"pbi","id":"PBI-BOOK-PRINT-DEV","parents":[prd],"work_type":"feature","delivery_status":"proposed","satisfies":["REQ-BOOK-PRINT-VALUE"]}),"AC-01: Print BK-0138 with room A and 14:00.".into()),
             (tc,json!({"type":"testcase","id":"TC-BOOK-PRINT","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-BOOK-PRINT-DEV#AC-01"]}),"Print BK-0138 and verify BK-0138, room A and 14:00 remain unchanged.".into())]);
     }
@@ -674,7 +719,7 @@ async fn deliver_under_hold(
         }
         let content = note(meta.clone(), &format!("# Scope\n\n{body}")).unwrap();
         let mut checked = paths.clone();
-        if path.contains("UNCHANGED") {
+        if path == unchanged {
             checked.retain(|p| *p != req);
         }
         let citations = checked.iter().map(|p| pin(p)).collect::<Vec<_>>();
@@ -704,6 +749,7 @@ async fn deliver_under_hold(
         }
         let count = load().draft_reviews.len();
         if path == pbi || path == plan {
+            let history_start = load().history.len();
             let mut bad = args.clone();
             if path == pbi {
                 meta["satisfies"] = json!(["REQ-BOOK-PRINT-VALUE", "REQ-BOOK-PRINT-UNCHANGED"]);
@@ -711,7 +757,7 @@ async fn deliver_under_hold(
                 bad["citations"]
                     .as_array_mut()
                     .unwrap()
-                    .push(pin("04_Requirements/REQ-BOOK-PRINT-UNCHANGED.md"));
+                    .push(pin(unchanged));
             } else {
                 bad["citations"]
                     .as_array_mut()
@@ -727,7 +773,7 @@ async fn deliver_under_hold(
             let s = load();
             assert_eq!(s.draft_reviews.len(), count);
             assert!(
-                serde_json::to_string(&s.history)
+                serde_json::to_string(&s.history[history_start..])
                     .unwrap()
                     .contains(if path == pbi {
                         "Scoped design needs one explicit requirement in satisfies"
@@ -761,8 +807,79 @@ async fn deliver_under_hold(
                 "{receipts}"
             );
         }
-        if !path.contains("UNCHANGED") {
+        if path != unchanged {
             paths.push(path);
         }
+    }
+}
+
+#[tokio::test]
+async fn atomic_round_keeps_one_held_choice_through_first_brd_and_plan() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        atomic_write(&w.path("01_Sources/Assets/input.md").unwrap(), b"Input").unwrap();
+        let ask = |question| json!({"question":question,"body":"See [[01_Sources/Assets/input.md]].","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/BRD-SCOPE.md"]});
+        let mut first = ask("Eligibility?");
+        first["related"] = json!([ask("First wave waitlist scope?")]);
+        let (url, queue, _, server) = server(vec![fixture_reply(
+            &protocol,
+            "",
+            vec![call(0, "ask", "ask_clarification", first)],
+        )])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let cli = |args: Vec<&str>| {
+            let mut cmd = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w);
+            cmd.args(args);
+            async move {
+                let out = cmd.output().await.unwrap();
+                assert!(out.status.success(), "{out:?}");
+                String::from_utf8(out.stdout).unwrap()
+            }
+        };
+        cli(vec!["Prepare BRD and conditional plan."]).await;
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let start = load();
+        assert_eq!(start.questions.len(), 2);
+        for (i, kind, reply) in [
+            (
+                0,
+                "deferred",
+                "尚未定案；請標明影響、負責決策角色與最晚決策點，不要預填答案。",
+            ),
+            (1, "decision", WAIT_REPLY),
+        ] {
+            let path = &start.questions[i].path;
+            queue.lock().unwrap().push_back(fixture_reply(
+                &protocol,
+                "",
+                vec![call(
+                    0,
+                    kind,
+                    "resolve_clarification",
+                    json!({"path":path,"disposition":kind,"resolution":reply}),
+                )],
+            ));
+            if i == 0 {
+                queue
+                    .lock()
+                    .unwrap()
+                    .push_back(fixture_reply(&protocol, "Pending.", vec![]));
+            }
+            cli(vec!["--session", &id, "--answer", path, reply]).await;
+        }
+        let preview = cli(vec!["--session", &id, "--finish-grilling"]).await;
+        cli(vec![
+            "--session",
+            &id,
+            "--finish-grilling",
+            preview.split_whitespace().last().unwrap(),
+        ])
+        .await;
+        deliver_under_hold(&w, &protocol, &queue, &load(), true).await;
+        server.abort();
     }
 }

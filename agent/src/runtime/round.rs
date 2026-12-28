@@ -768,6 +768,37 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn historical_unanswered_question_accepts_one_later_split() {
+        let (_dir, rt, mut session, replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let store = &rt.store;
+        let q = &replies[1].path;
+        rt.answer(&mut session, &replies[0].path, "The buyer.")
+            .unwrap();
+        session
+            .stage_decision(w, &replies[0].path, "The buyer.")
+            .unwrap();
+        let preview = session.finish_grilling(w, store, None).unwrap();
+        session
+            .finish_grilling(w, store, preview.split_whitespace().last())
+            .unwrap();
+        rt.answer(&mut session, q, "Before launch.").unwrap();
+        session
+            .stage_partial(w, q, "Before launch.", "Exact date")
+            .unwrap();
+        let preview = session.finish_grilling(w, store, None).unwrap();
+        session
+            .finish_grilling(w, store, preview.split_whitespace().last())
+            .unwrap();
+        rt.answer(&mut session, q, "Before launch.").unwrap();
+        assert!(
+            session
+                .stage_partial(w, q, "Before launch.", "Exact date")
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
     async fn partial_confirmation_recovers_one_sibling_and_keeps_original_open() {
         for boundary in 0..=1 {
             let (_dir, rt, mut session, replies) = round_fixture().await;

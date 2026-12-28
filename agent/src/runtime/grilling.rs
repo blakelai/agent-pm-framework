@@ -55,8 +55,13 @@ impl PartialDecision {
         ));
         meta["partial_of"] = json!({"path":original.path,"sha256":original.hash});
         meta.as_object_mut().unwrap().remove("suggestion");
+        let label = if original.metadata["language"] == "zh-TW" {
+            "原問題"
+        } else {
+            "Original Question"
+        };
         let body = format!(
-            "Original Question: {} ({})\n\n{}",
+            "{label} — {} ({})\n\n{}",
             original.path, original.hash, original.body
         );
         records::parse_document(&self.path(), &note(meta, &body)?)
@@ -608,32 +613,51 @@ impl Session {
         Ok(())
     }
 
-    // An operator-confirmed split preserves an ambiguous remainder. It may
-    // enter provisional review only alongside that exact published sibling.
-    pub(super) fn pinned_split(&self, w: &Workspace, d: &Document, citations: &[Value]) -> bool {
-        let Some(partial) = self
-            .phase
-            .held
-            .get(&d.path)
-            .and_then(|r| r.partial.as_ref())
-        else {
-            return false;
-        };
+    // Entry to provisional review only. Deferred atomic choices share a
+    // target. An ambiguous remainder requires its own published split.
+    pub(super) fn pinned_sibling(&self, w: &Workspace, d: &Document, citations: &[Value]) -> bool {
         let pinned = |path: &str, digest: &str| {
             citations
                 .iter()
                 .any(|c| c["path"] == path && c["sha256"] == digest)
         };
-        self.phase.confirmed_deferred(&d.path, &d.hash)
-            && pinned(&d.path, &d.hash)
-            && self.held_reply(d) == Some(Hold::Ambiguous)
-            && self.clarification_receipts(w).is_ok_and(|rows| {
-                rows.iter().any(|row| {
-                    matches!(row, ClarificationReceipt::Published {
-                        question, question_sha256, ..
-                    } if *question == partial.path() && pinned(question, question_sha256))
-                })
+        if !self.phase.confirmed_deferred(&d.path, &d.hash) || !pinned(&d.path, &d.hash) {
+            return false;
+        }
+        let required = match self.held_reply(d) {
+            Some(Hold::Deferred) => None,
+            Some(Hold::Ambiguous) => {
+                let Some(partial) = self
+                    .phase
+                    .held
+                    .get(&d.path)
+                    .and_then(|r| r.partial.as_ref())
+                else {
+                    return false;
+                };
+                Some(partial.path())
+            }
+            None => return false,
+        };
+        self.clarification_receipts(w).is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                let ClarificationReceipt::Published {
+                    question,
+                    question_sha256,
+                    ..
+                } = row
+                else {
+                    return false;
+                };
+                pinned(question, question_sha256)
+                    && required.as_ref().is_none_or(|path| path == question)
+                    && records::read(w, question).is_ok_and(|sibling| {
+                        ["blocking_scope", "affected_ids", "affected_paths"]
+                            .iter()
+                            .all(|k| sibling.metadata[*k] == d.metadata[*k])
+                    })
             })
+        })
     }
 
     pub(super) fn stage_partial(
@@ -658,7 +682,10 @@ impl Session {
                 && m["answer_path"].is_null()
                 && m["previous_answers"].is_null()
                 && m["partial_of"].is_null()
-                && !self.phase.closed.contains_key(path),
+                && !records::Records::load(w)?
+                    .active
+                    .iter()
+                    .any(|q| q.kind == "question" && q.metadata["partial_of"]["path"] == path),
             "Split only a fresh reply to one scoped Question; keep other scopes open"
         );
         ensure!(
@@ -1146,10 +1173,12 @@ impl Session {
                     decisions += &format!(
                         "{section_child}<!-- decision:{child_id} -->\n{decision}\n<!-- end:{child_id} -->\n\n"
                     );
-                    unresolved += &format!(
-                        "{section}**Still open / 仍待釐清** — {}\n\n",
-                        partial.unresolved
-                    );
+                    let label = if w.language()? == "zh-TW" {
+                        "仍待釐清"
+                    } else {
+                        "Still open"
+                    };
+                    unresolved += &format!("{section}**{label}** — {}\n\n", partial.unresolved);
                     questions.push((child.path.clone(), child.hash.clone()));
                     notes.push((child.path, child.hash, decision.to_owned()));
                 } else if let Some(hold) = self.held_reply(&d) {

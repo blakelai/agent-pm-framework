@@ -2238,10 +2238,10 @@ impl Runtime {
                                 || (grounding::standalone_discussion(&m, path)
                                     || grounding::discussion_pair(&m, path)
                                     || kind == "brd"
-                                        && blocked.iter().any(|b| {
+                                        && blocked.iter().all(|b| {
                                             crate::records::read(&self.workspace, &b.path)
                                                 .is_ok_and(|q| {
-                                                    s.pinned_split(&self.workspace, &q, citations)
+                                                    s.pinned_sibling(&self.workspace, &q, citations)
                                                 })
                                         })
                                     || (kind == "brd"
@@ -2265,7 +2265,7 @@ impl Runtime {
                                                     Some(grilling::Hold::Deferred) => true,
                                                     Some(grilling::Hold::Ambiguous) => {
                                                         !grounding::standalone_discussion(&m, path)
-                                                            || s.pinned_split(
+                                                            || s.pinned_sibling(
                                                                 &self.workspace,
                                                                 &q,
                                                                 citations,
