@@ -238,7 +238,11 @@ pub async fn run(
             let spec = ToolSpec {
                 name: TOOL.into(),
                 description: tool_text!(external.pm_probe_echo).into(),
-                parameters: json!({"type":"object","properties":{"nonce":{"type":"string","enum":[nonce]}},"required":["nonce"],"additionalProperties":false}),
+                parameters: json!({
+                    "type":"object","properties":{
+                        "nonce":{"type":"string","description":tool_text!(external.nonce),"enum":[nonce]}
+                    },"required":["nonce"],"additionalProperties":false
+                }),
             };
             let mut history = vec![
                 json!({"role":"user","content":format!("Call {TOOL} exactly once with nonce {nonce}. After the tool result, return only its receipt field.")}),

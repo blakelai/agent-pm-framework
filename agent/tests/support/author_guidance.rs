@@ -327,14 +327,14 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
 }
 
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full bf5d56fa2b960061601eef116147349494bb82845beb8fbee06810217f0704b9 c8861bcbf3be2be3e5b709260e8d278b129c8b792fdd1f4d222aa87240cd77e6
-ChatCompletions en delivery-focused 166b901acec1ec37f723fda97dd1f3e1c5f996445f27cc67d14a5771e40b348e eb6820905a532eaa591323912451fe3bbbc51045f69d268c302c6243b71a182f
-ChatCompletions zh-TW full 86e8b1319e269ce7ef48e5f781364a6b4cd40a495e909b159dbf580ad9c34a2c 8c7e1a6fe9af6bbbd5990140d68c49f24a74be15cffe2052bc3be1cb736ea33c
-ChatCompletions zh-TW delivery-focused 5581d28c206c7b814c0b88d91dad9938ad8e38d8ff8e27045cfc9e1ed286a906 4cf0a4004b3fc238e8c2b6017b482b54132db9c2a300e8cca0fdf2aba5bb19f5
-Responses en full ffe7e1f427d6deaf04f2dec73d09d1fd9b4e92733e307b7f41ebfa52220350c0 201db45de79601eae8697be572f565f3cec0c3864242c269a381c613237d1c7b
-Responses en delivery-focused 5d6d61cf1aeb54b7dfe619e36e14c99df3b6d3fe966aeff9f52bc3092506ab78 616240e12440fd2c4a74965e97bf4e3ab51825bc70fd5a305b89e2fdd1ba630b
-Responses zh-TW full 365a6ec0d4779f287a124cd071fcf8b458a3657cbeb5ee677a4975e3018aa915 3d70f43c1563b60fbcd142e1f35d4bef34d4f528a790a07dff529fc24f093e81
-Responses zh-TW delivery-focused 623a2b13fdb665bab24f4c161293dc4d0c7367a473860d5d7f02b1c0062acee1 ee7c048dc659832fe8732130e0b48c9cdfa2db8c4889b4c3a56a4c5d7c937009
+pub(super) const REQUESTS: &str = "ChatCompletions en full 20a9affc2232249f559c184a07e94fa4f50ac633ef00f5c8591237b8a8d28127 c8861bcbf3be2be3e5b709260e8d278b129c8b792fdd1f4d222aa87240cd77e6
+ChatCompletions en delivery-focused d3027ae7a215f47e10d42b5648be7e7481ddca1277a791fbe26a2ec1fbc6e1fb eb6820905a532eaa591323912451fe3bbbc51045f69d268c302c6243b71a182f
+ChatCompletions zh-TW full 6e31998235639e1b8634002914b9dd3e5ac085fc425ac6bb5a9b494c600044c0 8c7e1a6fe9af6bbbd5990140d68c49f24a74be15cffe2052bc3be1cb736ea33c
+ChatCompletions zh-TW delivery-focused e925318f0f369ce40d19c6779c9367b8e94f79e1bf50c45a1b246bbaf38a7264 4cf0a4004b3fc238e8c2b6017b482b54132db9c2a300e8cca0fdf2aba5bb19f5
+Responses en full 91a9469c8b0fc3d76b12eb915fae4892e26bc49c75d436970fa6c3015fc541ea 201db45de79601eae8697be572f565f3cec0c3864242c269a381c613237d1c7b
+Responses en delivery-focused 79e22fe37fa52a1ad4f4e0c796cecdec1bc55c915aa8d23ae61664d3170fdcd7 616240e12440fd2c4a74965e97bf4e3ab51825bc70fd5a305b89e2fdd1ba630b
+Responses zh-TW full 02f093136c600e004f30af326a4749aa6c311c97a646ac5df761a37e55549f74 3d70f43c1563b60fbcd142e1f35d4bef34d4f528a790a07dff529fc24f093e81
+Responses zh-TW delivery-focused 2dd64ca55d6c544fbb69c225815e0017d9c2da33796a506827470b034572dce2 ee7c048dc659832fe8732130e0b48c9cdfa2db8c4889b4c3a56a4c5d7c937009
 ";
 
 // Run against actual selected PRD saves from this CLI and optional older CLIs.
@@ -1517,4 +1517,77 @@ async fn reviewer_publication(protocol: &Protocol, case: &str) {
         assert_eq!(load().questions.len(), 2);
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn question_link_examples_resolve_from_the_question_directory() {
+    let ask = pm_agent::tools::specs()
+        .into_iter()
+        .find(|tool| tool.name == "ask_clarification")
+        .unwrap();
+    let reviewer = pm_agent::grounding::spec();
+    let body = ask.parameters["properties"]["body"]["description"]
+        .as_str()
+        .unwrap();
+    for (protocol, description) in [
+        (Protocol::ChatCompletions, body),
+        (Protocol::Responses, reviewer.description.as_str()),
+    ] {
+        let (_dir, w) = fixture();
+        let source = "01_Sources/Assets/brief.md";
+        atomic_write(&w.path(source).unwrap(), b"Choose a receipt format.").unwrap();
+        let link = description
+            .split_whitespace()
+            .find(|s| s.starts_with("../"))
+            .unwrap()
+            .trim_end_matches(['.', ')']);
+        let question = |path: &str| {
+            json!({
+                "question":"Which receipt format is required?",
+                "body":format!("The [brief]({path}) leaves the receipt format open for the BRD."),
+                "blocking_scope":"records","affected_paths":["04_Requirements/BRD-PRINT.md"],
+                "decision_impact":"decision"
+            })
+        };
+        let replies = [format!("../{link}"), link.to_owned()]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let args = question(&path);
+                pm_agent::tools::validate_arguments(&ask.parameters, &args).unwrap();
+                fixture_reply(
+                    &protocol,
+                    "",
+                    vec![call(
+                        0,
+                        if i == 0 { "outside" } else { "inside" },
+                        "ask_clarification",
+                        args,
+                    )],
+                )
+            })
+            .collect();
+        let (url, _, requests, server) = server(replies).await;
+        configure_chat(&w, url, &protocol);
+        let out = json_chat(&w)
+            .arg("Clarify the receipt format for the BRD.")
+            .output()
+            .await
+            .unwrap();
+        let events = chat_json_output(out, 0, "waiting_clarification");
+        let path = events.last().unwrap()["pending"]["questions"][0]
+            .as_str()
+            .unwrap();
+        assert!(
+            w.read(path)
+                .unwrap()
+                .contains(&format!("[brief](../{source})"))
+        );
+        assert!(
+            requests.lock().unwrap()[1]
+                .to_string()
+                .contains("invalid_question_scope")
+        );
+        server.abort();
+    }
 }

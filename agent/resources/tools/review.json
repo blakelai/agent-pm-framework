@@ -1,8 +1,8 @@
 {
-  "applies_decisions": "Optional reviewer judgment. Only for a supported unit citing the matching decision body, list question IDs whose entire applicable behavior the draft implements here. Check the whole draft for contradictions. Omit for citations alone, historical mentions, partial application, uncertainty or decisions still described as pending.",
+  "applies_decisions": "List Question IDs only for a supported unit citing the matching Published decision body and implementing its entire applicable behavior. Check the whole draft for contradictions. A citation alone cannot establish adoption.",
   "checked_sources": "Every integer packet.sources[].source_id exactly once, including identical content under different paths.",
   "assessments": "One assessment for EVERY packet.units entry, in any order; cover all assertions in each line.",
   "finding_decision_impact": "wording = qualify unsupported prose. decision = identify current affected behavior in reason and supply question or prerequisite.",
-  "submit_grounding_review": "Return the read-only source-to-claim review. Never invoke operational tools.",
+  "submit_grounding_review": "Submit one read-only review. Match unit_id to packet.units[].id. For supported claims cite independent original evidence, including for inherited behavior. For each evidence span use that source_id’s numbered_lines and verify 1 ≤ start_line ≤ end_line ≤ line_count. Repeat the line number for a single line. For needs_clarification write body links relative to the Question in 07_Decisions/ (e.g. ../01_Sources/Assets/brief.md).",
   "strict_suffix": " Supply null for inapplicable nullable fields instead of omitting them."
 }

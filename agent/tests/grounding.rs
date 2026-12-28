@@ -399,3 +399,31 @@ fn reviewer_example_and_decision_impact_match_the_packet_contract() {
         assert!(parse(&packet, wrong).is_err());
     }
 }
+
+#[test]
+fn review_ranges_use_the_selected_sources_own_line_count() {
+    let (mut packet, mut review) = fixture();
+    let source = &mut packet.sources[0];
+    source.content = "Interview\n\nThe process uses email.".into();
+    source.sha256 = hash(source.content.as_bytes());
+    let mut longer = source.clone();
+    longer.path = "other.txt".into();
+    longer.content.push_str("\nMore\nMore");
+    longer.sha256 = hash(longer.content.as_bytes());
+    packet.sources.push(longer);
+    review["checked_sources"] = json!([1, 2]);
+    for (start, end) in [(5, 3), (3, 5), (3, 3)] {
+        review["assessments"][1]["evidence"] =
+            json!([{"source_id":1,"start_line":start,"end_line":end}]);
+        pm_agent::tools::validate_arguments(&packet.spec().parameters, &review).unwrap();
+        let result = parse(&packet, review.clone());
+        if start == end {
+            assert_eq!(
+                result.unwrap().assessments[1].evidence[0].quote,
+                "The process uses email."
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

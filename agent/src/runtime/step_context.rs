@@ -150,7 +150,17 @@ impl Runtime {
         specs.push(ToolSpec {
             name: "resolve_clarification".into(),
             description: tool_text!(clarification.resolve_clarification).into(),
-            parameters: json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","partial_decision","deferred","ambiguous","partial_estimate","expected_only","confirm_ranges"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"},"pending_question":{"type":"string"},"unresolved":{"type":"string"}},"required":["path","resolution","disposition"],"additionalProperties":false}),
+            parameters: json!({
+                "type":"object","properties":{
+                    "path":{"type":"string","description":tool_text!(clarification.path)},
+                    "resolution":{"type":"string","description":tool_text!(clarification.resolution)},
+                    "disposition":{"type":"string","description":tool_text!(clarification.disposition),"enum":["decision","partial_decision","deferred","ambiguous","partial_estimate","expected_only","confirm_ranges"]},
+                    "pbi_path":{"type":"string","description":tool_text!(clarification.pbi_path)},
+                    "expected_days":{"type":"number","description":tool_text!(clarification.expected_days)},
+                    "pending_question":{"type":"string","description":tool_text!(clarification.pending_question)},
+                    "unresolved":{"type":"string","description":tool_text!(clarification.unresolved)}
+                },"required":["path","resolution","disposition"],"additionalProperties":false
+            }),
         });
         if s.selection().is_some() {
             if let Some(write) = specs.iter_mut().find(|t| t.name == "write_draft") {
