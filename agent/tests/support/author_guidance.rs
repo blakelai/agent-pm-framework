@@ -445,10 +445,13 @@ fn check_plan(system: &str, pending: bool) {
     ] {
         assert_eq!(system.matches(clause).count(), 1, "{clause}");
     }
-    assert_eq!(
-        system.contains("Link its exact held Question there"),
-        pending
-    );
+    for clause in [
+        "An explicitly deferred Question needs a published sibling from the same session",
+        "An ambiguous remainder after partial_decision requires its own published sibling",
+        "Include the exact held title (the unresolved scope for a partial_decision) outside the link to that Question",
+    ] {
+        assert_eq!(system.contains(clause), pending, "{clause}");
+    }
 }
 
 fn check_delivery(system: &str) {
