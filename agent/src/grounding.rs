@@ -1894,10 +1894,39 @@ fn check_deferred_units(
     let mut linked = BTreeMap::<String, BTreeSet<usize>>::new();
     let mut visible = BTreeMap::<usize, String>::new();
     let mut in_link = false;
+    let mut image_depth = 0usize;
+    let mut link_target = None;
+    let mut label_visible = false;
     for (event, range) in prose.parser().into_offset_iter() {
+        // Image descriptions are alternative text, including any nested
+        // Markdown. Neither a premise nor a link label can come from them.
+        if standalone.is_some() {
+            match &event {
+                Event::Start(Tag::Image { .. }) => image_depth += 1,
+                Event::End(pulldown_cmark::TagEnd::Image) => image_depth -= 1,
+                _ => {}
+            }
+            if image_depth > 0 {
+                continue;
+            }
+        }
         match &event {
-            Event::Start(Tag::Link { .. }) => in_link = true,
-            Event::End(pulldown_cmark::TagEnd::Link) => in_link = false,
+            Event::Start(Tag::Link { .. }) => {
+                in_link = true;
+                label_visible = false;
+                link_target = None;
+            }
+            Event::End(pulldown_cmark::TagEnd::Link) => {
+                in_link = false;
+                if let Some((path, unit)) = link_target.take()
+                    && (standalone.is_none() || label_visible)
+                {
+                    linked.entry(path).or_default().insert(unit);
+                }
+            }
+            Event::Text(text) | Event::Code(text) if in_link => {
+                label_visible |= !text.trim().is_empty();
+            }
             Event::Text(text) if !in_link && standalone.is_some() => {
                 if let Some(span) = prose.source_range(range.clone()) {
                     let unit = starts.partition_point(|offset| *offset <= span.start);
@@ -1928,7 +1957,7 @@ fn check_deferred_units(
             path.push_str(".md");
         }
         let unit = starts.partition_point(|offset| *offset <= span.start);
-        linked.entry(path).or_default().insert(unit);
+        link_target = Some((path, unit));
     }
     let unknown: BTreeSet<_> = review
         .assessments

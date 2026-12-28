@@ -2656,23 +2656,7 @@ impl Runtime {
                                 }
                                 Err(error) => return Err(error),
                             };
-                        // Bind only the checked source roster of this candidate.
-                        // The reviewer supplies no evidence spans for an unknown.
-                        // Do not invent a quote or treat another Question as evidence.
-                        let reviewed: std::collections::BTreeMap<_, _> = packet
-                            .sources
-                            .iter()
-                            .filter(|src| !src.requires_decision_span())
-                            .map(|src| (&src.path, &src.sha256))
-                            .collect();
-                        if !reviewed.is_empty() {
-                            for planned in &mut plan.questions {
-                                let (mut meta, body) = parse_note(&planned.document)?;
-                                meta["reviewed_sources"] = json!(reviewed);
-                                planned.document = note(meta, &body)?;
-                                planned.sha256 = hash(planned.document.as_bytes());
-                            }
-                        }
+                        grilling::ReviewedSources::bind(&packet, &mut plan.questions)?;
                         // Reuse verified existing decisions individually. Unmatched
                         // siblings retain normal publication and blocking semantics.
                         plan.questions.retain(|question| {
@@ -3468,7 +3452,9 @@ impl Runtime {
             let mut meta = clarification::ask_metadata(&self.workspace, item, &id, &s.id)?;
             for prior in s.questions.iter().filter(|q| {
                 q.is_pending()
-                    && (q.question.trim() == question.trim() || item["existing_question"] == q.path)
+                    && (q.question.trim() == question.trim()
+                        || s.held_remainder(&q.path).as_deref() == Some(question.trim())
+                        || item["existing_question"] == q.path)
             }) {
                 let existing = crate::records::read(&self.workspace, &prior.path)?;
                 if existing.metadata["workflow_status"] == "open"
@@ -3825,7 +3811,9 @@ impl Runtime {
             } else {
                 None
             };
-            grounding::Packet::provisional(w, args, identity, pair.as_ref())
+            let packet = grounding::Packet::provisional(w, args, identity, pair.as_ref())?;
+            session.verify_split_dependencies(w, &packet, &args["citations"])?;
+            Ok(packet)
         }
     }
 }

@@ -796,6 +796,19 @@ mod tests {
                 .stage_partial(w, q, "Before launch.", "Exact date")
                 .is_err()
         );
+        let sibling = &session.questions[2].path.clone();
+        let original = w.read(sibling).unwrap();
+        rt.answer(&mut session, q, "June 1").unwrap();
+        session.stage_decision(w, q, "June 1").unwrap();
+        let final_preview = session.finish_grilling(w, store, None).unwrap();
+        assert_eq!(final_preview.matches("<!-- decision:").count(), 1);
+        session
+            .finish_grilling(w, store, final_preview.split_whitespace().last())
+            .unwrap();
+        assert!(session.held_remainder(q).is_none());
+        assert!(session.questions.iter().all(|item| item.resolved));
+        assert_eq!(session.questions.len(), 3);
+        assert_eq!(w.read(sibling).unwrap(), original);
     }
 
     #[tokio::test]
@@ -808,7 +821,11 @@ mod tests {
             atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
             let path = &replies[1].path;
             let (mut meta, body) = parse_note(&w.read(path).unwrap()).unwrap();
-            meta["reviewed_sources"] = json!({(src):hash(b"Input")});
+            let (archive, sha, text) = crate::session_contract::import_docx(w, "EVD-ROUND").await;
+            let archive_path = w.path(&archive).unwrap();
+            let original = std::fs::read(&archive_path).unwrap();
+            meta["reviewed_sources"] = json!({(src):hash(b"Input"),(text.clone()):hash(w.read(&text).unwrap().as_bytes())});
+            meta["reviewed_archives"] = json!({(archive):sha});
             let updated = note(meta, &body).unwrap();
             atomic_write(&w.path(path).unwrap(), updated.as_bytes()).unwrap();
             replies[1].hash = hash(updated.as_bytes());
@@ -831,6 +848,9 @@ mod tests {
             atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
             assert!(reopened.finish_grilling(w, store, Some(token)).is_err());
             atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            atomic_write(&archive_path, b"Changed").unwrap();
+            assert!(reopened.finish_grilling(w, store, Some(token)).is_err());
+            atomic_write(&archive_path, &original).unwrap();
             for _ in 0..2 {
                 reopened.finish_grilling(w, store, Some(token)).unwrap();
                 assert_eq!(reopened.questions.len(), 3);

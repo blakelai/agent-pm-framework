@@ -517,10 +517,17 @@ fn greenfield_review_round(
     question: &str,
     target: &str,
     src: &str,
+    archive: Option<(&str, &str)>,
 ) -> Vec<String> {
     let content=note(json!({"id":"BRD-SCOPE","type":"brd","title":"試辦","doc_status":"draft","language":w.language().unwrap()}),
         "# 試辦\n\n首波候補及取消補位由櫃台處理。\n\n報名送件即代表成功。\n\n通知通道可延至試辦後決定。").unwrap();
-    let args = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":src,"sha256":hash(w.read(src).unwrap().as_bytes())}]});
+    let mut args = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":src,"sha256":hash(w.read(src).unwrap().as_bytes())}]});
+    if let Some((path, digest)) = archive {
+        args["citations"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":path,"sha256":digest}));
+    }
     let mut review = json!({
         "decision":"needs_clarification","decision_impact":"decision","checked_sources":[src],
         "assessments":assessment_values(&content,src,"Input"),"question":question,"body":"候補方式影響試辦範圍。",
@@ -587,7 +594,7 @@ async fn replay_answers(original: bool) {
             let ask = json!({"question":question,"body":format!("See [[{src}]]."),"decision_impact":"decision","blocking_scope":"records","affected_paths":[target]});
             let from_review = answer == WAIT_REPLY;
             let initial = if from_review {
-                greenfield_review_round(&w, &protocol, question, target, src)
+                greenfield_review_round(&w, &protocol, question, target, src, None)
             } else {
                 vec![fixture_reply(
                     &protocol,
@@ -775,7 +782,45 @@ async fn replay_answers(original: bool) {
                 atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
             }
             queue.lock().unwrap().clear();
-            deliver_under_hold(&w, &protocol, &queue, &s, answer == WAIT_REPLY).await;
+            if from_review {
+                let defer = "目前尚未定案。";
+                queue.lock().unwrap().extend([
+                    fixture_reply(
+                        &protocol,
+                        "",
+                        vec![call(
+                            0,
+                            "redefer",
+                            "resolve_clarification",
+                            json!({"path":q,"disposition":"deferred","resolution":defer}),
+                        )],
+                    ),
+                    fixture_reply(&protocol, "Pending.", vec![]),
+                ]);
+                cli(vec!["--session", &id, "--answer", &q, defer], true).await;
+                let rows =
+                    || serde_json::to_value(load().clarification_receipts(&w).unwrap()).unwrap();
+                assert_eq!(rows()[0]["title"], open);
+                let again = cli(vec!["--session", &id, "--finish-grilling"], true).await;
+                assert!(again.contains(open) && !again.contains("<!-- decision:"));
+                let token = again.split_whitespace().last().unwrap();
+                for _ in 0..2 {
+                    cli(vec!["--session", &id, "--finish-grilling", token], true).await;
+                    assert_eq!(rows()[0]["title"], open);
+                    assert_eq!(load().questions.len(), 3);
+                    assert_eq!(
+                        pm_agent::records::read(&w, &child.path).unwrap().hash,
+                        child.hash
+                    );
+                }
+                queue.lock().unwrap().clear();
+            }
+            deliver_under_hold(&w, &protocol, &queue, &load(), answer == WAIT_REPLY).await;
+            if from_review {
+                assert!(requests.lock().unwrap().iter().any(
+                    |r| instructions(r).contains(open) && instructions(r).contains("Deferred")
+                ));
+            }
             server.abort();
         }
     }
@@ -901,6 +946,13 @@ async fn deliver_under_hold(
                 format!("[[{q}]]"),
                 format!("QA effort unknown. [[{q}]]"),
             ];
+            if eligibility.is_none() {
+                substitutes.extend([
+                    format!("QA unknown. ![Eligibility?](image.png) [[{q}]]"),
+                    format!("Eligibility? Unknown. [](../{q})"),
+                    format!("Eligibility? Unknown. [![link](image.png)](../{q})"),
+                ]);
+            }
             if let Some(e) = eligibility {
                 substitutes.extend([
                     format!("取消觸發與通知仍待決。 [[{q}]]"),
@@ -1090,4 +1142,249 @@ async fn atomic_round_keeps_one_held_choice_through_first_brd_and_plan() {
         deliver_under_hold(&w, &protocol, &queue, &load(), true).await;
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn reviewer_publication_rejects_missing_or_replaced_metadata() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for case in ["missing", "replaced", "upgrade"] {
+            if case == "upgrade" && std::env::var_os("PM_AGENT_PRE_PIN_CLI").is_none() {
+                continue;
+            }
+            reviewer_publication(&protocol, case).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn reviewer_publication_redefer_requires_its_own_sibling() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        reviewer_publication(&protocol, "alternative").await;
+    }
+}
+
+#[tokio::test]
+async fn reviewer_publication_rechecks_docx_pair() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        reviewer_publication(&protocol, "archive").await;
+    }
+}
+
+async fn reviewer_publication(protocol: &Protocol, case: &str) {
+    let (_dir, w) = fixture();
+    delivery_focus(&w);
+    let target = "04_Requirements/BRD-SCOPE.md";
+    let input = "01_Sources/Assets/input.md";
+    atomic_write(&w.path(input).unwrap(), b"Input").unwrap();
+    let archive = if case == "archive" {
+        Some(import_docx(&w, "EVD-INTAKE").await)
+    } else {
+        None
+    };
+    let src = archive.as_ref().map_or(input, |a| a.2.as_str());
+    let replies = greenfield_review_round(
+        &w,
+        protocol,
+        "候補及通知方式？",
+        target,
+        src,
+        archive.as_ref().map(|a| (a.0.as_str(), a.1.as_str())),
+    );
+    let (url, queue, _, server) = server(replies).await;
+    configure_chat(&w, url, protocol);
+    let cli = |args: Vec<&str>, ok: bool| {
+        let old = std::env::var_os("PM_AGENT_PRE_PIN_CLI")
+            .filter(|_| case == "upgrade" && args.len() == 1);
+        let mut cmd = chat_command(
+            old.as_deref()
+                .unwrap_or(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent"))),
+            &w,
+        );
+        cmd.args(args);
+        async move {
+            let out = cmd.output().await.unwrap();
+            assert_eq!(out.status.success(), ok, "{out:?}");
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        }
+    };
+    cli(vec!["Prepare BRD scope."], true).await;
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let id = store.sessions().unwrap()[0].0.clone();
+    let load = || store.load::<Session>(&id).unwrap();
+    let start = load();
+    let q = &start.questions[0].path;
+    let (mut meta, body) = workspace::parse_note(&w.read(q).unwrap()).unwrap();
+    if case == "missing" || case == "replaced" {
+        assert!(
+            meta.as_object_mut()
+                .unwrap()
+                .remove("reviewed_sources")
+                .is_some()
+        );
+        if case == "replaced" {
+            atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
+            meta["reviewed_sources"] = json!({(src):hash(b"Changed")});
+        }
+        atomic_write(
+            &w.path(q).unwrap(),
+            note(meta.clone(), &body).unwrap().as_bytes(),
+        )
+        .unwrap();
+    }
+    if case == "upgrade" {
+        assert!(meta.get("reviewed_sources").is_none());
+    }
+    for (path, reply, args) in [
+        (
+            &start.questions[1].path,
+            if case == "alternative" {
+                "送件後由櫃台審核資格。"
+            } else {
+                "目前尚未定案。"
+            },
+            if case == "alternative" {
+                json!({"disposition":"decision","resolution":"送件後由櫃台審核資格。"})
+            } else {
+                json!({"disposition":"deferred","resolution":"尚未定案"})
+            },
+        ),
+        (
+            q,
+            WAIT_REPLY,
+            json!({"disposition":"partial_decision","resolution":WAIT_REPLY,"unresolved":"取消觸發與通知"}),
+        ),
+    ] {
+        let mut args = args;
+        args["path"] = json!(path);
+        queue.lock().unwrap().extend([
+            fixture_reply(
+                protocol,
+                "",
+                vec![call(0, "record", "resolve_clarification", args)],
+            ),
+            fixture_reply(protocol, "Pending.", vec![]),
+        ]);
+        cli(vec!["--session", &id, "--answer", path, reply], true).await;
+        queue.lock().unwrap().clear();
+    }
+    let preview = || vec!["--session", id.as_str(), "--finish-grilling"];
+    let reject_brd = |pin: String| {
+        let pins = [q.clone(), pin, input.into()]
+            .map(|p| json!({"path":p,"sha256":hash(w.read(&p).unwrap().as_bytes())}));
+        let content=note(json!({"type":"brd","id":"BRD-SCOPE","language":w.language().unwrap(),"title":"Scope","version":1,"doc_status":"draft"}),&format!("# Scope\n\n取消觸發與通知仍待決。 [[{q}]]")).unwrap();
+        let before = load().draft_reviews.len();
+        queue.lock().unwrap().extend([
+            fixture_reply(
+                protocol,
+                "",
+                vec![call(
+                    0,
+                    "bad",
+                    "write_draft",
+                    json!({"path":target,"content":content,"expected_hash":null,"citations":pins}),
+                )],
+            ),
+            fixture_reply(protocol, "Held.", vec![]),
+        ]);
+        let invoke = cli(vec!["--session", &id, "--independent"], true);
+        let reload = &load;
+        let workspace = &w;
+        async move {
+            invoke.await;
+            assert!(!workspace.path(target).unwrap().exists());
+            assert_eq!(reload().draft_reviews.len(), before);
+        }
+    };
+    if case == "alternative" {
+        let rendered = cli(preview(), true).await;
+        cli(
+            vec![
+                "--session",
+                &id,
+                "--finish-grilling",
+                rendered.split_whitespace().last().unwrap(),
+            ],
+            true,
+        )
+        .await;
+        let earlier = load();
+        assert!(earlier.questions[1].resolved && earlier.questions[2].resolved);
+        let defer = "目前尚未定案。";
+        queue.lock().unwrap().extend([
+            fixture_reply(
+                protocol,
+                "",
+                vec![call(
+                    0,
+                    "again",
+                    "resolve_clarification",
+                    json!({"path":q,"disposition":"deferred","resolution":defer}),
+                )],
+            ),
+            fixture_reply(protocol, "Pending.", vec![]),
+        ]);
+        cli(vec!["--session", &id, "--answer", q, defer], true).await;
+        queue.lock().unwrap().clear();
+        let second = cli(preview(), true).await;
+        cli(
+            vec![
+                "--session",
+                &id,
+                "--finish-grilling",
+                second.split_whitespace().last().unwrap(),
+            ],
+            true,
+        )
+        .await;
+        reject_brd(earlier.questions[1].path.clone()).await;
+        assert!(
+            serde_json::to_string(&load().history)
+                .unwrap()
+                .contains("Pin the verified partial decision")
+        );
+    } else if let Some((asset, sha, extracted)) = archive {
+        assert_eq!(
+            start.draft_reviews[0].packet.archive_pins.get(&asset),
+            Some(&sha)
+        );
+        let file = w.path(&asset).unwrap();
+        let raw = std::fs::read(&file).unwrap();
+        let text = w.read(&extracted).unwrap();
+        let digest = hash(text.as_bytes());
+        let rendered = cli(preview(), true).await;
+        let mut duplicate = load();
+        duplicate
+            .draft_reviews
+            .push(duplicate.draft_reviews[0].clone());
+        assert!(duplicate.finish_grilling(&w, &store, None).is_err());
+        let token = rendered.split_whitespace().last().unwrap();
+        let confirm = || vec!["--session", id.as_str(), "--finish-grilling", token];
+        for (path, bytes) in [
+            (&file, raw.as_slice()),
+            (&w.path(&extracted).unwrap(), text.as_bytes()),
+        ] {
+            atomic_write(path, b"Changed").unwrap();
+            cli(confirm(), false).await;
+            cli(preview(), false).await;
+            atomic_write(path, bytes).unwrap();
+        }
+        assert!(rendered.contains(&sha) && rendered.contains(&digest));
+        cli(confirm(), true).await;
+        let rows = || serde_json::to_value(load().clarification_receipts(&w).unwrap()).unwrap();
+        assert_eq!(rows()[2]["state"], "published");
+        atomic_write(&file, b"Changed").unwrap();
+        assert_eq!(rows()[2]["state"], "stale_or_changed");
+        reject_brd(load().questions[2].path.clone()).await;
+        atomic_write(&file, &raw).unwrap();
+        assert_eq!(rows()[2]["state"], "published");
+    } else {
+        let out = cli(preview(), false).await;
+        assert!(out.contains("review") || out.contains("Review"), "{out}");
+        assert_eq!(load().questions.len(), 2);
+    }
+    server.abort();
 }

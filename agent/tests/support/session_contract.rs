@@ -111,3 +111,39 @@ pub fn config(url: String, protocol: Protocol) -> Config {
         )]),
     }
 }
+
+pub async fn import_docx(w: &Workspace, evd: &str) -> (String, String, String) {
+    use super::{tools, workspace::hash};
+    use std::io::Write;
+    let input = "01_Sources/Assets/input.docx";
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(w.path(input).unwrap()).unwrap());
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(b"<root><t>Keep the booking number.</t></root>")
+        .unwrap();
+    zip.finish().unwrap();
+    let raw = std::fs::read(w.path(input).unwrap()).unwrap();
+    let sha = hash(&raw);
+    let id = format!("SRC-{}", &sha[..16]);
+    let asset = format!("01_Sources/Assets/{sha}.docx");
+    let extraction = format!("01_Sources/Extracted/{id}.md");
+    let ingest = tools::run_pm(w, "ingest", &[input.into()]).await.unwrap();
+    assert_eq!(ingest["successful"], true, "{ingest}");
+    let args = [
+        "--id",
+        evd,
+        "--source",
+        &id,
+        "--claim",
+        "Keep the booking number.",
+        "--locator",
+        "document-body",
+    ]
+    .map(String::from);
+    let created = tools::run_pm(w, "evidence", &args).await.unwrap();
+    assert_eq!(created["successful"], true, "{created}");
+    (asset, sha, extraction)
+}

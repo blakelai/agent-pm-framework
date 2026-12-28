@@ -235,7 +235,14 @@ fn safe_cut(history: &[Value]) -> Result<usize> {
 fn continuation(workspace: &Workspace, session: &Session) -> Value {
     let mut questions = BTreeMap::new();
     for question in session.questions.iter().filter(|q| q.is_pending()) {
-        questions.insert(question.path.as_str(), Some(question.question.as_str()));
+        questions.insert(
+            question.path.as_str(),
+            Some(
+                session
+                    .held_remainder(&question.path)
+                    .unwrap_or_else(|| question.question.clone()),
+            ),
+        );
     }
     for path in &session.blocked_questions {
         questions.entry(path).or_insert(None);
@@ -243,7 +250,7 @@ fn continuation(workspace: &Workspace, session: &Session) -> Value {
     let questions = questions.into_iter().map(|(path, text)| {
         match records::read(workspace, path) {
             Ok(doc) => json!({
-                "path": path, "id": doc.id, "question": text.unwrap_or(&doc.title), "record_sha256": doc.hash,
+                "path": path, "id": doc.id, "question": text.as_deref().unwrap_or(&doc.title), "record_sha256": doc.hash,
                 "workflow_status": doc.metadata["workflow_status"],
                 "blocking_scope": doc.metadata["blocking_scope"], "affected_ids": doc.metadata["affected_ids"],
                 "affected_paths": doc.metadata["affected_paths"], "answer_path": doc.metadata["answer_path"],

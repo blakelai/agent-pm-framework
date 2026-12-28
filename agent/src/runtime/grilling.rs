@@ -2,7 +2,9 @@
 use super::*;
 pub(super) mod adoption;
 mod estimate;
+mod provenance;
 mod publication;
+pub(super) use provenance::ReviewedSources;
 mod scope;
 use crate::{records, workspace::Document};
 pub(crate) use estimate::{applicability, applicability_for_edit, estimate_command};
@@ -208,6 +210,9 @@ pub(super) struct Phase {
     publication_reviews: BTreeMap<String, usize>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     held: BTreeMap<String, Reply>,
+    // Confirmed scope survives later replies, which only classify the remainder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    splits: BTreeMap<String, PartialDecision>,
     last: Option<(String, String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     published_at: Option<usize>,
@@ -232,6 +237,13 @@ struct Publication {
 }
 
 impl Phase {
+    fn split(&self, path: &str) -> Option<&PartialDecision> {
+        // Earlier sessions stored the split on the first held reply.
+        self.splits
+            .get(path)
+            .or_else(|| self.held.get(path)?.partial.as_ref())
+    }
+
     fn record_publication(&mut self, digest: &str, path: String, sha: String, at: usize) {
         if let Some((_, old_path, old_sha)) = self.last.take()
             && let Some(old_at) = self.published_at
@@ -582,13 +594,34 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn held_remainder(&self, path: &str) -> Option<String> {
-        self.phase
-            .held
-            .get(path)?
-            .partial
-            .as_ref()
-            .map(|p| p.unresolved.clone())
+    pub(crate) fn held_remainder(&self, path: &str) -> Option<String> {
+        self.phase.split(path).map(|p| p.unresolved.clone())
+    }
+
+    // Check the actual pending set again on all provisional paths, including
+    // Reviewer re-entry, preview confirmation and the final write.
+    pub(super) fn verify_split_dependencies(
+        &self,
+        w: &Workspace,
+        packet: &grounding::Packet,
+        citations: &Value,
+    ) -> Result<()> {
+        let (meta, _) = parse_note(&packet.candidate)?;
+        if !matches!(meta["type"].as_str(), Some("brd" | "delivery_plan")) {
+            return Ok(());
+        }
+        for row in meta["pending_decisions"].as_array().into_iter().flatten() {
+            let path = format!("07_Decisions/{}.md", tools::string(row, "id")?);
+            if let Some(split) = self.phase.split(&path) {
+                let q = records::read(w, &path)?;
+                ensure!(
+                    self.pinned_sibling(w, &q, citations.as_array().context("Missing citations")?),
+                    "Pin the verified partial decision {} for the held remainder of {path}",
+                    split.path()
+                );
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn held_reply(&self, d: &Document) -> Option<Hold> {
@@ -634,21 +667,12 @@ impl Session {
         if !self.phase.confirmed_deferred(&d.path, &d.hash) || !pinned(&d.path, &d.hash) {
             return false;
         }
-        let required = match self.held_reply(d) {
-            Some(Hold::Deferred) => None,
-            Some(Hold::Ambiguous) => {
-                let Some(partial) = self
-                    .phase
-                    .held
-                    .get(&d.path)
-                    .and_then(|r| r.partial.as_ref())
-                else {
-                    return false;
-                };
-                Some(partial.path())
-            }
-            None => return false,
-        };
+        let required = self.phase.split(&d.path).map(PartialDecision::path);
+        match self.held_reply(d) {
+            Some(Hold::Deferred) => {}
+            Some(Hold::Ambiguous) if required.is_some() => {}
+            _ => return false,
+        }
         self.clarification_receipts(w).is_ok_and(|rows| {
             rows.iter().any(|row| {
                 let ClarificationReceipt::Published {
@@ -662,9 +686,12 @@ impl Session {
                 pinned(question, question_sha256)
                     && required.as_ref().is_none_or(|path| path == question)
                     && records::read(w, question).is_ok_and(|sibling| {
-                        ["blocking_scope", "affected_ids", "affected_paths"]
-                            .iter()
-                            .all(|k| sibling.metadata[*k] == d.metadata[*k])
+                        (required.is_none()
+                            || sibling.metadata["partial_of"]
+                                == json!({"path":d.path,"sha256":d.hash}))
+                            && ["blocking_scope", "affected_ids", "affected_paths"]
+                                .iter()
+                                .all(|k| sibling.metadata[*k] == d.metadata[*k])
                     })
             })
         })
@@ -691,6 +718,7 @@ impl Session {
                     == 1
                 && m["answer_path"].is_null()
                 && m["previous_answers"].is_null()
+                && self.phase.split(path).is_none()
                 && m["partial_of"].is_null()
                 && !records::Records::load(w)?
                     .active
@@ -781,22 +809,6 @@ impl Session {
         Ok(text)
     }
 
-    // A body link may add context but can never replace a reviewed version.
-    fn reviewed_sources(w: &Workspace, d: &Document) -> Result<BTreeMap<String, String>> {
-        let Some(value) = d.metadata.get("reviewed_sources") else {
-            return Ok(BTreeMap::new());
-        };
-        let reviewed: BTreeMap<String, String> = serde_json::from_value(value.clone())?;
-        ensure!(!reviewed.is_empty(), "Missing reviewed sources");
-        for (path, digest) in &reviewed {
-            ensure!(
-                hash(w.read(path)?.as_bytes()) == *digest,
-                "Reviewed source changed: {path}"
-            );
-        }
-        Ok(reviewed)
-    }
-
     fn published_section(
         w: &Workspace,
         records: &records::Records,
@@ -807,13 +819,7 @@ impl Session {
         let id = d.id.as_ref().context("Question has no stable ID")?;
         let prose = crate::markdown::Prose::new(&d.body);
         let mut citations = std::collections::BTreeSet::new();
-        for (path, digest) in Self::reviewed_sources(w, d)? {
-            citations.insert(format!(
-                "[Source](</{}>) ({digest})",
-                crate::okf::encode(&path)
-            ));
-            pins.insert(path, digest);
-        }
+        ReviewedSources::current(w, d)?.cite(&mut citations, pins);
         for (event, range) in prose.parser().into_offset_iter() {
             let (path, link) = if let Some((_, reference)) = prose.wiki_link(&event, range) {
                 let path = records.resolve_body_link(&d.path, reference)?;
@@ -927,15 +933,15 @@ impl Session {
                 let d = document.as_ref().context("Question unavailable")?;
                 ensure!(d.metadata["session_id"] == self.id, "Session changed");
                 if let Some(hold) = self.held_reply(d) {
-                    Self::reviewed_sources(w, d)?;
+                    ReviewedSources::current(w, d)?;
                     return Ok(ClarificationReceipt::Held {
                         question: path.clone(),
                         title: self
                             .phase
                             .replies
                             .get(path)
-                            .or_else(|| self.phase.held.get(path))
                             .and_then(|r| r.partial.as_ref())
+                            .or_else(|| self.phase.split(path))
                             .map_or_else(|| d.title.clone(), |p| p.unresolved.clone()),
                         disposition: if self
                             .phase
@@ -1134,9 +1140,10 @@ impl Session {
         )
     }
 
-    fn publication(&self, w: &Workspace) -> Result<Publication> {
+    fn publication(&self, w: &Workspace, store: &Store) -> Result<Publication> {
         let records = records::Records::load(w)?;
         let mut pins = BTreeMap::new();
+        let calls = store.calls(&self.id)?;
         let mut decisions = String::new();
         let mut unresolved = String::new();
         let mut notes = Vec::new();
@@ -1158,6 +1165,7 @@ impl Session {
             if d.metadata.get("clarification_schema").is_some() {
                 clarification::scope(&records, &d.metadata)?;
             }
+            self.verify_question_origin(&calls, &d)?;
             clarification::draft_context::pin_originals(w, &d, &mut pins)?;
             let section =
                 Self::published_section(w, &records, &d, &mut pins, publication::Purpose::Current)?;
@@ -1216,6 +1224,14 @@ impl Session {
                     questions.push((child.path.clone(), child.hash.clone()));
                     notes.push((child.path, child.hash, decision.to_owned()));
                 } else if let Some(hold) = self.held_reply(&d) {
+                    if let Some(split) = self.phase.split(&q.path) {
+                        let label = if w.language()? == "zh-TW" {
+                            "仍待釐清"
+                        } else {
+                            "Still open"
+                        };
+                        unresolved += &format!("**{label}** — {}\n\n", split.unresolved);
+                    }
                     unresolved += match hold {
                         Hold::Deferred => "**Deferred / 尚未決定**\n\n",
                         Hold::Ambiguous => "**Ambiguous / 答覆不明**\n\n",
@@ -1336,7 +1352,7 @@ impl Session {
                 .all(|r| r.decision.is_some() || r.estimate.is_some() || r.hold.is_some())
             && !self.phase.publishing()
             && self.phase_idle(store)?
-            && self.publication(w).is_ok())
+            && self.publication(w, store).is_ok())
     }
 
     /// Call while holding the workspace writer lease. Preview does not write the Vault.
@@ -1385,7 +1401,7 @@ impl Session {
                 );
                 return Ok(format!("Saved {path}"));
             }
-            self.publication(w)?
+            self.publication(w, store)?
         };
         let digest = p
             .path
@@ -1421,6 +1437,11 @@ impl Session {
         let mut writes = Vec::new();
         let mut recovered = BTreeMap::new();
         let mut final_hashes: BTreeMap<_, _> = p.questions.iter().cloned().collect();
+        let calls = if recovering {
+            store.calls(&self.id)?
+        } else {
+            Vec::new()
+        };
         let mut children = BTreeMap::new();
         for (parent, reply) in &self.phase.replies {
             if let Some(partial) = &reply.partial {
@@ -1461,9 +1482,12 @@ impl Session {
                 records::read(w, path)?
             };
             if recovering {
-                for (source, digest) in Self::reviewed_sources(w, &d)? {
+                if !children.contains_key(path) {
+                    self.verify_question_origin(&calls, &d)?;
+                }
+                for (source, digest) in ReviewedSources::current(w, &d)?.pins() {
                     ensure!(
-                        p.pins.get(&source) == Some(&digest),
+                        p.pins.get(source) == Some(digest),
                         "Changed reviewed source pin: {source}"
                     );
                 }
@@ -1533,7 +1557,7 @@ impl Session {
             }
         }
         for (path, pin) in &p.pins {
-            let actual = hash(w.read(path)?.as_bytes());
+            let actual = crate::sources::citation_digest(w, path)?;
             ensure!(
                 if let Some((before, after)) = recovered.get(path) {
                     pin == before && &actual == after
@@ -1640,7 +1664,16 @@ impl Session {
                         expected: reply.remaining.take(),
                     });
             }
+            let split = reply
+                .partial
+                .take()
+                .or_else(|| self.phase.split(&path).cloned());
             self.phase.held.remove(&path);
+            if p.notes.iter().any(|(q, _, _)| q == &path) {
+                self.phase.splits.remove(&path);
+            } else if let Some(split) = split {
+                self.phase.splits.insert(path.clone(), split);
+            }
             if !p.notes.iter().any(|(q, _, _)| q == &path) {
                 reply.decision = None;
                 if reply.estimate.is_some() {
