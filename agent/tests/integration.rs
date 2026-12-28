@@ -6889,7 +6889,9 @@ async fn management_followup_uses_active_task_after_answer_but_new_task_resets_i
 
 #[tokio::test]
 async fn public_chat_mixed_grounding_opens_only_refund_question() {
-    check_mixed_grounding("needs_clarification", None).await;
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        mixed_question_round("needs_clarification", None, protocol).await;
+    }
 }
 
 #[tokio::test]
@@ -6905,6 +6907,10 @@ async fn public_chat_invalid_grounding_prerequisites_leave_draft_unwritten() {
 }
 
 async fn check_mixed_grounding(decision: &str, invalid: Option<&str>) {
+    mixed_question_round(decision, invalid, Protocol::ChatCompletions).await;
+}
+
+async fn mixed_question_round(decision: &str, invalid: Option<&str>, protocol: Protocol) {
     let (_dir, w) = fixture();
     delivery_focus(&w);
     let args = grounding_args(&w, "Pat owns the KPI.\nStaff can authorize refunds.");
@@ -6943,21 +6949,31 @@ async fn check_mixed_grounding(decision: &str, invalid: Option<&str>) {
         review["body"] = json!("");
         review.as_object_mut().unwrap().remove("decision_impact");
     }
-    let (url, _, _, server) = server(vec![
-        chat("", vec![call(0, "draft", "write_draft", args)]),
-        chat(
+    if protocol == Protocol::Responses {
+        for finding in review["findings"].as_array_mut().unwrap() {
+            for key in ["question", "suggestion", "deferred_until"] {
+                finding
+                    .as_object_mut()
+                    .unwrap()
+                    .entry(key)
+                    .or_insert(Value::Null);
+            }
+        }
+    }
+    let (url, _, requests, server) = server(vec![
+        fixture_reply(&protocol, "", vec![call(0, "draft", "write_draft", args)]),
+        fixture_reply(
+            &protocol,
             "",
             vec![call(0, "review", "submit_grounding_review", review)],
         ),
-        chat("Revision requested.", vec![]),
+        fixture_reply(&protocol, "Revision requested.", vec![]),
     ])
     .await;
     let config_path = w.path(".pm-agent/config.toml").unwrap();
     atomic_write(
         &config_path,
-        toml::to_string(&config(url, Protocol::ChatCompletions))
-            .unwrap()
-            .as_bytes(),
+        toml::to_string(&config(url, protocol)).unwrap().as_bytes(),
     )
     .unwrap();
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
@@ -7000,6 +7016,9 @@ async fn check_mixed_grounding(decision: &str, invalid: Option<&str>) {
         .iter()
         .filter(|d| d.kind == "question")
         .collect();
+    let reviewer = requests.lock().unwrap()[1].to_string();
+    assert!(reviewer.contains("Group the same decision under identical question text"));
+    assert!(reviewer.contains("For a dependent finding set only deferred_until"));
     assert_eq!(questions.len(), 4);
     for title in ["Who may authorize a refund?"]
         .into_iter()

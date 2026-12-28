@@ -90,6 +90,13 @@ async fn print_scope_and_publication_on_continue() {
             let prompt = instructions(&outgoing);
             if previous.is_none() {
                 assert!(prompt.contains("Compare every part of the Question"));
+                assert!(prompt.contains("each independently decidable matter"));
+                assert!(
+                    outgoing["tools"]
+                        .to_string()
+                        .contains("remaining scope in unresolved")
+                );
+                assert!(prompt.contains("one independently supported requirement in satisfies"));
                 assert!(prompt.contains("ambiguous for insufficient information"));
                 check_plan(prompt, true);
                 if !both {
