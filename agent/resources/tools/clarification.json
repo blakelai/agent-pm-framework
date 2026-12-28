@@ -1,5 +1,5 @@
 {
-  "ask_clarification": "Ask all ready decisions together after checking evidence. Order by impact with stable ties. Give each choice distinct text and scope. In delivery-focused mode include decision_impact and blocking_scope per item. For sizing target one PBI and its dependent plan per item and name the estimate field.",
+  "ask_clarification": "Ask all ready decisions together after checking evidence. Order by impact with stable ties. Give each decision distinct question text, even for the same target. In delivery-focused mode include decision_impact and blocking_scope per item. For sizing target one PBI and its dependent plan per item and name the estimate field.",
   "existing_question": "Only for a paraphrase of a deferred decision with unchanged scope: its exact Question path. Distinct decisions omit this.",
   "decision_timing": "Use later_gate only for an identified downstream record that is not needed to produce the current provisional deliverable. The application verifies scope. Omit for current decisions.",
   "request_quote": "For operator_requested, copy the exact request from the active operator task. Clarification answers continue that task; a new task replaces it.",

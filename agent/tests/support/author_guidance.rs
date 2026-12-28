@@ -341,14 +341,14 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
 }
 
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full 20a9affc2232249f559c184a07e94fa4f50ac633ef00f5c8591237b8a8d28127 c8861bcbf3be2be3e5b709260e8d278b129c8b792fdd1f4d222aa87240cd77e6
-ChatCompletions en delivery-focused d3027ae7a215f47e10d42b5648be7e7481ddca1277a791fbe26a2ec1fbc6e1fb eb6820905a532eaa591323912451fe3bbbc51045f69d268c302c6243b71a182f
-ChatCompletions zh-TW full 6e31998235639e1b8634002914b9dd3e5ac085fc425ac6bb5a9b494c600044c0 8c7e1a6fe9af6bbbd5990140d68c49f24a74be15cffe2052bc3be1cb736ea33c
-ChatCompletions zh-TW delivery-focused e925318f0f369ce40d19c6779c9367b8e94f79e1bf50c45a1b246bbaf38a7264 4cf0a4004b3fc238e8c2b6017b482b54132db9c2a300e8cca0fdf2aba5bb19f5
-Responses en full 91a9469c8b0fc3d76b12eb915fae4892e26bc49c75d436970fa6c3015fc541ea 201db45de79601eae8697be572f565f3cec0c3864242c269a381c613237d1c7b
-Responses en delivery-focused 79e22fe37fa52a1ad4f4e0c796cecdec1bc55c915aa8d23ae61664d3170fdcd7 616240e12440fd2c4a74965e97bf4e3ab51825bc70fd5a305b89e2fdd1ba630b
-Responses zh-TW full 02f093136c600e004f30af326a4749aa6c311c97a646ac5df761a37e55549f74 3d70f43c1563b60fbcd142e1f35d4bef34d4f528a790a07dff529fc24f093e81
-Responses zh-TW delivery-focused 2dd64ca55d6c544fbb69c225815e0017d9c2da33796a506827470b034572dce2 ee7c048dc659832fe8732130e0b48c9cdfa2db8c4889b4c3a56a4c5d7c937009
+pub(super) const REQUESTS: &str = "ChatCompletions en full 7f30670208851aded419bb9c411d7ff47cd3dcdad270daab6bf7641f8248f8aa c8861bcbf3be2be3e5b709260e8d278b129c8b792fdd1f4d222aa87240cd77e6
+ChatCompletions en delivery-focused e3b0ce7a46780556e96eb54dcabb1043384ca4f9a4154a7e97857c7ef6b32bbe eb6820905a532eaa591323912451fe3bbbc51045f69d268c302c6243b71a182f
+ChatCompletions zh-TW full e53298f60688319d5aba7a2d0dd33132b1df5924fd09a5eaaf5207f48cf89c76 8c7e1a6fe9af6bbbd5990140d68c49f24a74be15cffe2052bc3be1cb736ea33c
+ChatCompletions zh-TW delivery-focused fe66a23c0abb3ab46ee420c93f3feaad4b3ce9f7a397591bdb98ed066ad4a5e6 4cf0a4004b3fc238e8c2b6017b482b54132db9c2a300e8cca0fdf2aba5bb19f5
+Responses en full 5e191907f7b549c22c516005101e4a077b5c499282e7b2bfa6730a7c07f70f76 201db45de79601eae8697be572f565f3cec0c3864242c269a381c613237d1c7b
+Responses en delivery-focused 4c6f96d3ef6e2d38040ad1367de928a4af360db287a14e40f3168760ec3ee3b9 616240e12440fd2c4a74965e97bf4e3ab51825bc70fd5a305b89e2fdd1ba630b
+Responses zh-TW full c4affeb21e7949d7f18e2789aa56c274af307f8cfec51384026ec6d3d1023830 3d70f43c1563b60fbcd142e1f35d4bef34d4f528a790a07dff529fc24f093e81
+Responses zh-TW delivery-focused b64ba89f00eca0a3b88f03c3dcc8e5359790e104b87189dd63e634c3d146426d ee7c048dc659832fe8732130e0b48c9cdfa2db8c4889b4c3a56a4c5d7c937009
 ";
 
 // Run against actual selected PRD saves from this CLI and optional older CLIs.
@@ -1110,7 +1110,7 @@ async fn atomic_round_keeps_one_held_choice_through_first_brd_and_plan() {
         let ask = |question| json!({"question":question,"body":"See [[01_Sources/Assets/input.md]].","decision_impact":"decision","blocking_scope":"records","affected_paths":["04_Requirements/BRD-SCOPE.md"]});
         let mut first = ask("Eligibility?");
         first["related"] = json!([ask("First wave waitlist scope?")]);
-        let (url, queue, _, server) = server(vec![fixture_reply(
+        let (url, queue, requests, server) = server(vec![fixture_reply(
             &protocol,
             "",
             vec![call(0, "ask", "ask_clarification", first)],
@@ -1132,6 +1132,15 @@ async fn atomic_round_keeps_one_held_choice_through_first_brd_and_plan() {
         let load = || store.load::<Session>(&id).unwrap();
         let start = load();
         assert_eq!(start.questions.len(), 2);
+        {
+            let requests = requests.lock().unwrap();
+            let ask = advertised_tool(&requests[0], "ask_clarification");
+            assert!(
+                ask["description"].as_str().unwrap().contains(
+                    "Give each decision distinct question text, even for the same target."
+                )
+            );
+        }
         for (i, kind, reply) in [
             (
                 0,
