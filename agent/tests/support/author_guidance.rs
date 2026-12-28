@@ -502,16 +502,16 @@ async fn compound_reply_publishes_only_reviewed_part() {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
         for (question, answer, scope, open) in [
             (
-                "舊預約若沒有既有案件編號，紙本首印與重印應顯示什麼（例如指定提示文字或留空）？是否需要回填或採其他處理？請說明預期，或確認目前仍待決。",
-                PRINT_REPLY,
-                "紙本首印",
-                "缺號重印",
-            ),
-            (
                 "6 月兩門課試辦是否納入額滿候補及取消補位？若納入，採人工通知／補位還是自動補位？請自由說明，亦可確認維持待決。",
                 WAIT_REPLY,
                 "首波候補",
                 "取消觸發與通知",
+            ),
+            (
+                "舊預約若沒有既有案件編號，紙本首印與重印應顯示什麼（例如指定提示文字或留空）？是否需要回填或採其他處理？請說明預期，或確認目前仍待決。",
+                PRINT_REPLY,
+                "紙本首印",
+                "缺號重印",
             ),
         ] {
             let (_dir, w) = fixture();
@@ -571,6 +571,7 @@ async fn compound_reply_publishes_only_reviewed_part() {
             assert_eq!(w.read(&q).unwrap(), before);
             let rows = serde_json::to_value(s.clarification_receipts(&w).unwrap()).unwrap();
             assert_eq!(rows[0]["state"], "held");
+            assert_eq!(rows[0]["title"], open);
             assert_eq!(rows[1]["state"], "published", "{rows}");
             let child = pm_agent::records::read(&w, &s.questions[1].path).unwrap();
             assert_eq!(child.metadata["affected_paths"], json!([target]));
@@ -583,7 +584,178 @@ async fn compound_reply_publishes_only_reviewed_part() {
                 .unwrap();
             assert_eq!(asset.matches("<!-- decision:").count(), 1);
             assert!(asset.contains(&hash(b"Input")));
+            queue.lock().unwrap().clear();
+            deliver_under_hold(&w, &protocol, &queue, &s, answer == WAIT_REPLY).await;
             server.abort();
+        }
+    }
+}
+
+async fn deliver_under_hold(
+    w: &Workspace,
+    protocol: &Protocol,
+    queue: &Queue,
+    session: &Session,
+    green: bool,
+) {
+    let q = &session.questions[0].path;
+    let sibling = &session.questions[1].path;
+    let d = pm_agent::records::read(w, sibling).unwrap();
+    let asset = d.metadata["answer_path"].as_str().unwrap();
+    let decision = pm_agent::clarification::answer(w, &d).unwrap();
+    let line = fixture_line(&w.read(asset).unwrap(), &decision);
+    let brd = "04_Requirements/BRD-SCOPE.md";
+    let prd = "04_Requirements/PRD-BOOK-PRINT.md";
+    let req = "04_Requirements/REQ-BOOK-PRINT-VALUE.md";
+    let pbi = "05_Backlog/PBI-BOOK-PRINT-DEV.md";
+    let tc = "08_Verification/Cases/TC-BOOK-PRINT.md";
+    let plan = "09_Operations/PLAN-CLASS-SIGNUP.md";
+    let facts = if green {
+        "Development 12–18 + 18–26 + 10–16 + 8–14 (manual) + 8–15 days. March–June 79 days, 2 developers × .75 × .8 × .85."
+    } else {
+        "Paper first print and reprint of numbered BK-0138 keep room A and 14:00. Reprinting creates no new booking."
+    };
+    let source = format!("01_Sources/Assets/{}.md", hash(facts.as_bytes()));
+    atomic_write(&w.path(&source).unwrap(), facts.as_bytes()).unwrap();
+    let evd = fixture_evidence(w, &source, facts).await;
+    let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+    let mut paths = vec![
+        source.as_str(),
+        q.as_str(),
+        sibling.as_str(),
+        "01_Sources/Assets/input.md",
+    ];
+    let tool = |id, name, args| fixture_reply(protocol, "", vec![call(0, id, name, args)]);
+    let run = || {
+        let mut cmd = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), w);
+        cmd.args(["--session", &session.id, "--independent"]);
+        async move {
+            let out = cmd.output().await.unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        }
+    };
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let load = || store.load::<Session>(&session.id).unwrap();
+    let pending = if green {
+        "Eligibility, cancellation trigger and notifications remain unknown."
+    } else {
+        "Missing-number reprint remains unknown."
+    };
+    let mut drafts = vec![(
+        brd,
+        json!({"type":"brd","id":"BRD-SCOPE"}),
+        format!("{decision}\n\n{pending} [[{q}]]"),
+    )];
+    if green {
+        drafts.push((plan,json!({"type":"delivery_plan","id":"PLAN-CLASS-SIGNUP","advisory_only":true,"parents":[brd]}),format!("{decision}\n\nConditional March–June synthetic rehearsal only. 56–89 developer days vs 80.58 capacity, high-end shortage 8.42 days.\n\nQA effort unknown. July onward uncommitted. No approval.\n\n{pending} [[{q}]]")));
+    } else {
+        drafts.extend([
+            (prd,json!({"type":"prd","id":"PRD-BOOK-PRINT","parents":[brd]}),facts.into()),
+            (req,json!({"type":"requirement","id":"REQ-BOOK-PRINT-VALUE","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),facts.into()),
+            ("04_Requirements/REQ-BOOK-PRINT-UNCHANGED.md",json!({"type":"requirement","id":"REQ-BOOK-PRINT-UNCHANGED","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),"Reprint creates no new booking.".into()),
+            (pbi,json!({"type":"pbi","id":"PBI-BOOK-PRINT-DEV","parents":[prd],"work_type":"feature","delivery_status":"proposed","satisfies":["REQ-BOOK-PRINT-VALUE"]}),"AC-01: Print BK-0138 with room A and 14:00.".into()),
+            (tc,json!({"type":"testcase","id":"TC-BOOK-PRINT","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-BOOK-PRINT-DEV#AC-01"]}),"Print BK-0138 and verify BK-0138, room A and 14:00 remain unchanged.".into())]);
+    }
+    for (path, mut meta, body) in drafts {
+        meta["doc_status"] = json!("draft");
+        meta["title"] = json!("Scope");
+        meta["version"] = json!(1);
+        meta["language"] = json!(w.language().unwrap());
+        if path == req {
+            paths.push(evd);
+        }
+        let content = note(meta.clone(), &format!("# Scope\n\n{body}")).unwrap();
+        let mut checked = paths.clone();
+        if path.contains("UNCHANGED") {
+            checked.retain(|p| *p != req);
+        }
+        let citations = checked.iter().map(|p| pin(p)).collect::<Vec<_>>();
+        let args =
+            json!({"path":path,"content":content,"expected_hash":null,"citations":citations});
+        checked.push(asset);
+        let mut units = assessment_values(&content, &source, facts);
+        let applies = path == brd || path == plan;
+        if applies {
+            units[1]["evidence"] = json!([{"path":asset,"line":line}]);
+            if path == brd {
+                units[1]["applies_decisions"] = json!([d.id]);
+            }
+            for i in if path == brd { 2..3 } else { 3..5 } {
+                units[i] = json!({"unit_id":i+1,"classification":"unknown","rationale":"Explicitly pending.","evidence":[]});
+            }
+        }
+        let mut review = json!({"decision":"supported","checked_sources":checked,"assessments":units,"findings":[],"question":"","body":""});
+        if *protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            for a in review["assessments"].as_array_mut().unwrap() {
+                a.as_object_mut()
+                    .unwrap()
+                    .entry("applies_decisions")
+                    .or_insert(Value::Null);
+            }
+        }
+        let count = load().draft_reviews.len();
+        if path == pbi || path == plan {
+            let mut bad = args.clone();
+            if path == pbi {
+                meta["satisfies"] = json!(["REQ-BOOK-PRINT-VALUE", "REQ-BOOK-PRINT-UNCHANGED"]);
+                bad["content"] = json!(note(meta, &format!("# Scope\n\n{body}")).unwrap());
+                bad["citations"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(pin("04_Requirements/REQ-BOOK-PRINT-UNCHANGED.md"));
+            } else {
+                bad["citations"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|p| p["path"] != *sibling);
+            }
+            queue.lock().unwrap().extend([
+                tool("blocked", "write_draft", bad),
+                fixture_reply(protocol, "Blocked.", vec![]),
+            ]);
+            run().await;
+            assert!(!w.path(path).unwrap().exists());
+            let s = load();
+            assert_eq!(s.draft_reviews.len(), count);
+            assert!(
+                serde_json::to_string(&s.history)
+                    .unwrap()
+                    .contains(if path == pbi {
+                        "Scoped design needs one explicit requirement in satisfies"
+                    } else {
+                        "blocked_by_clarification"
+                    }),
+                "{path} {:?}",
+                s.history.iter().rev().take(4).collect::<Vec<_>>()
+            );
+        }
+        queue.lock().unwrap().extend([
+            tool("write", "write_draft", args),
+            tool("check", "submit_grounding_review", review),
+            fixture_reply(protocol, "Pending.", vec![]),
+        ]);
+        let out = run().await;
+        let s = load();
+        let saved = w.read(path).unwrap_or_else(|_| {
+            panic!(
+                "{path} {out} {:?}",
+                s.history.iter().rev().take(4).collect::<Vec<_>>()
+            )
+        });
+        assert_eq!(s.draft_reviews.len(), count + 1);
+        assert_eq!(s.draft_reviews.last().unwrap().packet.candidate, saved);
+        assert!(saved.contains(&body));
+        if path == brd {
+            let receipts = serde_json::to_value(s.clarification_receipts(w).unwrap()).unwrap();
+            assert_eq!(
+                receipts[1]["adoption"][0]["state"], "reflected",
+                "{receipts}"
+            );
+        }
+        if !path.contains("UNCHANGED") {
+            paths.push(path);
         }
     }
 }

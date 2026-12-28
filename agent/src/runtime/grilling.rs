@@ -41,10 +41,18 @@ impl PartialDecision {
         format!("07_Decisions/{}.md", self.id)
     }
 
-    fn sibling(&self, original: &Document, decision: &str) -> Result<Document> {
+    fn sibling(&self, original: &Document) -> Result<Document> {
         let mut meta = original.metadata.clone();
         meta["id"] = json!(self.id);
-        meta["title"] = json!(decision);
+        meta["title"] = json!(format!(
+            "{} · {}",
+            original.id.as_deref().context("Missing original ID")?,
+            if original.metadata["language"] == "zh-TW" {
+                "部分決策"
+            } else {
+                "Partial decision"
+            }
+        ));
         meta["partial_of"] = json!({"path":original.path,"sha256":original.hash});
         meta.as_object_mut().unwrap().remove("suggestion");
         let body = format!(
@@ -600,6 +608,34 @@ impl Session {
         Ok(())
     }
 
+    // An operator-confirmed split preserves an ambiguous remainder. It may
+    // enter provisional review only alongside that exact published sibling.
+    pub(super) fn pinned_split(&self, w: &Workspace, d: &Document, citations: &[Value]) -> bool {
+        let Some(partial) = self
+            .phase
+            .held
+            .get(&d.path)
+            .and_then(|r| r.partial.as_ref())
+        else {
+            return false;
+        };
+        let pinned = |path: &str, digest: &str| {
+            citations
+                .iter()
+                .any(|c| c["path"] == path && c["sha256"] == digest)
+        };
+        self.phase.confirmed_deferred(&d.path, &d.hash)
+            && pinned(&d.path, &d.hash)
+            && self.held_reply(d) == Some(Hold::Ambiguous)
+            && self.clarification_receipts(w).is_ok_and(|rows| {
+                rows.iter().any(|row| {
+                    matches!(row, ClarificationReceipt::Published {
+                        question, question_sha256, ..
+                    } if *question == partial.path() && pinned(question, question_sha256))
+                })
+            })
+    }
+
     pub(super) fn stage_partial(
         &mut self,
         w: &Workspace,
@@ -833,7 +869,13 @@ impl Session {
                 if let Some(hold) = self.held_reply(d) {
                     return Ok(ClarificationReceipt::Held {
                         question: path.clone(),
-                        title: d.title.clone(),
+                        title: self
+                            .phase
+                            .replies
+                            .get(path)
+                            .or_else(|| self.phase.held.get(path))
+                            .and_then(|r| r.partial.as_ref())
+                            .map_or_else(|| d.title.clone(), |p| p.unresolved.clone()),
                         disposition: if self
                             .phase
                             .replies
@@ -1092,7 +1134,7 @@ impl Session {
                         .decision
                         .as_deref()
                         .context("Missing partial decision")?;
-                    let child = partial.sibling(&d, decision)?;
+                    let child = partial.sibling(&d)?;
                     let section_child = Self::published_section(
                         w,
                         &records,
@@ -1328,7 +1370,7 @@ impl Session {
                     .decision
                     .as_deref()
                     .context("Missing partial decision")?;
-                let child = partial.sibling(&original, decision)?;
+                let child = partial.sibling(&original)?;
                 ensure!(
                     p.notes.contains(&(
                         child.path.clone(),

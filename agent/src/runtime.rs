@@ -2237,6 +2237,13 @@ impl Runtime {
                                         .any(|q| q.is_pending() && q.path == blocked[0].path)
                                 || (grounding::standalone_discussion(&m, path)
                                     || grounding::discussion_pair(&m, path)
+                                    || kind == "brd"
+                                        && blocked.iter().any(|b| {
+                                            crate::records::read(&self.workspace, &b.path)
+                                                .is_ok_and(|q| {
+                                                    s.pinned_split(&self.workspace, &q, citations)
+                                                })
+                                        })
                                     || (kind == "brd"
                                         && self.workspace.path(path)?.exists()
                                         && blocked.iter().all(|b| {
@@ -2258,6 +2265,11 @@ impl Runtime {
                                                     Some(grilling::Hold::Deferred) => true,
                                                     Some(grilling::Hold::Ambiguous) => {
                                                         !grounding::standalone_discussion(&m, path)
+                                                            || s.pinned_split(
+                                                                &self.workspace,
+                                                                &q,
+                                                                citations,
+                                                            )
                                                     }
                                                     None => false,
                                                 })
