@@ -24,6 +24,47 @@ pub(crate) fn risk_heading(language: &str) -> &'static str {
 
 pub const POLICY: &str = include_str!("../resources/prompts/reviewer/grounding.md");
 
+mod historical;
+
+// Both the system message and packet instructions participate in the digest.
+struct PolicyText {
+    grounding: &'static str,
+    pending: &'static str,
+    independent: &'static str,
+    product: &'static str,
+    first_discussion: &'static str,
+    capacity: &'static str,
+    windows: &'static str,
+    risk: &'static str,
+    advisory: &'static str,
+    design: &'static str,
+    packages: &'static str,
+    question: &'static str,
+    delivery: &'static str,
+    delivery_focused: &'static str,
+    decision_citation: &'static str,
+    capacity_review: &'static str,
+}
+
+const CURRENT: PolicyText = PolicyText {
+    grounding: POLICY,
+    pending: include_str!("../resources/prompts/reviewer/pending.md"),
+    independent: include_str!("../resources/prompts/reviewer/independent.md"),
+    product: include_str!("../resources/prompts/reviewer/product.md"),
+    first_discussion: include_str!("../resources/prompts/reviewer/first-discussion.md"),
+    capacity: include_str!("../resources/prompts/reviewer/capacity.md"),
+    windows: include_str!("../resources/prompts/reviewer/windows.md"),
+    risk: include_str!("../resources/prompts/reviewer/risk.md"),
+    advisory: include_str!("../resources/prompts/reviewer/advisory.md"),
+    design: include_str!("../resources/prompts/reviewer/design.md"),
+    packages: include_str!("../resources/prompts/reviewer/packages.md"),
+    question: include_str!("../resources/prompts/reviewer/question.md"),
+    delivery: crate::clarification::DELIVERY_POLICY,
+    delivery_focused: include_str!("../resources/prompts/reviewer/delivery-focused.md"),
+    decision_citation: include_str!("../resources/prompts/reviewer/decision-citation.md"),
+    capacity_review: include_str!("../resources/prompts/reviewer/capacity-review.md"),
+};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -1254,111 +1295,53 @@ impl Packet {
     }
 
     pub fn policy(&self) -> String {
+        self.render_policy(&CURRENT)
+    }
+
+    fn render_policy(&self, text: &PolicyText) -> String {
         let metadata = parse_note(&self.candidate).ok().map(|(m, _)| m);
-        let provisional = metadata
-            .as_ref()
-            .is_some_and(|m| m.get("pending_decisions").is_some());
-        let policy = if provisional {
-            format!(
-                include_str!("../resources/prompts/reviewer/pending.md"),
-                POLICY = POLICY
-            )
-        } else {
-            POLICY.to_owned()
-        };
-        let policy = match metadata.as_ref().and_then(|m| m["type"].as_str()) {
-            Some("brd" | "delivery_plan") => format!(
-                include_str!("../resources/prompts/reviewer/independent.md"),
-                policy = policy
-            ),
-            Some("pbi" | "testcase") => format!(
-                include_str!("../resources/prompts/reviewer/product.md"),
-                policy = policy
-            ),
-            _ => policy,
-        };
-        let policy = if self.first_discussion() {
-            format!(
-                include_str!("../resources/prompts/reviewer/first-discussion.md"),
-                policy = policy
-            )
-        } else {
-            policy
-        };
-        let policy = if provisional
-            && self.partial_line.is_some()
-            && parse_note(&self.candidate).is_ok_and(|(m, _)| standalone_discussion(&m, &self.path))
-        {
-            format!(
-                include_str!("../resources/prompts/reviewer/capacity.md"),
-                policy = policy
-            )
-        } else {
-            policy
-        };
-        let policy = if provisional
-            && self.partial_line.is_none()
-            && parse_note(&self.candidate).is_ok_and(|(m, _)| standalone_discussion(&m, &self.path))
-        {
-            format!(
-                include_str!("../resources/prompts/reviewer/windows.md"),
-                policy = policy
-            )
-        } else if self.partial_line.is_some() {
-            format!(
-                include_str!("../resources/prompts/reviewer/risk.md"),
-                policy = policy
-            )
-        } else {
-            policy
-        };
-        let policy = if parse_note(&self.candidate)
-            .is_ok_and(|(m, _)| m["type"] == "plan" && m["advisory_only"] == true)
-        {
-            format!(
-                include_str!("../resources/prompts/reviewer/advisory.md"),
-                policy = policy
-            )
-        } else {
-            policy
-        };
-        let policy = if provisional
-            && parse_note(&self.candidate)
-                .is_ok_and(|(m, _)| m["type"].as_str().and_then(design_parent).is_some())
-        {
-            format!(
-                "{policy} Separate proposed behavior, acceptance conditions and test designs from unresolved parent decisions. Classify statements explicitly leaving a decision open as unknown. Each supported unit needs original source evidence independent of the BRD. Require revision if a claim assumes any pending answer, including a specific unconfirmed entry point, routing, or authority."
-            )
-        } else {
-            policy
-        };
-        let policy = if parse_note(&self.candidate)
-            .is_ok_and(|(m, _)| m["type"] == "plan" && m["forecast_version"] == 1)
-        {
-            format!(
-                include_str!("../resources/prompts/reviewer/packages.md"),
-                policy = policy
-            )
-        } else {
-            policy
-        };
-        let policy = if self.sources.iter().any(Source::requires_decision_span) {
-            format!(
-                include_str!("../resources/prompts/reviewer/question.md"),
-                policy = policy
-            )
-        } else {
-            policy
-        };
-        if self.delivery_focused {
-            format!(
-                include_str!("../resources/prompts/reviewer/delivery-focused.md"),
-                policy = policy,
-                delivery = crate::clarification::DELIVERY_POLICY
-            )
-        } else {
-            policy
+        let meta = metadata.as_ref().unwrap_or(&Value::Null);
+        let kind = meta["type"].as_str();
+        let provisional = meta.get("pending_decisions").is_some();
+        let standalone = provisional && standalone_discussion(meta, &self.path);
+        let mut policy = text.grounding.to_owned();
+        if provisional {
+            policy.push_str(text.pending);
         }
+        match kind {
+            Some("brd" | "delivery_plan") => policy.push_str(text.independent),
+            Some("pbi" | "testcase") => policy.push_str(text.product),
+            _ => {}
+        }
+        if self.first_discussion() {
+            policy.push_str(text.first_discussion);
+        }
+        if self.partial_line.is_some() {
+            if standalone {
+                policy.push_str(text.capacity);
+            }
+            policy.push_str(text.risk);
+        } else if standalone {
+            policy.push_str(text.windows);
+        }
+        if kind == Some("plan") && meta["advisory_only"] == true {
+            policy.push_str(text.advisory);
+        }
+        if provisional && kind.and_then(design_parent).is_some() {
+            policy.push_str(text.design);
+        }
+        if kind == Some("plan") && meta["forecast_version"] == 1 {
+            policy.push_str(text.packages);
+        }
+        if self.sources.iter().any(Source::requires_decision_span) {
+            policy.push_str(text.question);
+        }
+        if self.delivery_focused {
+            policy.push('\n');
+            policy.push_str(text.delivery);
+            policy.push_str(text.delivery_focused);
+        }
+        policy
     }
     pub fn spec(&self) -> ToolSpec {
         let mut schema = self.authorization_spec();
@@ -1396,6 +1379,10 @@ impl Packet {
     /// The canonical packet retains paths and content pins. Only the wire copy
     /// needs short identifiers, ordered by the prepared source inventory.
     pub(crate) fn wire(&self) -> Result<Value> {
+        self.wire_for(&CURRENT)
+    }
+
+    fn wire_for(&self, text: &PolicyText) -> Result<Value> {
         let mut packet = serde_json::to_value(self)?;
         let bodies = self.decision_bodies();
         let meta = parse_note(&self.candidate)?.0;
@@ -1446,9 +1433,7 @@ impl Packet {
         });
         if !bodies.is_empty() {
             packet["decision_bodies"] = json!(bodies);
-            packet["decision_citation_rule"] = json!(include_str!(
-                "../resources/prompts/reviewer/decision-citation.md"
-            ));
+            packet["decision_citation_rule"] = json!(text.decision_citation);
         }
         let capacity_source = meta["capacity_source"].as_str();
         for (i, source) in packet["sources"]
@@ -1486,7 +1471,7 @@ impl Packet {
                 .context("Missing capacity scenario")?;
             let (_, _, lo, hi) =
                 crate::planning::discussion_input(&meta, &src.content, &self.document_language)?;
-            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"required_range":{"source_id":i+1,"start_line":lo,"end_line":hi},"instruction":include_str!("../resources/prompts/reviewer/capacity-review.md")});
+            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"required_range":{"source_id":i+1,"start_line":lo,"end_line":hi},"instruction":text.capacity_review});
         }
         if self.partial_line.is_some() {
             let (heading, expected, pending, source, line) = self.risk_suffix()?;
@@ -1499,9 +1484,22 @@ impl Packet {
         Ok(packet)
     }
     pub fn fingerprint(&self) -> Result<String> {
+        self.digest_with(&CURRENT)
+    }
+
+    // For completed saves and durably confirmed source journals only.
+    pub(crate) fn matches_recorded_digest(&self, digest: &str) -> Result<bool> {
+        Ok(self.fingerprint()? == digest || self.matches_previous_digest(digest)?)
+    }
+
+    pub(crate) fn matches_previous_digest(&self, digest: &str) -> Result<bool> {
+        Ok(self.digest_with(&historical::V029)? == digest)
+    }
+
+    fn digest_with(&self, text: &PolicyText) -> Result<String> {
         Ok(hash(
             serde_json::to_vec(
-                &json!({"policy":self.policy(),"packet":self.wire()?,"schema":self.authorization_spec().parameters}),
+                &json!({"policy":self.render_policy(text),"packet":self.wire_for(text)?,"schema":self.authorization_spec().parameters}),
             )?
             .as_slice(),
         ))

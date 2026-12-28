@@ -354,3 +354,48 @@ fn source_ids_are_packet_local_and_never_replace_quote_validation() {
         json!({"path":"interview.txt","quote":"The process uses email."});
     assert!(parse(&packet, review).is_err());
 }
+
+#[test]
+fn reviewer_example_and_decision_impact_match_the_packet_contract() {
+    let (mut packet, mut review) = fixture();
+    let source = "Interview\nThe process uses email.";
+    packet.sources[0].content = source.into();
+    packet.sources[0].sha256 = hash(source.as_bytes());
+    let policy = packet.policy();
+    let start = policy.find("{\"source_id\"").unwrap();
+    let example: Value = serde_json::Deserializer::from_str(&policy[start..])
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(example, json!({"source_id":1,"start_line":2,"end_line":2}));
+    assert!(policy.contains("1 ≤ start_line ≤ end_line ≤ source line_count"));
+    review["assessments"][1]["evidence"] = json!([example]);
+    review["assessments"][2]["evidence"] = json!([]);
+    review["findings"][0] = json!({"unit_id":3,"decision_impact":"wording","reason":"Remove the unverified absence claim. Email remains independently supported."});
+    review["decision"] = json!("revise_draft");
+    review["question"] = json!("");
+    review["body"] = json!("");
+    for focused in [false, true] {
+        packet.delivery_focused = focused;
+        let schema = packet.spec().parameters;
+        assert_eq!(
+            schema["properties"].get("decision_impact").is_some(),
+            focused
+        );
+        let correction = parse(&packet, review.clone()).unwrap();
+        assert!(matches!(
+            correction.decision,
+            grounding::Decision::ReviseDraft
+        ));
+        assert_eq!(
+            correction.assessments[1].evidence[0].quote,
+            "The process uses email."
+        );
+        let mut wrong = review.clone();
+        wrong["decision"] = json!("needs_clarification");
+        wrong["question"] = json!("Which validation exists?");
+        wrong["body"] = json!("Incidental implementation detail.");
+        assert!(parse(&packet, wrong).is_err());
+    }
+}

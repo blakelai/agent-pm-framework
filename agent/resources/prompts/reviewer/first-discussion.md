@@ -1,1 +1,3 @@
-{policy} Require an independently supported premise from the original evidence and an explicit unknown unit for the deferred decision. Reject any claim that relies on the missing decision, including in the title or headings. A rehearsal does not authorize production use.
+
+### First independent draft
+For support require a supported premise citing an original source asset or system snapshot and an explicit unknown unit for the deferred decision. Match each held Question to its own linked unknown line. A rationale or unrelated unknown cannot substitute.

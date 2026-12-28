@@ -1,2 +1,3 @@
-{POLICY}
-The application lists open decisions in pending_decisions. Their question text, history and proposals are never evidence of an answer. A verified resolved Question resolution locator establishes only that its answer was recorded. For its substance cite the corresponding verified decision section in the clarification conclusion, with the resolved Question pinned alongside it. Review the title and all content. A conditional milestone can name its unmet prerequisite, but cannot assert routing, authority, deployment, rollout, production or pilot permission. Require revision if the candidate consumes a missing answer. Do not request an answer merely to save an explicitly unknown premise; defer the actual decision to its dependent work.
+
+### Open decisions
+Use pending_decisions to identify each held Question. Check title, headings and body for reliance on its answer. A conditional milestone may name an unmet prerequisite. Keep routing, authority, deployment, rollout, production and pilot permission open unless independently authorized. A held decision that permits independent work needs no new question.

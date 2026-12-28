@@ -553,17 +553,11 @@ impl Session {
             let Some((asset, _, line)) = &p.partial_line else {
                 return false;
             };
-            p.path == path
-                && r.state == "completed"
-                && r.outcome == Some(grounding::ReviewOutcome::Supported)
-                && r.packet_sha256 == packet
-                && p.fingerprint().is_ok_and(|h| h == packet)
-                && r.candidate_sha256 == after
-                && p.candidate_sha256 == after
+            r.packet_sha256 == packet
+                && draft_history::supported_candidate(r, path, after).unwrap_or(false)
                 && p.pins().all(|(path, sha)| {
                     crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
                 })
-                && hash(p.candidate.as_bytes()) == after
                 && self.phase.estimate_keys().any(|key| {
                     self.phase.previous_basis(key).is_some_and(|b| {
                         !b.full

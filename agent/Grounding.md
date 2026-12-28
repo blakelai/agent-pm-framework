@@ -18,9 +18,20 @@ Before submitting an atomic requirement, link its supporting EVD records in the 
 
 The runtime follows versioned `sources` links through upstream documents to their original evidence, and includes captured user answers when a cited clarification record has valid answer provenance. Upstream generated prose is a claim to review, not independent authorization. The packet pins the candidate, source versions, document language, review policy and response schema. At most 64 sources, 256 KiB of candidate plus source content and 256 nonempty body lines are accepted; oversized packets fail without truncation.
 
-The packet also inventories every nonempty body line, including headings, tables, code and comments. The reviewer must assess each unit exactly once and explain all assertions within it. Supported units require literal quotations from supplied sources and a rationale connecting those quotations to the claims. Other classifications distinguish explicit unknowns, structural text without assertions, and items requiring clarification. Each finding names an unresolved unit by its packet ID, and every unresolved unit needs a finding. Several findings can select the same unit. The application attaches the full text of that unit from the pinned candidate, and the overall decision must agree with those findings. The runtime checks coverage, quote existence and consistency; it cannot prove that a quotation logically supports a claim or that the model classified the line correctly. Frontmatter remains in the complete candidate for review and is also checked by the existing draft contract; this line inventory covers the body.
+## Review vocabulary
 
-For a first BRD or conditional plan with deferred decisions, a supported review requires original evidence and an explicit `unknown` assessment. When a line links directly to a deferred Question, at least one line linked to that Question must be assessed as unknown. The diagnostic lists the linked candidate unit IDs. Separate mixed claims before resubmitting. A rationale alone cannot change a classification. Without an explicit mapping, the reviewer remains responsible for matching the unknown to the decision. No retry or publication is triggered.
+The Author supplies `write_draft.citations` using pinned paths or a `source_ref` from a read. The Reviewer receives numbered sources and cites physical line ranges in `evidence`. The application extracts and records the quotations. Check every supplied source, every nonempty Markdown body line and each additional package unit. Frontmatter stays visible for review and separate draft checks.
+
+| Field | Values and meaning |
+|---|---|
+| Assessment `classification` | `supported` covers every claim with independent evidence. `unknown` explicitly leaves a premise open. `structural` carries no assertion. `needs_clarification` marks a defect requiring a finding, including a removable claim. |
+| Finding `decision_impact` | `wording` preserves the authorized outcome through correction. `decision` identifies a material missing choice needed now. Delivery-focused review also allows `incidental_management` for administrative details that can remain unknown. |
+| Overall `decision` → recorded outcome | `supported` → `supported` with no findings. `revise_draft` → `revision_required` for corrections alone. `needs_clarification` → `human_decision` for a material choice, retaining separate corrections. Only delivery-focused review exposes top-level `decision_impact`. |
+| Other recorded outcomes | `invalid_response` records a failed response contract. `provider_failure` and `cancelled` track request failure and cancellation. None supplies a semantic verdict. |
+
+Every unresolved unit needs at least one finding. Each finding refers to exactly one such unit. The application attaches the candidate line. A verified answer is Published. Adoption pending continues until a current reviewed draft shows application of the decision (Reflected). Held Questions remain open. Continue independent work within those limits. Only actual confirmation satisfies a confirmation gate.
+
+For a first BRD or conditional plan with deferred decisions, a supported review requires original evidence and an explicit `unknown` assessment. When a line links directly to a deferred Question, at least one line linked to that Question must be assessed as unknown. The diagnostic lists the linked candidate unit IDs. Separate mixed claims before resubmitting. A rationale alone cannot change a classification. Without an explicit mapping, the reviewer remains responsible for matching the unknown to the decision. The application never manufactures an unknown assessment or publishes an answer from the review.
 
 A supported review permits the existing draft writer to run after the packet is checked again for changes. Ordinary authorized drafts save automatically. Request `--preview-drafts` to inspect each proposal before saving.
 
@@ -29,6 +40,10 @@ For BRD, PRD, requirement, PBI, testcase, plan, delivery_plan, glossary, design 
 A `draft_unchanged` response creates no save receipt. A `draft_revalidation_required` response means matching text lacks current review proof in this session. Inspect the file and supporting evidence independently. Neither response approves manual edits. Recheck downstream freshness after an upstream change. Update each affected draft only when its own content or evidence changes. Computed `REPORT-PLAN` snapshots remain under `pm plan`.
 
 The application records the selected candidate line for each finding. A review requiring an operator decision supplies an actual question and material request in the project language. The runtime creates and surfaces a scoped Question for that draft, keeps downstream work pending, cancels remaining parallel calls and pauses. No answer, owner, date or approval is invented. The user can supply the answer or explicitly continue independent work through the existing clarification workflow.
+
+## Upgrading reviewer guidance
+
+v0.2.10 verifies completed saves against the exact current or frozen v0.2.9 policy, packet and authorization schema. The historical comparison covers earlier matching contracts and the existing durably confirmed source journal recovery path. Current file and source pins still govern adoption. Missing evidence cannot be reconstructed from a digest. Unapplied previews and ordinary retries require current guidance. Discard obsolete pending work, reselect the target where applicable and obtain a fresh review.
 
 ## When a review can be repeated
 

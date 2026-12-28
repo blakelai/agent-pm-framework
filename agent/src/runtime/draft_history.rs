@@ -142,7 +142,10 @@ pub(super) fn supported_candidate(
         && r.candidate_sha256 == sha
         && r.packet.candidate_sha256 == sha
         && hash(r.packet.candidate.as_bytes()) == sha
-        && r.packet.fingerprint()? == r.packet_sha256)
+        // A historical digest can corroborate an existing ledger entry
+        // only when the saved response also reproduces the verdict.
+        && (r.packet.fingerprint()? == r.packet_sha256
+            || r.packet.matches_previous_digest(&r.packet_sha256)? && r.replay(&r.packet).is_ok()))
 }
 
 impl Session {
@@ -654,6 +657,55 @@ impl Session {
 #[cfg(test)]
 mod publication_window_tests {
     use super::*;
+    #[test]
+    fn recorded_support_does_not_authorize_a_new_dispatch() {
+        let data: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/source-journal-022.json"))
+                .unwrap();
+        let session: Session = serde_json::from_value(data["session"].clone()).unwrap();
+        let original = session.draft_reviews.last().unwrap();
+        let valid = |r: &grounding::Observation| {
+            supported_candidate(r, &original.packet.path, &original.candidate_sha256)
+                .unwrap_or(false)
+        };
+        assert!(valid(original));
+        assert_ne!(
+            original.packet_sha256,
+            original.packet.fingerprint().unwrap()
+        );
+        assert!(
+            original
+                .packet
+                .review_step(&[original], &original.execution_scopes, 0)
+                .is_err()
+        );
+        for defect in [
+            "source",
+            "pin",
+            "digest",
+            "response",
+            "assessment",
+            "candidate",
+            "scope",
+        ] {
+            let mut broken = original.clone();
+            match defect {
+                "source" => broken.packet.sources[0].content.push('!'),
+                "pin" => broken.packet.sources[0].sha256 = "0".repeat(64),
+                "digest" => broken.packet_sha256 = "0".repeat(64),
+                "response" => {
+                    broken.response.as_mut().unwrap()["calls"][0]["arguments"] = json!("{}")
+                }
+                "assessment" => broken.review.as_mut().unwrap().assessments[0]
+                    .rationale
+                    .push('!'),
+                "candidate" => broken.packet.candidate.push('!'),
+                _ => broken.packet.delivery_focused = !broken.packet.delivery_focused,
+            }
+            assert!(!valid(&broken), "{defect}");
+        }
+    }
+
     #[test]
     fn only_replay_source_renewals_after_the_published_revision() {
         // v1 saved, renewal #4 creates the published v2. Renewal #8

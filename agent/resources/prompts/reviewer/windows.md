@@ -1,1 +1,3 @@
-{policy} Review discussion windows only. Require a supported premise citing the exact published decision section, and an explicit unknown unit for the deferred decision. Reject settled sequence, assignments, approval or commitments. Cite independent original evidence for each supported unit.
+
+### Conditional discussion windows
+For support require a premise citing the matching published decision body and an explicit unknown unit for the deferred decision. Verify conditional windows against original evidence. Challenge settled sequence, assignments, approvals and commitments.

@@ -1484,6 +1484,19 @@ async fn server_with_hook(
                 .as_str()
                 .or_else(|| input["messages"][0]["content"].as_str())
                 .unwrap_or("");
+            if input["tools"]
+                .to_string()
+                .contains("submit_grounding_review")
+            {
+                eprintln!(
+                    "REVIEW {} {} {} {} {}",
+                    body.len(),
+                    instructions.split_whitespace().count(),
+                    instructions.len(),
+                    input["messages"].is_null(),
+                    input["tools"][0]["strict"]
+                );
+            }
             eprintln!(
                 "WIRE {} {} {} {}",
                 body.len(),
@@ -9782,7 +9795,13 @@ async fn first_provisional_pair_saves_reviewed_parent_and_conditional_plan_witho
     review_discussion(Discussion::Automatic, false, false, false).await;
 }
 
+#[tokio::test]
+async fn mixed_conditional_plan_exhausts_review_then_separate_unknown_saves_once() {
+    review_discussion(Discussion::Mixed, false, false, false).await;
+}
+
 enum Discussion {
+    Mixed,
     Automatic,
     UnrelatedUnknown(bool),
     Existing,
@@ -9796,6 +9815,7 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
     let first_pair = matches!(
         mode,
         Discussion::Automatic
+            | Discussion::Mixed
             | Discussion::FirstPair
             | Discussion::ChallengePair
             | Discussion::UnrelatedUnknown(_)
@@ -9870,7 +9890,7 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
             String::from_utf8(o.stdout).unwrap()
         }
     };
-    let automatic = matches!(mode, Discussion::Automatic);
+    let automatic = matches!(mode, Discussion::Automatic | Discussion::Mixed);
     if automatic || narrative {
         run(vec!["Review enrollment."]).await;
     } else {
@@ -9955,7 +9975,15 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
     assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
     assert_eq!(w.read(held).unwrap(), before);
     if first_pair {
-        let source = "Use synthetic data to rehearse registration and status checks.";
+        let padding = if matches!(mode, Discussion::Mixed) {
+            36
+        } else {
+            0
+        };
+        let source = &format!(
+            "{}Use synthetic data to rehearse registration and status checks.",
+            "\n".repeat(padding)
+        );
         let src = format!("01_Sources/Assets/{}.md", hash(source.as_bytes()));
         atomic_write(&w.path(&src).unwrap(), source.as_bytes()).unwrap();
         let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
@@ -9997,6 +10025,77 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"path":asset,"line":fixture_line(&w.read(&asset).unwrap(),decision)}));
+            let mixed_plan = matches!(mode, Discussion::Mixed) && path == plan;
+            if padding > 0 {
+                review["assessments"][1]["evidence"][0] = json!({"path":src,"line":37});
+            }
+            if mixed_plan {
+                // Same evidence and held Question. A single mixed line cannot
+                // supply both the supported premise and a separate unknown.
+                let mut mixed = args.clone();
+                mixed["content"] =
+                    json!(candidate.replace("\n\n[Production login]", " [Production login]"));
+                assert_ne!(mixed, args);
+                let mut missing = review.clone();
+                missing["assessments"].as_array_mut().unwrap().pop();
+                let mut reversed = missing.clone();
+                reversed["assessments"][1]["evidence"][0] =
+                    json!({"path":src,"start_line":36,"end_line":34});
+                queue.lock().unwrap().extend([
+                    chat("", vec![call(0, "mixed", "write_draft", mixed)]),
+                    chat(
+                        "",
+                        vec![call(0, "reversed", "submit_grounding_review", reversed)],
+                    ),
+                    chat(
+                        "",
+                        vec![call(0, "missing", "submit_grounding_review", missing)],
+                    ),
+                ]);
+                for (i, diagnostic) in ["36..34", "Attempts exhausted", "attempts exhausted"]
+                    .iter()
+                    .enumerate()
+                {
+                    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
+                    cmd.arg("--vault")
+                        .arg(&w.root)
+                        .args(["chat", "--session", &id, "--json"]);
+                    if i == 0 {
+                        cmd.arg("--independent");
+                    }
+                    let events = chat_json_output(cmd.output().await.unwrap(), 2, "failed");
+                    let last = events.last().unwrap();
+                    assert!(
+                        last["diagnostic"].as_str().unwrap().contains(diagnostic),
+                        "{last}"
+                    );
+                    if i == 1 {
+                        assert!(
+                            last["diagnostic"]
+                                .as_str()
+                                .unwrap()
+                                .contains("Explicitly retain the outstanding decision as unknown")
+                        );
+                    }
+                    assert_eq!(last["continuation"]["saved_drafts"], json!([]));
+                    let session = load();
+                    assert_eq!(session.draft_reviews.len(), if i == 0 { 2 } else { 3 });
+                    let failed = &session.draft_reviews[1..];
+                    assert!(
+                        failed
+                            .iter()
+                            .all(|r| r.packet_sha256 == failed[0].packet_sha256
+                                && r.candidate_sha256 == failed[0].candidate_sha256
+                                && r.execution_id == failed[0].execution_id
+                                && r.outcome
+                                    == Some(pm_agent::grounding::ReviewOutcome::InvalidResponse)
+                                && r.review.is_none())
+                    );
+                    assert!(session.draft_preview.is_none() && !w.path(path).unwrap().exists());
+                    assert_eq!(w.read(held).unwrap(), before);
+                }
+                run(vec!["--session", &id, "--discard-pending"]).await;
+            }
             if matches!(mode, Discussion::UnrelatedUnknown(_)) {
                 let mut wrong = args.clone();
                 wrong["content"] = json!(format!("{candidate}\nNotifications remain open.\n"));
@@ -10118,12 +10217,25 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 ),
                 chat("Still pending.", vec![]),
             ]);
-            run(vec!["--session", &id, "--independent"]).await;
+            if mixed_plan {
+                run(vec!["--session", &id]).await;
+            } else {
+                run(vec!["--session", &id, "--independent"]).await;
+            }
             let session = load();
             if automatic {
                 assert_eq!(session.status, Status::WaitingClarification, "{path}");
                 assert!(session.draft_preview.is_none());
-                assert_eq!(session.draft_reviews.len(), if path == brd { 1 } else { 2 });
+                assert_eq!(
+                    session.draft_reviews.len(),
+                    if path == brd {
+                        1
+                    } else if mixed_plan {
+                        4
+                    } else {
+                        2
+                    }
+                );
                 assert_eq!(
                     session.draft_reviews.last().unwrap().packet.candidate,
                     w.read(path).unwrap()
@@ -15836,7 +15948,16 @@ struct DecisionFixture<'a> {
 
 impl DecisionFixture<'_> {
     async fn chat(&self, args: &[&str], ok: bool) -> Value {
-        let o = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        self.chat_with(
+            std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")),
+            args,
+            ok,
+        )
+        .await
+    }
+
+    async fn chat_with(&self, bin: &std::ffi::OsStr, args: &[&str], ok: bool) -> Value {
+        let o = tokio::process::Command::new(bin)
             .arg("--vault")
             .arg(&self.w.root)
             .args(["chat", "--session", self.session, "--json"])
@@ -23040,6 +23161,28 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
             assert_eq!(w.read(path).unwrap(), before);
             assert_eq!(observed.lock().unwrap().len(), count + 2);
         }
+        // Optional cross-version run. Save the PRD with the old CLI, then
+        // carry an unapplied requirement preview across the same boundary.
+        let previous = std::env::var_os("PM_AGENT_PREVIOUS_REVIEW_CLI");
+        if let Some(bin) = previous.as_deref().filter(|_| i == 1) {
+            let n = observed.lock().unwrap().len();
+            queue.lock().unwrap().extend([
+                reply("write_draft", args.clone()),
+                reply("submit_grounding_review", review.clone()),
+            ]);
+            let old = cli
+                .chat_with(bin, &["--decision-draft", "revise", id, path], true)
+                .await;
+            let token = old["pending"]["preview_id"].as_str().unwrap();
+            cli.chat(&["--apply-draft", token], false).await;
+            assert_eq!(w.read(path).unwrap(), before);
+            assert_eq!(observed.lock().unwrap().len(), n + 2);
+            cli.chat(&["--deny"], true).await;
+        }
+        let bin = previous
+            .as_deref()
+            .filter(|_| i == 0)
+            .unwrap_or_else(|| std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")));
         let count = observed.lock().unwrap().len();
         let listing = cli.chat(&["--decision-draft", "list"], true).await;
         assert_eq!(
@@ -23057,7 +23200,7 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
             reply("submit_grounding_review", review),
         ]);
         let preview = cli
-            .chat(&["--decision-draft", "revise", id, path], true)
+            .chat_with(bin, &["--decision-draft", "revise", id, path], true)
             .await;
         assert_eq!(w.read(path).unwrap(), before);
         let token = preview["pending"]["preview_id"]
@@ -23079,7 +23222,7 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
                 assert_eq!(observed.lock().unwrap().len(), count + 2);
             }
         }
-        let saved = cli.chat(&["--apply-draft", token], true).await;
+        let saved = cli.chat_with(bin, &["--apply-draft", token], true).await;
         cli.chat(&["--apply-draft", token], false).await;
         let current: Session = rt.store.load(&s.id).unwrap();
         let bytes = w.read(path).unwrap();

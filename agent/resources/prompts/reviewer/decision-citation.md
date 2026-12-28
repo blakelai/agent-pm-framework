@@ -1,1 +1,1 @@
-For verified decisions quote only inside the matching decision_bodies interval (inclusive). Exclude both HTML marker lines, neighboring decisions and pending text. A locator records publication only. Do not infer additional scope or approval.
+Cite only lines inside the matching inclusive decision_bodies interval. Exclude HTML markers, neighboring decisions and pending text. Preserve the exact scope and approval limits.

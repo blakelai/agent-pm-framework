@@ -290,7 +290,7 @@ impl Journal {
             return Ok(false);
         }
         if fresh.packet.candidate == reviewed {
-            return Ok(fresh.packet.fingerprint()? == self.packet);
+            return fresh.packet.matches_recorded_digest(&self.packet);
         }
         let (mut meta, body) =
             crate::workspace::parse_note(tools::string(&fresh.args, "content")?)?;
@@ -298,8 +298,8 @@ impl Journal {
         meta["sources"] = updated["sources"].clone();
         let legacy = note(meta, &body)?;
         Ok(legacy == reviewed
-            && grounding::Packet::from_candidate(w, &fresh.args, legacy)?.fingerprint()?
-                == self.packet)
+            && grounding::Packet::from_candidate(w, &fresh.args, legacy)?
+                .matches_recorded_digest(&self.packet)?)
     }
 }
 
@@ -427,7 +427,12 @@ impl Runtime {
             last.execution_id.is_none(),
             "Invalid source review execution"
         );
-        s.replay_support(&last.packet, &a.review, &last.execution_scopes)?;
+        last.packet.confirmed_source_support(
+            &s.review_chain(&a.review)?,
+            &last.execution_scopes,
+            s.review_boundary(),
+            &journal.packet,
+        )?;
         let mut next = s.clone();
         next.phase.source_preview = None;
         next.phase.source_journal = None;

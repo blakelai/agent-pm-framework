@@ -107,7 +107,44 @@ impl Packet {
         scopes: &[Value],
         reviewed_after: usize,
     ) -> Result<ReviewStep<'a>> {
-        let digest = self.fingerprint()?;
+        self.step_for_policy(observations, scopes, reviewed_after, &CURRENT)
+    }
+
+    // Only a source journal with an existing durable confirmation can
+    // recover a replacement under the policy used for that confirmation.
+    pub(crate) fn confirmed_source_support(
+        &self,
+        observations: &[&Observation],
+        scopes: &[Value],
+        reviewed_after: usize,
+        digest: &str,
+    ) -> Result<()> {
+        let policy = if self.fingerprint()? == digest {
+            &CURRENT
+        } else {
+            &historical::V029
+        };
+        ensure!(
+            observations
+                .last()
+                .is_some_and(|r| r.packet_sha256 == digest)
+                && matches!(
+                    self.step_for_policy(observations, scopes, reviewed_after, policy)?,
+                    ReviewStep::Reuse(review) if matches!(review.decision, Decision::Supported)
+                ),
+            "Missing confirmed source support"
+        );
+        Ok(())
+    }
+
+    fn step_for_policy<'a>(
+        &self,
+        observations: &[&'a Observation],
+        scopes: &[Value],
+        reviewed_after: usize,
+        policy: &PolicyText,
+    ) -> Result<ReviewStep<'a>> {
+        let digest = self.digest_with(policy)?;
         let mut prior = observations.iter().copied();
         let Some(first) = prior.next() else {
             return Ok(ReviewStep::Request);
@@ -117,7 +154,7 @@ impl Packet {
                 r.packet_sha256 == digest
                     && r.execution_scopes == scopes
                     && r.request_number > reviewed_after
-                    && r.packet.fingerprint()? == digest
+                    && r.packet.digest_with(policy)? == digest
                     && r.candidate_sha256 == self.candidate_sha256,
                 "Review packet, steering or execution scope changed. Discard the pending draft and re-plan."
             );
