@@ -883,7 +883,7 @@ async fn deliver_under_hold(
     let pending = if let Some(e) = eligibility {
         format!("取消觸發與通知仍待決。 [[{q}]]\n\n{ELIGIBILITY} 仍待決。 [[{e}]]")
     } else if green {
-        format!("Eligibility? Still unknown. [[{q}]]")
+        format!("Eligibility? Still unknown. [`Question`](../{q})")
     } else {
         format!("Missing-number reprint remains unknown. [[{q}]]")
     };
@@ -950,6 +950,9 @@ async fn deliver_under_hold(
                 substitutes.extend([
                     format!("QA unknown. ![Eligibility?](image.png) [[{q}]]"),
                     format!("Eligibility? Unknown. [](../{q})"),
+                    format!("Eligibility? Unknown. [&#8203;](../{q})"),
+                    format!("Eligibility? Unknown. [\u{200b}](../{q})"),
+                    format!("<span hidden>Eligibility?</span> Unknown. [[{q}]]"),
                     format!("Eligibility? Unknown. [![link](image.png)](../{q})"),
                 ]);
             }
@@ -1056,7 +1059,12 @@ async fn deliver_under_hold(
                         .iter()
                         .any(|row| row["question_sha256"] == pin(&held.path)["sha256"])
                 );
-                assert!(saved.contains(&format!("[[{}]]", held.path)));
+                let link = if green && eligibility.is_none() {
+                    format!("[`Question`](../{})", held.path)
+                } else {
+                    format!("[[{}]]", held.path)
+                };
+                assert!(saved.contains(&link));
             }
         }
         if path == brd {
@@ -1157,6 +1165,24 @@ async fn reviewer_publication_rejects_missing_or_replaced_metadata() {
 }
 
 #[tokio::test]
+async fn reviewer_publication_rejects_expanded_scope() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for case in ["extra_id", "project"] {
+            reviewer_publication(&protocol, case).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn reviewer_publication_disjoint_unanswered() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        reviewer_publication(&protocol, "shared").await;
+        reviewer_publication(&protocol, "overlap").await;
+        reviewer_publication(&protocol, "disjoint").await;
+    }
+}
+
+#[tokio::test]
 async fn reviewer_publication_redefer_requires_its_own_sibling() {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
         reviewer_publication(&protocol, "alternative").await;
@@ -1218,6 +1244,106 @@ async fn reviewer_publication(protocol: &Protocol, case: &str) {
     let start = load();
     let q = &start.questions[0].path;
     let (mut meta, body) = workspace::parse_note(&w.read(q).unwrap()).unwrap();
+    if matches!(case, "disjoint" | "shared" | "overlap") {
+        let other = "01_Sources/Assets/other.md";
+        atomic_write(&w.path(other).unwrap(), b"Independent").unwrap();
+        let other = if case == "shared" { input } else { other };
+        let print = if case == "overlap" {
+            target
+        } else {
+            "04_Requirements/BRD-PRINT.md"
+        };
+        let ask = json!({"question":"Which printer?","body":format!("See [[{other}]]."),"decision_impact":"decision","blocking_scope":"records","affected_paths":[print]});
+        queue.lock().unwrap().push_back(fixture_reply(
+            protocol,
+            "",
+            vec![call(0, "print", "ask_clarification", ask)],
+        ));
+        cli(vec!["--session", &id, "--independent"], true).await;
+        let opened = load();
+        assert_eq!(opened.questions.len(), 3);
+        let printer = &opened.questions[2].path;
+        let answer = "Use printer A.";
+        queue.lock().unwrap().extend([
+            fixture_reply(
+                protocol,
+                "",
+                vec![call(
+                    0,
+                    "record",
+                    "resolve_clarification",
+                    json!({"path":printer,"disposition":"decision","resolution":answer}),
+                )],
+            ),
+            fixture_reply(protocol, "Pending.", vec![]),
+        ]);
+        cli(vec!["--session", &id, "--answer", printer, answer], true).await;
+        atomic_write(&w.path(input).unwrap(), b"Changed").unwrap();
+        if case != "disjoint" {
+            let error = cli(vec!["--session", &id, "--finish-grilling"], false).await;
+            assert!(
+                error.contains(if case == "shared" {
+                    input
+                } else {
+                    "shares the staged scope"
+                }),
+                "{error}"
+            );
+            assert!(!load().questions[2].resolved);
+            server.abort();
+            return;
+        }
+        let preview = cli(vec!["--session", &id, "--finish-grilling"], true).await;
+        assert!(
+            preview.contains(answer)
+                && preview.contains("Needs fresh review")
+                && !preview.contains(input),
+            "{preview}"
+        );
+        let confirm = || {
+            vec![
+                "--session",
+                id.as_str(),
+                "--finish-grilling",
+                preview.split_whitespace().last().unwrap(),
+            ]
+        };
+        atomic_write(&w.path(input).unwrap(), b"Input").unwrap();
+        assert!(cli(confirm(), false).await.contains("Preview changed"));
+        atomic_write(&w.path(input).unwrap(), b"Changed").unwrap();
+        cli(confirm(), true).await;
+        let saved = load();
+        assert!(saved.questions[2].resolved && saved.questions[..2].iter().all(|q| !q.resolved));
+        let rows = serde_json::to_value(saved.clarification_receipts(&w).unwrap()).unwrap();
+        assert_eq!(rows[2]["state"], "published", "{rows}");
+        assert!(
+            rows.as_array().unwrap()[..2]
+                .iter()
+                .all(|r| r["state"] == "stale_or_changed"),
+            "{rows}"
+        );
+        server.abort();
+        return;
+    }
+    if matches!(case, "extra_id" | "project") {
+        if case == "extra_id" {
+            let independent=note(json!({"type":"brd","id":"BRD-INDEPENDENT","language":w.language().unwrap(),"title":"Independent","version":1,"doc_status":"draft"}),"# Independent").unwrap();
+            atomic_write(
+                &w.path("04_Requirements/BRD-INDEPENDENT.md").unwrap(),
+                independent.as_bytes(),
+            )
+            .unwrap();
+            meta["affected_ids"] = json!(["BRD-INDEPENDENT"]);
+        } else {
+            meta["blocking_scope"] = json!("project");
+            meta["affected_paths"] = json!([]);
+        }
+        atomic_write(
+            &w.path(q).unwrap(),
+            note(meta.clone(), &body).unwrap().as_bytes(),
+        )
+        .unwrap();
+    }
     if case == "missing" || case == "replaced" {
         assert!(
             meta.as_object_mut()
@@ -1255,7 +1381,11 @@ async fn reviewer_publication(protocol: &Protocol, case: &str) {
         (
             q,
             WAIT_REPLY,
-            json!({"disposition":"partial_decision","resolution":WAIT_REPLY,"unresolved":"取消觸發與通知"}),
+            if matches!(case, "extra_id" | "project") {
+                json!({"disposition":"decision","resolution":WAIT_REPLY})
+            } else {
+                json!({"disposition":"partial_decision","resolution":WAIT_REPLY,"unresolved":"取消觸發與通知"})
+            },
         ),
     ] {
         let mut args = args;

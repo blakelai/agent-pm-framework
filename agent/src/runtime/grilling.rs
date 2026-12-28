@@ -229,11 +229,30 @@ struct Publication {
     // Older journals have no postimage and receive no exception to source pins.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     postimages: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    refresh: BTreeSet<String>,
     path: String,
     text: String,
     pins: BTreeMap<String, String>,
     questions: Vec<(String, String)>,
     notes: Vec<(String, String, String)>,
+}
+
+impl Publication {
+    fn digest(&self, session: &Session) -> Result<String> {
+        let fields = (
+            &session.id,
+            &self.questions,
+            &self.text,
+            &session.phase.replies,
+        );
+        // Keep the original digest for normal and interrupted legacy rounds.
+        Ok(hash(&if self.refresh.is_empty() {
+            serde_json::to_vec(&fields)?
+        } else {
+            serde_json::to_vec(&(fields, &self.refresh))?
+        }))
+    }
 }
 
 impl Phase {
@@ -975,6 +994,7 @@ impl Session {
                 }
                 ensure!(original == Some(&d.hash), "Changed question");
                 if d.metadata["workflow_status"] == "open" {
+                    ReviewedSources::current(w, d)?;
                     return Ok(ClarificationReceipt::Unresolved {
                         question: path.clone(),
                     });
@@ -1146,6 +1166,8 @@ impl Session {
         let calls = store.calls(&self.id)?;
         let mut decisions = String::new();
         let mut unresolved = String::new();
+        let mut refresh = BTreeSet::new();
+        let mut excluded = BTreeSet::new();
         let mut notes = Vec::new();
         let mut questions = Vec::new();
         for q in &self.questions {
@@ -1165,7 +1187,23 @@ impl Session {
             if d.metadata.get("clarification_schema").is_some() {
                 clarification::scope(&records, &d.metadata)?;
             }
-            self.verify_question_origin(&calls, &d)?;
+            let origin = self.verify_question_origin(&calls, &d)?;
+            if !self.phase.has_reply(&q.path)
+                && q.answer.is_none()
+                && d.metadata["answer_path"].is_null()
+                && let Some(sources) = origin
+                && sources.drifted(w)?
+            {
+                // Keep the exact Question in the preview but never cite its
+                // stale evidence. The confirmed set is bound to the journal.
+                self.check_independent_replies(&records, &d)?;
+                excluded.extend(sources.pins().map(|(path, _)| path.clone()));
+                excluded.insert(d.path.clone());
+                refresh.insert(d.path.clone());
+                unresolved += &format!("**Needs fresh review / 需重新審查** — [[{}]]\n\n", d.path);
+                questions.push((d.path, d.hash));
+                continue;
+            }
             clarification::draft_context::pin_originals(w, &d, &mut pins)?;
             let section =
                 Self::published_section(w, &records, &d, &mut pins, publication::Purpose::Current)?;
@@ -1294,17 +1332,27 @@ impl Session {
             text.len() as u64 <= crate::workspace::MAX_FILE,
             "Conclusion exceeds the Vault file limit; shorten the staged decisions"
         );
-        let digest = hash(
-            serde_json::to_vec(&(&self.id, &questions, &text, &self.phase.replies))?.as_slice(),
-        );
-        Ok(Publication {
+        if !refresh.is_empty() {
+            ensure!(!notes.is_empty(), "No independent decision to publish");
+            for path in excluded {
+                ensure!(
+                    !pins.contains_key(&path),
+                    "Shared stale Reviewer evidence: {path}"
+                );
+            }
+        }
+        let mut publication = Publication {
             postimages: BTreeMap::new(),
-            path: format!("01_Sources/Assets/CLARIFICATION-{digest}.md"),
+            refresh,
+            path: String::new(),
             text,
             pins,
             questions,
             notes,
-        })
+        };
+        let digest = publication.digest(self)?;
+        publication.path = format!("01_Sources/Assets/CLARIFICATION-{digest}.md");
+        Ok(publication)
     }
 
     fn phase_idle(&self, store: &Store) -> Result<bool> {
@@ -1426,12 +1474,7 @@ impl Session {
             ensure!(w.read(&p.path)? == p.text, "Published conclusion changed");
         }
         ensure!(
-            hash(&serde_json::to_vec(&(
-                &self.id,
-                &p.questions,
-                &p.text,
-                &self.phase.replies
-            ))?) == digest,
+            p.digest(self)? == digest,
             "Publication no longer matches the confirmed preview"
         );
         let mut writes = Vec::new();
@@ -1483,7 +1526,17 @@ impl Session {
             };
             if recovering {
                 if !children.contains_key(path) {
-                    self.verify_question_origin(&calls, &d)?;
+                    let origin = self.verify_question_origin(&calls, &d)?;
+                    if p.refresh.contains(path) {
+                        ensure!(
+                            origin.is_some()
+                                && !self.phase.has_reply(path)
+                                && d.hash == *expected
+                                && !p.notes.iter().any(|(q, _, _)| q == path),
+                            "Changed unanswered Question: {path}"
+                        );
+                        continue;
+                    }
                 }
                 for (source, digest) in ReviewedSources::current(w, &d)?.pins() {
                     ensure!(

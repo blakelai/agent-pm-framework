@@ -39,6 +39,16 @@ impl ReviewedSources {
         Ok(())
     }
 
+    // Only an observed version mismatch is deferrable. A missing or
+    // malformed proof and unreadable evidence remain hard errors.
+    pub(super) fn drifted(&self, w: &Workspace) -> Result<bool> {
+        let mut changed = false;
+        for (path, expected) in self.pins() {
+            changed |= crate::sources::citation_digest(w, path)? != *expected;
+        }
+        Ok(changed)
+    }
+
     pub(super) fn current(w: &Workspace, d: &Document) -> Result<Self> {
         let pins: Self = serde_json::from_value(d.metadata.clone())?;
         for (path, digest) in &pins.reviewed_sources {
@@ -97,13 +107,36 @@ fn created(raw: &str, path: &str) -> Option<Value> {
 }
 
 impl Session {
+    // Reuse the full dependency graph, including ID bindings and descendants.
+    pub(super) fn check_independent_replies(
+        &self,
+        records: &records::Records,
+        d: &Document,
+    ) -> Result<()> {
+        let scope = clarification::affected_for_work(records, d, &BTreeSet::new())?;
+        for path in self.phase.replies.keys() {
+            let other = records::read(&records.workspace, path)?;
+            let targets = clarification::affected_for_work(records, &other, &BTreeSet::new())?;
+            ensure!(
+                !scope.is_empty()
+                    && !scope.contains_key("*")
+                    && !targets.is_empty()
+                    && !targets.contains_key("*")
+                    && !targets.keys().any(|key| scope.contains_key(key)),
+                "Stale Reviewer Question shares the staged scope: {}",
+                d.path
+            );
+        }
+        Ok(())
+    }
+
     // Authenticate new publications, including resumed journals. Previously
     // committed sections are instead verified from their exact recorded bytes.
     pub(super) fn verify_question_origin(
         &self,
         calls: &[crate::store::CallRecord],
         d: &Document,
-    ) -> Result<()> {
+    ) -> Result<Option<ReviewedSources>> {
         let mut ledger = calls
             .iter()
             .filter(|c| c.name == "write_draft")
@@ -124,7 +157,7 @@ impl Session {
                 history.next().is_none(),
                 "Missing Reviewer creation receipt"
             );
-            return Ok(());
+            return Ok(None);
         };
         let (i, wire, result) = history.next().context("Missing original Reviewer result")?;
         let execution = call.call_id.as_str();
@@ -153,6 +186,8 @@ impl Session {
                 && last.call_id == wire
                 && receipt["packet_sha256"] == last.packet_sha256
                 && packet.candidate_sha256 == hash(packet.candidate.as_bytes())
+                && d.metadata["blocking_scope"] == "records"
+                && d.metadata["affected_ids"] == json!([])
                 && d.metadata["affected_paths"] == json!([packet.path]),
             "Changed Reviewer Question scope"
         );
@@ -161,6 +196,7 @@ impl Session {
         else {
             bail!("Missing completed Reviewer judgment")
         };
+        let sources = ReviewedSources::from_packet(packet);
         ensure!(
             matches!(review.decision, grounding::Decision::NeedsClarification)
                 && receipt["findings"] == json!(review.findings)
@@ -168,10 +204,9 @@ impl Session {
                     .questions
                     .iter()
                     .any(|q| q.path == d.path && q.question == d.title)
-                && ReviewedSources::from_packet(packet)
-                    == serde_json::from_value(d.metadata.clone())?,
+                && sources == serde_json::from_value(d.metadata.clone())?,
             "Missing or altered Reviewer source versions. Obtain a fresh review before publication."
         );
-        Ok(())
+        Ok(Some(sources))
     }
 }

@@ -1894,6 +1894,7 @@ fn check_deferred_units(
     let mut linked = BTreeMap::<String, BTreeSet<usize>>::new();
     let mut visible = BTreeMap::<usize, String>::new();
     let mut in_link = false;
+    let mut raw_html = BTreeSet::new();
     let mut image_depth = 0usize;
     let mut link_target = None;
     let mut label_visible = false;
@@ -1925,9 +1926,22 @@ fn check_deferred_units(
                 }
             }
             Event::Text(text) | Event::Code(text) if in_link => {
-                label_visible |= !text.trim().is_empty();
+                label_visible |= text.chars().any(|c| {
+                    c.is_alphanumeric()
+                        && unicode_width::UnicodeWidthChar::width(c).is_some_and(|w| w > 0)
+                });
             }
-            Event::Text(text) if !in_link && standalone.is_some() => {
+            // Only plain Markdown can establish the required visible unit.
+            // Do not attempt to infer presentation from HTML attributes.
+            Event::Html(_) | Event::InlineHtml(_) if standalone.is_some() => {
+                if let Some(span) = prose.source_range(range.clone()) {
+                    raw_html.extend(
+                        starts.partition_point(|offset| *offset <= span.start)
+                            ..=starts.partition_point(|offset| *offset < span.end),
+                    );
+                }
+            }
+            Event::Text(text) | Event::Code(text) if standalone.is_some() => {
                 if let Some(span) = prose.source_range(range.clone()) {
                     let unit = starts.partition_point(|offset| *offset <= span.start);
                     visible.entry(unit).or_default().push_str(text);
@@ -1990,7 +2004,8 @@ fn check_deferred_units(
                     && linked.get(&source.path).is_some_and(|units| units
                         .intersection(&unknown)
                         .any(|unit| {
-                            visible.get(unit).is_some_and(|line| line.contains(&scope))
+                            !raw_html.contains(unit)
+                                && visible.get(unit).is_some_and(|line| line.contains(&scope))
                                 && !linked.iter().any(|(path, ids)| {
                                     path != &source.path
                                         && ids.contains(unit)
