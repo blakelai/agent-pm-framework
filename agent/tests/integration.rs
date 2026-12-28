@@ -14962,10 +14962,8 @@ async fn greenfield_create(case: RevisionFixture) {
             // CI exercises the same integrity gate with changed Vault guidance.
             let previous = std::env::var_os("PM_AGENT_029_CLI");
             let old = if let Some(cli) = previous {
-                let out = tokio::process::Command::new(cli)
-                    .arg("--vault")
-                    .arg(&w.root)
-                    .args(["chat", "--session", &s.id, "--json"])
+                let out = author_guidance::chat_command(&cli, &w)
+                    .args(["--session", &s.id, "--json"])
                     .args(select)
                     .output()
                     .await

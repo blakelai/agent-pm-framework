@@ -1,5 +1,14 @@
 use super::*;
 
+pub(super) fn chat_command(binary: &std::ffi::OsStr, w: &Workspace) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.arg("--vault").arg(&w.root).arg("chat").env(
+        "PM_AGENT_GLOBAL_CONFIG",
+        w.root.join(".pm-agent/test-global.toml"),
+    );
+    cmd
+}
+
 fn instructions(request: &Value) -> &str {
     request["instructions"]
         .as_str()
@@ -39,11 +48,8 @@ async fn print_scope_and_publication_on_continue() {
             let current = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent"));
             let previous = std::env::var_os("PM_AGENT_029_CLI").filter(|_| both);
             let run = |binary: &std::ffi::OsStr, args: Vec<&str>| {
-                let mut cmd = tokio::process::Command::new(binary);
-                cmd.arg("--vault").arg(&w.root).arg("chat").args(args).env(
-                    "PM_AGENT_GLOBAL_CONFIG",
-                    w.root.join(".pm-agent/test-global.toml"),
-                );
+                let mut cmd = chat_command(binary, &w);
+                cmd.args(args);
                 async move {
                     let out = cmd.output().await.unwrap();
                     assert!(out.status.success(), "{out:?}");
@@ -130,6 +136,9 @@ async fn print_scope_and_publication_on_continue() {
                     run(current, vec!["--session", &id]).await;
                     let requests = requests.lock().unwrap();
                     assert_eq!(requests.len(), count + 1);
+                    let projected = requests[count].to_string();
+                    assert!(projected.contains("current_receipt"));
+                    assert!(!projected.contains("staged_for_phase_review"));
                     let current = instructions(&requests[count]);
                     assert!(current.contains("Adoption pending"));
                     assert!(current.contains("Do not ask again or request /finish-grilling"));
