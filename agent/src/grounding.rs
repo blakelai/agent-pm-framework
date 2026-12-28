@@ -1866,6 +1866,8 @@ pub(crate) fn check_plan_holds(
     Ok(())
 }
 
+type HeldRemainder<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
 // Only explicit local links can narrow the existing unknown-unit guard.
 // A link identifies a candidate line for review. It never proves the claim.
 fn check_deferred_units(
@@ -1873,7 +1875,7 @@ fn check_deferred_units(
     metadata: &Value,
     body: &str,
     review: &Review,
-    standalone: Option<&dyn Fn(&str) -> Option<String>>,
+    standalone: Option<&HeldRemainder<'_>>,
 ) -> Result<()> {
     use pulldown_cmark::{Event, Tag};
     let parent = std::path::Path::new(&packet.path)
