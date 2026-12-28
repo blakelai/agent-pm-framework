@@ -76,16 +76,6 @@ pub struct DiffLine {
     pub text: String,
 }
 
-pub(crate) fn dependency_fields(kind: &str) -> &'static [&'static str] {
-    match kind {
-        "brd" | "prd" | "requirement" => &["parents"],
-        "pbi" => &["parents", "satisfies", "origins", "depends_on"],
-        "testcase" => &["requirements"],
-        "test_run" => &["cases"],
-        _ => &[],
-    }
-}
-
 pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<String>)> {
     let bypath: BTreeMap<_, _> = records
         .active
@@ -110,8 +100,9 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 }
             }
         }
-        for field in dependency_fields(&d.kind) {
-            let Some(value) = d.metadata.get(*field).filter(|v| !v.is_null()) else {
+        for relation in crate::traceability::dependencies(&d.kind) {
+            let field = relation.field();
+            let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
                 continue;
             };
             let Some(items) = value.as_array() else {
@@ -141,19 +132,7 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
             }
         }
         // Agent draft citations use exact paths, independently of Wiki links.
-        for path in d.metadata["evidence_paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .chain(
-                d.metadata["sources"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| s["resource"].as_str()),
-            )
-        {
+        for path in crate::traceability::recorded_paths(&d.metadata) {
             if let Some(target) = bypath.get(path) {
                 refs.insert(target.to_string(), format!("recorded source path {path}"));
             }
@@ -186,14 +165,12 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
             }
         }
         if d.kind == "evidence" {
-            for (field, prefix, expected) in [
-                ("source_id", "", "source"),
-                ("repo_id", "REPO-", "repository"),
-            ] {
-                if let Some(value) = d.metadata.get(field) {
-                    let target = value.as_str().map(|s| format!("{prefix}{s}"));
-                    match target.and_then(|t| records.by_id(&t).ok()) {
-                        Some(t) if t.kind == expected => {
+            use crate::traceability::{Relation, provenance};
+            for relation in [Relation::Source, Relation::Repository] {
+                let field = relation.field();
+                if d.metadata.get(field).is_some() {
+                    match provenance(records, d, relation) {
+                        Ok(t) => {
                             refs.insert(t.id.clone().unwrap(), format!("evidence {field}"));
                         }
                         _ => {

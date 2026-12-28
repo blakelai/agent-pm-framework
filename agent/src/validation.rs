@@ -463,12 +463,7 @@ fn pbi(
             "Feature/migration work needs atomic requirements",
         );
     }
-    let allowed: &[&str] = match work {
-        "bug" => &["issue", "requirement"],
-        "enabler" => ENABLER_ORIGINS,
-        "spike" => &["question"],
-        _ => &[],
-    };
+    let allowed = traceability::Relation::Origins.expected(d);
     if !allowed.is_empty() {
         findings.check(
             "WORK_ORIGIN",
@@ -964,12 +959,7 @@ fn inspect_record(
                 records::evidence_links(kind, m),
             )
             .unwrap_or_default();
-        let expected: &[&str] = match kind {
-            "prd" => &["brd"],
-            "requirement" => &["prd"],
-            "pbi" if m["work_type"] == "feature" || m["work_type"] == "migration" => &["prd"],
-            _ => &[],
-        };
+        let expected = traceability::Relation::Parents.expected(d);
         let parents = json!(m["parents"].as_array().cloned().unwrap_or_default());
         if !expected.is_empty() && parents.as_array().unwrap().is_empty() {
             findings.error(
@@ -1227,34 +1217,20 @@ fn change_references(
                 .filter_map(|(id, _)| records.by_id(&id).ok().map(|p| p.path.clone())),
         );
     }
-    paths.extend(
-        meta["evidence_paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-    );
-    paths.extend(
-        meta["sources"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|source| source["resource"].as_str())
-            .map(str::to_owned),
-    );
-    for field in crate::inspection::dependency_fields(&document.kind) {
+    paths.extend(traceability::recorded_paths(meta).map(str::to_owned));
+    for relation in traceability::dependencies(&document.kind) {
+        let field = relation.field();
         if let Some(targets) = checks.check(
             "DEPENDENCY",
             &document.path,
-            records.targets(meta.get(*field).filter(|v| !v.is_null()), &[]),
+            records.targets(meta.get(field).filter(|v| !v.is_null()), &[]),
         ) {
             paths.extend(targets.into_iter().map(|d| d.path));
         } else {
             // An unusable record still owns its path. Retain identifiable edges
             // even when one member makes the typed dependency list fail.
             paths.extend(
-                meta[*field]
+                meta[field]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -1309,16 +1285,10 @@ pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTre
         );
     }
     if d.kind == "evidence" {
-        for (field, prefix, kind) in [
-            ("source_id", "", "source"),
-            ("repo_id", "REPO-", "repository"),
-        ] {
-            if let Some(value) = d.metadata.get(field) {
-                let id = value
-                    .as_str()
-                    .context("Evidence dependency must be a string")?;
-                let doc = records.by_id(&format!("{prefix}{id}"))?;
-                ensure!(doc.kind == kind, "Invalid evidence dependency: {field}");
+        use traceability::Relation;
+        for relation in [Relation::Source, Relation::Repository] {
+            if d.metadata.get(relation.field()).is_some() {
+                let doc = traceability::provenance(records, d, relation)?;
                 paths.insert(doc.path.clone());
             }
         }

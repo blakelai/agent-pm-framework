@@ -1,9 +1,12 @@
+mod resolver;
 use crate::{
     records::{self, Records, fingerprint, positive_version, truth},
     workspace::Document,
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
+pub use resolver::{LinkError, Pin, Relation, Step, lineage};
+pub(crate) use resolver::{dependencies, digest, provenance, recorded_paths, source_paths};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,23 +75,21 @@ fn case_criterion(
     requirements: &[Document],
     entry: &Value,
 ) -> Result<(String, String)> {
-    let (id, ac) = entry
-        .as_str()
-        .and_then(|s| s.split_once('#'))
-        .context("Use PBI-ID#AC-01 in covers_ac")?;
-    let pbi = records.by_id(id)?;
-    anyhow::ensure!(
-        pbi.kind == "pbi" && declared_criteria(&pbi.body).contains(ac),
-        "Unknown acceptance criterion {id}#{ac}"
-    );
-    let satisfies = records.targets(pbi.metadata.get("satisfies"), &["requirement"])?;
+    let (pbi, ac) = resolver::criterion(records, entry.as_str(), false)?;
+    check_overlap(records, requirements, pbi)?;
+    Ok((pbi.id.clone().unwrap(), ac.to_owned()))
+}
+
+fn check_overlap(records: &Records, requirements: &[Document], pbi: &Document) -> Result<()> {
+    let id = pbi.id.as_deref().unwrap();
+    let satisfies = Relation::Satisfies.targets(records, pbi)?;
     anyhow::ensure!(
         requirements
             .iter()
             .any(|r| satisfies.iter().any(|s| s.path == r.path)),
         "Test case and PBI must share a requirement: TC.requirements must overlap {id}.satisfies. origins alone do not qualify. For an origin-only enabler record inspectable acceptance and DoD evidence at completion; do not invent a requirement."
     );
-    Ok((id.to_owned(), ac.to_owned()))
+    Ok(())
 }
 
 type Designs = BTreeMap<String, BTreeSet<String>>;
@@ -137,8 +138,7 @@ impl AcceptanceFacts {
                 continue;
             }
             let result = (|| -> Result<()> {
-                let requirements =
-                    records.targets(case.metadata.get("requirements"), &["requirement"])?;
+                let requirements = Relation::Requirements.targets(records, case)?;
                 let id = case.id.as_ref().context("Missing TC ID")?;
                 records.by_id(id)?;
                 for entry in raw.as_array().context("covers_ac must be a list")? {
@@ -263,8 +263,8 @@ fn check_legacy_case(records: &Records, pbi: &Document, ac: &str, tc: &str) -> R
             "Legacy mapping conflicts with TC covers_ac"
         );
     }
-    let reqs = records.targets(pbi.metadata.get("satisfies"), &["requirement"])?;
-    let tested = records.targets(case.metadata.get("requirements"), &["requirement"])?;
+    let reqs = Relation::Satisfies.targets(records, pbi)?;
+    let tested = Relation::Requirements.targets(records, case)?;
     anyhow::ensure!(
         reqs.is_empty() || reqs.iter().any(|r| tested.iter().any(|t| t.path == r.path)),
         "Legacy case tests a different requirement"
@@ -292,7 +292,7 @@ pub fn latest_results_from(
     }
     let mut needed = BTreeMap::new();
     for case in cases {
-        let covered = records.targets(case.metadata.get("requirements"), &["requirement"])?;
+        let covered = Relation::Requirements.targets(records, case)?;
         needed.insert(
             case.id.as_deref().unwrap(),
             covered
@@ -338,7 +338,7 @@ pub fn latest_results_from(
                     .context("Requirement version token must be a string")
             })
             .collect::<Result<_>>()?;
-        for case in records.targets(m.get("cases"), &["testcase"])? {
+        for case in Relation::Cases.targets(records, d)? {
             let id = case.id.as_deref().unwrap();
             let Some(required) = needed.get(id).filter(|s| !s.is_empty()) else {
                 continue;
@@ -368,13 +368,13 @@ pub fn evidence_for(records: &Records, req: &Document) -> Result<Coverage> {
     let id = req.id.as_deref().context("Requirement needs an id")?;
     let (mut pbis, mut cases) = (vec![], vec![]);
     for d in &records.active {
-        let field = match d.kind.as_str() {
-            "pbi" => "satisfies",
-            "testcase" => "requirements",
+        let relation = match d.kind.as_str() {
+            "pbi" => Relation::Satisfies,
+            "testcase" => Relation::Requirements,
             _ => continue,
         };
-        if records
-            .targets(d.metadata.get(field), &["requirement"])?
+        if relation
+            .targets(records, d)?
             .iter()
             .any(|target| target.id.as_deref() == Some(id))
         {
@@ -449,7 +449,7 @@ pub fn report(records: &Records) -> Result<Value> {
         let Some(id) = &pbi.id else { continue };
         let work = pbi.metadata["work_type"].as_str().unwrap_or("");
         let required = requires_case(work);
-        let linked = records.targets(pbi.metadata.get("satisfies"), &["requirement"]);
+        let linked = Relation::Satisfies.targets(records, pbi);
         let mode = if required {
             "required"
         } else if !matches!(work, "enabler" | "spike") || linked.is_err() {
@@ -500,8 +500,8 @@ pub fn report(records: &Records) -> Result<Value> {
         let mut freshness = BTreeMap::new();
         let mut current_runs = BTreeSet::new();
         for run in &coverage.runs {
-            if records
-                .targets(run.metadata.get("cases"), &["testcase"])?
+            if Relation::Cases
+                .targets(records, run)?
                 .iter()
                 .all(|tc| tc.metadata.get("sources").is_some() && index.upstream(tc).is_empty())
             {

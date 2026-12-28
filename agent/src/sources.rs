@@ -715,6 +715,13 @@ pub fn sync(records: &Records, id: &str) -> Result<Value> {
     saved(workspace, &format!("{base}/Snapshot.md"))
 }
 
+pub(crate) fn capture_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split_terminator([
+        '\n', '\u{000b}', '\u{000c}', '\u{001c}', '\u{001d}', '\u{001e}', '\u{0085}', '\u{2028}',
+        '\u{2029}',
+    ])
+}
+
 pub struct Evidence<'a> {
     pub id: &'a str,
     pub claim: &'a str,
@@ -801,12 +808,7 @@ pub fn evidence(records: &Records, input: Evidence<'_>) -> Result<Value> {
         let text = std::str::from_utf8(&data)?
             .replace("\r\n", "\n")
             .replace('\r', "\n");
-        let lines = text
-            .split_terminator([
-                '\n', '\u{000b}', '\u{000c}', '\u{001c}', '\u{001d}', '\u{001e}', '\u{0085}',
-                '\u{2028}', '\u{2029}',
-            ])
-            .collect::<Vec<_>>();
+        let lines = capture_lines(&text).collect::<Vec<_>>();
         let (start, end) = (
             input.start.context("start is required")?,
             input.end.context("end is required")?,

@@ -1,0 +1,466 @@
+//! Read-only structural trace. No edge grants adoption, approval or pass credit.
+use crate::{
+    records::{self, Records},
+    workspace::Document,
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    Parents,
+    Satisfies,
+    Origins,
+    DependsOn,
+    Requirements,
+    CoversAc,
+    Evidence,
+    Source,
+    Repository,
+    Cases,
+    RequirementVersion,
+    ExecutionEvidence,
+    DecisionEvidence,
+}
+
+impl Relation {
+    pub(crate) fn targets(self, r: &Records, d: &Document) -> Result<Vec<Document>> {
+        r.targets(d.metadata.get(self.field()), self.expected(d))
+    }
+    pub(crate) fn field(self) -> &'static str {
+        match self {
+            Self::Parents => "parents",
+            Self::Satisfies => "satisfies",
+            Self::Origins => "origins",
+            Self::DependsOn => "depends_on",
+            Self::Requirements => "requirements",
+            Self::CoversAc => "covers_ac",
+            Self::Evidence | Self::ExecutionEvidence => "evidence",
+            Self::Source => "source_id",
+            Self::Repository => "repo_id",
+            Self::Cases => "cases",
+            Self::RequirementVersion => "requirement_versions",
+            Self::DecisionEvidence => "decision_evidence",
+        }
+    }
+
+    pub(crate) fn expected(self, d: &Document) -> &'static [&'static str] {
+        match self {
+            Self::Parents => match d.kind.as_str() {
+                "prd" => &["brd"],
+                "requirement" => &["prd"],
+                "pbi"
+                    if matches!(
+                        d.metadata["work_type"].as_str(),
+                        Some("feature" | "migration")
+                    ) =>
+                {
+                    &["prd"]
+                }
+                _ => &[],
+            },
+            Self::Origins => match d.metadata["work_type"].as_str() {
+                Some("bug") => &["issue", "requirement"],
+                Some("enabler") => crate::validation::ENABLER_ORIGINS,
+                Some("spike") => &["question"],
+                _ => &[],
+            },
+            Self::Satisfies | Self::Requirements | Self::RequirementVersion => &["requirement"],
+            Self::DependsOn | Self::CoversAc => &["pbi"],
+            Self::Cases => &["testcase"],
+            Self::Evidence => &["evidence"],
+            Self::Source => &["source"],
+            Self::Repository => &["repository"],
+            Self::ExecutionEvidence | Self::DecisionEvidence => &[],
+        }
+    }
+}
+
+// Shared with the permissive impact and edit-scope adapters. Preserve field order
+// because the last match determines the displayed inspection basis.
+pub(crate) fn dependencies(kind: &str) -> &'static [Relation] {
+    use Relation::*;
+    match kind {
+        "brd" | "prd" | "requirement" => &[Parents],
+        "pbi" => &[Parents, Satisfies, Origins, DependsOn],
+        "testcase" => &[Requirements],
+        "test_run" => &[Cases],
+        _ => &[],
+    }
+}
+
+pub(crate) fn provenance<'a>(
+    r: &'a Records,
+    d: &Document,
+    relation: Relation,
+) -> Result<&'a Document> {
+    let field = relation.field();
+    let id = d.metadata[field]
+        .as_str()
+        .context("Evidence dependency must be a string")?;
+    let target = if relation == Relation::Repository {
+        r.by_id(&format!("REPO-{id}"))?
+    } else {
+        r.by_id(id)?
+    };
+    ensure!(
+        relation.expected(d).contains(&target.kind.as_str()),
+        "Invalid evidence dependency: {field}"
+    );
+    Ok(target)
+}
+
+pub(crate) fn recorded_paths(meta: &Value) -> impl Iterator<Item = &str> {
+    meta["evidence_paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(source_paths(meta))
+}
+
+pub(crate) fn source_paths(meta: &Value) -> impl Iterator<Item = &str> {
+    meta["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["resource"].as_str())
+}
+
+fn valid_digest(h: &str) -> bool {
+    h.len() == 64
+        && h.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+pub(crate) fn digest(row: &Value) -> Option<&str> {
+    row["sha256"].as_str().filter(|h| valid_digest(h))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pin<'a> {
+    Absent,
+    Current,
+    Stale(&'a str),
+}
+
+#[derive(Debug)]
+pub struct Step<'a> {
+    pub consumer: &'a Document,
+    pub relation: Relation,
+    pub target: &'a Document,
+    pub locator: Option<&'a str>,
+    pub derived: bool,
+    /// File digest, original material or snapshot pin, or historical REQ fingerprint.
+    pub pin: Pin<'a>,
+    /// Only a claim can have an EVD review. This never authorizes a transition.
+    pub claim_verified: Option<bool>,
+}
+
+fn pin<'a>(d: &'a Document, target: &Document) -> Result<Pin<'a>> {
+    let Some(rows) = d.metadata.get("sources") else {
+        return Ok(Pin::Absent);
+    };
+    let mut matching = rows
+        .as_array()
+        .context("sources must be a list")?
+        .iter()
+        .filter(|s| s["resource"] == target.path);
+    let Some(row) = matching.next() else {
+        return Ok(Pin::Absent);
+    };
+    ensure!(
+        matching.next().is_none(),
+        "Duplicate pin for {}",
+        target.path
+    );
+    let sha = digest(row).context("Malformed source digest")?;
+    Ok(if sha == target.hash {
+        Pin::Current
+    } else {
+        Pin::Stale(sha)
+    })
+}
+
+pub(super) fn criterion<'a, 'b>(
+    r: &'a Records,
+    entry: Option<&'b str>,
+    unique: bool,
+) -> Result<(&'a Document, &'b str)> {
+    let (id, ac) = entry
+        .and_then(|s| s.split_once('#'))
+        .context("Use PBI-ID#AC-01 in covers_ac")?;
+    let pbi = r.by_id(id)?;
+    let count = super::declarations(&pbi.body)
+        .iter()
+        .filter(|(label, _)| label == ac)
+        .count();
+    ensure!(
+        pbi.kind == "pbi" && count > 0,
+        "Unknown acceptance criterion {id}#{ac}"
+    );
+    ensure!(
+        !unique || count == 1,
+        "Ambiguous acceptance criterion {id}#{ac}"
+    );
+    Ok((pbi, ac))
+}
+
+fn resolve<'a>(
+    r: &'a Records,
+    d: &'a Document,
+    relation: Relation,
+    raw: &'a str,
+) -> Result<(&'a Document, Option<&'a str>)> {
+    if relation == Relation::CoversAc {
+        let (pbi, ac) = criterion(r, Some(raw), true)?;
+        if d.metadata.get("requirements").is_some() {
+            let requirements = Relation::Requirements.targets(r, d)?;
+            super::check_overlap(r, &requirements, pbi)?;
+        }
+        return Ok((pbi, Some(ac)));
+    }
+    if relation == Relation::RequirementVersion {
+        let (id, rest) = raw
+            .split_once('@')
+            .context("Expected a requirement version token")?;
+        let (version, sha) = rest.split_once(':').context("Missing requirement hash")?;
+        ensure!(
+            version.parse::<u64>().is_ok_and(|n| n > 0) && valid_digest(sha),
+            "Invalid requirement token"
+        );
+        let req = r.by_id(id)?;
+        ensure!(req.kind == "requirement", "Expected a requirement");
+        records::positive_version(&req.metadata)?;
+        return Ok((req, None));
+    }
+    let path = r.resolve_path(raw)?;
+    r.require_usable(&path)?;
+    let target = r
+        .active
+        .iter()
+        .find(|t| t.path == path)
+        .context("Unmanaged dependency")?;
+    let id = target.id.as_deref().context("Missing target ID")?;
+    ensure!(r.by_id(id)?.path == path, "Identity mismatch: {id}");
+    let expected = relation.expected(d);
+    ensure!(
+        !expected.is_empty() || relation != Relation::Origins,
+        "Unexpected work origin"
+    );
+    ensure!(
+        expected.is_empty() || expected.contains(&target.kind.as_str()),
+        "Expected {expected:?}, found {} {id}",
+        target.kind
+    );
+    let reference = raw
+        .strip_prefix("[[")
+        .and_then(|s| s.strip_suffix("]]"))
+        .unwrap_or(raw);
+    let locator = records::split_wiki_alias(reference)
+        .0
+        .split_once('#')
+        .map(|(_, anchor)| anchor);
+    if let Some(anchor) = locator {
+        let block = anchor
+            .strip_prefix('^')
+            .context("Expected a stable block anchor")?;
+        ensure!(
+            crate::markdown::Prose::new(&target.body)
+                .block_anchors()
+                .filter(|(_, id)| *id == block)
+                .count()
+                == 1,
+            "Unknown or ambiguous block: {anchor}"
+        );
+    }
+    Ok((target, locator))
+}
+
+fn claim_pin<'a>(
+    r: &Records,
+    d: &'a Document,
+    target: &Document,
+    locator: &str,
+) -> Result<Pin<'a>> {
+    use crate::sources;
+    let m = &d.metadata;
+    if target.kind == "source" {
+        crate::source_navigation::evidence_originals(r, d, &[])?;
+        return Ok(Pin::Current);
+    }
+    ensure!(
+        m["source_id"].is_null() && m["source"].is_null(),
+        "Conflicting evidence origins"
+    );
+    let repo = records::string(m, "repo_id")?;
+    let snap = records::string(m, "snapshot_id")?;
+    let file = records::string(m, "source_path")?;
+    let w = &r.workspace;
+    let manifest = sources::manifest_index(w, &repo, &snap)?;
+    let pins = sources::capture_pins(m, &manifest)?;
+    for (name, sha) in &pins {
+        let text = sources::checked_text(w, &sources::captured_path(&snap, name), sha)?;
+        if *name == file {
+            let (lo, hi) = locator
+                .strip_prefix('L')
+                .and_then(|s| s.split_once("-L"))
+                .context("Expected a captured line range")?;
+            let (lo, hi) = (lo.parse::<usize>()?, hi.parse::<usize>()?);
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            ensure!(
+                lo > 0 && lo <= hi && hi <= sources::capture_lines(&normalized).count(),
+                "Invalid captured line range {locator}"
+            );
+        }
+    }
+    let latest = records::string(&target.metadata, "latest_snapshot")?;
+    if latest != snap {
+        let current = sources::manifest_index(w, &repo, &latest)?;
+        if !sources::changed_capture_files(w, &pins, &current)?.is_empty() {
+            return Ok(Pin::Stale(m["snapshot_id"].as_str().unwrap()));
+        }
+    }
+    Ok(Pin::Current)
+}
+
+/// Structured context for a failed declared link. The underlying cause remains
+/// available through the error chain, including path ambiguity and invalid pins.
+#[derive(Debug)]
+pub struct LinkError {
+    pub consumer: String,
+    pub relation: Relation,
+    pub reference: String,
+    pub expected: &'static [&'static str],
+}
+impl std::fmt::Display for LinkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {}: {} (expected {:?})",
+            self.consumer,
+            self.relation.field(),
+            self.reference,
+            self.expected
+        )
+    }
+}
+
+fn step<'a>(
+    r: &'a Records,
+    d: &'a Document,
+    relation: Relation,
+    raw: &'a str,
+    derived: bool,
+) -> Result<Step<'a>> {
+    let (target, locator, pin, claim_verified) =
+        if matches!(relation, Relation::Source | Relation::Repository) {
+            let target = provenance(r, d, relation)?;
+            let locator = d.metadata["locator"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("Missing claim locator")?;
+            let pin = claim_pin(r, d, target, locator)?;
+            (
+                target,
+                Some(locator),
+                pin,
+                Some(crate::reviews::summary(r, d).verified),
+            )
+        } else {
+            let (target, locator) = resolve(r, d, relation, raw)?;
+            let pin = if relation == Relation::RequirementVersion {
+                if records::fingerprint(target)? == raw {
+                    Pin::Current
+                } else {
+                    Pin::Stale(raw)
+                }
+            } else {
+                pin(d, target)?
+            };
+            (target, locator, pin, None)
+        };
+    ensure!(target.path != d.path, "Self link");
+    Ok(Step {
+        consumer: d,
+        relation,
+        target,
+        locator,
+        derived,
+        pin,
+        claim_verified,
+    })
+}
+
+/// Resolve declared links in this Records snapshot. Derived steps describe
+/// upstream records, never additional claims or requirements of the root.
+/// Execution and approval links stop at their recorded references. Following
+/// today's case to infer yesterday's tested requirements would change history.
+pub fn lineage<'a>(r: &'a Records, id: &str) -> Result<Vec<Step<'a>>> {
+    use Relation::*;
+    let root = r.by_id(id)?;
+    let mut steps = Vec::new();
+    let mut visiting = BTreeSet::new();
+    let mut done = BTreeSet::new();
+    let mut stack = vec![(root, false)];
+    while let Some((d, leaving)) = stack.pop() {
+        if leaving {
+            visiting.remove(&d.path);
+            done.insert(&d.path);
+            continue;
+        }
+        if done.contains(&d.path) {
+            continue;
+        }
+        ensure!(visiting.insert(&d.path), "Dependency cycle at {}", d.path);
+        stack.push((d, true));
+        if d.kind == "evidence" {
+            ensure!(
+                d.metadata["source_id"].is_null() != d.metadata["repo_id"].is_null(),
+                "Expected a unique evidence origin: {}",
+                d.path
+            );
+        }
+        let extra: &[Relation] = match d.kind.as_str() {
+            "brd" | "prd" | "requirement" | "pbi" => &[Evidence],
+            "testcase" => &[CoversAc],
+            "test_run" => &[ExecutionEvidence, RequirementVersion],
+            "decision" => &[DecisionEvidence],
+            "evidence" => &[Source, Repository],
+            _ => &[],
+        };
+        for &relation in dependencies(&d.kind).iter().chain(extra) {
+            let field = relation.field();
+            let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let provenance_link = matches!(relation, Source | Repository);
+            let values = if provenance_link {
+                std::slice::from_ref(value)
+            } else {
+                value
+                    .as_array()
+                    .with_context(|| format!("{}: {field} must be a list", d.path))?
+            };
+            for entry in values {
+                let raw = entry.as_str().context("Reference must be a string")?;
+                let resolved =
+                    step(r, d, relation, raw, d.path != root.path).with_context(|| LinkError {
+                        consumer: d.path.clone(),
+                        relation,
+                        reference: raw.to_owned(),
+                        expected: relation.expected(d),
+                    })?;
+                let target = resolved.target;
+                steps.push(resolved);
+                if !matches!(
+                    relation,
+                    Cases | RequirementVersion | ExecutionEvidence | DecisionEvidence
+                ) {
+                    stack.push((target, false));
+                }
+            }
+        }
+    }
+    Ok(steps)
+}

@@ -330,6 +330,12 @@ fn source_diff_uses_registered_snapshots_and_never_reads_live_repository() {
         ("EVD-CODE", "observed_implementation"),
         ("EVD-WIKI", "documented_behavior"),
     ] {
+        let records = Records::load(&w).unwrap();
+        let edges = pm_agent::traceability::lineage(&records, id).unwrap();
+        assert!(matches!(
+            edges[0].pin,
+            pm_agent::traceability::Pin::Stale(_)
+        ));
         let c = inspect(&w, id, Target::Source).comparison.unwrap();
         assert!(c.status.starts_with("changed"));
         assert_eq!(c.basis["assertion_type"], kind);
@@ -454,4 +460,220 @@ async fn agent_tool_and_cli_report_explicit_comparison_failures() {
         Some(workspace::hash(b""))
     );
     assert_eq!(after, before);
+}
+
+#[test]
+fn semantic_lineage_keeps_navigation_and_context_reads_out_of_scope() {
+    use pm_agent::traceability::{Pin, Relation, lineage};
+    let (_dir, w) = fixture();
+    put(
+        &w,
+        "05_Backlog/PBI-A.md",
+        json!({"id":"PBI-A","type":"pbi","satisfies":["REQ-1"]}),
+        "AC-01: Print.\n[[TC-A]]",
+    );
+    let item = records::read(&w, "05_Backlog/PBI-A.md").unwrap();
+    put(
+        &w,
+        "08_Verification/TC-A.md",
+        json!({"id":"TC-A","type":"testcase","requirements":["REQ-1"],"covers_ac":["PBI-A#AC-01"],"sources":[{"resource":item.path,"sha256":item.hash},{"resource":"00_Governance/Project.md","sha256":"0".repeat(64)}]}),
+        "[[Project]]",
+    );
+    let before = tree(&w);
+    let mut r = Records::load(&w).unwrap();
+    let edges = lineage(&r, "TC-A").unwrap();
+    assert_eq!(edges.len(), 3);
+    assert!(edges.iter().any(|e| e.relation == Relation::CoversAc
+        && e.locator == Some("AC-01")
+        && e.pin == Pin::Current));
+    assert!(
+        edges
+            .iter()
+            .any(|e| e.derived && e.relation == Relation::Satisfies && e.pin == Pin::Absent)
+    );
+    assert!(
+        inspect(&w, "PROJECT-TEST", Target::Impact)
+            .candidates
+            .iter()
+            .any(|c| c.id == "TC-A")
+    );
+    let pbi = r.active.iter_mut().find(|d| d.kind == "pbi").unwrap();
+    pbi.hash = "1".repeat(64);
+    assert!(
+        lineage(&r, "TC-A")
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e.pin, Pin::Stale(_)))
+    );
+    assert_eq!(tree(&w), before);
+}
+
+#[test]
+fn lineage_rejects_wrong_scope_ambiguous_identity_and_cycles() {
+    use pm_agent::traceability::lineage;
+    let (_dir, w) = fixture();
+    put(
+        &w,
+        "05_Backlog/PBI-A.md",
+        json!({"id":"PBI-A","type":"pbi","satisfies":["REQ-1"]}),
+        "AC-01: Print.",
+    );
+    put(
+        &w,
+        "05_Backlog/PBI-B.md",
+        json!({"id":"PBI-B","type":"pbi","depends_on":["PBI-A"]}),
+        "AC-01: Other.",
+    );
+    put(
+        &w,
+        "08_Verification/TC-A.md",
+        json!({"id":"TC-A","type":"testcase","requirements":["REQ-1"],"covers_ac":["PBI-A#AC-01"]}),
+        "",
+    );
+    let mut r = Records::load(&w).unwrap();
+    let idx = r
+        .active
+        .iter()
+        .position(|d| d.id.as_deref() == Some("PBI-A"))
+        .unwrap();
+    for (field, reference) in [
+        ("depends_on", "PBI-A"),
+        ("depends_on", "PBI-B"),
+        ("satisfies", "PBI-B"),
+        ("satisfies", "missing"),
+        ("satisfies", "[[REQ-1#^missing|alias]]"),
+    ] {
+        let original = r.active[idx].metadata.clone();
+        r.active[idx].metadata[field] = json!([reference]);
+        let error = lineage(&r, "PBI-A").unwrap_err();
+        if field == "satisfies" {
+            let link = error
+                .downcast_ref::<pm_agent::traceability::LinkError>()
+                .unwrap();
+            assert_eq!(link.reference, reference);
+            assert_eq!(link.expected, ["requirement"]);
+        }
+        r.active[idx].metadata = original;
+    }
+    r.active[idx].body = "AC-02: Only.".into();
+    assert!(lineage(&r, "TC-A").is_err());
+    r.active[idx].body = "AC-01: First.\nAC-01: Second.".into();
+    assert!(lineage(&r, "TC-A").is_err());
+    let mut duplicate = r.by_id("REQ-1").unwrap().clone();
+    duplicate.path = "04_Requirements/other.md".into();
+    r.active.push(duplicate);
+    assert!(lineage(&r, "PBI-A").is_err());
+}
+
+#[test]
+fn lineage_reads_captured_v022_provenance_without_granting_review() {
+    use pm_agent::traceability::{Pin, Relation, lineage};
+    let (_dir, w) = fixture();
+    let data: Value =
+        serde_json::from_str(include_str!("fixtures/source-journal-022.json")).unwrap();
+    for (path, text) in data["files"].as_object().unwrap() {
+        workspace::atomic_write(&w.path(path).unwrap(), text.as_str().unwrap().as_bytes()).unwrap();
+    }
+    let before = tree(&w);
+    let r = Records::load(&w).unwrap();
+    let edges = lineage(&r, "TC-CURRENT").unwrap();
+    let source = edges
+        .iter()
+        .find(|s| s.relation == Relation::Source)
+        .unwrap();
+    assert_eq!(source.locator, Some("line 1"));
+    assert_eq!(source.target.id.as_deref(), Some("SRC-REG"));
+    assert_eq!(source.pin, Pin::Current);
+    assert_eq!(source.claim_verified, Some(false));
+    assert!(source.derived);
+    assert_eq!(
+        edges
+            .iter()
+            .filter(|s| s.relation == Relation::CoversAc)
+            .count(),
+        2
+    );
+    assert_eq!(tree(&w), before);
+}
+
+#[test]
+fn run_lineage_stops_at_case_and_compares_only_recorded_requirement_tokens() {
+    use pm_agent::traceability::{Pin, Relation, lineage};
+    let (_dir, w) = fixture();
+    let req = records::read(&w, "04_Requirements/REQ-1.md").unwrap();
+    let token = records::fingerprint(&req).unwrap();
+    put(
+        &w,
+        "08_Verification/TC-A.md",
+        json!({"id":"TC-A","type":"testcase","requirements":["MISSING"]}),
+        "Revised design",
+    );
+    put(
+        &w,
+        "08_Verification/RUN-A.md",
+        json!({"id":"RUN-A","type":"test_run","cases":["TC-A"],"requirement_versions":[token]}),
+        "",
+    );
+    let mut r = Records::load(&w).unwrap();
+    let edges = lineage(&r, "RUN-A").unwrap();
+    assert_eq!(edges.len(), 2);
+    assert!(
+        edges
+            .iter()
+            .any(|s| s.relation == Relation::RequirementVersion && s.pin == Pin::Current)
+    );
+    let req = r
+        .active
+        .iter_mut()
+        .find(|d| d.kind == "requirement")
+        .unwrap();
+    req.body.push_str("changed");
+    assert!(
+        lineage(&r, "RUN-A")
+            .unwrap()
+            .iter()
+            .any(|s| s.pin == Pin::Stale(&token))
+    );
+    let req = r
+        .active
+        .iter_mut()
+        .find(|d| d.kind == "requirement")
+        .unwrap();
+    req.body.truncate(req.body.len() - 7);
+    req.metadata["version"] = json!(2);
+    assert!(
+        lineage(&r, "RUN-A")
+            .unwrap()
+            .iter()
+            .any(|s| s.pin == Pin::Stale(&token))
+    );
+}
+
+#[test]
+fn repository_lineage_checks_the_exact_captured_range() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    use pm_agent::traceability::{Pin, lineage};
+    let (_dir, w) = fixture();
+    repo_fixture(&w);
+    let mut r = Records::load(&w).unwrap();
+    assert_eq!(lineage(&r, "EVD-CODE").unwrap()[0].pin, Pin::Current);
+    let idx = r
+        .active
+        .iter()
+        .position(|d| d.id.as_deref() == Some("EVD-CODE"))
+        .unwrap();
+    for locator in ["L0-L1", "L2-L1", "L1-L2", "wrong"] {
+        r.active[idx].metadata["locator"] = json!(locator);
+        assert!(lineage(&r, "EVD-CODE").is_err());
+    }
+    r.active[idx].metadata["locator"] = json!("L1-L1");
+    let snapshot = r.active[idx].metadata["snapshot_id"].as_str().unwrap();
+    std::fs::write(
+        w.root
+            .join(format!("03_Systems/Snapshots/{snapshot}/files/src/main.rs")),
+        "tampered",
+    )
+    .unwrap();
+    assert!(lineage(&r, "EVD-CODE").is_err());
 }

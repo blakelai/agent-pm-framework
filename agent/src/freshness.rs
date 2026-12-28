@@ -133,11 +133,7 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
     let mut out = vec![];
     for row in rows {
         let path = row["resource"].as_str().unwrap_or("");
-        let pin = row["sha256"].as_str().filter(|h| {
-            h.len() == 64
-                && h.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        });
+        let pin = crate::traceability::digest(row);
         let mut issue = Issue {
             downstream: d.path.clone(),
             source: path.to_owned(),
@@ -199,14 +195,12 @@ impl Inventory {
     pub fn scan(r: &Records) -> Self {
         let mut index = Self::default();
         for d in &r.active {
-            if let Some(rows) = d.metadata.get("sources") {
+            if d.metadata.get("sources").is_some() {
                 index.issues.insert(d.path.clone(), direct(r, d));
                 index.edges.insert(
                     d.path.clone(),
-                    rows.as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v["resource"].as_str().map(str::to_owned))
+                    crate::traceability::source_paths(&d.metadata)
+                        .map(str::to_owned)
                         .collect(),
                 );
             }
