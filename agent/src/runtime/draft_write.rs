@@ -84,11 +84,7 @@ impl Session {
             .find(|r| r.local_id() == call.local_id() && r.packet_sha256 == fingerprint)
             .context("Missing review for this draft execution")?;
         ensure!(
-            draft_history::supported_candidate(
-                observation,
-                &packet.path,
-                &packet.candidate_sha256
-            )?,
+            draft_history::supported_response(observation, &packet.path, &packet.candidate_sha256)?,
             "Missing supported review for this draft execution"
         );
         Ok(())

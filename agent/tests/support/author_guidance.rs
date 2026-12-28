@@ -26,6 +26,7 @@ async fn print_scope_and_publication_on_continue() {
             if !both {
                 delivery_focus(&w);
             }
+            customize_vault(&w);
             let target = "04_Requirements/BRD-PRINT.md";
             let question = "What should happen on initial print and reprint for missing numbers?";
             let ask = json!({"question":question,"body":"Number display changes receipt scope.",
@@ -90,7 +91,10 @@ async fn print_scope_and_publication_on_continue() {
             if previous.is_none() {
                 assert!(prompt.contains("Compare every part of the Question"));
                 assert!(prompt.contains("ambiguous for insufficient information"));
-                assert!(prompt.contains("omit version, doc_status: draft"));
+                check_plan(prompt, true);
+                if !both {
+                    check_delivery(prompt);
+                }
             }
             assert!(outgoing.to_string().contains(answer));
             assert!(outgoing.to_string().contains(question));
@@ -159,6 +163,7 @@ async fn backlog_routes_and_current_gates() {
             if focused {
                 delivery_focus(&w);
             }
+            customize_vault(&w);
             let (url, _, requests, server) = server(vec![context_reply(&protocol)]).await;
             configure_chat(&w, url, &protocol);
             let output = json_chat(&w)
@@ -187,6 +192,10 @@ async fn backlog_routes_and_current_gates() {
                 "MCP remains blocked while questions are open",
             ] {
                 assert!(system.contains(clause), "{clause}");
+            }
+            check_plan(system, false);
+            if focused {
+                check_delivery(system);
             }
             assert_eq!(system.contains("Check each saved sizing_check"), focused);
             assert!(!system.contains("Finish estimates and schedule notes"));
@@ -311,12 +320,139 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
 }
 
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full f47a287fc3712e8bc7215e1b482fa2bbc9568a0a27938aab296ad3cce7346ed0 c700f3d4d4c1c8f7ffa7141dde0eb9a9ecd3d1727c2624bd27c4680eef8defe1
-ChatCompletions en delivery-focused 67d8e693b8ede4d7d17919a14c007ec6be00edacca70c0ff1881551d97aaeb36 75ba99bede2dd90e8cbccdecc52ac6b3457cb1797c531499399f562eef3f9a9a
-ChatCompletions zh-TW full 1bfe80465ac5f68cd9a949eeed1dfaf69964c547ff3611b34e0a7c3607968553 b4eebd1e7a88a0ce49d12d07b98990b3b635d1f34e43a7dbadc4e7041a6198ed
-ChatCompletions zh-TW delivery-focused 3d1d91893fc896d188be5f9e4662f5e8133ac893b016a24e944314c7fb692d32 4f5184d7cc95fc9ad494dd4a623a266ad9224e379dd4eba8a13930909614a41a
-Responses en full 8c5213616eb3a7877b13be211c377e259b7142b4a8e94515df2b7902e91db7fc ab341b0b3e2616c9c5425a9299bab1284c6a3a52c4d7a27630b85206e0c668c0
-Responses en delivery-focused 2b59576d488a3102dcd8d4a87b827dae36bb569fb0bd557e73b9e69d12d2fcfa 7f57bf037cab3a46a24b235bdc2973d5d1696d0f635cc43f7708f5ef0617a007
-Responses zh-TW full 72f708900f31c42bc086759c63939ea24a3c6ab37cf8b5c6086ba8bf4a8d13df 3c10fa33286564021caf174070ec6c13f3bafeddbc4da662635bc484456f4176
-Responses zh-TW delivery-focused 9a9c575cbf4f5d78014a77ebf289d114ad731a7a234d8e1bbd6bf9c970756a22 374c5c002c52381e735ddfbb3d0c1eed4fe19b02902aba29002686787d03ffb6
+pub(super) const REQUESTS: &str = "ChatCompletions en full 63bbdaebe68dd1f824d94d2bba911dc45af0b21068e74bd36c760654b5212b03 c700f3d4d4c1c8f7ffa7141dde0eb9a9ecd3d1727c2624bd27c4680eef8defe1
+ChatCompletions en delivery-focused a71ff9607559823acdff278ed00ec083883b1f018c5da734a389f67c6892b8d3 32472a8a63479385457ba527833dfd202a7ef7ed1579e9a83ed22193f36a1e5d
+ChatCompletions zh-TW full f5707468a5a8f1b8f3bd9aa12eebdd9c4b69a582f1b2e80c3a3f8980cd079f2a b4eebd1e7a88a0ce49d12d07b98990b3b635d1f34e43a7dbadc4e7041a6198ed
+ChatCompletions zh-TW delivery-focused 55d53a0a3dd4c3320aac55cf7abbaf5e19f446fbcbbeb2f67a04bc761cc6868f 4271cb24dfc8caddf2b86cd6fbb957407e9dc960e9e8460896a4057be65191b6
+Responses en full 8bfd9e8c25cd5efcd4c12bccf9465a4062291209fb6b6843f57d721f3c1fc69b ab341b0b3e2616c9c5425a9299bab1284c6a3a52c4d7a27630b85206e0c668c0
+Responses en delivery-focused f72e5b4bd06ee63fd1b7786138f8d8cc0d1f8e7ced0c996505cf2ed1c8e513d5 73acd655d3f5b601b013a05d12b686dd912fc5f219f96214009bbe92cd48548a
+Responses zh-TW full a925086d65b33e41919a7abd967063e23d72505e9095361fe084579f3c1e1351 3c10fa33286564021caf174070ec6c13f3bafeddbc4da662635bc484456f4176
+Responses zh-TW delivery-focused 0c97c7c1cf6af1e7da2ff59e28fc417c2d8d81040b31c04549043a2eb6302a13 37b37f8bd78cd200f7a76c3be06fba02bf96b584402fe7c562f62fc86cddcf75
 ";
+
+// Run against actual selected PRD saves from this CLI and optional older CLIs.
+pub(super) fn check_adoption_proof(session: &Session, w: &Workspace) {
+    let original = serde_json::to_value(session).unwrap();
+    for defect in [
+        "authorization",
+        "missing authorization",
+        "scopes",
+        "reservation",
+        "identity",
+        "state",
+        "response",
+        "application",
+        "terminal",
+    ] {
+        let mut changed = original.clone();
+        let review = changed["draft_reviews"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        let index = review["request_number"].as_u64().unwrap() as usize - 1;
+        match defect {
+            "authorization" => review["authorization_sha256"] = json!("0".repeat(64)),
+            "missing authorization" => review["authorization_sha256"] = Value::Null,
+            "scopes" => review["execution_scopes"] = json!([{"kind":"unknown"}]),
+            "reservation" => changed["request_ledger"]["requests"][index]["review"] = Value::Null,
+            "identity" => {
+                changed["request_ledger"]["requests"][index]["review"]["identity_sha256"] =
+                    json!("0".repeat(64))
+            }
+            "state" => changed["request_ledger"]["requests"][index]["state"] = json!("failed"),
+            "terminal" => review["terminal"] = Value::Null,
+            "response" => review["response"] = Value::Null,
+            "application" => {
+                let args = &mut review["response"]["calls"][0]["arguments"];
+                let mut raw: Value = serde_json::from_str(args.as_str().unwrap()).unwrap();
+                assert!(
+                    raw["assessments"][1]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("applies_decisions")
+                        .unwrap()
+                        .is_array()
+                );
+                *args = json!(raw.to_string());
+            }
+            _ => unreachable!(),
+        }
+        let broken: Session = serde_json::from_value(changed).unwrap();
+        assert!(
+            broken.draft_options(w).unwrap().adopted.is_empty(),
+            "{defect}"
+        );
+    }
+}
+
+fn customize_vault(w: &Workspace) {
+    let path = "00_Governance/Schema.md";
+    let text = format!("{}\nLocal review vocabulary.\n", w.read(path).unwrap());
+    atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+}
+
+fn check_plan(system: &str, pending: bool) {
+    assert!(system.contains("Local review vocabulary."));
+    for clause in [
+        "delivery_plan, omit version, doc_status: draft",
+        "compare low/high demand",
+        "sole entry in parents",
+        "capacity_observation:",
+    ] {
+        assert_eq!(system.matches(clause).count(), 1, "{clause}");
+    }
+    assert_eq!(
+        system.contains("Link its exact held Question there"),
+        pending
+    );
+}
+
+fn check_delivery(system: &str) {
+    assert!(system.contains("For design-only work, continue grounded AC and test cases without creating a delivery plan or asking for estimates"));
+    assert!(system.contains("For requested delivery, save a separate conditional"));
+    assert!(
+        system.contains("For requested delivery, ask independently answerable sizing decisions")
+    );
+}
+
+#[tokio::test]
+async fn design_only_prd_and_continue_keep_delivery_conditional() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let (url, _, requests, server) = server(vec![context_reply(&protocol); 2]).await;
+        configure_chat(&w, url, &protocol);
+        let output = json_chat(&w)
+            .args([
+                "--stage",
+                "prd",
+                "Design only. Document supported behavior.",
+            ])
+            .output()
+            .await
+            .unwrap();
+        let start = chat_json_output(output, 0, "completed").pop().unwrap();
+        let id = start["session_id"].as_str().unwrap();
+        let output = json_chat(&w)
+            .args(["--session", id])
+            .output()
+            .await
+            .unwrap();
+        chat_json_output(output, 0, "completed");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            check_delivery(instructions(request));
+            let wire = request.to_string();
+            assert!(wire.contains("For revision_required, correct every finding and resubmit"));
+            assert!(!wire.contains("unsupported assertions pause for clarification"));
+        }
+        let session: Session = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+            .unwrap()
+            .load(id)
+            .unwrap();
+        assert!(session.questions.is_empty() && session.draft_reviews.is_empty());
+        server.abort();
+    }
+}

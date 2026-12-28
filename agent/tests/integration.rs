@@ -5775,6 +5775,11 @@ async fn editorial_revision_replans_without_writing_or_asking_for_a_decision() {
     assert!(
         serde_json::to_string(&saved.history)
             .unwrap()
+            .contains("Address every finding in revision_required")
+    );
+    assert!(
+        serde_json::to_string(&saved.history)
+            .unwrap()
             .contains("revision_required")
     );
     assert!(!w.path("04_Requirements/PRD-GROUND.md").unwrap().exists());
@@ -9891,10 +9896,15 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
         }
     };
     let automatic = matches!(mode, Discussion::Automatic | Discussion::Mixed);
-    if automatic || narrative {
-        run(vec!["Review enrollment."]).await;
+    let objective = if new {
+        "Review enrollment and prepare a conditional delivery plan."
     } else {
-        run(vec!["--preview-drafts", "Review enrollment."]).await;
+        "Review enrollment."
+    };
+    if automatic || narrative {
+        run(vec![objective]).await;
+    } else {
+        run(vec!["--preview-drafts", objective]).await;
     }
     let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
     let id = store.sessions().unwrap()[0].0.clone();
@@ -10502,6 +10512,15 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
         run(vec!["--session", &id, "--independent"]).await;
         let s = load();
         if new {
+            assert!(
+                s.history
+                    .iter()
+                    .any(|item| item["content"].as_str().is_some_and(|text| text
+                        .contains("For requested delivery, save a separate conditional")
+                        && text.contains(
+                            "For requested delivery, ask independently answerable sizing decisions"
+                        )))
+            );
             assert!(!w.path(plan).unwrap().exists())
         } else {
             assert_eq!(w.read(plan).unwrap(), old);
@@ -23252,6 +23271,9 @@ async fn replay_adoption(protocol: Protocol, selected: bool, overlap: bool) {
         }
         let options = current.draft_options(&w).unwrap();
         assert_eq!(options.adopted.len(), i + 1);
+        if i == 0 {
+            author_guidance::check_adoption_proof(&current, &w);
+        }
         assert_eq!(options.available.len(), paths.len() - i - 1);
         assert_eq!(observed.lock().unwrap().len(), count + 2);
         assert_eq!(w.read(&q).unwrap(), published);

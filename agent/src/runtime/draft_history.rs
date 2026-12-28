@@ -76,7 +76,7 @@ impl DraftSave {
                 && r.packet.path == path
                 && self.result["grounding_review"]["packet_sha256"] == r.packet_sha256
         }) && let Some(sha) = self.result["sha256"].as_str()
-            && supported_candidate(r, path, sha)?
+            && supported_candidate(s, r, path, sha)?
         {
             return Ok(Some(r));
         }
@@ -131,21 +131,30 @@ impl DraftSave {
 // Finalized source renewals have their own identity and chronology, but
 // commit to the same reviewed bytes as a native save.
 pub(super) fn supported_candidate(
+    session: &Session,
+    r: &grounding::Observation,
+    path: &str,
+    sha: &str,
+) -> Result<bool> {
+    Ok(session.completed_dispatch(r)? && supported_response(r, path, sha)?)
+}
+
+// Pending writes separately prove current dispatch, scope, policy and retry
+// chronology via replay_support. A saved response alone grants no permission.
+pub(super) fn supported_response(
     r: &grounding::Observation,
     path: &str,
     sha: &str,
 ) -> Result<bool> {
     Ok(r.state == "completed"
-        && r.valid_terminal()
         && r.outcome == Some(grounding::ReviewOutcome::Supported)
         && r.packet.path == path
         && r.candidate_sha256 == sha
         && r.packet.candidate_sha256 == sha
         && hash(r.packet.candidate.as_bytes()) == sha
-        // A historical digest can corroborate an existing ledger entry
-        // only when the saved response also reproduces the verdict.
         && (r.packet.fingerprint()? == r.packet_sha256
-            || r.packet.matches_previous_digest(&r.packet_sha256)? && r.replay(&r.packet).is_ok()))
+            || r.packet.matches_previous_digest(&r.packet_sha256)?)
+        && r.replay(&r.packet).is_ok())
 }
 
 impl Session {
@@ -665,8 +674,13 @@ mod publication_window_tests {
         let session: Session = serde_json::from_value(data["session"].clone()).unwrap();
         let original = session.draft_reviews.last().unwrap();
         let valid = |r: &grounding::Observation| {
-            supported_candidate(r, &original.packet.path, &original.candidate_sha256)
-                .unwrap_or(false)
+            supported_candidate(
+                &session,
+                r,
+                &original.packet.path,
+                &original.candidate_sha256,
+            )
+            .unwrap_or(false)
         };
         assert!(valid(original));
         assert_ne!(

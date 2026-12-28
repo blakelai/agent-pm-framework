@@ -554,7 +554,7 @@ impl Session {
                 return false;
             };
             r.packet_sha256 == packet
-                && draft_history::supported_candidate(r, path, after).unwrap_or(false)
+                && draft_history::supported_candidate(self, r, path, after).unwrap_or(false)
                 && p.pins().all(|(path, sha)| {
                     crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
                 })

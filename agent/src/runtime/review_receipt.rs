@@ -13,11 +13,19 @@ impl Session {
     // Exclude the response, which does not exist at reservation time. Replay
     // validates it independently against the live packet and the saved verdict.
     fn dispatch_digest(&self, r: &grounding::Observation) -> Result<String> {
-        let t = r.terminal.as_ref().context("Missing review terminal")?;
         let selected = self
             .operation
             .as_ref()
             .and_then(|op| op.selection.as_ref().map(|selection| (op.start, selection)));
+        self.dispatch_digest_for(r, selected)
+    }
+
+    fn dispatch_digest_for(
+        &self,
+        r: &grounding::Observation,
+        selected: Option<(usize, &decision_draft::Selection)>,
+    ) -> Result<String> {
+        let t = r.terminal.as_ref().context("Missing review terminal")?;
         Ok(hash(&serde_json::to_vec(&(
             &self.id,
             selected,
@@ -33,6 +41,62 @@ impl Session {
             &t.transport.protocol,
             &t.transport.context_sha256,
         ))?))
+    }
+
+    // A later operation may have replaced the selection that was hashed
+    // at dispatch. Resolve it by the original native execution position.
+    pub(super) fn completed_dispatch(&self, r: &grounding::Observation) -> Result<bool> {
+        let Some(index) = r.request_number.checked_sub(1) else {
+            return Ok(false);
+        };
+        let Some(ledger) = &self.request_ledger else {
+            return Ok(false);
+        };
+        let Some(row) = ledger.requests.get(index) else {
+            return Ok(false);
+        };
+        if !matches!(row.state, State::Completed)
+            || row.terminal.is_some()
+            || self
+                .draft_reviews
+                .iter()
+                .filter(|other| other.request_number == r.request_number)
+                .count()
+                != 1
+        {
+            return Ok(false);
+        }
+        let selected = if let Some(id) = &r.execution_id {
+            let Some(position) = self.execution_index(id) else {
+                return Ok(false);
+            };
+            if self.tool_execution_at(position, &r.call_id) != Some(id.as_str()) {
+                return Ok(false);
+            }
+            self.selection_at(position)
+        } else {
+            None
+        };
+        // Pre-v0.2.8 has a completed request but no independent reviewer
+        // reservation, terminal or authorization. Never downgrade a current
+        // policy receipt or a request after reservations were introduced.
+        let (Some(dispatch), Some(_)) = (&row.review, &r.terminal) else {
+            return Ok(row.review.is_none()
+                && r.terminal.is_none()
+                && r.authorization_sha256.is_none()
+                && (r.execution_id.is_some() || r.call_id.starts_with("source-review-"))
+                && r.execution_scopes.iter().all(|scope| {
+                    r.packet.path.starts_with("05_Backlog/")
+                        && scope["kind"] == "pbi"
+                        && scope["target"] == r.packet.path
+                })
+                && ledger.requests[..index].iter().all(|a| a.review.is_none())
+                && r.packet.matches_previous_digest(&r.packet_sha256)?);
+        };
+        if dispatch.execution != r.local_id() {
+            return Ok(false);
+        }
+        Ok(self.dispatch_digest_for(r, selected)? == dispatch.identity_sha256)
     }
 
     pub(super) fn bind_review_dispatch(&mut self) -> Result<()> {
