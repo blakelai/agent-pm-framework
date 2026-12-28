@@ -43,6 +43,18 @@ def instrument(src):
         clock = "chrono::DateTime::<{}>::from_timestamp(1798000000, 0).unwrap()"
         text = text.replace("chrono::Utc::now()", clock.format("chrono::Utc"))
         path.write_text(text.replace("Utc::now()", clock.format("Utc")))
+    # Read receipts hash the absolute Vault root. The evidence command also
+    # returns that path. Use the same disposable location before either runs.
+    fixture = src.parent / "tests/support/session_contract.rs"
+    text = fixture.read_text()
+    anchor = "let dir = tempfile::tempdir().unwrap();"
+    if text.count(anchor) != 1:
+        raise ValueError("Update the synthetic Vault creation point")
+    fixture.write_text(text.replace(anchor, """
+    let capture = std::path::PathBuf::from(std::env::var_os("PROMPT_CAPTURE").unwrap());
+    let dir = tempfile::Builder::new().prefix("vault").rand_bytes(0)
+        .tempdir_in(capture.parent().unwrap()).unwrap();
+    """))
     with (src / "lib.rs").open("a") as lib:
         lib.write("""
 pub fn fixed_fixture_uuid() -> uuid::Uuid {
