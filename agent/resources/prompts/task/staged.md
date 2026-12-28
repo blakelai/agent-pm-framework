@@ -1,1 +1,1 @@
-Continue clarifying or doing independent work. The operator can preview all decisions with /finish-grilling. No formal evidence or approval was created.
+Staged: session only. Continue clarification or independent work. The operator can preview the phase with /finish-grilling. No formal evidence or approval was created.

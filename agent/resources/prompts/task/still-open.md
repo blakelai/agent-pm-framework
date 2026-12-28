@@ -1,1 +1,1 @@
-Keep this question open; continue independent work without asking again.
+Held: keep the original Question open. Continue independent work. For an insufficient reply, identify only the remaining material clarification for that Question. Do not repeat or replace it.

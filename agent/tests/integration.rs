@@ -14794,8 +14794,14 @@ async fn decision_draft_repeated_retry_then_ordinary_successor() {
     }
 }
 
+#[tokio::test]
+async fn changed_author_guidance_requires_fresh_selection() {
+    greenfield_create(RevisionFixture::Reselect).await;
+}
+
 #[derive(Clone, Copy)]
 enum RevisionFixture {
+    Reselect,
     ReviewRetry,
     ReviewRestore { uncertain: bool },
     Successor { keep: bool },
@@ -14944,6 +14950,63 @@ async fn greenfield_create(case: RevisionFixture) {
         }
         decision_dependencies(&w, &mut args, &mut review).await;
         let mut select = ["--decision-draft", "create", id, target];
+        if matches!(case, RevisionFixture::Reselect) {
+            let issue = || {
+                queue.lock().unwrap().extend([
+                    tool("draft", "write_draft", args.clone()),
+                    tool("review", "submit_grounding_review", review.clone()),
+                ]);
+            };
+            issue();
+            // Optionally create the preview with the previous executable.
+            // CI exercises the same integrity gate with changed Vault guidance.
+            let previous = std::env::var_os("PM_AGENT_029_CLI");
+            let old = if let Some(cli) = previous {
+                let out = tokio::process::Command::new(cli)
+                    .arg("--vault")
+                    .arg(&w.root)
+                    .args(["chat", "--session", &s.id, "--json"])
+                    .args(select)
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+                serde_json::from_str(
+                    String::from_utf8(out.stdout)
+                        .unwrap()
+                        .lines()
+                        .last()
+                        .unwrap(),
+                )
+                .unwrap()
+            } else {
+                let preview = fixture.chat(&select, true).await;
+                let policy = "90_Agent/Evidence-and-Clarification-Policy.md";
+                atomic_write(
+                    &w.path(policy).unwrap(),
+                    format!("{}\nCheck both cases.\n", w.read(policy).unwrap()).as_bytes(),
+                )
+                .unwrap();
+                preview
+            };
+            let token = old["pending"]["preview_id"].as_str().unwrap();
+            let count = observed.lock().unwrap().len();
+            fixture.chat(&["--apply-draft", token], false).await;
+            assert!(!w.path(target).unwrap().exists());
+            assert_eq!(observed.lock().unwrap().len(), count);
+            fixture.chat(&["--discard-pending"], true).await;
+            assert_eq!(observed.lock().unwrap().len(), count);
+            issue();
+            let fresh = fixture.chat(&select, true).await;
+            assert_ne!(fresh["task"]["id"], old["task"]["id"]);
+            assert_eq!(fresh["task"]["state"], "waiting_for_confirmation");
+            assert_eq!(observed.lock().unwrap().len(), count + 2);
+            assert_eq!(w.read(&q).unwrap(), published);
+            assert_eq!(w.read(asset).unwrap(), answer);
+            assert!(!w.path(target).unwrap().exists());
+            server.abort();
+            continue;
+        }
         if let RevisionFixture::ReviewRestore { uncertain } = case {
             let n = observed.lock().unwrap().len();
             queue.lock().unwrap().extend([
@@ -23577,7 +23640,7 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
     server.abort();
 }
 
-// Captured on 0685e75 with the same synthetic inputs and loopback server.
+// Preserve the historical matrix and check the reviewed 0.2.10 request bytes.
 // Keep the complete bodies (including tool schemas and history) in the digest.
 #[tokio::test]
 async fn embedded_prompts_preserve_wire_requests_and_context() {
@@ -23632,7 +23695,21 @@ async fn embedded_prompts_preserve_wire_requests_and_context() {
             }
         }
     }
-    assert_eq!(actual, include_str!("fixtures/prompt-requests.txt"));
+    let matrix = |s: &str| {
+        s.lines()
+            .map(|line| {
+                line.split_whitespace()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        matrix(&actual),
+        matrix(include_str!("fixtures/prompt-requests.txt"))
+    );
+    assert_eq!(actual, author_guidance::REQUESTS);
 }
 
 #[tokio::test]
@@ -24116,3 +24193,6 @@ async fn revised_candidate_can_remove_an_estimate_and_its_source() {
 
 #[path = "support/review_controls.rs"]
 mod review_controls;
+
+#[path = "support/author_guidance.rs"]
+mod author_guidance;
