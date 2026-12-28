@@ -12098,9 +12098,10 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                         assert_eq!(observe().await, "pending");
                         assert_eq!(status(), "pending");
 
-                        // Fork the ledger fixture with a supported ordinary
-                        // review that does not apply this decision. Only its
-                        // local ID and verified request order can settle credit.
+                        // Copying a source review into a later native execution
+                        // cannot prove an ordinary save. Neither its reservation
+                        // nor its raw response matches the edited observation.
+                        // Even a backdated copy must leave adoption pending.
                         let original = load();
                         let mut ordinary = last.clone();
                         ordinary.execution_id = Some("later-local".into());
@@ -12108,16 +12109,13 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                         for unit in &mut ordinary.review.as_mut().unwrap().assessments {
                             unit.applies_decisions.clear();
                         }
-                        for (number, expected) in [
-                            (last.request_number - 1, "reflected"),
-                            (last.request_number, "pending"),
-                            (last.request_number + 1, "pending"),
-                        ] {
+                        for number in last.request_number - 1..=last.request_number + 1 {
                             let mut fork = original.clone();
                             ordinary.request_number = number;
                             fork.draft_reviews.push(ordinary.clone());
                             store.save(&id, &fork).unwrap();
-                            assert_eq!(status(), expected);
+                            assert_eq!(status(), "pending", "copied request {number}");
+                            assert_eq!(observe().await, "pending");
                         }
                         store.save(&id, &original).unwrap();
                         assert_eq!(w.read(case).unwrap(), last.packet.candidate);
