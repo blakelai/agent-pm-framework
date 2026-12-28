@@ -1881,16 +1881,18 @@ fn events() -> (
     tokio::sync::mpsc::unbounded_channel()
 }
 
+fn chat_command(binary: &std::ffi::OsStr, w: &Workspace) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.arg("--vault").arg(&w.root).arg("chat").env(
+        "PM_AGENT_GLOBAL_CONFIG",
+        w.root.join(".pm-agent/test-global.toml"),
+    );
+    cmd
+}
+
 fn json_chat(w: &Workspace) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"));
-    command
-        .arg("--vault")
-        .arg(&w.root)
-        .args(["chat", "--json"])
-        .env(
-            "PM_AGENT_GLOBAL_CONFIG",
-            w.root.join(".pm-agent/test-global.toml"),
-        );
+    let mut command = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), w);
+    command.arg("--json");
     command
 }
 
@@ -14962,7 +14964,7 @@ async fn greenfield_create(case: RevisionFixture) {
             // CI exercises the same integrity gate with changed Vault guidance.
             let previous = std::env::var_os("PM_AGENT_029_CLI");
             let old = if let Some(cli) = previous {
-                let out = author_guidance::chat_command(&cli, &w)
+                let out = chat_command(&cli, &w)
                     .args(["--session", &s.id, "--json"])
                     .args(select)
                     .output()

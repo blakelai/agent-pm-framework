@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) fn chat_command(binary: &std::ffi::OsStr, w: &Workspace) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(binary);
-    cmd.arg("--vault").arg(&w.root).arg("chat").env(
-        "PM_AGENT_GLOBAL_CONFIG",
-        w.root.join(".pm-agent/test-global.toml"),
-    );
-    cmd
+fn configure_chat(w: &Workspace, url: String, protocol: &Protocol) {
+    let profile = toml::to_string(&config(url, protocol.clone())).unwrap();
+    atomic_write(
+        &w.path(".pm-agent/config.toml").unwrap(),
+        profile.as_bytes(),
+    )
+    .unwrap();
 }
 
 fn instructions(request: &Value) -> &str {
@@ -36,13 +36,7 @@ async fn print_scope_and_publication_on_continue() {
                 vec![call(0, "ask", "ask_clarification", ask)],
             )])
             .await;
-            atomic_write(
-                &w.path(".pm-agent/config.toml").unwrap(),
-                toml::to_string(&config(url, protocol.clone()))
-                    .unwrap()
-                    .as_bytes(),
-            )
-            .unwrap();
+            configure_chat(&w, url, &protocol);
             // In the optional upgrade run, publish with the old binary.
             // Partial answers and all Continue requests use the current one.
             let current = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent"));
@@ -166,13 +160,7 @@ async fn backlog_routes_and_current_gates() {
                 delivery_focus(&w);
             }
             let (url, _, requests, server) = server(vec![context_reply(&protocol)]).await;
-            atomic_write(
-                &w.path(".pm-agent/config.toml").unwrap(),
-                toml::to_string(&config(url, protocol.clone()))
-                    .unwrap()
-                    .as_bytes(),
-            )
-            .unwrap();
+            configure_chat(&w, url, &protocol);
             let output = json_chat(&w)
                 .args([
                     "--stage",
@@ -202,38 +190,133 @@ async fn backlog_routes_and_current_gates() {
             }
             assert_eq!(system.contains("Check each saved sizing_check"), focused);
             assert!(!system.contains("Finish estimates and schedule notes"));
-            let tools = requests[0]["tools"].to_string();
-            assert!(tools.contains("Reopen a passage with expected_sha256"));
-            let schema = |name: &str| {
-                requests[0]["tools"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|t| t.get("function").unwrap_or(t))
-                    .find(|t| t["name"] == name)
-                    .unwrap()
-            };
-            assert!(
-                schema("read_document")["parameters"]["properties"]["expected_sha256"].is_object()
-            );
-            assert!(
-                !schema("query_context")["description"]
-                    .as_str()
-                    .unwrap()
-                    .contains("expect_sha256")
-            );
             server.abort();
         }
     }
 }
 
+#[tokio::test]
+async fn pinned_read_routes_use_distinct_hash_fields() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let path = "04_Requirements/BRD-PIN.md";
+        let text = note(json!({"id":"BRD-PIN","type":"brd","title":"Pinned read","doc_status":"draft","language":"en","version":1}),"# Pinned read\nABPassage only.").unwrap();
+        atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+        let sha = hash(text.as_bytes());
+        let cases = [
+            (
+                "bad-query",
+                "query_context",
+                json!({"query":path,"start_line":2,"start_column":3,"expected_sha256":sha}),
+            ),
+            (
+                "passage",
+                "query_context",
+                json!({"query":path,"start_line":2,"start_column":3,"expect_sha256":sha}),
+            ),
+            (
+                "bad-read",
+                "read_document",
+                json!({"path":path,"expect_sha256":sha}),
+            ),
+            (
+                "whole",
+                "read_document",
+                json!({"path":path,"expected_sha256":sha}),
+            ),
+        ];
+        let mut replies: Vec<_> = cases
+            .iter()
+            .map(|(id, name, args)| {
+                fixture_reply(&protocol, "", vec![call(0, id, name, args.clone())])
+            })
+            .collect();
+        replies.push(context_reply(&protocol));
+        let (url, _, requests, server) = server(replies).await;
+        configure_chat(&w, url, &protocol);
+        let out = json_chat(&w)
+            .arg("Inspect the pinned passage and its entire document.")
+            .output()
+            .await
+            .unwrap();
+        chat_json_output(out, 0, "completed");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        let schema = |name: &str| {
+            requests[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.get("function").unwrap_or(t))
+                .find(|t| t["name"] == name)
+                .unwrap()
+        };
+        let query = schema("query_context");
+        let coordinates = &query["parameters"]["properties"];
+        for key in ["start_line", "start_column"] {
+            assert_eq!(coordinates[key]["minimum"], 1);
+        }
+        assert!(coordinates.get("end_line").is_none());
+        let description = query["description"].as_str().unwrap();
+        assert!(description.contains(
+            "query_context using query=path, expect_sha256 and 1-based start_line and start_column"
+        ));
+        assert!(
+            description.contains("whole document use read_document with path and expected_sha256")
+        );
+        for (name, valid, invalid) in [
+            ("query_context", "expect_sha256", "expected_sha256"),
+            ("read_document", "expected_sha256", "expect_sha256"),
+        ] {
+            let parameters = &schema(name)["parameters"];
+            assert_eq!(parameters["additionalProperties"], false);
+            assert_eq!(parameters["properties"][valid]["type"], "string");
+            assert!(parameters["properties"].get(invalid).is_none());
+        }
+        let results: Vec<Value> = requests
+            .iter()
+            .skip(1)
+            .map(|request| {
+                let history = request.get("messages").unwrap_or(&request["input"]);
+                let row = history
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|r| r["role"] == "tool" || r["type"] == "function_call_output")
+                    .unwrap();
+                let raw = row
+                    .get("output")
+                    .unwrap_or(&row["content"])
+                    .as_str()
+                    .unwrap();
+                serde_json::from_str(raw).unwrap()
+            })
+            .collect();
+        for (index, key) in [(0, "expected_sha256"), (2, "expect_sha256")] {
+            let error = results[index].to_string();
+            assert!(
+                error.contains("Additional properties") && error.contains(key),
+                "{error}"
+            );
+        }
+        let passage = &results[1]["documents"][0];
+        assert_eq!(passage["sha256"], sha, "{}", results[1]);
+        assert_eq!(passage["excerpt"]["text"], "Passage only.");
+        assert_eq!(passage["excerpt"]["end"], 2);
+        assert_eq!(results[3]["sha256"], sha, "{}", results[3]);
+        assert_eq!(results[3]["content"], text);
+        server.abort();
+    }
+}
+
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full af244fd78f16245a5c853535c22a860528de52d45de92f16a8214c8a59300187 c700f3d4d4c1c8f7ffa7141dde0eb9a9ecd3d1727c2624bd27c4680eef8defe1
-ChatCompletions en delivery-focused defc50f578f9c4e9a4f8e418d0ca39bb7af69553671037bc9e9568f3662ddc6c 75ba99bede2dd90e8cbccdecc52ac6b3457cb1797c531499399f562eef3f9a9a
-ChatCompletions zh-TW full 6faf951440a0c97184de26399c309e3c96cfd9dcca1f0978df02cf6f141cee80 b4eebd1e7a88a0ce49d12d07b98990b3b635d1f34e43a7dbadc4e7041a6198ed
-ChatCompletions zh-TW delivery-focused ad1487e69e9d14cd5aaca054c2b589528203e5dce063359ed03ad9f86060d60d 4f5184d7cc95fc9ad494dd4a623a266ad9224e379dd4eba8a13930909614a41a
-Responses en full 1487e635242fc316d95041e491295f80b17c5fb5560ddbaf49c82216414d2639 ab341b0b3e2616c9c5425a9299bab1284c6a3a52c4d7a27630b85206e0c668c0
-Responses en delivery-focused dc4e421d2e96aecac2a61cde4fec87ac5cbcef1ed75da98915b7c4e64bd0621f 7f57bf037cab3a46a24b235bdc2973d5d1696d0f635cc43f7708f5ef0617a007
-Responses zh-TW full 49f4914a908de0b8673bc7d33dea9f2f58fb5fe922c481700e807c2d39aa7a44 3c10fa33286564021caf174070ec6c13f3bafeddbc4da662635bc484456f4176
-Responses zh-TW delivery-focused d589f846b741037ff8cd7f02bd2a31dcd781d94a4a4f8fa50e337efbcee8f33c 374c5c002c52381e735ddfbb3d0c1eed4fe19b02902aba29002686787d03ffb6
+pub(super) const REQUESTS: &str = "ChatCompletions en full f47a287fc3712e8bc7215e1b482fa2bbc9568a0a27938aab296ad3cce7346ed0 c700f3d4d4c1c8f7ffa7141dde0eb9a9ecd3d1727c2624bd27c4680eef8defe1
+ChatCompletions en delivery-focused 67d8e693b8ede4d7d17919a14c007ec6be00edacca70c0ff1881551d97aaeb36 75ba99bede2dd90e8cbccdecc52ac6b3457cb1797c531499399f562eef3f9a9a
+ChatCompletions zh-TW full 1bfe80465ac5f68cd9a949eeed1dfaf69964c547ff3611b34e0a7c3607968553 b4eebd1e7a88a0ce49d12d07b98990b3b635d1f34e43a7dbadc4e7041a6198ed
+ChatCompletions zh-TW delivery-focused 3d1d91893fc896d188be5f9e4662f5e8133ac893b016a24e944314c7fb692d32 4f5184d7cc95fc9ad494dd4a623a266ad9224e379dd4eba8a13930909614a41a
+Responses en full 8c5213616eb3a7877b13be211c377e259b7142b4a8e94515df2b7902e91db7fc ab341b0b3e2616c9c5425a9299bab1284c6a3a52c4d7a27630b85206e0c668c0
+Responses en delivery-focused 2b59576d488a3102dcd8d4a87b827dae36bb569fb0bd557e73b9e69d12d2fcfa 7f57bf037cab3a46a24b235bdc2973d5d1696d0f635cc43f7708f5ef0617a007
+Responses zh-TW full 72f708900f31c42bc086759c63939ea24a3c6ab37cf8b5c6086ba8bf4a8d13df 3c10fa33286564021caf174070ec6c13f3bafeddbc4da662635bc484456f4176
+Responses zh-TW delivery-focused 9a9c575cbf4f5d78014a77ebf289d114ad731a7a234d8e1bbd6bf9c970756a22 374c5c002c52381e735ddfbb3d0c1eed4fe19b02902aba29002686787d03ffb6
 ";
