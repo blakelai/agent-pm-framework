@@ -150,7 +150,7 @@ impl Runtime {
         specs.push(ToolSpec {
             name: "resolve_clarification".into(),
             description: tool_text!(clarification.resolve_clarification).into(),
-            parameters: json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","deferred","ambiguous","partial_estimate","expected_only","confirm_ranges"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"},"pending_question":{"type":"string"}},"required":["path","resolution","disposition"],"additionalProperties":false}),
+            parameters: json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","partial_decision","deferred","ambiguous","partial_estimate","expected_only","confirm_ranges"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"},"pending_question":{"type":"string"},"unresolved":{"type":"string"}},"required":["path","resolution","disposition"],"additionalProperties":false}),
         });
         if s.selection().is_some() {
             if let Some(write) = specs.iter_mut().find(|t| t.name == "write_draft") {

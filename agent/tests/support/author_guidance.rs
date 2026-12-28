@@ -492,3 +492,98 @@ async fn design_only_prd_and_continue_keep_delivery_conditional() {
         server.abort();
     }
 }
+
+const PRINT_REPLY: &str =
+    "沒有案件編號的已成立舊單仍可列印；案件編號欄顯示『未編號』。不要回填資料，也不要阻擋列印。";
+const WAIT_REPLY: &str = "首波包含登記候補與櫃台人工補位；不承諾自動遞補。未來是否採用自動遞補仍未定案。第二期可評估順位例外與候補保留時限，並未承諾實作。";
+
+#[tokio::test]
+async fn compound_reply_publishes_only_reviewed_part() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for (question, answer, scope, open) in [
+            (
+                "舊預約若沒有既有案件編號，紙本首印與重印應顯示什麼（例如指定提示文字或留空）？是否需要回填或採其他處理？請說明預期，或確認目前仍待決。",
+                PRINT_REPLY,
+                "紙本首印",
+                "缺號重印",
+            ),
+            (
+                "6 月兩門課試辦是否納入額滿候補及取消補位？若納入，採人工通知／補位還是自動補位？請自由說明，亦可確認維持待決。",
+                WAIT_REPLY,
+                "首波候補",
+                "取消觸發與通知",
+            ),
+        ] {
+            let (_dir, w) = fixture();
+            delivery_focus(&w);
+            let target = "04_Requirements/BRD-SCOPE.md";
+            let src = "01_Sources/Assets/input.md";
+            atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            let ask = json!({"question":question,"body":format!("See [[{src}]]."),"decision_impact":"decision","blocking_scope":"records","affected_paths":[target]});
+            let (url, queue, requests, server) = server(vec![fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "ask", "ask_clarification", ask)],
+            )])
+            .await;
+            configure_chat(&w, url, &protocol);
+            let cli = |args: Vec<&str>, ok: bool| {
+                let mut cmd =
+                    chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w);
+                cmd.args(args);
+                async move {
+                    let out = cmd.output().await.unwrap();
+                    assert_eq!(out.status.success(), ok, "{out:?}");
+                    String::from_utf8(out.stdout).unwrap()
+                }
+            };
+            cli(vec!["Prepare BRD scope."], true).await;
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let q = load().questions[0].path.clone();
+            let before = w.read(&q).unwrap();
+            let resolution = format!("{scope}：{answer}");
+            queue.lock().unwrap().extend([fixture_reply(&protocol,"",vec![call(0,"resolve","resolve_clarification",json!({"path":q,"disposition":"partial_decision","resolution":resolution,"unresolved":open}))]),fixture_reply(&protocol,"Held.",vec![])]);
+            cli(vec!["--session", &id, "--answer", &q, answer], true).await;
+            assert!(requests.lock().unwrap()[1].to_string().contains(answer));
+            let preview = cli(vec!["--session", &id, "--finish-grilling"], true).await;
+            assert!(
+                preview.contains(&resolution) && preview.contains(open),
+                "{preview}"
+            );
+            assert_eq!(load().questions.len(), 1);
+            let confirm = || {
+                vec![
+                    "--session",
+                    id.as_str(),
+                    "--finish-grilling",
+                    preview.split_whitespace().last().unwrap(),
+                ]
+            };
+            atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
+            cli(confirm(), false).await;
+            atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            let saved = cli(confirm(), true).await;
+            assert_eq!(cli(confirm(), true).await, saved);
+            let s = load();
+            assert_eq!(s.questions.len(), 2);
+            assert_eq!(w.read(&q).unwrap(), before);
+            let rows = serde_json::to_value(s.clarification_receipts(&w).unwrap()).unwrap();
+            assert_eq!(rows[0]["state"], "held");
+            assert_eq!(rows[1]["state"], "published", "{rows}");
+            let child = pm_agent::records::read(&w, &s.questions[1].path).unwrap();
+            assert_eq!(child.metadata["affected_paths"], json!([target]));
+            assert_eq!(
+                pm_agent::clarification::answer(&w, &child).unwrap(),
+                resolution
+            );
+            let asset = w
+                .read(child.metadata["answer_path"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(asset.matches("<!-- decision:").count(), 1);
+            assert!(asset.contains(&hash(b"Input")));
+            server.abort();
+        }
+    }
+}

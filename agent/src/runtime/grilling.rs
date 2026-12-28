@@ -15,6 +15,8 @@ pub(super) struct Reply {
     text_hash: String,
     decision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    partial: Option<PartialDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     estimate: Option<estimate::Estimate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ranges: Option<estimate::Estimate>,
@@ -24,6 +26,33 @@ pub(super) struct Reply {
     receipt: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<Hold>,
+}
+
+// The original owns the captured reply and stays open. Only digest confirmation
+// creates the narrower sibling, already resolved, through the same write journal.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PartialDecision {
+    id: String,
+    unresolved: String,
+}
+
+impl PartialDecision {
+    fn path(&self) -> String {
+        format!("07_Decisions/{}.md", self.id)
+    }
+
+    fn sibling(&self, original: &Document, decision: &str) -> Result<Document> {
+        let mut meta = original.metadata.clone();
+        meta["id"] = json!(self.id);
+        meta["title"] = json!(decision);
+        meta["partial_of"] = json!({"path":original.path,"sha256":original.hash});
+        meta.as_object_mut().unwrap().remove("suggestion");
+        let body = format!(
+            "Original Question: {} ({})\n\n{}",
+            original.path, original.hash, original.body
+        );
+        records::parse_document(&self.path(), &note(meta, &body)?)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -527,6 +556,7 @@ impl Session {
                 turn,
                 text_hash: hash(message.to_string().as_bytes()),
                 decision: None,
+                partial: None,
                 estimate: None,
                 ranges: None,
                 remaining: None,
@@ -562,10 +592,56 @@ impl Session {
         );
         let reply = self.phase.replies.get_mut(path).unwrap();
         reply.decision = None;
+        reply.partial = None;
         reply.estimate = None;
         reply.ranges = None;
         reply.remaining = None;
         reply.hold = Some(kind);
+        Ok(())
+    }
+
+    pub(super) fn stage_partial(
+        &mut self,
+        w: &Workspace,
+        path: &str,
+        decision: &str,
+        unresolved: &str,
+    ) -> Result<()> {
+        let d = records::read(w, path)?;
+        let m = &d.metadata;
+        ensure!(
+            m["clarification_schema"] == clarification::PROFILE
+                && m["session_id"] == self.id
+                && m["blocking_scope"] == "records"
+                && ["affected_ids", "affected_paths"]
+                    .iter()
+                    .filter_map(|k| m[*k].as_array())
+                    .map(Vec::len)
+                    .sum::<usize>()
+                    == 1
+                && m["answer_path"].is_null()
+                && m["previous_answers"].is_null()
+                && m["partial_of"].is_null()
+                && !self.phase.closed.contains_key(path),
+            "Split only a fresh reply to one scoped Question; keep other scopes open"
+        );
+        ensure!(
+            [decision, unresolved].iter().all(|t| !t.trim().is_empty()
+                && !t.contains("<!--")
+                && !t.chars().any(char::is_control))
+                && decision.trim() != unresolved.trim(),
+            "Supply separate single-line decision and unresolved scope"
+        );
+        ensure!(
+            self.stage_decision(w, path, decision)?,
+            "A captured operator reply is required"
+        );
+        let reply = self.phase.replies.get_mut(path).unwrap();
+        reply.partial = Some(PartialDecision {
+            id: format!("QUESTION-{}", uuid::Uuid::new_v4()),
+            unresolved: unresolved.trim().into(),
+        });
+        reply.hold = Some(Hold::Ambiguous);
         Ok(())
     }
 
@@ -1011,6 +1087,29 @@ impl Session {
                         );
                         unresolved += &format!("{}\n\n{section}", e.risk);
                     }
+                } else if let Some(partial) = &reply.partial {
+                    let decision = reply
+                        .decision
+                        .as_deref()
+                        .context("Missing partial decision")?;
+                    let child = partial.sibling(&d, decision)?;
+                    let section_child = Self::published_section(
+                        w,
+                        &records,
+                        &child,
+                        &mut pins,
+                        publication::Purpose::Current,
+                    )?;
+                    let child_id = &partial.id;
+                    decisions += &format!(
+                        "{section_child}<!-- decision:{child_id} -->\n{decision}\n<!-- end:{child_id} -->\n\n"
+                    );
+                    unresolved += &format!(
+                        "{section}**Still open / 仍待釐清** — {}\n\n",
+                        partial.unresolved
+                    );
+                    questions.push((child.path.clone(), child.hash.clone()));
+                    notes.push((child.path, child.hash, decision.to_owned()));
                 } else if let Some(hold) = self.held_reply(&d) {
                     unresolved += match hold {
                         Hold::Deferred => "**Deferred / 尚未決定**\n\n",
@@ -1217,18 +1316,56 @@ impl Session {
         let mut writes = Vec::new();
         let mut recovered = BTreeMap::new();
         let mut final_hashes: BTreeMap<_, _> = p.questions.iter().cloned().collect();
+        let mut children = BTreeMap::new();
+        for (parent, reply) in &self.phase.replies {
+            if let Some(partial) = &reply.partial {
+                let original = records::read(w, parent)?;
+                ensure!(
+                    self.current_reply(&original),
+                    "Original Question or transcript changed"
+                );
+                let decision = reply
+                    .decision
+                    .as_deref()
+                    .context("Missing partial decision")?;
+                let child = partial.sibling(&original, decision)?;
+                ensure!(
+                    p.notes.contains(&(
+                        child.path.clone(),
+                        child.hash.clone(),
+                        decision.to_owned()
+                    )),
+                    "Changed partial decision"
+                );
+                children.insert(child.path.clone(), (child, reply));
+            }
+        }
         for (path, expected) in &p.questions {
-            let d = records::read(w, path)?;
+            let d = if let Some((child, _)) = children.get(path) {
+                if w.path(path)?.try_exists()? {
+                    let existing = records::read(w, path)?;
+                    ensure!(
+                        recovering && p.postimages.get(path) == Some(&existing.hash),
+                        "Split Question already exists or changed"
+                    );
+                    existing
+                } else {
+                    child.clone()
+                }
+            } else {
+                records::read(w, path)?
+            };
             let decision = p.notes.iter().find(|(q, _, _)| q == path);
             if let Some((_, before, answer)) = decision {
                 let reply = self
                     .phase
                     .replies
                     .get(path)
+                    .or_else(|| children.get(path).map(|(_, reply)| *reply))
                     .context("Missing reviewed reply")?;
                 ensure!(
                     before == expected
-                        && reply.question_hash == *expected
+                        && (children.contains_key(path) || reply.question_hash == *expected)
                         && self
                             .history
                             .get(reply.turn)
@@ -1309,8 +1446,21 @@ impl Session {
         }
         checkpoint(0)?;
         for (i, (d, text)) in writes.into_iter().enumerate() {
-            clarification::write_version(w, &d, &text)?;
+            if children.contains_key(&d.path) {
+                crate::workspace::atomic_create(&w.path(&d.path)?, text.as_bytes())?;
+            } else {
+                clarification::write_version(w, &d, &text)?;
+            }
             checkpoint(i + 1)?;
+        }
+        for (child, _) in children.values() {
+            next.questions.push(Question {
+                path: child.path.clone(),
+                question: child.title.clone(),
+                answer: None,
+                resolved: true,
+                withdrawn: false,
+            });
         }
         let index = records::Records::load(w)?;
         for (q, expected) in &final_hashes {

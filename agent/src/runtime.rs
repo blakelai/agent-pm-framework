@@ -3524,6 +3524,11 @@ impl Runtime {
         let path = tools::string(args, "path")?;
         let resolution = tools::string(args, "resolution")?;
         let disposition = tools::string(args, "disposition")?;
+        let partial = disposition == "partial_decision";
+        ensure!(
+            partial || args.get("unresolved").is_none(),
+            "Only partial_decision takes unresolved"
+        );
         if disposition == "expected_only" {
             return s.stage_remaining(&self.workspace, path, args);
         }
@@ -3536,6 +3541,15 @@ impl Runtime {
                 && args.get("expected_days").is_none(),
             "Use partial_estimate for a partial reply"
         );
+        if partial {
+            s.stage_partial(
+                &self.workspace,
+                path,
+                resolution,
+                tools::string(args, "unresolved")?,
+            )?;
+            return Ok(grilling::staging_notice(path));
+        }
         if disposition == "confirm_ranges" {
             return s.confirm_ranges(&self.workspace, path);
         }

@@ -768,6 +768,37 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn partial_confirmation_recovers_one_sibling_and_keeps_original_open() {
+        for boundary in 0..=1 {
+            let (_dir, rt, mut session, replies) = round_fixture().await;
+            let w = &rt.workspace;
+            let store = &rt.store;
+            session.submit_round(w, store, &replies).unwrap();
+            let q = &replies[1].path;
+            let before = w.read(q).unwrap();
+            session
+                .stage_partial(w, q, "Before launch.", "Exact date")
+                .unwrap();
+            assert!(session.stage_decision(w, q, "Everything settled.").is_err());
+            let preview = session.finish_grilling(w, store, None).unwrap();
+            let token = preview.split_whitespace().last().unwrap();
+            session
+                .publish_grilling(w, store, Some(token), |i| {
+                    ensure!(i != boundary, "interrupted");
+                    Ok(())
+                })
+                .unwrap_err();
+            let mut reopened: Session = store.load(&session.id).unwrap();
+            for _ in 0..2 {
+                reopened.finish_grilling(w, store, Some(token)).unwrap();
+                assert_eq!(reopened.questions.len(), 3);
+                assert!(reopened.questions[2].resolved);
+                assert_eq!(w.read(q).unwrap(), before);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn phase_confirmation_survives_interruption_at_each_publication_boundary() {
         for boundary in 0..=2 {
             let (_dir, rt, mut session, replies) = round_fixture().await;
