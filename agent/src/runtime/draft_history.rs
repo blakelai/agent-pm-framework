@@ -38,7 +38,7 @@ pub(super) struct DraftSave {
 }
 
 impl DraftSave {
-    fn completed(call: &CallRecord) -> Result<Option<Self>> {
+    pub(super) fn completed(call: &CallRecord) -> Result<Option<Self>> {
         if call.name != "write_draft" || call.status != "completed" {
             return Ok(None);
         }
@@ -356,14 +356,13 @@ impl Session {
         Ok(saves)
     }
 
-    // Ownership and workflow projection need a unique dispatch position
-    // for this execution. Selection replay additionally rejects duplicates
-    // anywhere in the map, including within one dispatch.
+    // Every execution has exactly one wire owner, even within one dispatch.
     pub(super) fn execution_index(&self, execution: &str) -> Option<usize> {
         let mut positions = self
             .tool_executions
             .iter()
-            .filter(|(_, calls)| calls.values().any(|id| id == execution));
+            .flat_map(|(index, calls)| calls.values().map(move |id| (index, id)))
+            .filter(|(_, id)| *id == execution);
         let (&index, _) = positions.next()?;
         positions.next().is_none().then_some(index)
     }
@@ -674,15 +673,12 @@ mod publication_window_tests {
         let session: Session = serde_json::from_value(data["session"].clone()).unwrap();
         let original = session.draft_reviews.last().unwrap();
         let valid = |r: &grounding::Observation| {
-            supported_candidate(
-                &session,
-                r,
-                &original.packet.path,
-                &original.candidate_sha256,
-            )
-            .unwrap_or(false)
+            supported_response(r, &original.packet.path, &original.candidate_sha256)
+                .unwrap_or(false)
         };
         assert!(valid(original));
+        assert!(!session.completed_dispatch(original).unwrap());
+        assert!(session.source_journal_dispatch(original).unwrap());
         assert_ne!(
             original.packet_sha256,
             original.packet.fingerprint().unwrap()

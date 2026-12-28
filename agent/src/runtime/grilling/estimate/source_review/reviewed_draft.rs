@@ -412,7 +412,8 @@ impl Runtime {
                 && a.confirmation == confirmed
                 && a.review == last.call_id
                 && last.packet_sha256 == journal.packet
-                && draft_history::supported_candidate(s, last, path, &a.after)?
+                && draft_history::supported_response(last, path, &a.after)?
+                && s.source_journal_dispatch(last)?
                 && s.phase.source_preview.as_ref()
                     == Some(&(path.to_string(), confirmed.to_string()))
                 && !s

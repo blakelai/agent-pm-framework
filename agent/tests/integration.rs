@@ -12749,7 +12749,9 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
             .lock()
             .unwrap()
             .push_back(chat("", vec![call(0, "risk", "write_draft", args)]));
-        if handoff {
+        // The reverse split exercises a real two-reservation repair, while
+        // the forward split reaches publication after one reviewer request.
+        if handoff || reverse {
             let mut extra = review.clone();
             extra["assessments"][1 + offset]["classification"] = json!("supported");
             for index in [1 + offset, 3 + offset] {
@@ -13213,6 +13215,80 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
             } else {
                 json!({"path":sibling,"resolution":second,"disposition":"decision"})
             };
+            // Keep the committed plan and published first answer intact.
+            // Corrupt the actual risk review before staging and again after
+            // preview, when the operator presents a genuine confirmation.
+            let damaged = |session: &Session| {
+                let original = serde_json::to_value(session).unwrap();
+                [
+                    "response",
+                    "reservation",
+                    "authorization_sha256",
+                    "packet_sha256",
+                ]
+                .map(|field| {
+                    let mut copy = original.clone();
+                    // The design branch also saves a TC after the risk update.
+                    let risk = copy["draft_reviews"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|r| r["request_number"] == observation.request_number)
+                        .unwrap();
+                    assert_eq!(risk["packet"]["path"], plan);
+                    let index = risk["request_number"].as_u64().unwrap() as usize - 1;
+                    match field {
+                        "response" => risk[field] = Value::Null,
+                        "reservation" => {
+                            copy["request_ledger"]["requests"][index]["review"] = Value::Null
+                        }
+                        _ => risk[field] = json!("0".repeat(64)),
+                    }
+                    (field, copy)
+                })
+            };
+            if typed {
+                let intact = load();
+                let owner = &observation.execution_id;
+                assert!(owner.is_some());
+                let attempts: Vec<_> = intact
+                    .draft_reviews
+                    .iter()
+                    .filter(|r| &r.execution_id == owner)
+                    .collect();
+                assert_eq!(attempts.len(), if reverse { 2 } else { 1 });
+                if reverse {
+                    assert!(attempts[0].request_number < attempts[1].request_number);
+                    assert_eq!(attempts[0].packet_sha256, attempts[1].packet_sha256);
+                }
+                for (field, broken) in damaged(&intact) {
+                    store.save(&id, &broken).unwrap();
+                    queue.lock().unwrap().extend([
+                        chat(
+                            "",
+                            vec![call(
+                                0,
+                                "invalid-proof",
+                                "resolve_clarification",
+                                args.clone(),
+                            )],
+                        ),
+                        chat("Still pending.", vec![]),
+                    ]);
+                    run(vec!["--session", &id, "--answer", sibling, second]).await;
+                    let rejected = load();
+                    assert!(
+                        rejected.history.iter().any(|item| item["role"] == "tool"
+                            && item["content"]
+                                .as_str()
+                                .is_some_and(|v| v.contains("Changed split estimate plan"))),
+                        "{field}"
+                    );
+                    assert!(serde_json::to_value(&rejected).unwrap()["phase"]["replies"][sibling]["remaining"].is_null(), "{field}");
+                    assert_eq!(w.read(sibling).unwrap(), unchanged);
+                    store.save(&id, &intact).unwrap();
+                }
+            }
             if typed {
                 let mut wrong = args.clone();
                 wrong["pbi_path"] = json!(dev);
@@ -13240,6 +13316,46 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
             }
             let token2 = next.split_whitespace().last().unwrap();
             if typed {
+                let staged = load();
+                // Even an intact review and confirmed preview need the actual
+                // local save, not just its bytes at the target path.
+                let db = rusqlite::Connection::open(w.path(".pm-agent/runtime.sqlite3").unwrap())
+                    .unwrap();
+                let move_save = |from: &str, to: &str| {
+                    assert_eq!(
+                        db.execute(
+                            "UPDATE ledger SET session=?2 WHERE session=?1 AND call_id=?3",
+                            [from, to, observation.execution_id.as_deref().unwrap()]
+                        )
+                        .unwrap(),
+                        1
+                    );
+                };
+                move_save(&id, "other-session");
+                assert!(
+                    !cli(&["chat", "--session", &id, "--finish-grilling", token2])
+                        .status
+                        .success()
+                );
+                assert_eq!(w.read(sibling).unwrap(), unchanged);
+                move_save("other-session", &id);
+                for (field, broken) in damaged(&staged) {
+                    store.save(&id, &broken).unwrap();
+                    let output = cli(&["chat", "--session", &id, "--finish-grilling", token2]);
+                    assert!(!output.status.success(), "{field}");
+                    assert!(
+                        String::from_utf8_lossy(&output.stderr)
+                            .contains("Changed split estimate plan"),
+                        "{field}: {output:?}"
+                    );
+                    assert_eq!(w.read(sibling).unwrap(), unchanged);
+                    assert!(
+                        !w.path(&format!("01_Sources/Assets/CLARIFICATION-{token2}.md"))
+                            .unwrap()
+                            .exists()
+                    );
+                    store.save(&id, &staged).unwrap();
+                }
                 for path in [plan, qa, rule, &asset, sibling] {
                     let old = w.read(path).unwrap();
                     save(path, &format!("{old}\nChanged."));

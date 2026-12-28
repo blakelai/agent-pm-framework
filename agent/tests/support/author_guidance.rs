@@ -336,6 +336,10 @@ pub(super) fn check_adoption_proof(session: &Session, w: &Workspace) {
     for defect in [
         "authorization",
         "missing authorization",
+        "duplicate reservation",
+        "duplicate observation",
+        "duplicate execution",
+        "downgrade",
         "scopes",
         "reservation",
         "identity",
@@ -352,6 +356,38 @@ pub(super) fn check_adoption_proof(session: &Session, w: &Workspace) {
             .unwrap();
         let index = review["request_number"].as_u64().unwrap() as usize - 1;
         match defect {
+            "duplicate observation" => {
+                let rows = changed["draft_reviews"].as_array_mut().unwrap();
+                rows.push(rows.last().unwrap().clone());
+            }
+            "duplicate reservation" => {
+                let rows = changed["request_ledger"]["requests"]
+                    .as_array_mut()
+                    .unwrap();
+                rows.push(rows[index].clone());
+            }
+            "duplicate execution" => {
+                let id = review["execution_id"].clone();
+                assert!(id.is_string());
+                let owner = changed["tool_executions"]
+                    .as_object_mut()
+                    .unwrap()
+                    .values_mut()
+                    .find(|row| row.as_object().unwrap().values().any(|v| v == &id))
+                    .unwrap();
+                owner["other-wire"] = id;
+            }
+            "downgrade" => {
+                review
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("authorization_sha256");
+                review.as_object_mut().unwrap().remove("terminal");
+                changed["request_ledger"]["requests"][index]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("review");
+            }
             "authorization" => review["authorization_sha256"] = json!("0".repeat(64)),
             "missing authorization" => review["authorization_sha256"] = Value::Null,
             "scopes" => review["execution_scopes"] = json!([{"kind":"unknown"}]),

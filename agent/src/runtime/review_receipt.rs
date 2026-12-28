@@ -10,16 +10,14 @@ impl Session {
             .map_or(0, |r| r.requests_before_correction)
     }
 
-    // Exclude the response, which does not exist at reservation time. Replay
-    // validates it independently against the live packet and the saved verdict.
-    fn dispatch_digest(&self, r: &grounding::Observation) -> Result<String> {
-        let selected = self
-            .operation
+    fn active_selection(&self) -> Option<(usize, &decision_draft::Selection)> {
+        self.operation
             .as_ref()
-            .and_then(|op| op.selection.as_ref().map(|selection| (op.start, selection)));
-        self.dispatch_digest_for(r, selected)
+            .and_then(|op| op.selection.as_ref().map(|selection| (op.start, selection)))
     }
 
+    // Exclude the response, which does not exist at reservation time. Replay
+    // validates it independently against the live packet and the saved verdict.
     fn dispatch_digest_for(
         &self,
         r: &grounding::Observation,
@@ -46,24 +44,9 @@ impl Session {
     // A later operation may have replaced the selection that was hashed
     // at dispatch. Resolve it by the original native execution position.
     pub(super) fn completed_dispatch(&self, r: &grounding::Observation) -> Result<bool> {
-        let Some(index) = r.request_number.checked_sub(1) else {
-            return Ok(false);
-        };
-        let Some(ledger) = &self.request_ledger else {
-            return Ok(false);
-        };
-        let Some(row) = ledger.requests.get(index) else {
-            return Ok(false);
-        };
-        if !matches!(row.state, State::Completed)
-            || row.terminal.is_some()
-            || self
-                .draft_reviews
-                .iter()
-                .filter(|other| other.request_number == r.request_number)
-                .count()
-                != 1
-        {
+        // Older native sessions have no independent dispatch binding. Missing
+        // fields cannot distinguish them from stripped modern observations.
+        if r.terminal.is_none() {
             return Ok(false);
         }
         let selected = if let Some(id) = &r.execution_id {
@@ -77,26 +60,49 @@ impl Session {
         } else {
             None
         };
-        // Pre-v0.2.8 has a completed request but no independent reviewer
-        // reservation, terminal or authorization. Never downgrade a current
-        // policy receipt or a request after reservations were introduced.
-        let (Some(dispatch), Some(_)) = (&row.review, &r.terminal) else {
-            return Ok(row.review.is_none()
-                && r.terminal.is_none()
-                && r.authorization_sha256.is_none()
-                && (r.execution_id.is_some() || r.call_id.starts_with("source-review-"))
-                && r.execution_scopes.iter().all(|scope| {
-                    r.packet.path.starts_with("05_Backlog/")
-                        && scope["kind"] == "pbi"
-                        && scope["target"] == r.packet.path
-                })
-                && ledger.requests[..index].iter().all(|a| a.review.is_none())
-                && r.packet.matches_previous_digest(&r.packet_sha256)?);
-        };
-        if dispatch.execution != r.local_id() {
+        let Ok(chain) = self.bound_reviews(r.local_id(), selected) else {
             return Ok(false);
+        };
+        Ok(chain.last().is_some_and(|last| std::ptr::eq(*last, r))
+            && chain.iter().all(|attempt| {
+                attempt.terminal.is_some()
+                    && attempt.call_id == r.call_id
+                    && attempt.execution_id == r.execution_id
+                    && attempt.packet_sha256 == r.packet_sha256
+                    && attempt.authorization_sha256 == r.authorization_sha256
+                    && attempt.execution_scopes == r.execution_scopes
+            }))
+    }
+
+    // Only the original durable journal and its full session stamp can
+    // corroborate an unreserved source replacement. Never credit a native
+    // save, adoption or fresh preview on the strength of this shape.
+    pub(super) fn source_journal_dispatch(&self, r: &grounding::Observation) -> Result<bool> {
+        if r.terminal.is_some() {
+            return self.completed_dispatch(r);
         }
-        Ok(self.dispatch_digest_for(r, selected)? == dispatch.identity_sha256)
+        let Some(index) = r.request_number.checked_sub(1) else {
+            return Ok(false);
+        };
+        Ok(r.execution_id.is_none()
+            && r.call_id.starts_with("source-review-")
+            && r.authorization_sha256.is_none()
+            && self.request_ledger.as_ref().is_some_and(|ledger| {
+                ledger.requests.get(index).is_some_and(|row| {
+                    row.terminal.is_none()
+                        && row.review.is_none()
+                        && matches!(row.state, State::Completed)
+                }) && ledger.requests[..index]
+                    .iter()
+                    .all(|row| row.review.is_none())
+            })
+            && self
+                .draft_reviews
+                .iter()
+                .filter(|other| other.request_number == r.request_number)
+                .count()
+                == 1
+            && r.packet.matches_previous_digest(&r.packet_sha256)?)
     }
 
     pub(super) fn bind_review_dispatch(&mut self) -> Result<()> {
@@ -106,7 +112,7 @@ impl Session {
             .context("Missing review reservation")?;
         let dispatch = ReviewDispatch {
             execution: r.local_id().to_owned(),
-            identity_sha256: self.dispatch_digest(r)?,
+            identity_sha256: self.dispatch_digest_for(r, self.active_selection())?,
         };
         let row = self
             .request_ledger
@@ -140,6 +146,18 @@ impl Session {
             );
         }
 
+        self.bound_reviews(execution, self.active_selection())
+    }
+
+    fn bound_reviews(
+        &self,
+        execution: &str,
+        selected: Option<(usize, &decision_draft::Selection)>,
+    ) -> Result<Vec<&grounding::Observation>> {
+        let requests = self
+            .request_ledger
+            .as_ref()
+            .map_or(&[][..], |l| l.requests.as_slice());
         // Check both directions. A missing or renamed observation cannot
         // make the reserved execution look new. Other executions (including
         // later uses of the same provider call ID) own independent allowances.
@@ -148,14 +166,18 @@ impl Session {
             if let Some(dispatch) = &row.review
                 && dispatch.execution == execution
             {
-                let r = self
+                let mut owners = self
                     .draft_reviews
                     .iter()
-                    .find(|r| r.request_number == i + 1)
+                    .filter(|r| r.request_number == i + 1);
+                let r = owners
+                    .next()
                     .context("Missing reserved review observation. Discard pending and re-plan.")?;
                 ensure!(
-                    r.local_id() == execution
-                        && self.dispatch_digest(r)? == dispatch.identity_sha256,
+                    owners.next().is_none()
+                        && row.terminal.is_none()
+                        && r.local_id() == execution
+                        && self.dispatch_digest_for(r, selected)? == dispatch.identity_sha256,
                     "Review dispatch changed. Discard pending and re-plan."
                 );
                 ensure!(
@@ -165,7 +187,7 @@ impl Session {
                 bound += 1;
             }
         }
-        let mut chain = Vec::new();
+        let mut chain: Vec<&grounding::Observation> = Vec::new();
         for r in self
             .draft_reviews
             .iter()
@@ -178,6 +200,9 @@ impl Session {
                     .and_then(|i| requests.get(i));
                 ensure!(
                     t.attempt == chain.len() + 1
+                        && chain
+                            .last()
+                            .is_none_or(|prior| prior.request_number < r.request_number)
                         && row
                             .and_then(|a| a.review.as_ref())
                             .is_some_and(|d| d.execution == execution),

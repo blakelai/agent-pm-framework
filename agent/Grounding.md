@@ -43,7 +43,11 @@ The application records the selected candidate line for each finding. A review r
 
 ## Upgrading reviewer guidance
 
-v0.2.10 verifies completed saves against the exact current or frozen v0.2.9 policy, packet and authorization schema. The historical comparison covers earlier matching contracts and the existing durably confirmed source journal recovery path. Current file and source pins still govern adoption. Missing evidence cannot be reconstructed from a digest. Unapplied previews and ordinary retries require current guidance. Discard obsolete pending work, reselect the target where applicable and obtain a fresh review.
+v0.2.10 verifies completed saves against the current or frozen v0.2.9 policy, packet and authorization schema. Each execution must have one owner and each review attempt must match its own request reservation. The saved response must reproduce the recorded assessment. Adoption still requires current files and source pins. When a split estimate changes a plan, staging and confirming the remaining answer both require the exact confirmed risk update and current evidence.
+
+Native saves before v0.2.8 lack independent review reservations. Their stored shape can also result from removing fields from a newer record. Keep these records as history. They cannot establish adoption or authorize another write. A previously confirmed source replacement can still recover through its original journal and matching session stamp. These local checks detect inconsistencies but cannot authenticate a database rewritten as a whole.
+
+Unapplied previews and ordinary retries require current guidance. Discard obsolete pending work, reselect the target where applicable and obtain a fresh review.
 
 ## When a review can be repeated
 
