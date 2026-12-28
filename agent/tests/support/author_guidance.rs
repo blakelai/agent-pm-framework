@@ -504,6 +504,52 @@ const PRINT_REPLY: &str =
     "沒有案件編號的已成立舊單仍可列印；案件編號欄顯示『未編號』。不要回填資料，也不要阻擋列印。";
 const WAIT_REPLY: &str = "首波包含登記候補與櫃台人工補位；不承諾自動遞補。未來是否採用自動遞補仍未定案。第二期可評估順位例外與候補保留時限，並未承諾實作。";
 
+const ELIGIBILITY: &str = "請確認 6 月試辦對外如何區分送件、資格審核與報名成功，以及居民查狀態所需的身分辨識要求；可自由說明或確認維持待決。";
+
+// Reduce ledger units 18, 19 and 21 to the three decision-bearing lines.
+// A compound ready finding is forwarded intact. Only a later reply can split it.
+fn greenfield_review_round(
+    w: &Workspace,
+    protocol: &Protocol,
+    question: &str,
+    target: &str,
+    src: &str,
+) -> Vec<String> {
+    let content=note(json!({"id":"BRD-SCOPE","type":"brd","title":"試辦","doc_status":"draft","language":w.language().unwrap()}),
+        "# 試辦\n\n首波候補及取消補位由櫃台處理。\n\n報名送件即代表成功。\n\n通知通道可延至試辦後決定。").unwrap();
+    let args = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":src,"sha256":hash(w.read(src).unwrap().as_bytes())}]});
+    let mut review = json!({
+        "decision":"needs_clarification","decision_impact":"decision","checked_sources":[src],
+        "assessments":assessment_values(&content,src,"Input"),"question":question,"body":"候補方式影響試辦範圍。",
+        "findings":[
+            {"unit_id":2,"decision_impact":"decision","question":question,"reason":"候補方式改變首波範圍。"},
+            {"unit_id":3,"decision_impact":"decision","question":ELIGIBILITY,"reason":"資格審核影響可見狀態。"},
+            {"unit_id":4,"decision_impact":"decision","deferred_until":question,"reason":"通知通道未獲核准，須先決定是否納入候補。"}
+        ]
+    });
+    for i in 1..4 {
+        review["assessments"][i] = json!({"unit_id":i+1,"classification":"needs_clarification","rationale":"Unconfirmed pilot behavior.","evidence":[]});
+    }
+    if *protocol == Protocol::Responses {
+        for item in review["findings"].as_array_mut().unwrap() {
+            for field in ["question", "suggestion", "deferred_until"] {
+                item.as_object_mut()
+                    .unwrap()
+                    .entry(field)
+                    .or_insert(Value::Null);
+            }
+        }
+    }
+    vec![
+        fixture_reply(protocol, "", vec![call(0, "brd", "write_draft", args)]),
+        fixture_reply(
+            protocol,
+            "",
+            vec![call(0, "review", "submit_grounding_review", review)],
+        ),
+    ]
+}
+
 #[tokio::test]
 async fn compound_reply_publishes_only_reviewed_part() {
     replay_answers(false).await;
@@ -536,12 +582,17 @@ async fn replay_answers(original: bool) {
             let src = "01_Sources/Assets/input.md";
             atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
             let ask = json!({"question":question,"body":format!("See [[{src}]]."),"decision_impact":"decision","blocking_scope":"records","affected_paths":[target]});
-            let (url, queue, requests, server) = server(vec![fixture_reply(
-                &protocol,
-                "",
-                vec![call(0, "ask", "ask_clarification", ask)],
-            )])
-            .await;
+            let from_review = original && answer == WAIT_REPLY;
+            let initial = if from_review {
+                greenfield_review_round(&w, &protocol, question, target, src)
+            } else {
+                vec![fixture_reply(
+                    &protocol,
+                    "",
+                    vec![call(0, "ask", "ask_clarification", ask)],
+                )]
+            };
+            let (url, queue, requests, server) = server(initial).await;
             configure_chat(&w, url, &protocol);
             let cli = |args: Vec<&str>, ok: bool| {
                 let mut cmd =
@@ -558,6 +609,20 @@ async fn replay_answers(original: bool) {
             let id = store.sessions().unwrap()[0].0.clone();
             let load = || store.load::<Session>(&id).unwrap();
             let q = load().questions[0].path.clone();
+            if from_review {
+                let round = load();
+                assert_eq!(round.questions.len(), 2);
+                assert_eq!(round.questions[0].question, question);
+                assert_eq!(round.questions[1].question, ELIGIBILITY);
+                assert_ne!(round.questions[1].path, q);
+                for item in &round.questions {
+                    let stored = pm_agent::records::read(&w, &item.path).unwrap();
+                    assert_eq!(stored.title, item.question);
+                    assert_eq!(stored.metadata["affected_paths"], json!([target]));
+                    assert!(!stored.body.contains("通知通道未獲核准"));
+                }
+                assert!(!w.path(target).unwrap().exists());
+            }
             let before = w.read(&q).unwrap();
             if original {
                 let (kind, summary) = if answer == PRINT_REPLY {
