@@ -13,8 +13,13 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = "0685e75eda914ad4b9632c0ff257bb5d9d5eefb3"
+BASE = "3ea79eb6e55fdcee7be075161213dd85cc254a49"
+PROBE = "binary_probe_and_last_do_not_create_sessions_or_launch_configured_mcp"
 CASES = (
+    PROBE,
+    "mcp_without_allowlist_still_requires_an_exact_call_decision",
+    "chat_cli_reopens_and_applies_only_the_named_draft_preview",
+    "decision_draft_responses_create",
     "response_language_is_in_both_system_prompts_and_pinned_on_resume",
     "grounding_repair_reopens_only_with_the_exact_completed_response",
     "strict_responses_repair_replay_after_opt_out",
@@ -31,7 +36,7 @@ CASES = (
 def instrument(src):
     # Stabilize inputs before constructing documents, pins, and hashes.
     # Share an ID sequence across the test and its child CLI processes.
-    for name in ("runtime.rs", "clarification.rs", "records.rs",
+    for name in ("probe.rs", "runtime.rs", "clarification.rs", "records.rs",
                  "draft_preview.rs", "runtime/step_context.rs"):
         path = src / name
         text = path.read_text().replace("uuid::Uuid::new_v4()", "crate::fixed_fixture_uuid()")
@@ -73,7 +78,8 @@ def capture(scratch, label, revision):
         path = scratch / f"{label}-{case}"
         env = dict(os.environ, CARGO_TARGET_DIR=str(scratch / "target"),
                    PROMPT_CAPTURE=str(path), CARGO_INCREMENTAL="0", CARGO_PROFILE_DEV_DEBUG="0")
-        subprocess.run(["cargo", "test", "--offline", "--locked", "--test", "integration",
+        subprocess.run(["cargo", "test", "--offline", "--locked", "--test",
+                        "probe" if case == PROBE else "integration",
                         case, "--", "--exact"], cwd=root / "agent", env=env, check=True)
         rows = path.read_bytes().splitlines()
         if not rows:

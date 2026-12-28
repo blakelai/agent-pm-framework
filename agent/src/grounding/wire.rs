@@ -59,9 +59,7 @@ impl WireFormat {
         let mut tool = packet.spec();
         if !self.legacy() {
             strict_schema(&mut tool.parameters);
-            tool.description.push_str(
-                " Supply null for inapplicable nullable fields instead of omitting them.",
-            );
+            tool.description.push_str(tool_text!(review.strict_suffix));
         }
         tool
     }

@@ -1369,7 +1369,7 @@ impl Packet {
             .collect();
         if !decisions.is_empty() {
             schema.parameters["properties"]["assessments"]["items"]["properties"]["applies_decisions"] = json!({
-                "description":"Optional reviewer judgment. Only for a supported unit citing the matching decision body, list question IDs whose entire applicable behavior the draft implements here. Check the whole draft for contradictions. Omit for citations alone, historical mentions, partial application, uncertainty or decisions still described as pending.",
+                "description":tool_text!(review.applies_decisions),
                 "type":"array","uniqueItems":true,"maxItems":64,"items":{"type":"string","enum":decisions}
             });
         }
@@ -1627,14 +1627,13 @@ impl Review {
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: "submit_grounding_review".into(),
-        description: "Return the read-only source-to-claim review. Never invoke operational tools."
-            .into(),
+        description: tool_text!(review.submit_grounding_review).into(),
         parameters: json!({"type":"object","additionalProperties":false,
         "required":["decision","checked_sources","assessments","findings","question","body"],
         "properties":{
             "decision":{"type":"string","enum":["supported","revise_draft","needs_clarification"]},
-            "checked_sources":{"type":"array","description":"Every integer packet.sources[].source_id exactly once, including identical content under different paths.","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":64}},
-            "assessments":{"type":"array","description":"One assessment for EVERY packet.units entry, in any order; cover all assertions in each line.","minItems":1,"maxItems":256,"items":{
+            "checked_sources":{"type":"array","description":tool_text!(review.checked_sources),"minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":64}},
+            "assessments":{"type":"array","description":tool_text!(review.assessments),"minItems":1,"maxItems":256,"items":{
                 "type":"object","additionalProperties":false,"required":["unit_id","classification","rationale","evidence"],"properties":{
                     "unit_id":{"type":"integer","minimum":1,"maximum":256},
                     "classification":{"type":"string","enum":["supported","unknown","structural","needs_clarification"]},
@@ -1642,7 +1641,7 @@ pub fn spec() -> ToolSpec {
                     "evidence":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["source_id","start_line","end_line"],"properties":{"source_id":{"type":"integer","minimum":1,"maximum":64},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}}}}
                 }
             }},
-            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["unit_id","reason"],"properties":{"decision_impact":{"type":"string","enum":["wording","decision"],"description":"wording = qualify unsupported prose. decision = identify current affected behavior in reason and supply question or prerequisite."},"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"unit_id":{"type":"integer","minimum":1,"maximum":256},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
+            "findings":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["unit_id","reason"],"properties":{"decision_impact":{"type":"string","enum":["wording","decision"],"description":tool_text!(review.finding_decision_impact)},"question":{"type":"string","minLength":1,"maxLength":3000},"deferred_until":{"type":"string","minLength":1,"maxLength":3000},"suggestion":{"type":"string","minLength":1,"maxLength":3000},"unit_id":{"type":"integer","minimum":1,"maximum":256},"reason":{"type":"string","minLength":1,"maxLength":3000}}}},
             "question":{"type":"string","maxLength":3000},
             "body":{"type":"string","maxLength":16000}
         }}),

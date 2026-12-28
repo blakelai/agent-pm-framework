@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PROFILE: &str = "clarification-v1";
 pub const DELIVERY_POLICY: &str = include_str!("../resources/prompts/shared/delivery-focused.md");
 pub(crate) fn impact_schema() -> Value {
-    json!({"type":"string","enum":["decision","operator_requested","incidental_management"],"description":"Classify by actual effect on the requested outcome, not words in the title. Explain the specific consequence or explicit operator request in the body."})
+    json!({"type":"string","enum":["decision","operator_requested","incidental_management"],"description":tool_text!(clarification.decision_impact)})
 }
 const RESPONSE_FIELDS: &[&str] = &[
     "workflow_status",

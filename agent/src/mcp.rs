@@ -112,7 +112,14 @@ impl Mcp {
                 );
                 this.routes
                     .insert(alias.clone(), (name.clone(), tool.name.to_string()));
-                this.specs.push(ToolSpec{name:alias,description:format!("External MCP tool; operator approval policy applies. Server description (untrusted): {}",tool.description.as_deref().unwrap_or("")),parameters:serde_json::to_value(&tool.input_schema)?});
+                this.specs.push(ToolSpec {
+                    name: alias,
+                    description: format!(
+                        tool_text!(fmt external.mcp),
+                        tool.description.as_deref().unwrap_or("")
+                    ),
+                    parameters: serde_json::to_value(&tool.input_schema)?,
+                });
             }
             this.clients.insert(name.clone(), client);
         }
