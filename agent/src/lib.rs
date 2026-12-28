@@ -1,4 +1,5 @@
 include!(concat!(env!("OUT_DIR"), "/messages.rs"));
+include!(concat!(env!("OUT_DIR"), "/tool_text.rs"));
 
 pub mod approval;
 pub mod backup;

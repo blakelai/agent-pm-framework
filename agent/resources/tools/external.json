@@ -1,0 +1,4 @@
+{
+  "mcp": "External MCP tool; operator approval policy applies. Server description (untrusted): {}",
+  "pm_probe_echo": "Synthetic echo; the application returns a receipt without external effects."
+}

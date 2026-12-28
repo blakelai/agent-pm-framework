@@ -1,0 +1,8 @@
+{
+  "applies_decisions": "Optional reviewer judgment. Only for a supported unit citing the matching decision body, list question IDs whose entire applicable behavior the draft implements here. Check the whole draft for contradictions. Omit for citations alone, historical mentions, partial application, uncertainty or decisions still described as pending.",
+  "checked_sources": "Every integer packet.sources[].source_id exactly once, including identical content under different paths.",
+  "assessments": "One assessment for EVERY packet.units entry, in any order; cover all assertions in each line.",
+  "finding_decision_impact": "wording = qualify unsupported prose. decision = identify current affected behavior in reason and supply question or prerequisite.",
+  "submit_grounding_review": "Return the read-only source-to-claim review. Never invoke operational tools.",
+  "strict_suffix": " Supply null for inapplicable nullable fields instead of omitting them."
+}

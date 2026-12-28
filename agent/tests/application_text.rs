@@ -38,7 +38,12 @@ fn every_application_message_has_a_caller() {
             }
         }
     }
-    let pattern = regex::Regex::new(r"msg!\(\s*(?:fmt\s+)?([a-z0-9_.\s]+)\s*\)").unwrap();
+    assert_eq!(keys, catalog_references(root, "msg"));
+}
+
+fn catalog_references(root: &Path, name: &str) -> BTreeSet<String> {
+    let pattern =
+        regex::Regex::new(&format!(r"{name}!\(\s*(?:fmt\s+)?([a-z0-9_.\s]+)\s*\)")).unwrap();
     let mut references = BTreeSet::new();
     for file in walkdir::WalkDir::new(root.join("src")) {
         let file = file.unwrap();
@@ -48,12 +53,7 @@ fn every_application_message_has_a_caller() {
             }
         }
     }
-    assert_eq!(
-        keys.difference(&references).collect::<Vec<_>>(),
-        Vec::<&String>::new(),
-        "unused messages"
-    );
-    assert!(references.is_subset(&keys));
+    references
 }
 
 fn checked_prompt_files(prompts: &Path, expected: &str) -> BTreeSet<String> {
@@ -131,4 +131,81 @@ fn prompt_inventory_matches_embedded_files_and_exact_bytes() {
     }
     assert!(referenced.remove("SHA256SUMS"));
     assert_eq!(files, referenced);
+}
+
+#[path = "../build/messages.rs"]
+mod messages;
+
+#[test]
+fn invalid_tool_catalogs_fail_generation() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for dir in ["locales/en", "locales/zh-TW", "tools"] {
+        fs::create_dir_all(root.join("resources").join(dir)).unwrap();
+    }
+    let file = root.join("resources/tools/example.json");
+    for invalid in [
+        r#"{"bad-key":"value"}"#,
+        r#"{"text":"   "}"#,
+        r#"{"text":"first","text":"second"}"#,
+        r#"{"text":12}"#,
+        r#"{"text":"value"} {}"#,
+    ] {
+        fs::write(&file, invalid).unwrap();
+        assert!(std::panic::catch_unwind(|| messages::generate(root, root)).is_err());
+    }
+    fs::write(file, r#"{"text":"value"}"#).unwrap();
+    messages::generate(root, root);
+}
+
+fn tool_inventory(tools: &Path) -> (String, BTreeSet<String>) {
+    let mut sums = String::new();
+    let mut keys = BTreeSet::new();
+    let files: BTreeSet<_> = fs::read_dir(tools)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    for file in files {
+        assert!(file.symlink_metadata().unwrap().is_file());
+        if file == tools.join("SHA256SUMS") {
+            continue;
+        }
+        let bytes = fs::read(&file).unwrap();
+        let domain = file.file_stem().unwrap().to_str().unwrap();
+        sums.push_str(&format!(
+            "{}  {domain}.json\n",
+            pm_agent::workspace::hash(&bytes)
+        ));
+        let entries: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&bytes).unwrap();
+        assert!(!entries.is_empty());
+        for key in entries.keys() {
+            keys.insert(format!("{domain}.{key}"));
+        }
+    }
+    (sums, keys)
+}
+
+#[test]
+fn tool_descriptions_match_reviewed_files_and_callers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (sums, keys) = tool_inventory(&root.join("resources/tools"));
+    assert_eq!(sums, include_str!("../resources/tools/SHA256SUMS"));
+    assert_eq!(keys, catalog_references(root, "tool_text"));
+}
+
+#[test]
+fn tool_inventory_detects_text_changes_and_key_drift() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("review.json");
+    fs::write(&file, r#"{"suffix":" leading space"}"#).unwrap();
+    let (sums, keys) = tool_inventory(temp.path());
+    fs::write(&file, r#"{"suffix":"leading space"}"#).unwrap();
+    let (changed, same_keys) = tool_inventory(temp.path());
+    assert_ne!(sums, changed);
+    assert_eq!(keys, same_keys);
+    fs::write(file, r#"{"other":" leading space"}"#).unwrap();
+    let (_, renamed) = tool_inventory(temp.path());
+    assert!(!keys.is_subset(&renamed));
+    assert!(!renamed.is_subset(&keys));
 }

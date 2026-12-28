@@ -237,9 +237,7 @@ pub async fn run(
             let nonce = uuid::Uuid::new_v4().to_string();
             let spec = ToolSpec {
                 name: TOOL.into(),
-                description:
-                    "Synthetic echo; the application returns a receipt without external effects."
-                        .into(),
+                description: tool_text!(external.pm_probe_echo).into(),
                 parameters: json!({"type":"object","properties":{"nonce":{"type":"string","enum":[nonce]}},"required":["nonce"],"additionalProperties":false}),
             };
             let mut history = vec![

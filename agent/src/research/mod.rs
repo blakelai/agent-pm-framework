@@ -224,7 +224,7 @@ pub(crate) fn worker_tools() -> Vec<crate::provider::ToolSpec> {
     vec![
         crate::tools::spec(
             "submit_finding",
-            "Return one supported conclusion with exact citations.",
+            tool_text!(research.submit_finding),
             json!({"packet_sha256":{"type":"string"},"document_language":{"type":"string"},"conclusion":{"type":"string"},"limitations":{"type":"string"},"citations":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"file":{"type":"string"},"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1},"quote":{"type":"string"}},"required":["file","start","end","quote"],"additionalProperties":false}}}),
             &[
                 "packet_sha256",
@@ -236,7 +236,7 @@ pub(crate) fn worker_tools() -> Vec<crate::provider::ToolSpec> {
         ),
         crate::tools::spec(
             "report_gap",
-            "Report missing information to the parent.",
+            tool_text!(research.report_gap),
             json!({"gap":{"type":"string","minLength":1}}),
             &["gap"],
         ),
