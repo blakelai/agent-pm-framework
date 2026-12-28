@@ -16,6 +16,16 @@ fn instructions(request: &Value) -> &str {
         .unwrap()
 }
 
+fn advertised_tool<'a>(request: &'a Value, name: &str) -> &'a Value {
+    request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.get("function").unwrap_or(t))
+        .find(|tool| tool["name"] == name)
+        .unwrap()
+}
+
 // Fixed tool calls exercise the CLI, projection and persistence. They cannot
 // establish whether a provider will choose the right disposition.
 #[tokio::test]
@@ -91,10 +101,22 @@ async fn print_scope_and_publication_on_continue() {
             if previous.is_none() {
                 assert!(prompt.contains("Compare every part of the Question"));
                 assert!(prompt.contains("each independently decidable matter"));
+                let resolve = advertised_tool(&outgoing, "resolve_clarification");
+                let fields = &resolve["parameters"]["properties"];
+                assert_eq!(fields["unresolved"]["type"], "string");
                 assert!(
-                    outgoing["tools"]
-                        .to_string()
-                        .contains("remaining scope in unresolved")
+                    fields["unresolved"]["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains(
+                            "Only for partial_decision state the remaining scope on one line"
+                        )
+                );
+                let mut partial = json!({"path":q, "resolution":"For legacy bookings only, display Unnumbered on initial print.", "disposition":"partial_decision", "unresolved":"Reprint remains open."});
+                pm_agent::tools::validate_arguments(&resolve["parameters"], &partial).unwrap();
+                partial["unresolved"] = json!(["Reprint remains open."]);
+                assert!(
+                    pm_agent::tools::validate_arguments(&resolve["parameters"], &partial).is_err()
                 );
                 assert!(prompt.contains("one independently supported requirement in satisfies"));
                 assert!(prompt.contains("ambiguous for insufficient information"));
@@ -258,15 +280,7 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
         chat_json_output(out, 0, "completed");
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 5);
-        let schema = |name: &str| {
-            requests[0]["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t.get("function").unwrap_or(t))
-                .find(|t| t["name"] == name)
-                .unwrap()
-        };
+        let schema = |name: &str| advertised_tool(&requests[0], name);
         let query = schema("query_context");
         let coordinates = &query["parameters"]["properties"];
         for key in ["start_line", "start_column"] {
@@ -490,9 +504,15 @@ async fn design_only_prd_and_continue_keep_delivery_conditional() {
         assert_eq!(requests.len(), 2);
         for request in requests.iter() {
             check_delivery(instructions(request));
-            let wire = request.to_string();
-            assert!(wire.contains("For revision_required, correct every finding and resubmit"));
-            assert!(!wire.contains("unsupported assertions pause for clarification"));
+            let wire = advertised_tool(request, "write_draft")["description"]
+                .as_str()
+                .unwrap();
+            assert!(wire.contains("Correct every revision_required finding and resubmit"));
+            assert!(
+                !request
+                    .to_string()
+                    .contains("unsupported assertions pause for clarification")
+            );
         }
         let session: Session = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
             .unwrap()
