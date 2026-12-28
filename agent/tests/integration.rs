@@ -10403,7 +10403,10 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
     );
     let candidate = note(
         m,
-        if new {
+        if ordinary {
+            // This Question belongs to BRD-OTHER. It must not enter the plan.
+            "# Discussion\n\n首波人工補位\n\n3–6 月討論階段，交付先後與正式資料使用仍待決。"
+        } else if new {
             &conditional
         } else {
             "# Discussion\n\n首波人工補位\n\nEligibility and live data authorization pending."
