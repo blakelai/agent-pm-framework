@@ -18943,7 +18943,11 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
                 .to_string()
                 .contains("separate write_draft turn")
         );
-        assert!(requests[5].to_string().contains("independent scope"));
+        assert!(
+            requests[5]
+                .to_string()
+                .contains("independent work remains valid under either answer")
+        );
         server.abort();
     }
 }
@@ -22151,7 +22155,8 @@ async fn native_contract(protocol: Protocol) {
                 assert!(
                     wire.contains("decision_scope")
                         && wire.contains("Deferring timing or exceptions")
-                        && wire.contains("needs_decision")
+                        && wire.contains("needs_clarification")
+                        && !wire.contains("needs_decision")
                         && wire.contains("revise_draft")
                 );
                 assert_eq!(
