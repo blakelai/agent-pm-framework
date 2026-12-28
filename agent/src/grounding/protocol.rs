@@ -346,6 +346,29 @@ impl Observation {
         }
     }
 
+    pub(crate) fn verify_legacy_failure(
+        &self,
+        packet: &Packet,
+        state: &crate::budget::State,
+    ) -> Result<()> {
+        use crate::budget::State;
+        use ReviewOutcome::*;
+        let failed = match (self.state.as_str(), self.outcome, state) {
+            ("failed", Some(InvalidResponse), State::Completed) => {
+                parse_calls(packet, &self.saved_calls()?, self.wire_format).is_err()
+            }
+            ("failed", Some(ProviderFailure), State::Failed)
+            | ("cancelled", Some(Cancelled), State::Cancelled)
+            | ("started", None, State::Started) => self.response.is_none(),
+            _ => false,
+        };
+        ensure!(
+            failed && self.review.is_none(),
+            "Invalid prior legacy review"
+        );
+        Ok(())
+    }
+
     fn saved_calls(&self) -> Result<Vec<crate::provider::Call>> {
         Ok(serde_json::from_value(
             self.response.as_ref().context("Missing original review")?["calls"].clone(),

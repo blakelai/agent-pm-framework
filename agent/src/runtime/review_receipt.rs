@@ -133,15 +133,34 @@ impl Session {
         Ok(chain)
     }
 
-    pub(super) fn retryable_selected_review(&self, call: &Call) -> bool {
+    pub(super) fn resumable_selected_review(&self, call: &Call) -> bool {
         let Ok(chain) = self.review_chain(call.local_id()) else {
             return false;
         };
-        let [review] = chain.as_slice() else {
+        let Some(review) = chain.last() else {
             return false;
         };
-        review.call_id == call.id
-            && review.execution_id == call.execution_id
+        if chain
+            .iter()
+            .any(|r| r.call_id != call.id || r.execution_id != call.execution_id)
+        {
+            return false;
+        }
+        // A failed preflight can replace LimitReached with Failed before
+        // the pending tool is inspected. Re-enter only to reuse proven support.
+        // The live selection, guidance, pins and tool ledger are checked on run.
+        if review.state == "completed" {
+            return review.outcome == Some(grounding::ReviewOutcome::Supported)
+                && matches!(
+                    review.packet.review_step(
+                        &chain,
+                        &review.execution_scopes,
+                        self.review_boundary()
+                    ),
+                    Ok(grounding::ReviewStep::Reuse(_))
+                );
+        }
+        chain.len() == 1
             && review.state == "failed"
             && review.review.is_none()
             && matches!(
@@ -153,6 +172,74 @@ impl Session {
             )
     }
 
+    // v0.2.7 could issue more than two reviews. Only a preview which
+    // already exists may consume that history. Never shorten the chain
+    // presented to the request planner or give it another attempt.
+    fn legacy_preview_support(
+        &self,
+        packet: &grounding::Packet,
+        chain: &[&grounding::Observation],
+        scopes: &[Value],
+    ) -> Result<()> {
+        let (last, earlier) = chain.split_last().context("Missing preview evidence")?;
+        let requests = &self
+            .request_ledger
+            .as_ref()
+            .context("Missing preview request history")?
+            .requests;
+        let start = chain[0]
+            .request_number
+            .checked_sub(1)
+            .context("Invalid preview request")?;
+        ensure!(
+            start > 0
+                && start < requests.len()
+                && (requests[start - 1].terminal.is_some()
+                    || self
+                        .draft_reviews
+                        .iter()
+                        .any(|r| r.request_number == start && r.local_id() != last.local_id())),
+            "Missing original preview dispatch"
+        );
+        for (offset, r) in chain.iter().enumerate() {
+            let row = requests
+                .get(start + offset)
+                .context("Missing preview request")?;
+            ensure!(
+                r.request_number == start + offset + 1
+                    && r.call_id == last.call_id
+                    && r.execution_id == last.execution_id
+                    && r.terminal.is_none()
+                    && r.authorization_sha256.is_none()
+                    && row.review.is_none()
+                    && row.terminal.is_none(),
+                "Invalid legacy preview chronology"
+            );
+            if offset < earlier.len() {
+                r.verify_legacy_failure(packet, &row.state)?;
+                ensure!(
+                    !matches!(
+                        packet.review_step(&[r], scopes, self.review_boundary())?,
+                        grounding::ReviewStep::Reuse(_)
+                    ),
+                    "Unexpected prior completed review"
+                );
+            } else {
+                ensure!(
+                    matches!(row.state, State::Completed)
+                        && r.state == "completed"
+                        && r.outcome == Some(grounding::ReviewOutcome::Supported)
+                        && matches!(
+                            packet.review_step(&[r], scopes, self.review_boundary())?,
+                            grounding::ReviewStep::Reuse(_)
+                        ),
+                    "Missing completed legacy support"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn replay_support(
         &self,
         packet: &grounding::Packet,
@@ -160,6 +247,13 @@ impl Session {
         scopes: &[Value],
     ) -> Result<()> {
         let chain = self.review_chain(execution)?;
+        if self.draft_preview.is_some()
+            && chain
+                .last()
+                .is_some_and(|r| r.terminal.is_none() && r.execution_id.is_some())
+        {
+            return self.legacy_preview_support(packet, &chain, scopes);
+        }
         let grounding::ReviewStep::Reuse(review) =
             packet.review_step(&chain, scopes, self.review_boundary())?
         else {

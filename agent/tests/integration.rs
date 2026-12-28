@@ -14797,6 +14797,7 @@ async fn decision_draft_repeated_retry_then_ordinary_successor() {
 #[derive(Clone, Copy)]
 enum RevisionFixture {
     ReviewRetry,
+    ReviewRestore { uncertain: bool },
     Successor { keep: bool },
     Retry,
     NoHold,
@@ -14814,6 +14815,13 @@ enum RevisionFixture {
 #[tokio::test]
 async fn selected_review_retry_on_restart() {
     greenfield_create(RevisionFixture::ReviewRetry).await;
+}
+
+#[tokio::test]
+async fn selected_supported_review_survives_guidance_pause() {
+    for uncertain in [false, true] {
+        greenfield_create(RevisionFixture::ReviewRestore { uncertain }).await;
+    }
 }
 
 async fn greenfield_create(case: RevisionFixture) {
@@ -14936,6 +14944,87 @@ async fn greenfield_create(case: RevisionFixture) {
         }
         decision_dependencies(&w, &mut args, &mut review).await;
         let mut select = ["--decision-draft", "create", id, target];
+        if let RevisionFixture::ReviewRestore { uncertain } = case {
+            let n = observed.lock().unwrap().len();
+            queue.lock().unwrap().extend([
+                tool("draft", "write_draft", args),
+                reply("", vec![]),
+                tool("good", "submit_grounding_review", review),
+            ]);
+            let failed = fixture.chat(&select, false).await;
+            let configure = |limit| {
+                let mut profile = cfg.clone();
+                profile.session_limits.max_total_tokens = limit;
+                atomic_write(
+                    &w.path(".pm-agent/config.toml").unwrap(),
+                    toml::to_string(&profile).unwrap().as_bytes(),
+                )
+                .unwrap();
+            };
+            configure(Some((n + 3) as u64 * 12 - 5));
+            let paused = fixture.chat(&[], false).await;
+            assert_eq!(paused["status"], "limit_reached", "{paused}");
+            let checkpoint: Session = rt.store.load(&s.id).unwrap();
+            assert!(checkpoint.draft_preview.is_none());
+            assert_eq!(checkpoint.draft_reviews.len(), 2);
+            configure(None);
+            for changed in [
+                None,
+                Some(guide),
+                Some("90_Agent/Evidence-and-Clarification-Policy.md"),
+            ] {
+                if uncertain && changed != Some(guide) {
+                    continue;
+                }
+                rt.store.save(&s.id, &checkpoint).unwrap();
+                if let Some(path) = changed {
+                    let text = w.read(path).unwrap();
+                    let file = w.path(path).unwrap();
+                    atomic_write(&file, format!("{text}\nChanged guidance.\n").as_bytes()).unwrap();
+                    for _ in 0..2 {
+                        let blocked = fixture.chat(&[], false).await;
+                        assert!(
+                            blocked["diagnostic"].as_str().unwrap().contains("changed"),
+                            "{blocked}"
+                        );
+                    }
+                    atomic_write(&file, text.as_bytes()).unwrap();
+                }
+                if uncertain {
+                    let call = &checkpoint.pending[0];
+                    rt.store
+                        .begin_call(
+                            &s.id,
+                            call.execution_id.as_deref().unwrap(),
+                            &call.name,
+                            &call.arguments,
+                        )
+                        .unwrap();
+                    let stopped = fixture.chat(&[], false).await;
+                    assert_eq!(stopped["status"], "needs_reconciliation", "{stopped}");
+                    assert!(!w.path(target).unwrap().exists());
+                    assert_eq!(observed.lock().unwrap().len(), n + 3);
+                    break;
+                }
+                let preview = fixture.chat(&[], true).await;
+                assert_eq!(preview["status"], "waiting_draft_review");
+                assert_eq!(preview["task"]["id"], failed["task"]["id"]);
+                assert!(!w.path(target).unwrap().exists());
+                assert_eq!(observed.lock().unwrap().len(), n + 3);
+            }
+            if uncertain {
+                server.abort();
+                continue;
+            }
+            let ready: Session = rt.store.load(&s.id).unwrap();
+            let token = ready.draft_preview.unwrap().id;
+            fixture.chat(&["--apply-draft", &token], true).await;
+            fixture.chat(&["--apply-draft", &token], false).await;
+            assert!(w.path(target).unwrap().exists());
+            assert_eq!(observed.lock().unwrap().len(), n + 3);
+            server.abort();
+            continue;
+        }
         if matches!(case, RevisionFixture::ReviewRetry) {
             queue.lock().unwrap().extend([
                 tool("draft", "write_draft", args),

@@ -388,3 +388,100 @@ async fn confirmation_and_commit_require_replayed_support() {
         }
     }
 }
+
+#[tokio::test]
+async fn legacy_supported_preview_can_outlive_the_new_retry_limit() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        args["preview"] = json!(true);
+        let [author, good] = reviewed_write(&w, &protocol, &args, "draft");
+        let (url, _, requests, server) = server(vec![
+            author,
+            fixture_reply(&protocol, "", vec![]),
+            good,
+            fixture_reply(&protocol, "Done.", vec![]),
+        ])
+        .await;
+        let cfg = config(url, protocol.clone());
+        let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "prd").unwrap();
+        rt.input(&mut s, "Create draft.").unwrap();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        s.request_continue();
+        rt.run(&mut s, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        let token = s.draft_preview.as_ref().unwrap().id.clone();
+        let path = w.path(args["path"].as_str().unwrap()).unwrap();
+        // v0.2.7 recorded every attempt, without reviewer terminal or
+        // reservation fields. Insert the second zero-call attempt.
+        let mut data = serde_json::to_value(&s).unwrap();
+        let rows = data["request_ledger"]["requests"].as_array_mut().unwrap();
+        for row in rows.iter_mut() {
+            row.as_object_mut().unwrap().remove("review");
+        }
+        rows.insert(2, rows[1].clone());
+        let reviews = data["draft_reviews"].as_array_mut().unwrap();
+        for r in reviews.iter_mut() {
+            r.as_object_mut().unwrap().remove("authorization_sha256");
+            r.as_object_mut().unwrap().remove("terminal");
+        }
+        reviews.insert(1, reviews[0].clone());
+        reviews[1]["request_number"] = json!(3);
+        reviews[2]["request_number"] = json!(4);
+        for defect in [
+            "missing",
+            "missing_first",
+            "order",
+            "scope",
+            "packet",
+            "owner",
+            "failed_proof",
+            "support",
+            "ledger",
+            "mixed",
+        ] {
+            let mut broken = data.clone();
+            let reviews = broken["draft_reviews"].as_array_mut().unwrap();
+            match defect {
+                "missing" => {
+                    reviews.remove(1);
+                }
+                "missing_first" => {
+                    reviews.remove(0);
+                }
+                "order" => reviews.swap(0, 1),
+                "scope" => reviews[1]["execution_scopes"] = json!([{"changed":true}]),
+                "packet" => reviews[1]["packet_sha256"] = json!("corrupt"),
+                "owner" => reviews[1]["execution_id"] = json!("pm-exec-fake"),
+                "failed_proof" => reviews[1]["response"] = Value::Null,
+                "support" => reviews[2]["response"] = Value::Null,
+                "ledger" => broken["request_ledger"]["requests"][3]["state"] = json!("failed"),
+                "mixed" => {
+                    reviews[1]["terminal"] =
+                        serde_json::to_value(&s.draft_reviews[0].terminal).unwrap()
+                }
+                _ => unreachable!(),
+            }
+            let mut bad: Session = serde_json::from_value(broken).unwrap();
+            assert!(rt.confirm_draft(&mut bad, &token).is_err(), "{defect}");
+        }
+        assert!(!path.exists());
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        rt.store.save(&s.id, &data).unwrap();
+        let mut ready = rt.store.load(&s.id).unwrap();
+        rt.confirm_draft(&mut ready, &token).unwrap();
+        rt.run(&mut ready, None, &events().0, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(ready.status, Status::Completed, "{:?}", ready.error);
+        assert!(path.exists());
+        assert!(rt.confirm_draft(&mut ready, &token).is_err());
+        assert_eq!(requests.lock().unwrap().len(), 4);
+        assert_eq!(rt.store.calls(&s.id).unwrap().len(), 1);
+        server.abort();
+    }
+}
