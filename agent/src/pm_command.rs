@@ -115,6 +115,7 @@ pm_commands! {
         #[arg(long)]
         source: bool,
     });
+    "trace", msg!(pm_command.trace_dependencies), None => Governance(Trace { id: String, });
     "impact", msg!(pm_command.analyze_change_impact), None => Governance(Impact {
         id: String,
     });

@@ -1,4 +1,5 @@
 //! Evidence gates for human-recorded delivery outcomes, never deployment execution.
+mod scope;
 use crate::traceability::ProofUse;
 use crate::{
     baselines,
@@ -9,6 +10,14 @@ use crate::{
     workspace::{Document, Workspace},
 };
 use anyhow::{Context, Result, ensure};
+/// Prepare the exact decision for operator review. Never overwrite a saved scope.
+pub fn freeze(r: &Records, d: &mut Document) -> Result<()> {
+    check(r, d)?;
+    scope::freeze(r, d)
+}
+pub(crate) fn ready_basis(r: &Records, old: &Document) -> Result<()> {
+    scope::current(r, old)
+}
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -49,6 +58,9 @@ pub fn fields(kind: &str) -> Vec<(&'static str, FieldType)> {
         ("previous_records", List),
         ("evidence", List),
     ];
+    if matches!(kind, "uat" | "release") {
+        f.extend([("candidate_build", Text), ("candidate_manifest", List)]);
+    }
     match kind {
         "change" => f.extend([
             ("affected_records", List),
@@ -150,7 +162,18 @@ fn ids(docs: &[Document]) -> BTreeSet<String> {
 fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
     let baseline = records::string(&d.metadata, "baseline_id")?;
     baselines::approval(r, &baseline)?;
-    let requirements = refs(r, d, "requirements", &["requirement"], true)?;
+    if let ProofUse::At(at) = usage {
+        for run in refs(r, d, "test_runs", &["test_run"], true)? {
+            ensure!(
+                chrono::DateTime::parse_from_rfc3339(&records::string(
+                    &run.metadata,
+                    "executed_at"
+                )?)? <= at,
+                "UAT review precedes selected test execution"
+            );
+        }
+    }
+    let requirements = refs(r, d, "requirements", &["requirement"], false)?;
     let mut pinned = vec![];
     for req in &requirements {
         pinned.push(baselines::pinned_document(
@@ -187,11 +210,42 @@ fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
         "UAT requirements must match the selected items' satisfies scope"
     );
     let cases = refs(r, d, "cases", &["testcase"], true)?;
+    if usage != ProofUse::Recorded {
+        let selected = ids(&cases);
+        let mut eligible = BTreeSet::new();
+        for item in &items {
+            let links = traceability::item_facts(r, item)?;
+            for ac in traceability::declared_criteria(&item.body) {
+                let designs = links
+                    .designs
+                    .get(&ac)
+                    .context("Missing test design for selected AC")?;
+                ensure!(
+                    !designs.is_disjoint(&selected)
+                        && links
+                            .explicit
+                            .get(&ac)
+                            .is_none_or(|ids| ids.is_subset(&selected)),
+                    "Select the accepted designs for {}#{ac}",
+                    item.path
+                );
+                eligible.extend(designs.iter().cloned());
+            }
+        }
+        ensure!(selected.is_subset(&eligible), "Unrelated UAT case");
+    }
     let mut covered = BTreeSet::new();
     for case in &cases {
-        let scope = ids(&traceability::scope_for(r, &case.metadata, usage)?.requirements);
+        let resolved = traceability::scope_for(r, &case.metadata, usage)?;
+        let scope = ids(&resolved.requirements);
+        let owners = ids(&items);
         ensure!(
-            !scope.is_empty() && scope.is_subset(&requirement_ids),
+            resolved.criteria.iter().all(|(id, _)| owners.contains(id)),
+            "UAT case outside selected owners"
+        );
+        ensure!(
+            (!scope.is_empty() || !resolved.criteria.is_empty())
+                && scope.is_subset(&requirement_ids),
             "UAT case scope is outside selected requirements"
         );
         covered.extend(scope);
@@ -210,6 +264,13 @@ fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
         Some(&baseline),
     )?;
     let run_ids = ids(&runs);
+    if usage != ProofUse::Recorded {
+        candidate(&d.metadata, &runs)?;
+        ensure!(
+            ids(&latest.values().cloned().collect::<Vec<_>>()) == run_ids,
+            "Latest applicable results must exactly match test_runs"
+        );
+    }
     for case in &cases {
         let run = latest
             .get(case.id.as_deref().unwrap())
@@ -271,6 +332,12 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
         "Invalid {} workflow_status",
         d.kind
     );
+    if scope::applies(m) && m.get("delivery_scope").is_some() {
+        if usage == ProofUse::Recorded {
+            return scope::recorded(d).map(drop);
+        }
+        scope::current(r, d)?;
+    }
     refs(r, d, "previous_records", &[&d.kind], false)?;
     refs(r, d, "evidence", &[], false)?;
     for (field, ty) in fields(&d.kind) {
@@ -278,7 +345,11 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
             continue;
         }
         match ty {
-            FieldType::List if field != "previous_records" && field != "evidence" => {
+            FieldType::List
+                if field != "candidate_manifest"
+                    && field != "previous_records"
+                    && field != "evidence" =>
+            {
                 let kinds: &[&str] = match field {
                     "items" => &["pbi"],
                     "requirements" => &["requirement"],
@@ -343,7 +414,15 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
         "uat" => {
             decision(r, d, "reviewed_by", "reviewed_at")?;
             if state == "accepted" {
-                uat_scope(r, d, usage)?;
+                let scope_use = if usage == ProofUse::Current {
+                    ProofUse::At(chrono::DateTime::parse_from_rfc3339(&records::string(
+                        m,
+                        "reviewed_at",
+                    )?)?)
+                } else {
+                    usage
+                };
+                uat_scope(r, d, scope_use)?;
             }
         }
         "release" => {
@@ -377,6 +456,16 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
                     "Release requires accepted UAT on the same baseline"
                 );
                 check_for(r, uat, usage)?;
+                if usage == ProofUse::Recorded
+                    && m.get("delivery_scope").is_none()
+                    && uat.metadata.get("delivery_scope").is_some()
+                {
+                    uat_scope(r, uat, usage)?;
+                }
+                if usage != ProofUse::Recorded {
+                    scope::recorded(uat)?;
+                    uat_scope(r, uat, ProofUse::Current)?;
+                }
                 ensure!(
                     chrono::DateTime::parse_from_rfc3339(
                         uat.metadata["reviewed_at"].as_str().unwrap()
@@ -396,6 +485,9 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
                 required_runs == ids(&runs),
                 "Release test_runs must match accepted UAT runs"
             );
+            if usage != ProofUse::Recorded {
+                candidate(m, &runs)?;
+            }
             for field in ["cutover_plan", "rollback_plan", "handover"] {
                 refs(r, d, field, &[], true)?;
             }
@@ -426,6 +518,24 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
             let end = planning::date(&records::string(m, "observation_end")?)?;
             ensure!(start <= end, "Observation window is inverted");
             if state == "measured" {
+                if usage != ProofUse::Recorded {
+                    for release in refs(r, d, "releases", &["release"], true)? {
+                        ensure!(
+                            release.metadata["workflow_status"] == "released",
+                            "Expected an actual release"
+                        );
+                        scope::recorded(&release)?;
+                        ensure!(
+                            chrono::DateTime::parse_from_rfc3339(&records::string(
+                                &release.metadata,
+                                "released_at"
+                            )?)?
+                            .date_naive()
+                                <= start,
+                            "Observation precedes release"
+                        );
+                    }
+                }
                 ensure!(
                     m["actual_value"].as_f64().is_some_and(f64::is_finite),
                     "Supply actual_value; unknown is not zero"
@@ -479,7 +589,27 @@ impl Snapshot {
                     .err()
                     .map(|e| format!("{e:#}"))
             };
-            let next_gate = if legacy || historical(&d.metadata) {
+            let next_gate = if scope::applies(&d.metadata)
+                && d.metadata.get("delivery_scope").is_none()
+            {
+                "Legacy scope unverified. No frozen approval credit for a new decision.".into()
+            } else if !legacy
+                && historical(&d.metadata)
+                && matches!(d.kind.as_str(), "uat" | "release")
+                && scope::applies(&d.metadata)
+            {
+                let current = check(r, d).and_then(|_| {
+                    if d.kind == "uat" {
+                        uat_scope(r, d, ProofUse::Current)
+                    } else {
+                        Ok(())
+                    }
+                });
+                match current {
+                    Ok(()) => "Historical decision. Current evidence matches. A new decision requires separate approval.".into(),
+                    Err(e) => format!("Historical decision. Current evidence unavailable. {e:#}"),
+                }
+            } else if legacy || historical(&d.metadata) {
                 "Historical or legacy record; open linked evidence and use a new record for a correction".into()
             } else {
                 let mut candidate = d.clone();
@@ -489,8 +619,18 @@ impl Snapshot {
                     "release" => "ready",
                     _ => "measured",
                 };
+                let basis = if target == "released" {
+                    candidate
+                        .metadata
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("delivery_scope");
+                    ready_basis(r, d)
+                } else {
+                    Ok(())
+                };
                 candidate.metadata["workflow_status"] = json!(target);
-                match check(r, &candidate) {
+                match basis.and_then(|_| check(r, &candidate)) {
                     Ok(()) => format!(
                         "{target}: required fields and links present; this is not an approval or an automatic transition"
                     ),
@@ -510,6 +650,92 @@ impl Snapshot {
         }
     }
     pub fn value(&self) -> Value {
-        json!({"loaded_at":self.loaded_at,"problem":self.problem,"trust":"recorded data; structural checks do not attest decisions or outcomes","records":self.entries.iter().map(|e| json!({"path":e.document.path,"id":e.document.id,"type":e.document.kind,"workflow_status":e.document.metadata["workflow_status"],"problem":e.problem,"next_gate":e.next_gate})).collect::<Vec<_>>()})
+        json!({"loaded_at":self.loaded_at,"problem":self.problem,"trust":"recorded data; structural checks do not attest decisions or outcomes","records":self.entries.iter().map(|e| json!({"path":e.document.path,"id":e.document.id,"type":e.document.kind,"workflow_status":e.document.metadata["workflow_status"],"problem":e.problem,"delivery_scope":e.document.metadata["delivery_scope"],"next_gate":e.next_gate})).collect::<Vec<_>>()})
     }
+}
+
+/// A recorded release is a historical observation, independent of today's test winners.
+pub(crate) fn history(r: &Records, req: &Document) -> Vec<Value> {
+    let mut results = Vec::new();
+    for d in &r.active {
+        let m = &d.metadata;
+        if d.kind != "release"
+            || m["workflow_status"] != "released"
+            || !traceability::execution::actual_record(d)
+        {
+            continue;
+        }
+        let status = if let Some(scope) = m.get("delivery_scope") {
+            if req
+                .id
+                .as_ref()
+                .is_none_or(|id| scope["requirements"].get(id).is_none())
+            {
+                continue;
+            }
+            if scope::recorded(d).is_ok() {
+                "recorded"
+            } else {
+                "invalid"
+            }
+        } else {
+            let Ok(uats) = r.targets(m.get("uat_records"), &["uat"]) else {
+                continue;
+            };
+            if !uats.iter().any(|u| {
+                r.targets(u.metadata.get("requirements"), &["requirement"])
+                    .is_ok_and(|docs| docs.iter().any(|q| q.id == req.id))
+            }) {
+                continue;
+            }
+            "legacy_unverified"
+        };
+        results.push(json!({
+            "id":d.id,"path":d.path,"released_at":m["released_at"],
+            "baseline_id":m["baseline_id"],"test_runs":m["test_runs"],"scope":status
+        }));
+    }
+    results
+}
+
+/// Every selected observation must refer to the candidate. Component-qualified
+/// identities have one version per deployable and must cover the whole manifest.
+fn candidate(m: &Value, runs: &[Document]) -> Result<()> {
+    let builds = runs
+        .iter()
+        .map(|d| records::string(&d.metadata, "build"))
+        .collect::<Result<BTreeSet<_>>>()?;
+    let rows = m["candidate_manifest"].as_array();
+    ensure!(
+        m["candidate_manifest"].is_null() || rows.is_some(),
+        "Expected candidate_manifest list"
+    );
+    if let Some(rows) = rows.filter(|a| !a.is_empty()) {
+        ensure!(
+            m["candidate_build"].is_null(),
+            "Choose one candidate representation"
+        );
+        let mut names = BTreeSet::new();
+        for row in rows {
+            let key = row.as_str().context("Expected component@version")?;
+            let (name, v) = key.split_once('@').context("Expected component@version")?;
+            records::identifier(name)?;
+            ensure!(
+                names.insert(name)
+                    && !v.trim().is_empty()
+                    && v.trim() == v
+                    && !v.contains('@')
+                    && builds.contains(key),
+                "Missing or conflicting candidate component {key}"
+            );
+        }
+        ensure!(names.len() == builds.len(), "Unexpected tested component");
+    } else {
+        let build = records::string(m, "candidate_build")?;
+        ensure!(
+            builds.len() == 1 && builds.contains(&build),
+            "Every selected test must pass on candidate_build {build}"
+        );
+    }
+    Ok(())
 }

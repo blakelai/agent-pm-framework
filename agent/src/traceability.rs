@@ -512,7 +512,7 @@ fn check_legacy_case(
     } else {
         Relation::Satisfies.targets(records, pbi)?
     };
-    if !reqs.is_empty() && usage == ProofUse::Current {
+    if !reqs.is_empty() && usage != ProofUse::Recorded {
         let tested = scoped_refs(records, case, Relation::Requirements)?;
         anyhow::ensure!(
             scoped_refs(records, pbi, Relation::Satisfies)?
@@ -535,6 +535,7 @@ fn check_legacy_case(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProofUse {
     Recorded,
+    At(DateTime<FixedOffset>),
     Current,
 }
 
@@ -596,6 +597,11 @@ pub(crate) fn results_for<'a>(
     for d in runs {
         let m = &d.metadata;
         if !records::execution_claim(m) || m["simulation"] == true {
+            continue;
+        }
+        if let ProofUse::At(cutoff) = usage
+            && execution::time(m).is_some_and(|t| t > cutoff)
+        {
             continue;
         }
         let roster = execution::membership::Roster::read(records, d);
@@ -773,8 +779,13 @@ pub fn report(records: &Records) -> Result<Value> {
         if coverage.runs.is_empty() || !coverage.missing.is_empty() {
             gaps.push("Missing current-version test results".into());
         }
-        if coverage.releases.is_empty() {
+        let history = crate::delivery::history(records, req);
+        if coverage.releases.is_empty() && history.is_empty() {
             gaps.push("Not released".into());
+        } else if coverage.releases.is_empty() {
+            gaps.push(
+                "No release matches current results. See pm delivery for recorded history.".into(),
+            );
         }
         let names = |docs: &[Document]| {
             if docs.is_empty() {
@@ -856,7 +867,7 @@ pub fn report(records: &Records) -> Result<Value> {
                 .collect::<Vec<_>>()
         };
         has_gaps |= !gaps.is_empty();
-        rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"current_pinned_passed_runs":current_runs,"design_freshness":freshness,"releases":ids(&coverage.releases),"acceptance_criteria":by_item,"missing_cases":coverage.missing,"gaps":gaps}));
+        rows.push(json!({"requirement":req.id,"pbis":ids(&coverage.pbis),"cases":ids(&coverage.cases),"passed_runs":ids(&coverage.runs),"current_pinned_passed_runs":current_runs,"design_freshness":freshness,"releases":ids(&coverage.releases),"historical_releases":history,"acceptance_criteria":by_item,"missing_cases":coverage.missing,"gaps":gaps}));
     }
     if designs.values().any(|ac| !ac.is_empty()) || !diagnostics.is_empty() {
         body.push_str("\n## Acceptance criterion design coverage\n");
@@ -929,4 +940,212 @@ pub fn report(records: &Records) -> Result<Value> {
     Ok(
         json!({"source_review":review,"report":records::write_report(&records.workspace,"90_Agent/Reports/Traceability-Report.md","REPORT-TRACE",&body)?,"coverage":rows,"pbi_design":policy,"design_review":{"semantic_completeness":"not_assessed","check":"Compare each mapped flow with its requirement, actions, expected changes, invariants and forbidden side effects."},"mapping_diagnostics":diagnostics,"summary":summary}),
     )
+}
+
+/// Structural diagnostics never grant approval, adoption or execution credit.
+pub fn trace(r: &Records, id: &str) -> Result<Value> {
+    let root = r.by_id(id)?;
+    let index = crate::freshness::Inventory::scan(r);
+    let issues = index.upstream(root);
+    let mut pending = !issues.is_empty();
+    let mut direct = vec![];
+    let mut derived = vec![];
+    for edge in lineage(r, id)? {
+        let state = match edge.pin {
+            Pin::Absent => "unpinned",
+            Pin::Current => "current",
+            Pin::Stale(_) => "stale",
+        };
+        pending |= edge.pin != Pin::Current || edge.claim_verified == Some(false);
+        let t = edge.target;
+        let row = json!({"consumer":edge.consumer.id,"relation":edge.relation.field(),"id":t.id,"type":t.kind,"path":t.path,"locator":edge.locator,"version":t.metadata["version"],"current_sha256":t.hash,"pin":state,"recorded":if let Pin::Stale(h)=edge.pin{Some(h)}else{None},"claim_verified":edge.claim_verified});
+        if edge.derived {
+            derived.push(row)
+        } else {
+            direct.push(row)
+        }
+    }
+    let decisions = &root.metadata["pending_decisions"];
+    let blockers = crate::clarification::blockers_in(
+        r,
+        &root.path,
+        Some(&r.workspace.read(&root.path)?),
+        &[],
+    )?;
+    pending |= truth(decisions) || !blockers.is_empty();
+    Ok(
+        json!({"id":id,"direct":direct,"derived":derived,"pending_decisions":decisions,"blockers":blockers,"issues":issues,"delivery_scope":root.metadata["delivery_scope"],"execution_scope":root.metadata["execution_scope"],"status":if pending{"review_required"}else{"structural_only"}}),
+    )
+}
+
+/// A derived product statement may rely on a pinned, fully reviewed branch.
+/// Empty or unreviewed branches never acquire authority from a sibling.
+pub(crate) fn evidence_links<'a>(r: &Records, d: &'a Document) -> Result<&'a [Value]> {
+    if let Ok(links) = records::evidence_links(&d.kind, &d.metadata) {
+        return Ok(links);
+    }
+    anyhow::ensure!(
+        matches!(d.kind.as_str(), "requirement" | "prd")
+            && d.metadata
+                .get("evidence")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+        "Missing evidence links"
+    );
+    let mut claims = 0;
+    let edges = lineage_from(r, d)?;
+    for node in std::iter::once(d).chain(edges.iter().map(|e| e.target)) {
+        match node.kind.as_str() {
+            "requirement" | "prd" => anyhow::ensure!(
+                truth(&node.metadata["parents"]),
+                "Missing upstream parent for {}",
+                node.path
+            ),
+            "brd" => anyhow::ensure!(
+                truth(&node.metadata["evidence"]),
+                "Missing original evidence at {}",
+                node.path
+            ),
+            _ => {}
+        }
+    }
+    for e in edges {
+        anyhow::ensure!(
+            e.pin == Pin::Current && e.target.path != d.path,
+            "Review {}.{} → {} at {}",
+            e.consumer.path,
+            e.relation.field(),
+            e.target.path,
+            e.target.hash
+        );
+        if e.relation == Relation::Parents {
+            positive_version(&e.target.metadata)?;
+        }
+        if let Some(verified) = e.claim_verified {
+            anyhow::ensure!(verified, "Unverified claim {}", e.consumer.path);
+            claims += 1;
+        }
+    }
+    anyhow::ensure!(claims > 0, "Missing verified original evidence");
+    Ok(&[])
+}
+
+/// Derive only a unique product parent. Keep it out of stored PBI citations.
+pub(crate) fn product_parents(r: &Records, d: &Document) -> Result<Vec<Document>> {
+    let explicit = Relation::Parents.targets(r, d)?;
+    if d.kind != "pbi"
+        || !matches!(
+            d.metadata["work_type"].as_str(),
+            Some("feature" | "migration")
+        )
+    {
+        return Ok(explicit);
+    }
+    let mut parents = BTreeMap::new();
+    for req in Relation::Satisfies.targets(r, d)? {
+        let linked = Relation::Parents.targets(r, &req)?;
+        if linked.is_empty() {
+            return Ok(explicit);
+        }
+        for parent in linked {
+            parents.insert(parent.path.clone(), parent);
+        }
+    }
+    if !explicit.is_empty() {
+        anyhow::ensure!(
+            parents.is_empty()
+                || parents.keys().collect::<BTreeSet<_>>()
+                    == explicit.iter().map(|p| &p.path).collect(),
+            "PBI parents disagree with satisfied requirements"
+        );
+        return Ok(explicit);
+    }
+    anyhow::ensure!(
+        parents.len() <= 1,
+        "Ambiguous product parent. Specify exact parents."
+    );
+    Ok(parents.into_values().collect())
+}
+
+/// Check the proposed consumer only. A replacement upstream must still publish
+/// when it changes the meaning of already-pinned downstream work.
+pub(crate) fn check_draft(r: &Records, d: &Document) -> Result<()> {
+    use Relation::*;
+    if !matches!(
+        d.kind.as_str(),
+        "prd"
+            | "requirement"
+            | "pbi"
+            | "testcase"
+            | "plan"
+            | "delivery_plan"
+            | "brd"
+            | "design"
+            | "system_analysis"
+            | "contract"
+            | "glossary"
+    ) {
+        return Ok(());
+    }
+    if d.kind == "pbi" {
+        product_parents(r, d)?;
+    }
+    let index = crate::freshness::Inventory::scan(r);
+    for step in lineage_from(r, d)
+        .map_err(|err| anyhow::anyhow!("Recheck the original sources for {}: {err:#}", d.path))?
+    {
+        let t = step.target;
+        anyhow::ensure!(
+            t.path != d.path && !matches!(step.pin, Pin::Stale(_)),
+            "Source hash mismatch. Recheck the original sources for {}.{} → {} at {}",
+            step.consumer.path,
+            step.relation.field(),
+            t.path,
+            t.hash
+        );
+        if step.derived {
+            continue;
+        }
+        if matches!(
+            step.relation,
+            Satisfies | Origins | DependsOn | Basis | CoversAc
+        ) || step.relation == Parents
+            && matches!(
+                d.kind.as_str(),
+                "prd" | "requirement" | "plan" | "delivery_plan"
+            )
+        {
+            anyhow::ensure!(
+                step.pin == Pin::Current,
+                "Pin {}.{} → {} {} at {}",
+                d.path,
+                step.relation.field(),
+                t.kind,
+                t.path,
+                t.hash
+            );
+            anyhow::ensure!(
+                index
+                    .upstream(if step.relation == CoversAc { d } else { t })
+                    .is_empty(),
+                "Source changed. Recheck the original sources and review stale dependencies of {} before {}",
+                t.path,
+                d.path
+            );
+        }
+        if step.relation == Basis && matches!(t.kind.as_str(), "decision" | "change") {
+            anyhow::ensure!(
+                t.metadata["workflow_status"] == "accepted"
+                    && execution::actual_record(t)
+                    && truth(&t.metadata["decision_evidence"]),
+                "Unresolved decision at {}",
+                t.path
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Preserve conservative discovery for legacy records without typed scope.
+pub(crate) fn declares_scope(d: &Document) -> bool {
+    relations(&d.kind, View::Lineage).any(|rel| d.metadata.get(rel.field()).is_some())
 }

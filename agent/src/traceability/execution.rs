@@ -196,7 +196,7 @@ impl Identity {
                 && required.is_subset(&basis.requirements)
         });
         if tc.metadata.get("requirements").is_none()
-            || usage == ProofUse::Current && !scope.criteria.is_empty()
+            || usage != ProofUse::Recorded && !scope.criteria.is_empty()
         {
             required.clear();
         }

@@ -177,7 +177,7 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
         if d.kind == "report" {
             continue;
         }
-        let text = format!("{}\n{}", serde_json::to_string(&d.metadata)?, d.body);
+
         let mut refs = BTreeSet::new();
         if d.kind == "testcase"
             && let Ok(scope) = crate::traceability::case_scope(records, &d.metadata)
@@ -185,11 +185,31 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
             refs.extend(scope.criteria.into_iter().map(|(id, _)| id));
             refs.extend(scope.requirements.into_iter().filter_map(|d| d.id));
         }
-        for raw in records::wiki_refs(&text) {
-            if let Ok(target) = records.resolve(raw)
-                && let Some(id) = bypath.get(target.path.as_str())
+        use crate::traceability::{View, relations};
+        for relation in relations(&d.kind, View::InspectionAndEditPaths) {
+            for raw in d.metadata[relation.field()]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
             {
-                refs.insert(id.to_string());
+                if let Ok(path) = relation.path(records, d, raw)
+                    && let Some(target) = bypath.get(path.as_str())
+                {
+                    refs.insert(target.to_string());
+                }
+            }
+        }
+        for relation in relations(&d.kind, View::Provenance) {
+            if let Ok(t) = crate::traceability::provenance(records, d, relation)
+                && let Some(id) = &t.id
+            {
+                refs.insert(id.clone());
+            }
+        }
+        for path in crate::traceability::source_paths(&d.metadata) {
+            if let Some(target) = bypath.get(path) {
+                refs.insert(target.to_string());
             }
         }
         if let Some(contexts_value) = d.metadata.get("contexts") {

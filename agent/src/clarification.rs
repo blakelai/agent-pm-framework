@@ -699,7 +699,7 @@ fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, S
     for id in roots {
         let root = records.by_id(&id)?;
         paths.insert(root.path.clone(), format!("Explicit affected record {id}"));
-        for c in inspection::graph(records, &id)?.0 {
+        for c in inspection::dependency_graph(records, &id, false)?.0 {
             paths.entry(c.path).or_insert_with(|| {
                 format!(
                     "Recorded dependency: {}",
@@ -888,7 +888,7 @@ pub(crate) fn saved_design_clear(
     .is_empty())
 }
 
-fn blockers_in(
+pub(crate) fn blockers_in(
     records: &Records,
     path: &str,
     content: Option<&str>,

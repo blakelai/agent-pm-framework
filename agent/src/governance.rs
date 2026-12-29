@@ -338,6 +338,7 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
             }
             Ok(serde_json::to_value(snapshot)?)
         }
+        Command::Trace { id } => crate::traceability::trace(&records, &id),
         Command::Impact { id } => baselines::impact(&records, &id),
         Command::Baseline { id, include } => {
             let mut result = baselines::capture(&records, &id, &include)?;

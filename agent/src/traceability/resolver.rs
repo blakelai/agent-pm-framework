@@ -22,11 +22,24 @@ pub enum Relation {
     RequirementVersion,
     ExecutionEvidence,
     DecisionEvidence,
+    Items,
+    Runs,
+    Uats,
+    Releases,
+    DataSources,
+    MeasurementEvidence,
+    ReleaseEvidence,
+    Cutover,
+    Rollback,
+    Handover,
+    Affected,
+    ImpactEvidence,
+    Basis,
 }
 
 impl Relation {
     pub(crate) fn targets(self, r: &Records, d: &Document) -> Result<Vec<Document>> {
-        if self == Self::Cases {
+        if self == Self::Cases && d.kind == "test_run" {
             return super::execution::membership::targets(r, d);
         }
         if self == Self::Requirements && d.kind == "testcase" {
@@ -55,12 +68,26 @@ impl Relation {
             Self::Cases => "cases",
             Self::RequirementVersion => "requirement_versions",
             Self::DecisionEvidence => "decision_evidence",
+            Self::Items => "items",
+            Self::Runs => "test_runs",
+            Self::Uats => "uat_records",
+            Self::Releases => "releases",
+            Self::DataSources => "data_sources",
+            Self::MeasurementEvidence => "measurement_evidence",
+            Self::ReleaseEvidence => "release_evidence",
+            Self::Cutover => "cutover_plan",
+            Self::Rollback => "rollback_plan",
+            Self::Handover => "handover",
+            Self::Affected => "affected_records",
+            Self::ImpactEvidence => "impact_evidence",
+            Self::Basis => "basis",
         }
     }
 
     pub(crate) fn expected(self, d: &Document) -> &'static [&'static str] {
         match self {
             Self::Parents => match d.kind.as_str() {
+                "plan" | "delivery_plan" => &["brd", "pbi"],
                 "prd" => &["brd"],
                 "requirement" => &["prd"],
                 "pbi"
@@ -85,7 +112,29 @@ impl Relation {
             Self::Evidence => &["evidence"],
             Self::Source => &["source"],
             Self::Repository => &["repository"],
-            Self::ExecutionEvidence | Self::DecisionEvidence => &[],
+            Self::Items => &["pbi"],
+            Self::Runs => &["test_run"],
+            Self::Uats => &["uat"],
+            Self::Releases => &["release"],
+            Self::Basis => &[
+                "glossary",
+                "system_analysis",
+                "design",
+                "contract",
+                "decision",
+                "change",
+                "issue",
+            ],
+            Self::ExecutionEvidence
+            | Self::DecisionEvidence
+            | Self::MeasurementEvidence
+            | Self::ReleaseEvidence
+            | Self::DataSources
+            | Self::Cutover
+            | Self::Rollback
+            | Self::Handover
+            | Self::Affected
+            | Self::ImpactEvidence => &[],
         }
     }
 }
@@ -105,9 +154,24 @@ pub(crate) enum View {
 pub(crate) fn relations(kind: &str, view: View) -> impl Iterator<Item = Relation> {
     use Relation::*;
     let ordered: &[Relation] = match kind {
-        "brd" | "prd" | "requirement" => &[Parents, Evidence],
-        "pbi" => &[Parents, Satisfies, Origins, DependsOn, Evidence],
-        "testcase" => &[Requirements, CoversAc],
+        "brd" | "prd" | "requirement" => &[Parents, Evidence, Basis],
+        "plan" | "delivery_plan" => &[Parents, Items, DependsOn, Evidence, Basis],
+        "system_analysis" | "glossary" | "design" | "contract" => &[Evidence, Basis],
+        "change" => &[Affected, ImpactEvidence, DecisionEvidence],
+        "uat" => &[Items, Requirements, Cases, Runs, DecisionEvidence],
+        "release" => &[
+            Items,
+            Runs,
+            Uats,
+            Cutover,
+            Rollback,
+            Handover,
+            DecisionEvidence,
+            ReleaseEvidence,
+        ],
+        "benefit" => &[Releases, DataSources, MeasurementEvidence],
+        "pbi" => &[Parents, Satisfies, Origins, DependsOn, Evidence, Basis],
+        "testcase" => &[Requirements, CoversAc, Basis],
         "test_run" => &[Cases, ExecutionEvidence, RequirementVersion],
         "decision" => &[DecisionEvidence],
         "evidence" => &[Source, Repository],
@@ -117,10 +181,32 @@ pub(crate) fn relations(kind: &str, view: View) -> impl Iterator<Item = Relation
         View::Lineage => true,
         View::InspectionAndEditPaths => matches!(
             rel,
-            Parents | Satisfies | Origins | DependsOn | Requirements | Cases
+            Parents
+                | Satisfies
+                | Origins
+                | DependsOn
+                | Requirements
+                | Cases
+                | Evidence
+                | Basis
+                | Items
+                | Runs
+                | Uats
+                | Releases
+                | DataSources
+                | MeasurementEvidence
+                | ReleaseEvidence
+                | DecisionEvidence
+                | ImpactEvidence
+                | Cutover
+                | Rollback
+                | Handover
+                | Affected
         ),
         View::Provenance => matches!(rel, Source | Repository),
-        View::RequirementCoverage => matches!(rel, Satisfies | Requirements),
+        View::RequirementCoverage => {
+            matches!(kind, "pbi" | "testcase") && matches!(rel, Satisfies | Requirements)
+        }
         View::Acceptance => *rel == CoversAc,
     })
 }
@@ -464,6 +550,7 @@ pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec
                     .as_array()
                     .with_context(|| format!("{}: {field} must be a list", d.path))?
             };
+            let mut seen = BTreeSet::new();
             for entry in values {
                 let raw = entry.as_str().context("Reference must be a string")?;
                 let resolved =
@@ -493,11 +580,18 @@ pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec
                         continue;
                     }
                 }
+                ensure!(
+                    seen.insert((&target.path, resolved.locator)),
+                    "Duplicate {field} target at {}",
+                    target.path
+                );
                 steps.push(resolved);
-                if !matches!(
-                    relation,
-                    Cases | RequirementVersion | ExecutionEvidence | DecisionEvidence
-                ) {
+                if !crate::delivery::historical(&d.metadata)
+                    && !matches!(
+                        relation,
+                        Cases | RequirementVersion | ExecutionEvidence | DecisionEvidence
+                    )
+                {
                     stack.push((target, false));
                 }
             }

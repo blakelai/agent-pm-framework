@@ -53,3 +53,9 @@ At execution, capture the observed build and proof using the [Test-Run template]
 - Review test, UAT, data, cutover and operations evidence for each release, then check outcomes in the defined measurement window. Keep external communication within the user's authorization.
 
 Record done, business acceptance and actual release as separate events. Use the agreed project practices for readiness, baselines and any required sign-offs.
+
+## Follow one outcome
+
+Start with [direct dependencies](Schema.md#direct-dependencies-and-claims). Publish the changed source first. Use `pm impact ID` to identify downstream work, `pm trace ID` to examine its actual basis and `pm coverage` to check each affected criterion. Review a changed dependency before reuse. Keep independent work moving. A BRD and evidenced assumptions can support a conditional plan before a PRD or PBI exists. Leave missing effort, calendar and capacity unknown. A forecast grants no commitment.
+
+Review the candidate against its actual test builds. Keep historical acceptance and release records intact when newer observations arrive. Use [delivery gates](../agent/Delivery-Workflows.md#candidate-and-history) for each new decision.

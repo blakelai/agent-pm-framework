@@ -6,6 +6,7 @@ contexts: []
 evidence: []
 doc_status: "draft"
 version: 1
+basis: []
 language: "en"
 title: "Business requirements"
 ---

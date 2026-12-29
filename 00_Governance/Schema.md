@@ -31,7 +31,7 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 
 | work_type | Required origin | Completion basis |
 |---|---|---|
-| feature / migration | parents: PRD; satisfies: REQ | AC and DoD, plus reconciliation/rehearsal for migration |
+| feature / migration | satisfies: REQ, derive the unique PRD or supply matching parents | AC and DoD, plus reconciliation/rehearsal for migration |
 | bug | origins: issue or requirement | Reproduction, fix and regression evidence |
 | enabler | origins: system analysis, design, decision, requirement or question | Inspectable technical outcome |
 | spike | origins: question; research_question; positive timebox_days | Timeboxed findings, evidence, options and next step |
@@ -39,7 +39,7 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 - Number each PBI's ACs. Ready work requires `ready_by`, `ready_at` and `readiness_evidence`. Executing feature and migration PBIs pin a [baseline](Baselines-and-Changes.md) with the applicable PRD, REQs and glossaries.
 - Done work requires `acceptance_evidence` and `dod_evidence`. Feature, migration and bug work needs a case per AC. Declare `covers_ac: ["PBI-001#AC-01"]` on the test case and cite the owning PBI at its current hash. The pin fixes the PBI version and AC text. An older PBI-side `ac_coverage` entry remains readable for legacy cases and must agree with explicit TC coverage.
 - For PRD or Backlog delivery, inspect current in-scope AC coverage. Save or update grounded draft cases in the same round, then rerun `pm coverage` and report saved TC IDs and any blocked AC. Reuse valid cases. Before stable links exist, describe test scenarios in the PRD. Ask which missing decision would change the expected result for this AC. If none, save the grounded AC and draft TC now. List unavailable representative data, environment, access or scheduling as execution prerequisites and leave execution pending. If the expected behavior itself is undecided, defer only its dependent design. Never infer a pass, available resources or approval.
-- Link each independently verifiable REQ to its PRD and evidence. Use kind `FR`, `NFR`, `INT`, `DATA` or `TR`. For one satisfied REQ, infer the AC mapping. For multiple REQs put one entry per AC in the PBI, e.g. `ac_requirements: ["AC-01=REQ-FIRST", "AC-02=REQ-REPRINT"]`. Each target ID must appear in `satisfies`. Split compound criteria into separately testable outcomes. Missing or ambiguous mappings leave coverage unresolved. A bug with one issue origin and no REQ can have regression cases with zero REQ credit.
+- Link each independently verifiable REQ to its PRD. Apply the direct evidence rules below. Use kind `FR`, `NFR`, `INT`, `DATA` or `TR`. For one satisfied REQ, infer the AC mapping. For multiple REQs put one entry per AC in the PBI, e.g. `ac_requirements: ["AC-01=REQ-FIRST", "AC-02=REQ-REPRINT"]`. Each target ID must appear in `satisfies`. Split compound criteria into separately testable outcomes. Missing or ambiguous mappings leave coverage unresolved. A bug with one issue origin and no REQ can have regression cases with zero REQ credit.
 - New cases omit `requirements`. Existing manual cases without AC retain explicit requirements. With both fields the sets must agree exactly. Resolve conflicts through review. Keep existing pins until re-evaluation. Enablers and spikes with a genuine satisfies link may have optional cases. Without it, retain their actual origins and record inspectable acceptance and DoD evidence at completion. Never manufacture a link. Use `pm execution-scope` at execution to freeze TC, criterion, REQ, build and proof. Preserve legacy runs as recorded. Exclude `simulation: true` from actual passes. See [Planning](../06_Delivery/Planning.md) for scheduling.
 
 ## Delivery workflow extension
@@ -63,3 +63,22 @@ Explicit user withdrawal records `withdrawn_by`, `withdrawn_at`, `withdrawal_rea
 ## Reusable system research
 
 A research finding is one conclusion in a draft `evidence` record. Repository evidence fields locate the primary quotation. Pin each consulted path and SHA-256 in `sources`. Optional `x-pm-research-plan` stores the query, objective, gap, steps and captured file scope. Use the [research interface](../tools/README.md#document-first-system-research) to check applicability by Evidence ID.
+
+## Direct dependencies and claims
+
+Use a unique ID or exact Vault path for each typed reference. A scoped document link uses a unique stable block such as `PRD-PRINT#^first-print`. Record direct pins in `sources` with the exact resource path and SHA256. The hash binds the target ID, type, version and content. Agent writes generate these pins from citations. Run `pm trace ID` to inspect direct and derived links, then resolve any missing, ambiguous, cyclic, stale or unverified basis before relying on it.
+
+| Consumer | Direct fields and eligible targets |
+|---|---|
+| EVD | One source_id or repo_id with original digest and exact locator |
+| Glossary, SYS, design, contract | Applicable evidence and decisions |
+| BRD | Original EVD in evidence and applicable decisions |
+| PRD, REQ | parents to BRD and PRD respectively. Cite evidence for new claims. Inherit through current pinned parents only when the original claims have verified reviews |
+| PBI | satisfies for product requirements, origins for technical work, depends_on for actual predecessor PBIs. Retain legacy parents when consistent |
+| TC | covers_ac to the exact owning PBI criterion. Legacy manual requirements remain explicit |
+| Plan | parents to BRD or scoped work, items and depends_on to applicable PBIs, specific estimate and capacity inputs |
+| Change | affected_records, impact_evidence and decision_evidence |
+| UAT and release | items and test_runs, UAT requirements and cases, release uat_records, decision and operational evidence |
+| Benefit | releases to actual released scope, data_sources and measurement_evidence |
+
+Use `basis` for a directly used glossary, system_analysis, design, contract, accepted decision, change or issue. Identify the affected assertion and cite its supporting passage. Follow the published Question procedure for clarifications. A navigation link supplies no evidence. Preserve old notes until explicitly revised.

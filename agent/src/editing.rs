@@ -701,7 +701,7 @@ impl Edit {
         ))
     }
     fn validated_candidate(&self, w: &Workspace) -> Result<(Document, String, Vec<String>)> {
-        let (d, content) = self.candidate(w)?;
+        let (mut d, mut content) = self.candidate(w)?;
         unchanged(w, &d.path, self.original.as_deref())?;
         let mut warnings = vec![];
         validate_tables(&self.tables)?;
@@ -820,6 +820,24 @@ impl Edit {
                     );
                 }
             }
+        }
+        if delivery::KINDS.contains(&d.kind.as_str()) {
+            if d.kind == "release"
+                && let Some(original) = &self.original
+            {
+                let old = records::parse_document(&d.path, original)?;
+                if old.metadata["workflow_status"] == "ready" {
+                    delivery::ready_basis(&record_set, &old)?;
+                    d.metadata.as_object_mut().unwrap().remove("delivery_scope");
+                }
+            }
+            delivery::freeze(&record_set, &mut d)?;
+            content = workspace::note(d.metadata.clone(), &d.body)?;
+            ensure!(
+                content.len() <= workspace::MAX_FILE as usize,
+                "Delivery record exceeds 2 MiB"
+            );
+            d.hash = workspace::hash(content.as_bytes());
         }
         for f in validation::inspect_candidate(record_set, &d)? {
             ensure!(f.level != "ERROR", "{}: {}: {}", f.file, f.code, f.message);

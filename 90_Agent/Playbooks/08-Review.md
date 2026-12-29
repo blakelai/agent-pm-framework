@@ -19,3 +19,5 @@ Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the r
 For a carryover with a failing test, keep the PBI unfinished. Link the case to its AC and the blocker to the agreed Action. Record supplied owner, due date and remaining estimate at the forecast date. At the next inspection, check the Action and new execution against that PBI.
 
 For a status request, present decisions due first. When coverage lists a draft REQ as unreleased, record it as later work during requirements review. For a release request, assess UAT and release evidence against the pinned scope. Keep external communication within the user's authorization.
+
+Check `pm trace ID` for the affected links. Compare each new claim with its original locator and challenge missing proof on the affected unit. For a release check [candidate and history](../../agent/Delivery-Workflows.md#candidate-and-history).

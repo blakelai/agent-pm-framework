@@ -29,6 +29,7 @@ mod historical;
 
 // Both the system message and packet instructions participate in the digest.
 struct PolicyText {
+    lineage: &'static str,
     grounding: &'static str,
     pending: &'static str,
     independent: &'static str,
@@ -49,6 +50,7 @@ struct PolicyText {
 }
 
 const CURRENT: PolicyText = PolicyText {
+    lineage: include_str!("../resources/prompts/reviewer/lineage.md"),
     grounding: POLICY,
     pending: include_str!("../resources/prompts/reviewer/pending.md"),
     independent: include_str!("../resources/prompts/reviewer/independent.md"),
@@ -261,13 +263,13 @@ fn check_question_links(
     Ok(())
 }
 
-fn requirement_evidence<'a>(path: &str, meta: &'a Value) -> Result<&'a [Value]> {
-    crate::records::evidence_links("requirement", meta).with_context(|| format!(
-        "EVIDENCE_REQUIRED: {path} needs a non-empty evidence list. Link the supporting EVD records, inspect and pin each EVD and its current original sources in citations, then resubmit the requirement with write_draft before drafting dependent PBIs or test cases."
-    ))
+fn requirement_evidence<'a>(
+    r: &crate::records::Records,
+    d: &'a crate::workspace::Document,
+) -> Result<&'a [Value]> {
+    crate::traceability::evidence_links(r,d).with_context(||format!("EVIDENCE_REQUIRED: {} needs verified product lineage or supporting evidence. Include EVD records and original sources in citations. Repair the affected requirement before dependent work.",d.path))
 }
 
-/// Resolve declared upstream records before the semantic reviewer sees the draft.
 fn check_upstream_pins(
     w: &Workspace,
     meta: &Value,
@@ -318,7 +320,7 @@ fn check_upstream_pins(
             target.hash
         );
         if kind == "requirement" {
-            for reference in requirement_evidence(&target.path, &target.metadata)? {
+            for reference in requirement_evidence(&records, &target)? {
                 let link = reference
                     .as_str()
                     .context("Evidence must link to an EVD record")?;
@@ -488,7 +490,11 @@ fn design_lineage(
         current = &lineage.last().unwrap().metadata;
     }
     if kind == "pbi" {
-        let parents = records.targets(meta.get("parents"), &["prd"])?;
+        let parents = if meta["parents"].as_array().is_none_or(Vec::is_empty) {
+            vec![lineage[1].clone()]
+        } else {
+            records.targets(meta.get("parents"), &["prd"])?
+        };
         ensure!(
             parents.len() == 1 && parents[0].path == lineage[1].path,
             "PBI must retain its requirement's PRD parent"
@@ -554,6 +560,14 @@ fn testcase_acceptance_parent(
         "Only proposed feature acceptance criteria can enter scoped test design"
     );
     for (field, parent) in [("satisfies", &lineage[0]), ("parents", &lineage[1])] {
+        if field == "parents" && m["parents"].as_array().is_none_or(Vec::is_empty) {
+            let parents = crate::traceability::product_parents(records, pbi)?;
+            ensure!(
+                parents.len() == 1 && parents[0].path == parent.path,
+                "Ambiguous PRD parent"
+            );
+            continue;
+        }
         let targets = records.targets(m.get(field), &[&parent.kind])?;
         ensure!(
             (field == "satisfies" || targets.len() == 1)
@@ -943,6 +957,7 @@ impl Packet {
                     | "doc_status"
                     | "language"
                     | "sources"
+                    | "basis"
                     | "evidence_paths"
                     | "pending_decisions"
                     | "workflow_status"
@@ -1133,7 +1148,10 @@ impl Packet {
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
         let (meta, body) = parse_note(&candidate)?;
         if meta["type"] == "requirement" {
-            requirement_evidence(path, &meta)?;
+            requirement_evidence(
+                &crate::records::Records::for_edit(w)?,
+                &crate::records::parse_document(path, &candidate)?,
+            )?;
         }
         check_question_links(w, path, &body, &sources)?;
         let packet = Self {
@@ -1364,6 +1382,7 @@ impl Packet {
         let provisional = meta.get("pending_decisions").is_some();
         let standalone = provisional && standalone_discussion(meta, &self.path);
         let mut policy = text.grounding.to_owned();
+        policy.push_str(text.lineage);
         if provisional {
             policy.push_str(text.pending);
         }
@@ -1566,8 +1585,9 @@ impl Packet {
     fn previous_policy(&self, digest: &str) -> Result<Option<historical::Family>> {
         use historical::Family::*;
         let tc = parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase");
-        for family in [StageTwo, StageOne, Released029] {
+        for family in [StageTwoFinal, StageTwo, StageOne, Released029] {
             let applicable = match family {
+                StageTwoFinal => tc || self.reviewed_ac_lines.is_empty(),
                 StageTwo => tc,
                 StageOne | Released029 => self.reviewed_ac_lines.is_empty(),
             };

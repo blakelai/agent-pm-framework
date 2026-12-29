@@ -8,6 +8,7 @@
   "review_open_questions": "Review open questions",
   "inspect_source_materials": "Inspect source materials",
   "inspect_document_references_and_versions": "Inspect document references and versions",
+  "trace_dependencies": "Trace direct dependencies, ancestry and unresolved evidence",
   "analyze_change_impact": "Analyze change impact",
   "check_document_version_fingerprints": "Check document version fingerprints",
   "inspect_or_update_project_settings": "Inspect or update project settings",

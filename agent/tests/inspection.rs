@@ -778,7 +778,7 @@ fn single_requirement_inference_and_consumer_views_use_the_same_case() {
 }
 
 #[test]
-fn stage_one_capture_identity_visibility_and_legacy_evidence_impact() {
+fn bare_evidence_affects_the_same_consumers_as_wiki_syntax() {
     use pm_agent::traceability::{Pin, Relation, lineage};
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
@@ -795,11 +795,12 @@ fn stage_one_capture_identity_visibility_and_legacy_evidence_impact() {
     assert!(
         inspect(&w, "EVD-CODE", Target::Impact)
             .candidates
-            .is_empty()
+            .iter()
+            .any(|c| c.id == "BRD-A")
     );
     assert_eq!(
         baselines::impact(&r, "EVD-CODE").unwrap()["affected"],
-        json!([])
+        json!(["BRD-A"])
     );
     let idx = r
         .active
@@ -1224,6 +1225,106 @@ fn mixed_anchors_must_match() {
         assert_eq!(
             pm_agent::traceability::report(&r).unwrap()["coverage"][0]["cases"] == json!(["TC-A"]),
             valid
+        );
+    }
+}
+
+#[test]
+fn native_trace_distinguishes_direct_derived_and_navigation() {
+    let (_dir, w) = fixture();
+    put(
+        &w,
+        "04_Requirements/BRD-T.md",
+        json!({"type":"brd","id":"BRD-T","version":1}),
+        "# Need",
+    );
+    put(
+        &w,
+        "04_Requirements/PRD-T.md",
+        json!({"type":"prd","id":"PRD-T","parents":["BRD-T"],"version":1}),
+        "# Design",
+    );
+    put(
+        &w,
+        "04_Requirements/REQ-T.md",
+        json!({"type":"requirement","id":"REQ-T","parents":["PRD-T"]}),
+        "[[BRD-T]]",
+    );
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["pm", "trace", "REQ-T"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["direct"][0]["id"], "PRD-T");
+    assert_eq!(row["direct"].as_array().unwrap().len(), 1);
+    assert_eq!(row["derived"][0]["id"], "BRD-T");
+    assert_eq!(row["status"], "review_required");
+}
+
+#[test]
+fn proposed_product_scope_rejects_wrong_anchor_alias_and_cycle() {
+    let (_dir, w) = fixture();
+    let parent = "04_Requirements/REQ-1.md";
+    let pin = json!({"path":parent,"sha256":records::read(&w,parent).unwrap().hash});
+    let write = |links: Value, depends: Value| {
+        let meta = json!({"type":"pbi","id":"PBI-S","language":"en","title":"Work","doc_status":"draft","work_type":"feature","delivery_status":"proposed","satisfies":links,"depends_on":depends});
+        w.save_draft(
+            "05_Backlog/PBI-S.md",
+            &workspace::note(meta, "# Work\nAC-01: Observe.").unwrap(),
+            None,
+            std::slice::from_ref(&pin),
+        )
+    };
+    assert!(write(json!(["REQ-1#^missing"]), json!([])).is_err());
+    assert!(write(json!(["REQ-1", "[[REQ-1|Other]]"]), json!([])).is_err());
+    put(
+        &w,
+        "05_Backlog/PBI-L.md",
+        json!({"type":"pbi","id":"PBI-L","depends_on":["PBI-S"]}),
+        "# Other",
+    );
+    assert!(write(json!(["REQ-1"]), json!(["PBI-L"])).is_err());
+}
+
+#[test]
+fn navigation_does_not_adopt_a_question_but_typed_scope_does() {
+    let (_dir, w) = fixture();
+    let meta = pm_agent::clarification::ask_metadata(
+        &w,
+        &json!({"question":"Which option?","blocking_scope":"records","affected_ids":["REQ-1"]}),
+        "QUESTION-1",
+        "fixture",
+    )
+    .unwrap();
+    put(&w, "07_Decisions/QUESTION-1.md", meta, "Open");
+    let path = "05_Backlog/PBI-N.md";
+    for (links, clear) in [(json!([]), true), (json!(["REQ-1"]), false)] {
+        let text = workspace::note(
+            json!({"type":"pbi","work_type":"feature","id":"PBI-N","satisfies":links}),
+            "# Navigation\n\n[[REQ-1]]",
+        )
+        .unwrap();
+        workspace::atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap();
+        let trace =
+            pm_agent::traceability::trace(&pm_agent::records::Records::load(&w).unwrap(), "PBI-N")
+                .unwrap();
+        assert_eq!(
+            trace["blockers"].as_array().unwrap().is_empty(),
+            clear,
+            "{trace}"
+        );
+        assert_eq!(
+            pm_agent::clarification::blockers(&w, path, Some(&text), &[])
+                .unwrap()
+                .is_empty(),
+            clear
         );
     }
 }

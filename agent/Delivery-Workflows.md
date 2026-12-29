@@ -65,3 +65,11 @@ The Agent's write_draft capability remains draft-only and cannot invoke the huma
 Existing Change and Release records without workflow_schema retain legacy validation/coverage behavior. The Delivery view explicitly labels them legacy and excludes them from editing and delivery-v1 readiness claims. It does not silently migrate history. Create a delivery-v1 draft linked through previous_records, supply actual evidence, and review it. UAT and Benefit records require the new schema; unknown schema values fail validation.
 
 The view rechecks current inputs when loaded or refreshed, including automatic refresh after local knowledge or baseline changes. Later failed tests, rescinded baselines or changed links can therefore flag an old recorded outcome; its original state and bytes are retained. These findings prompt review and do not automatically revoke a historical decision. Signed/tamper-proof audit is not implemented.
+
+## Candidate and history
+
+For one deployable set `candidate_build` to the exact tested build. For a coordinated release leave that field null and use `candidate_manifest: ["api@x", "web@y"]`. Each run records its exact component-qualified build. Each component has one version. Select actual passes covering the complete candidate. A pass on api@x supplies no proof for api@y.
+
+The editor freezes `delivery_scope` at acceptance and go, including the baseline digest, approval record, item and case identities, criterion mapping and selected execution evidence. A historical inspection reads that scope. New readiness checks the accepted scope and today's applicable results again. A failure before review supersedes an older pass. A later failure blocks a new go while the earlier acceptance remains recorded. Use a new linked record for a changed decision.
+
+`pm coverage` keeps `releases` for matches to current results. Inspect `historical_releases` for recorded observations, including legacy references marked unverified. Open `pm delivery` for the saved scope. Older records lacking proof cannot authorize a new release. Record a measured benefit against a released scope and an actual observation window.

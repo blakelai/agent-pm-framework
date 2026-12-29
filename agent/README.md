@@ -481,7 +481,7 @@ Finish interrupted plans before downgrading. Earlier direct plans remain readabl
 
 ## Upgrading a 0.2.10 preview
 
-The exact PR preview inventories from `2a83bd7`, `205bfb7` and `9e2ddbe` are recognized by their full managed digests. Back up the Vault including sessions, run `vault status`, review `vault upgrade`, and apply the reviewed plan with `vault upgrade --apply --expect PLAN_SHA256`. Keep local edits or resolve reported conflicts explicitly. The marker version stays 0.2.10. Existing project records and completed reviews stay in place. Unknown same-version markers remain blocked. Never replace the marker by hand.
+The exact PR preview inventories from `2a83bd7`, `205bfb7`, `9e2ddbe` and `e91b853` are recognized by their full managed digests. Back up the Vault including sessions, run `vault status`, review `vault upgrade`, and apply the reviewed plan with `vault upgrade --apply --expect PLAN_SHA256`. Keep local edits or resolve reported conflicts explicitly. The marker version stays 0.2.10. Existing project records and completed reviews stay in place. Unknown same-version markers remain blocked. Never replace the marker by hand.
 
 ## Test coverage and execution
 
@@ -490,3 +490,7 @@ Use `pm coverage` after changing a PBI, its `ac_requirements`, or a test. A case
 Prepare a positive integer version on the TC, its owning PBI and each mapped REQ. Use the actual reviewed revision. For a new design start at version 1. The agent manages versions and direct source pins on reviewed draft writes. For manual work, use `read_document` to get each direct source’s Vault-relative path and SHA256, or run `shasum -a 256` on the saved file from the Vault root. Verify the content before recording a `sources` list of objects with `resource` and `sha256`. Pin the selected REQ or issue on the PBI first. Then pin that saved PBI on the TC. Use the whole file digest here. Never copy a requirement fingerprint into a file pin or backfill a past run.
 
 At execution use `pm-agent --vault PATH pm execution-scope --case TC-PRINT --build BUILD-ID --evidence PROOF-ID`. Copy the returned fields into a [Test-Run](../80_Templates/Test-Run.md) alongside the actual observations. This read-only command records no event. Never reconstruct missing history. A changed test, proof or expectation needs fresh verification.
+
+## Trace scope and check delivery
+
+Run `pm-agent --vault PROJECT pm trace REQ-001`. Inspect `direct`, `derived`, `pending_decisions` and `issues`. Structural resolution alone establishes no approval. Use `pm impact REQ-001` before changing dependent work. Compare current coverage with [recorded releases](Delivery-Workflows.md#candidate-and-history).

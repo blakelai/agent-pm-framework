@@ -18,3 +18,5 @@ For joint BRD and plan rounds keep both versioned drafts and plan.parents pointi
 
 Work
 Keep conversation in the session. Check records and evidence before creating anything. Reuse or update relevant records and create only for specific gaps. A requested output is not missing input. Design new cases from requirements and AC without future references or implied execution.
+
+Pin immediate typed inputs only. PRD needs its BRD. REQ needs its PRD. Use evidence for new claims, or inherit fully verified original evidence through those pinned parents. Cite a used glossary, SYS, design or contract at the point of use via basis. Map PBI criteria through satisfies and omit an unambiguous derived PRD. Preserve typed bug, enabler and spike origins. Use pm trace ID to distinguish missing or stale links from ancestry. Report an affected decision precisely and continue independent work.

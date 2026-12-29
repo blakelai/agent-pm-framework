@@ -39,3 +39,7 @@ Read `clarification_mode` in project Settings before selecting gaps. Absent or `
 A derived unit translates the exact reviewed AC into a title, purpose, sample preparation, action or observation. Check the mapped requirement and original evidence through the pinned lineage. Cite the reviewed AC for that unit. New data claims, operational capabilities, constraints, choices and runtime assertions need independent direct sources and applicable published decisions. Reading a file supplies context only. Keep an unresolved reprint choice open while testing first print independently.
 
 If a comparison cannot establish the AC, return `revise_draft` with a wording finding. Equal counts can conceal a deletion and an addition. Compare the identifiers and inspect creation events over the interval. Only a missing product choice warrants clarification. Recheck the revised method before saving.
+
+## Claim citations and lineage
+
+Apply the [direct dependency table](../00_Governance/Schema.md#direct-dependencies-and-claims). Pin only immediate inputs and independently used sources. Verify inherited assertions through those links. Cite the original inclusive physical lines or captured locator for a new fact, externally imposed constraint or premise. A direct design link cannot establish new policy. Check the exact published decision and affected unit before adoption. Reads, navigation, model review and estimates supply no execution or approval credit.

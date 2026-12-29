@@ -225,3 +225,9 @@ Require nonblank text for the executor, environment and build, a timestamp with 
 Historical UAT and release evaluation still need separate work. In `delivery.rs`, `uat_scope` follows current PBI and case links while only the requirements are frozen. Choosing the latest result before applying the review cutoff can hide a prior pass. The baseline inventory in `baselines.rs` excludes PBI and TC snapshots.
 
 Test an accepted UAT followed by a changed AC mapping and a later matching failure. Historical acceptance must remain tied to its original scope and review time. Current verification must report the failure and release readiness must be evaluated separately. Also test a matching failure **before** the review that supersedes the prior pass. Keep incomplete legacy history readable and report unavailable proof without manufacturing retrospective acceptance.
+
+## Traceability migration, stage 3
+
+The [relation table](../00_Governance/Schema.md#direct-dependencies-and-claims) supersedes the discovery exclusions above. Inspection keeps navigation for browsing. Impact follows semantic fields and pinned sources, including bare EVD and AC links. Coverage projects only test cases and PBIs to REQs. Validation checks outgoing typed links at draft preparation and again before save. The trace command reports structural diagnostics. The delivery editor captures the inputs of the human decision and never upgrades a historical observation into a current pass.
+
+The delivery fixtures cover passes and failures around review time, remapping, unrelated same-REQ cases, single builds and component manifests. The review fixtures check inheritance through original material review. Inspection fixtures check stable blocks, duplicate aliases, cycles and bare evidence. Replay retains the original policy digest for completed stage-two writes.

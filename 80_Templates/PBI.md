@@ -13,6 +13,7 @@ delivery_status: "proposed"
 work_type: "feature"
 satisfies: []
 ac_requirements: []
+basis: []
 language: "en"
 title: "Product backlog item"
 ---

@@ -104,7 +104,8 @@ fn known_preview(release: &Release) -> bool {
         && matches!(
             release.content_sha256.as_deref(),
             Some(
-                "309a18c5a82a7b34ff015faf9664b4c3751e7fb275f571e78472b035e49b775b"
+                "608fc5a1df0d13248aaeb7fd241b7cea6624c075189a0d4aa657bd1e004f162a"
+                    | "309a18c5a82a7b34ff015faf9664b4c3751e7fb275f571e78472b035e49b775b"
                     | "970dee06d25e157eec05abb7e73333032c6848d3f96c4fd3518e137521463640"
                     | "1f5a615f9c81f9a2cf7e75cce9833ed958b0e168b3ce054b70ffb015c5c262c7"
             )

@@ -8,6 +8,7 @@ owner: null
 contexts: []
 parents: []
 evidence: []
+basis: []
 language: "en"
 title: "Atomic requirement"
 ---

@@ -1,0 +1,3 @@
+
+## Direct dependencies and claims
+Follow typed parents from PRD to BRD and REQ to PRD. Follow satisfies from each PBI criterion to its mapped REQ, or check the declared issue or technical origin. Inspect the pinned upstream evidence supporting the exact assertion. A derived assertion may use that verified chain without copying the ancestor list. For each new fact, constraint or decision require applicable original lines or the published decision on that unit. Identify missing support by unit and eligible evidence. A navigation link, estimate or read confers no authority. A BRD can support conditional planning before detailed scope exists. Keep capacity gaps and unresolved choices explicit. Only actual events establish execution, acceptance, release or measured benefit.

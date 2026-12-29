@@ -169,7 +169,15 @@ impl decision_draft::Selection {
 
     fn dependencies(&self, w: &Workspace, args: &Value) -> Result<Readiness> {
         let records = Records::for_edit(w)?;
-        let candidate = records::parse_document(&self.target, tools::string(args, "content")?)?;
+        let (meta, body) = crate::workspace::parse_note(tools::string(args, "content")?)?;
+        let candidate = records::parse_document(
+            &self.target,
+            &crate::workspace::sourced_note(
+                meta,
+                &body,
+                args["citations"].as_array().context("Missing citations")?,
+            )?,
+        )?;
         let m = &candidate.metadata;
         let pins = args["citations"].as_array().context("Missing citations")?;
         let mut gaps = vec![];
@@ -229,7 +237,7 @@ impl decision_draft::Selection {
                 gaps.push(format!("glossary citation {}", doc.path));
             }
         }
-        if records::evidence_links(&self.kind, m).is_err() {
+        if crate::traceability::evidence_links(&records, &candidate).is_err() {
             gaps.push("evidence (EVD)".into());
         } else if matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
             && !m["evidence"].is_null()

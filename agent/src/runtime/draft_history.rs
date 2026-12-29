@@ -732,7 +732,7 @@ mod publication_window_tests {
     use super::*;
     #[test]
     // Synthetic completed observations from the f321581 release and
-    // two previews. Session::completed_dispatch independently authenticates
+    // three previews. Session::completed_dispatch independently authenticates
     // the reservation before supported_candidate can use this response.
     fn completed_preview_receipts_replay_only_as_history() {
         for bytes in [
@@ -742,6 +742,8 @@ mod publication_window_tests {
             include_str!("../../tests/fixtures/2a83bd7-Responses.json"),
             include_str!("../../tests/fixtures/205bfb7-ChatCompletions.json"),
             include_str!("../../tests/fixtures/205bfb7-Responses.json"),
+            include_str!("../../tests/fixtures/e91b853-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/e91b853-Responses.json"),
         ] {
             let r: grounding::Observation = serde_json::from_str(bytes).unwrap();
             let valid = |x: &grounding::Observation| {

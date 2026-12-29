@@ -134,10 +134,10 @@ fn scoped_fixture_with_blocks(
     (dir, w)
 }
 fn uat() -> Value {
-    json!({"id":"UAT-1","type":"uat","title":"Synthetic UAT","language":"en","workflow_schema":PROFILE,"workflow_status":"accepted","owner":"Fixture owner","baseline_id":"BASE-1","items":["[[05_Backlog/PBI-1]]"],"requirements":["[[04_Requirements/REQ-1]]"],"cases":["[[08_Verification/TC-1]]"],"test_runs":["[[08_Verification/TR-1]]"],"reviewed_by":"Fixture owner","reviewed_at":"2026-10-02T09:00:00Z","decision_evidence":["[[00_Governance/Project]]"]})
+    json!({"candidate_build":"synthetic-sha","id":"UAT-1","type":"uat","title":"Synthetic UAT","language":"en","workflow_schema":PROFILE,"workflow_status":"accepted","owner":"Fixture owner","baseline_id":"BASE-1","items":["[[05_Backlog/PBI-1]]"],"requirements":["[[04_Requirements/REQ-1]]"],"cases":["[[08_Verification/TC-1]]"],"test_runs":["[[08_Verification/TR-1]]"],"reviewed_by":"Fixture owner","reviewed_at":"2026-10-02T09:00:00Z","decision_evidence":["[[00_Governance/Project]]"]})
 }
 fn release() -> Value {
-    json!({"id":"REL-1","type":"release","title":"Synthetic release","language":"en","workflow_schema":PROFILE,"workflow_status":"released","owner":"Fixture owner","baseline_id":"BASE-1","items":["[[05_Backlog/PBI-1]]"],"test_runs":["[[08_Verification/TR-1]]"],"uat_records":["[[08_Verification/UAT/UAT-1]]"],"go_no_go":"go","decided_by":"Fixture owner","decided_at":"2026-10-02T10:00:00Z","decision_evidence":["[[00_Governance/Project]]"],"cutover_plan":["[[00_Governance/Project]]"],"rollback_plan":["[[00_Governance/Project]]"],"handover":["[[00_Governance/Project]]"],"released_by":"Fixture operator","released_at":"2026-10-02T11:00:00Z","release_evidence":["[[00_Governance/Project]]"]})
+    json!({"candidate_build":"synthetic-sha","id":"REL-1","type":"release","title":"Synthetic release","language":"en","workflow_schema":PROFILE,"workflow_status":"released","owner":"Fixture owner","baseline_id":"BASE-1","items":["[[05_Backlog/PBI-1]]"],"test_runs":["[[08_Verification/TR-1]]"],"uat_records":["[[08_Verification/UAT/UAT-1]]"],"go_no_go":"go","decided_by":"Fixture owner","decided_at":"2026-10-02T10:00:00Z","decision_evidence":["[[00_Governance/Project]]"],"cutover_plan":["[[00_Governance/Project]]"],"rollback_plan":["[[00_Governance/Project]]"],"handover":["[[00_Governance/Project]]"],"released_by":"Fixture operator","released_at":"2026-10-02T11:00:00Z","release_evidence":["[[00_Governance/Project]]"]})
 }
 fn document(m: Value) -> Document {
     Document {
@@ -289,7 +289,7 @@ fn uat_rejects_missing_coverage_wrong_scope_version_and_event_order() {
 #[test]
 fn release_requires_go_uat_operations_and_actual_release_evidence() {
     let (_dir, w) = fixture();
-    put(&w, "08_Verification/UAT/UAT-1.md", uat());
+    record(&w, uat());
     check(&w, release()).unwrap();
     for field in [
         "uat_records",
@@ -350,6 +350,10 @@ fn benefit_measurements_keep_zero_distinct_from_unknown_and_preserve_window() {
     check(&w, m.clone()).unwrap();
     m["workflow_status"] = json!("measured");
     assert!(check(&w, m.clone()).is_err());
+    record(&w, uat());
+    record(&w, release());
+    m["observation_start"] = json!("2026-10-03");
+    m["releases"] = json!(["06_Delivery/Releases/REL-1.md"]);
     m["actual_value"] = json!(0);
     m["measured_by"] = json!("Fixture analyst");
     m["measured_at"] = json!("2026-10-05T09:00:00+08:00");
@@ -478,14 +482,14 @@ async fn agent_can_read_delivery_gaps_without_authorizing_outcomes() {
 
 #[test]
 fn ready_release_preserves_go_scope_until_actual_release_is_recorded() {
-    let (_dir, w) = fixture();
-    put(&w, "08_Verification/UAT/UAT-1.md", uat());
+    let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+    record(&w, uat());
     let mut ready = release();
     ready["workflow_status"] = json!("ready");
     ready["released_by"] = Value::Null;
     ready["released_at"] = Value::Null;
     ready["release_evidence"] = json!([]);
-    put(&w, "06_Delivery/Releases/REL-1.md", ready);
+    record(&w, ready);
     let mut e = Edit::load(&w, "06_Delivery/Releases/REL-1.md").unwrap();
     set(&mut e, "title", "Changed go scope");
     assert!(
@@ -508,7 +512,7 @@ fn ready_release_preserves_go_scope_until_actual_release_is_recorded() {
 #[test]
 fn alternate_design_does_not_change_pinned_execution_or_cover_an_unexecuted_ac() {
     let (_dir, w) = fixture();
-    put(&w, "08_Verification/UAT/UAT-1.md", uat());
+    record(&w, uat());
     check(&w, release()).unwrap();
     let path = "05_Backlog/PBI-1.md";
     let body = w.read(path).unwrap();
@@ -1041,6 +1045,8 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
     put(&w, t, tc);
     freeze_first_run(&w, run);
     check(&w, uat()).unwrap();
+    assert!(check(&w, release()).is_err()); // Legacy UAT cannot certify a new go.
+    record(&w, uat());
     check(&w, release()).unwrap();
     intact();
     assert_eq!(
@@ -1082,7 +1088,10 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
         let eligible = name == "REAL";
         assert_eq!(!latest().is_empty(), eligible, "{name}");
         assert_eq!(check(&w, uat()).is_ok(), eligible, "{name}");
-        assert_eq!(check(&w, release()).is_ok(), eligible, "{name}");
+        assert!(
+            check(&w, release()).is_err(),
+            "Changed evidence needs new acceptance: {name}"
+        );
         let report = traceability::report(&Records::load(&w).unwrap()).unwrap();
         assert_eq!(
             report["coverage"][0]["current_pinned_passed_runs"] == json!(["TR-1"]),
@@ -1427,7 +1436,7 @@ fn shared_case_uses_complete_approved_baseline_before_item_projection() {
     u["items"] = json!(["05_Backlog/PBI-1.md", "05_Backlog/PBI-2.md"]);
     rel["items"] = u["items"].clone();
     u["requirements"] = json!(["04_Requirements/REQ-1.md", "04_Requirements/REQ-2.md"]);
-    put(&w, "08_Verification/UAT/UAT-1.md", u.clone());
+    record(&w, u.clone());
     put(&w, "06_Delivery/Releases/REL-1.md", rel.clone());
     let intact = || {
         for f in validation::inspect(&w).unwrap() {
@@ -1816,7 +1825,7 @@ fn frozen_case_id_survives_rename_and_filename_collision() {
     freeze_first_run(&w, run);
     let mut u = uat();
     u["cases"] = json!([named]);
-    put(&w, "08_Verification/UAT/UAT-1.md", u.clone());
+    record(&w, u.clone());
     for collision in [false, true] {
         if collision {
             put(
@@ -1872,5 +1881,221 @@ fn frozen_case_id_survives_rename_and_filename_collision() {
         !capture_proof(&w, "00_Governance/Project.md")
             .status
             .success()
+    );
+}
+
+#[test]
+fn historical_release_survives_later_same_build_pass() {
+    let (_dir, w) = fixture();
+    record(&w, uat());
+    put(&w, "06_Delivery/Releases/REL-1.md", release());
+    let coverage = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args(["pm", "coverage"])
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["coverage"][0].clone()
+    };
+    assert_eq!(coverage()["releases"], json!(["REL-1"]));
+    let mut m = records::read(&w, "08_Verification/TR-1.md")
+        .unwrap()
+        .metadata;
+    m["id"] = json!("TR-2");
+    m["executed_at"] = json!("2026-10-02T12:00:00Z");
+    put(&w, "08_Verification/TR-2.md", m);
+    let row = coverage();
+    assert_eq!(row["releases"], json!([]));
+    assert_eq!(row["historical_releases"][0]["id"], "REL-1", "{row}");
+}
+
+#[test]
+fn uat_as_of_review_and_candidate_are_independent_from_new_go() {
+    let (_dir, w) = fixture();
+    let mut m = records::read(&w, "08_Verification/TR-1.md")
+        .unwrap()
+        .metadata;
+    m["id"] = json!("TR-2");
+    m["executed_at"] = json!("2026-10-02T12:00:00Z");
+    m["result"] = json!("failed");
+    put(&w, "08_Verification/TR-2.md", m);
+    let mut u = uat();
+    u["candidate_build"] = json!("synthetic-sha");
+    check(&w, u.clone()).unwrap();
+    u["candidate_build"] = json!("other");
+    assert!(check(&w, u).is_err());
+}
+
+#[test]
+fn accepted_scope_and_actual_release_remain_frozen_after_remapping() {
+    let (_dir, w) = scoped_fixture_with_blocks(true, false, true);
+    for m in [uat(), release()] {
+        let mut edit = draft(&w, m["type"].as_str().unwrap(), m["id"].as_str().unwrap());
+        for (k, v) in m.as_object().unwrap() {
+            if matches!(
+                k.as_str(),
+                "workflow_schema" | "type" | "title" | "id" | "language"
+            ) {
+                continue;
+            }
+            set(&mut edit, k, v.as_str().or_else(|| v[0].as_str()).unwrap());
+        }
+        let p = edit.preview(&w).unwrap();
+        edit.save(&w, &p).unwrap();
+        let written = records::read(&w, &p.path).unwrap();
+        assert_eq!(written.metadata["delivery_scope"]["schema"], 1);
+    }
+    let mut run = records::read(&w, "08_Verification/TR-1.md")
+        .unwrap()
+        .metadata;
+    run["id"] = json!("TR-2");
+    run["executed_at"] = json!("2026-10-02T12:00:00Z");
+    run["result"] = json!("failed");
+    put(&w, "08_Verification/TR-2.md", run);
+    assert!(check(&w, release()).is_err());
+    let snapshot = Snapshot::load(&w);
+    assert_eq!(snapshot.entries.len(), 2);
+    for e in snapshot.entries {
+        assert_eq!(e.problem, None);
+        assert!(
+            e.next_gate.contains("Current evidence unavailable"),
+            "{}",
+            e.next_gate
+        );
+    }
+    let path = "05_Backlog/PBI-1.md";
+    let mut item = records::read(&w, path).unwrap().metadata;
+    item["satisfies"] = json!(["04_Requirements/REQ-2.md"]);
+    put(&w, path, item);
+    let snap = Snapshot::load(&w);
+    for e in snap.entries {
+        assert_eq!(e.problem, None);
+    }
+    assert!(check(&w, release()).is_err());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args(["pm", "coverage"])
+        .output()
+        .unwrap();
+    let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let row = data["coverage"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["requirement"] == "REQ-1")
+        .unwrap();
+    assert_eq!(row["historical_releases"][0]["scope"], "recorded");
+    assert_eq!(row["passed_runs"], json!([]));
+    let path = "06_Delivery/Releases/REL-1.md";
+    let mut rel = records::read(&w, path).unwrap().metadata;
+    rel["released_by"] = json!("Changed");
+    put(&w, path, rel);
+    assert!(
+        Snapshot::load(&w)
+            .entries
+            .iter()
+            .any(|e| e.problem.is_some())
+    );
+}
+
+fn record(w: &Workspace, m: Value) {
+    let mut d = document(m);
+    d.body="# Synthetic fixture\n\nThis is test data, not a project event.\n\nAC-01: The supplied synthetic outcome is observable.".into();
+    delivery::freeze(&Records::load(w).unwrap(), &mut d).unwrap();
+    put(w, &d.path, d.metadata);
+}
+
+#[test]
+fn one_candidate_or_exact_component_manifest_must_cover_all_cases() {
+    let (_dir, w) = fixture();
+    let mut u = uat();
+    let mut tc = records::read(&w, "08_Verification/TC-1.md")
+        .unwrap()
+        .metadata;
+    tc["id"] = json!("TC-2");
+    put(&w, "08_Verification/TC-2.md", tc);
+    let mut p = records::read(&w, "05_Backlog/PBI-1.md").unwrap().metadata;
+    p["ac_coverage"] = json!(["AC-01=TC-1", "AC-01=TC-2"]);
+    p["acceptance_evidence"] = json!(["TR-1", "TR-2"]);
+    put(&w, "05_Backlog/PBI-1.md", p);
+    u["cases"] = json!(["TC-1", "TC-2"]);
+    u["test_runs"] = json!(["TR-1", "TR-2"]);
+    let mut run = records::read(&w, "08_Verification/TR-1.md")
+        .unwrap()
+        .metadata;
+    let builds = |mut m: Value, x: &str, y: &str| {
+        m["build"] = json!(x);
+        put(&w, "08_Verification/TR-1.md", m.clone());
+        m["id"] = json!("TR-2");
+        m["cases"] = json!(["TC-2"]);
+        m["build"] = json!(y);
+        put(&w, "08_Verification/TR-2.md", m);
+    };
+    u["candidate_build"] = json!("Y");
+    builds(run.clone(), "X", "Y");
+    assert!(check(&w, u.clone()).is_err());
+    builds(run.clone(), "Y", "Y");
+    check(&w, u.clone()).unwrap();
+    u["candidate_build"] = Value::Null;
+    u["candidate_manifest"] = json!(["api@X", "web@Y"]);
+    builds(run.clone(), "api@X", "web@Y");
+    check(&w, u.clone()).unwrap();
+    record(&w, u.clone());
+    let mut rel = release();
+    rel["candidate_build"] = Value::Null;
+    rel["test_runs"] = u["test_runs"].clone();
+    rel["candidate_manifest"] = u["candidate_manifest"].clone();
+    check(&w, rel.clone()).unwrap();
+    rel["candidate_manifest"] = json!(["api@Y", "web@Y"]);
+    assert!(check(&w, rel).is_err());
+    builds(run.take(), "api@X", "api@Y");
+    u["candidate_manifest"] = json!(["api@X", "api@Y"]);
+    assert!(check(&w, u).is_err());
+}
+
+#[test]
+fn selected_case_must_implement_the_accepted_criterion() {
+    let (_dir, w) = fixture();
+    let mut t = records::read(&w, "08_Verification/TC-1.md")
+        .unwrap()
+        .metadata;
+    t["id"] = json!("TC-ALT");
+    put(&w, "08_Verification/TC-ALT.md", t);
+    let mut r = records::read(&w, "08_Verification/TR-1.md")
+        .unwrap()
+        .metadata;
+    r["id"] = json!("TR-ALT");
+    r["cases"] = json!(["TC-ALT"]);
+    put(&w, "08_Verification/TR-ALT.md", r);
+    let mut u = uat();
+    u["cases"] = json!(["TC-ALT"]);
+    u["test_runs"] = json!(["TR-ALT"]);
+    assert!(check(&w, u).is_err());
+}
+
+#[test]
+fn unscoped_result_proof_cannot_change_after_review() {
+    let (_dir, w) = fixture();
+    let path = "08_Verification/TR-1.md";
+    let proof = "07_Decisions/OBS-1.md";
+    let mut m = records::read(&w, path).unwrap().metadata;
+    let evidence = json!({"id":"OBS-1","type":"reference","title":"Executed log","language":"en"});
+    put(&w, proof, evidence.clone());
+    m["evidence"] = json!(["OBS-1"]);
+    put(&w, path, m);
+    check(&w, uat()).unwrap();
+    record(&w, uat());
+    check(&w, release()).unwrap();
+    let mut changed = evidence;
+    changed["title"] = json!("Different run");
+    put(&w, proof, changed);
+    assert!(check(&w, release()).is_err());
+    assert!(
+        Snapshot::load(&w)
+            .entries
+            .iter()
+            .all(|e| e.problem.is_none())
     );
 }

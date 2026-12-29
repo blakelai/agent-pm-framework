@@ -8,6 +8,8 @@ contexts: []
 evidence: []
 items: []
 test_runs: []
+candidate_build: null
+candidate_manifest: []
 uat_records: []
 cutover_plan: []
 rollback_plan: []
@@ -40,3 +42,7 @@ title: "Acceptance and release"
 ## Actual go/no-go decision
 
 ## Post-release outcomes and incidents
+
+## Candidate evidence
+
+Identify the tested build or list one component@version per deployable in candidate_manifest. Check each selected run against the candidate before recording a decision.

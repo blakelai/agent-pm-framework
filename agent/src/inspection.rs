@@ -78,6 +78,13 @@ pub struct DiffLine {
 }
 
 pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<String>)> {
+    dependency_graph(records, id, true)
+}
+pub(crate) fn dependency_graph(
+    records: &Records,
+    id: &str,
+    include_navigation: bool,
+) -> Result<(Vec<Candidate>, Vec<String>)> {
     let bypath: BTreeMap<_, _> = records
         .active
         .iter()
@@ -89,7 +96,8 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
         let consumer = d.id.as_deref().unwrap();
         let mut refs = BTreeMap::new();
         let text = format!("{}\n{}", serde_json::to_string(&d.metadata)?, d.body);
-        for raw in records::wiki_refs(&text) {
+        let browse = include_navigation || !crate::traceability::declares_scope(d);
+        for raw in records::wiki_refs(&text).into_iter().filter(|_| browse) {
             match records.resolve_path(raw) {
                 Ok(path) => {
                     if let Some(target) = bypath.get(path.as_str()) {

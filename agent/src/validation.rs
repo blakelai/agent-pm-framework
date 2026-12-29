@@ -162,6 +162,7 @@ fn property_types(d: &Document, findings: &mut Findings) {
     let path = &d.path;
     for field in [
         "parents",
+        "basis",
         "evidence",
         "depends_on",
         "contexts",
@@ -604,7 +605,7 @@ fn pbi(
     for error in links.errors {
         findings.error("AC_COVERAGE", &d.path, error);
     }
-    if usage == ProofUse::Current && requirements.len() > 1 {
+    if usage != ProofUse::Recorded && requirements.len() > 1 {
         for ac in &acs {
             findings.check(
                 "AC_SCOPE",
@@ -621,18 +622,18 @@ fn pbi(
             "Not all acceptance criteria are covered",
         );
     }
-    if ["feature", "migration"].contains(&work) && !requirements.is_empty() {
+    if ["feature", "migration"].contains(&work) && !requirements.is_empty()
+        || work == "bug" && usage != ProofUse::Recorded
+    {
         findings.check(
             "DONE_TEST_RESULTS",
             &d.path,
             (|| -> Result<()> {
-                let baseline = m["baseline_id"]
-                    .as_str()
-                    .context("Executing feature/migration work must pin baseline_id")?;
+                let baseline = m["baseline_id"].as_str();
                 let pinned = requirements
                     .iter()
                     .map(|d| {
-                        baselines::pinned_document(records, baseline, d.id.as_deref().unwrap())
+                        if let Some(id)=baseline{baselines::pinned_document(records, id, d.id.as_deref().unwrap())}else{Ok(d.clone())}
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let case_ids: BTreeSet<_> = links
@@ -649,7 +650,7 @@ fn pbi(
                 // The attachment records which evidence was accepted. Only
                 // historical inspection may restrict selection to that list.
                 let candidates: Vec<_> = match usage {
-                    ProofUse::Current => records.execution_inventory().collect(),
+                    ProofUse::Current | ProofUse::At(_) => records.execution_inventory().collect(),
                     ProofUse::Recorded => runs.iter().collect(),
                 };
                 let mut latest = traceability::results_for(
@@ -658,7 +659,7 @@ fn pbi(
                     &pinned,
                     candidates,
                     usage,
-                    Some(baseline),
+                    baseline,
                 )?;
                 latest.retain(|_, winner| runs.iter().any(|linked| linked.path == winner.path));
                 ensure!(
@@ -1021,25 +1022,33 @@ fn inspect_record(
             .check(
                 "EVIDENCE_REQUIRED",
                 &d.path,
-                records::evidence_links(kind, m),
+                traceability::evidence_links(records, d),
             )
             .unwrap_or_default();
         let expected = traceability::Relation::Parents.expected(d);
-        let parents = json!(m["parents"].as_array().cloned().unwrap_or_default());
-        if !expected.is_empty() && parents.as_array().unwrap().is_empty() {
+        let declared = m["parents"].as_array().cloned().unwrap_or_default();
+        let infer = kind == "pbi"
+            && declared.is_empty()
+            && !expected.is_empty()
+            && m["satisfies"].as_array().is_some_and(|a| !a.is_empty());
+        let parents = findings
+            .check(
+                "PARENT_TYPE",
+                &d.path,
+                if infer {
+                    traceability::product_parents(records, d)
+                } else {
+                    records.targets(Some(&json!(declared)), expected)
+                },
+            )
+            .unwrap_or_default();
+        if !expected.is_empty() && declared.is_empty() && parents.is_empty() {
             findings.error(
                 "TRACEABILITY",
                 &d.path,
                 format!("Missing upstream {}", expected[0]),
             );
         }
-        let parents = findings
-            .check(
-                "PARENT_TYPE",
-                &d.path,
-                records.targets(Some(&parents), expected),
-            )
-            .unwrap_or_default();
         for reference in evidence.iter().filter_map(Value::as_str) {
             if let Ok(e) = records.resolve(reference) {
                 if e.kind != "evidence" {
@@ -1300,7 +1309,7 @@ pub(crate) fn inspect_draft_links(records: &mut Records, candidate: &Document) -
             finding.message
         );
     }
-    Ok(())
+    traceability::check_draft(records, candidate)
 }
 
 fn change_references(
@@ -1309,6 +1318,15 @@ fn change_references(
     checks: &mut Findings,
 ) -> BTreeSet<String> {
     let mut paths = linked_paths(records, document, checks, false);
+    paths.extend(semantic_paths(records, document, checks));
+    paths
+}
+fn semantic_paths(
+    records: &Records,
+    document: &Document,
+    checks: &mut Findings,
+) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
     let meta = &document.metadata;
     if traceability::supports_case_mapping(document)
         && let Some(pairs) = checks.check(
@@ -1378,7 +1396,13 @@ pub(crate) fn check_invalid_dependents(records: &Records, scope: &BTreeSet<Strin
 /// Resolve outgoing edges for an independence proof, including evidence's ID-based links.
 pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTreeSet<String>> {
     let mut checks = Findings::default();
-    let mut paths = change_references(records, d, &mut checks);
+    let mut paths = if crate::traceability::declares_scope(d) {
+        // Still inspect every destination. Typed consumers declare their actual scope.
+        check_links(records, d, &mut checks);
+        semantic_paths(records, d, &mut checks)
+    } else {
+        change_references(records, d, &mut checks)
+    };
     property_types(d, &mut checks);
     if let Some(f) = checks.0.first() {
         anyhow::bail!("{}: {}: {}", d.path, f.code, f.message);
@@ -1433,6 +1457,26 @@ fn inspect_change(
         && candidate.kind == "pbi"
         && candidate.metadata["delivery_status"] == "done"
         && old.is_none_or(|prior| prior.metadata["delivery_status"] != "done");
+    // Publishing a new upstream version invalidates a previously sound
+    // inheritance chain. Preserve the consumer and report its old pin on
+    // inspection. Invalid pre-existing proof never receives this exception.
+    let mut inherited = BTreeSet::new();
+    if let Some(previous) = old
+        && previous.kind == candidate.kind
+        && previous.id == candidate.id
+        && previous.hash != candidate.hash
+        && matches!(candidate.kind.as_str(), "prd" | "brd" | "evidence")
+    {
+        for d in &records.active {
+            if matches!(d.kind.as_str(), "prd" | "requirement")
+                && traceability::evidence_links(records, d).is_ok_and(|links| links.is_empty())
+                && traceability::lineage_from(records, d)
+                    .is_ok_and(|edges| edges.iter().any(|edge| edge.target.path == previous.path))
+            {
+                inherited.insert(d.path.clone());
+            }
+        }
+    }
     let mut dependencies = old
         .map(|d| change_references(records, d, &mut Findings::default()))
         .unwrap_or_default();
@@ -1543,6 +1587,9 @@ fn inspect_change(
                 *n = n.saturating_sub(1);
                 present
             });
+            if f.code == "EVIDENCE_REQUIRED" && inherited.contains(&d.path) {
+                continue;
+            }
             // An upstream AC edit publishes first. Keep the consumer's old
             // links and pins visible for re-evaluation, even on a remap.
             if !entering_done

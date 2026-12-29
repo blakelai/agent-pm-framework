@@ -22,3 +22,5 @@ Show total effort only for compatible, non-overlapping packages with established
 When grouping PBIs for release, check [Planning a release scope](../../agent/Delivery-Workflows.md#planning-a-release-scope) before committing to the grouping.
 
 For every scheduled item, show the supplied estimate or evidence-based calculation. Check remaining effort against availability at the same forecast date. Hand off the basis, conditional options and unscheduled work for team review.
+
+For a BRD-only discussion, identify the BRD in `parents` and cite the actual premises for each effort, period and capacity assertion. Leave unsupported inputs pending. Link PBIs only when the work exists.

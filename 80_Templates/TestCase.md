@@ -4,6 +4,7 @@ version: 1
 type: "testcase"
 covers_ac: []
 owner: null
+basis: []
 language: "en"
 doc_status: "draft"
 workflow_status: "draft"

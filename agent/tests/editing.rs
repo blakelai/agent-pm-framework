@@ -824,7 +824,7 @@ fn focused_editor_can_save_unassigned_proposal_but_cannot_mark_it_ready() {
 fn assignment_checks_the_candidate_owner_and_prerequisites_on_every_path() {
     let (_dir, w) = fixture();
     let path = "05_Backlog/PBI-1.md";
-    let source = "00_Governance/Project.md";
+    let source = "07_Decisions/QUESTION-1.md";
     let citations =
         [json!({"path":source,"sha256":workspace::hash(w.read(source).unwrap().as_bytes())})];
     let (mut meta, body) = workspace::parse_note(&w.read(path).unwrap()).unwrap();
