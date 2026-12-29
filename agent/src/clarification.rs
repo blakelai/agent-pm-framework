@@ -136,7 +136,9 @@ fn safe_target(w: &Workspace, path: &str) -> Result<()> {
     );
     Ok(())
 }
-pub fn scope(records: &Records, meta: &Value) -> Result<()> {
+// Keep the two declarations separate. Paths can be planned, and even for
+// existing records a path and an ID are distinct pins on a held question.
+fn scope_members(meta: &Value) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     ensure!(
         meta["clarification_schema"] == PROFILE,
         "Unsupported clarification profile"
@@ -147,9 +149,11 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
         ids.len() + paths.len() <= 100,
         "Question scope exceeds 100 explicit targets; split the question"
     );
+    let counts = (ids.len(), paths.len());
+    let ids = BTreeSet::from_iter(ids);
+    let paths = BTreeSet::from_iter(paths);
     ensure!(
-        ids.iter().collect::<BTreeSet<_>>().len() == ids.len()
-            && paths.iter().collect::<BTreeSet<_>>().len() == paths.len(),
+        counts == (ids.len(), paths.len()),
         "Question scope must not contain duplicate targets"
     );
     match meta["blocking_scope"].as_str() {
@@ -163,6 +167,20 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
         ),
         _ => anyhow::bail!("blocking_scope must be project or records"),
     }
+    Ok((ids, paths))
+}
+
+// The proposal has already passed ask_metadata, including live identity checks.
+// Compare its declaration without changing either document or its receipt hash.
+pub(crate) fn same_question_scope(existing: &Value, proposal: &Value) -> Result<bool> {
+    Ok(["session_id", "decision_impact", "blocking_scope"]
+        .iter()
+        .all(|key| existing.get(*key) == proposal.get(*key))
+        && scope_members(existing)? == scope_members(proposal)?)
+}
+
+pub fn scope(records: &Records, meta: &Value) -> Result<()> {
+    let (ids, paths) = scope_members(meta)?;
     for id in ids {
         records::identifier(&id)?;
         records.by_id(&id).with_context(|| {

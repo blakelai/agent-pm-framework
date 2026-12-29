@@ -3536,15 +3536,8 @@ impl Runtime {
                 let existing = crate::records::read(&self.workspace, &prior.path)?;
                 if existing.metadata["workflow_status"] == "open"
                     && existing.metadata["title"] == prior.question
-                    && [
-                        "session_id",
-                        "decision_impact",
-                        "blocking_scope",
-                        "affected_ids",
-                        "affected_paths",
-                    ]
-                    .iter()
-                    .all(|key| existing.metadata[*key] == meta[*key])
+                    && clarification::same_question_scope(&existing.metadata, &meta)
+                        .context(clarification::InvalidQuestionScope)?
                 {
                     if s.held_reply(&existing).is_some() {
                         // An exact held reply can also match a remainder or

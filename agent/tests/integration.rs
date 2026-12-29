@@ -17603,7 +17603,36 @@ async fn workflow_verifies_explicit_question_references_before_dispatch() {
     }
 }
 
+#[tokio::test]
+async fn workflow_compares_held_scope_membership_before_dispatch() {
+    use Reference::*;
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for reference in [
+            ReversePaths,
+            ReverseIds,
+            Duplicate,
+            Added,
+            Removed,
+            ByPath,
+            Unknown,
+        ] {
+            workflow_replay(
+                protocol.clone(),
+                WorkflowCase::Mixed(ParallelBatch::Reference(reference)),
+            )
+            .await;
+        }
+    }
+}
+
 enum Reference {
+    ReversePaths,
+    ReverseIds,
+    Duplicate,
+    Added,
+    Removed,
+    ByPath,
+    Unknown,
     Missing,
     WrongPath,
     ChangedScope,
@@ -17704,6 +17733,8 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             ParallelBatch::Held | ParallelBatch::HeldOverlap | ParallelBatch::Reference(_)
         )
     );
+    let region_path = "04_Requirements/PRD-REGION.md";
+    let price_path = "04_Requirements/PRD-PRICE.md";
     let scheduled = held || matches!(case, WorkflowCase::Scheduled);
     let mut first = json!({"question":"B-Q1: How should legacy receipts print?", "body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});
     if scheduled {
@@ -17722,6 +17753,29 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             )
         ) {
             first["related"][1]["affected_paths"] = json!([brd]);
+        }
+        if let WorkflowCase::Mixed(ParallelBatch::Reference(reference)) = &case {
+            use Reference::*;
+            let region = &mut first["related"][1];
+            match reference {
+                ReversePaths | Removed => {
+                    region["affected_paths"] = json!([region_path, price_path])
+                }
+                ReverseIds | ByPath | Unknown => {
+                    for id in ["REQ-REGION", "REQ-PRICE"] {
+                        let path = format!("04_Requirements/{id}.md");
+                        let content = note(
+                            json!({"type":"requirement","id":id,"title":id}),
+                            &format!("# {id}"),
+                        )
+                        .unwrap();
+                        atomic_write(&w.path(&path).unwrap(), content.as_bytes()).unwrap();
+                    }
+                    region.as_object_mut().unwrap().remove("affected_paths");
+                    region["affected_ids"] = json!(["REQ-REGION", "REQ-PRICE"]);
+                }
+                _ => {}
+            }
         }
     }
     let (url, queue, observed, server) = server(vec![reply(
@@ -17902,7 +17956,12 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                 | DuplicateDraft
                 | Forbidden
                 | Reference(
-                    Ref::Missing
+                    Ref::Duplicate
+                        | Ref::Added
+                        | Ref::Removed
+                        | Ref::ByPath
+                        | Ref::Unknown
+                        | Ref::Missing
                         | Ref::WrongPath
                         | Ref::ChangedScope
                         | Ref::Published
@@ -17926,7 +17985,31 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         if let Reference(reference) = &batch {
             let region = &start.questions[2].path;
             let mut currency = json!({"question":"What currency applies?","body":"Currency unknown.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-PRICE.md"]});
+            if !matches!(reference, Ref::Related) {
+                question["existing_question"] = json!(region);
+            }
             match reference {
+                Ref::Removed => {}
+                Ref::ReversePaths => question["affected_paths"] = json!([price_path, region_path]),
+                Ref::Duplicate => question["affected_paths"] = json!([region_path, region_path]),
+                Ref::Added => question["affected_paths"] = json!([region_path, price_path]),
+                Ref::ByPath => {
+                    question["affected_paths"] = json!([
+                        "04_Requirements/REQ-REGION.md",
+                        "04_Requirements/REQ-PRICE.md"
+                    ])
+                }
+                Ref::ReverseIds | Ref::Unknown => {
+                    question.as_object_mut().unwrap().remove("affected_paths");
+                    question["affected_ids"] = json!([
+                        "REQ-PRICE",
+                        if matches!(reference, Ref::Unknown) {
+                            "REQ-UNKNOWN"
+                        } else {
+                            "REQ-REGION"
+                        }
+                    ]);
+                }
                 Ref::Fresh => question = currency,
                 Ref::Missing | Ref::Related => {
                     currency["existing_question"] = json!("07_Decisions/QUESTION-unavailable.md");
@@ -17939,7 +18022,6 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
                 Ref::WrongPath => question["existing_question"] = json!(start.questions[1].path),
                 Ref::Published => question["existing_question"] = json!(decided),
                 Ref::Open | Ref::ChangedScope | Ref::Exact | Ref::Overlap => {
-                    question["existing_question"] = json!(region);
                     if matches!(reference, Ref::Exact | Ref::Overlap) {
                         question["question"] = json!("What region applies?");
                     }
@@ -18007,7 +18089,10 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         );
         let ledger = store.calls(&id).unwrap();
         let expected_reads = match batch {
-            ReadFirst | Held | Incidental | Reference(Ref::Exact | Ref::Fresh) => vec![brd],
+            ReadFirst
+            | Held
+            | Incidental
+            | Reference(Ref::Exact | Ref::Fresh | Ref::ReversePaths | Ref::ReverseIds) => vec![brd],
             TwoQuestions => vec![brd, src],
             _ => vec![],
         };
