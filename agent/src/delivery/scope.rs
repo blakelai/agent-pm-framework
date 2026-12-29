@@ -88,6 +88,15 @@ fn capture(r: &Records, d: &Document) -> Result<Value> {
                     continue;
                 }
                 "items" => {
+                    // Scheduling alone cannot change a reviewed acceptance target.
+                    // Retain completion evidence, status and every other property.
+                    let mut basis = target.metadata.clone();
+                    let fields = basis.as_object_mut().context("Expected PBI metadata")?;
+                    for key in ["sprint", "ready_after", "due_date"] {
+                        fields.remove(key);
+                    }
+                    row["acceptance_sha256"] =
+                        json!(hash(&serde_json::to_vec(&(basis, &target.body))?));
                     row["criteria"] = json!(traceability::declarations(&target.body));
                     row["ac_requirements"] = target.metadata["ac_requirements"].clone();
                     row["satisfies"] = target.metadata["satisfies"].clone();
@@ -120,10 +129,7 @@ fn capture(r: &Records, d: &Document) -> Result<Value> {
                     );
                     let parent = recorded(&target)?;
                     if key == "uat_records" {
-                        ensure!(
-                            parent == capture(r, &target)?,
-                            "Accepted scope changed. Review UAT again."
-                        );
+                        compare(r, &target, &parent)?;
                     }
                     scope["requirements"].as_object_mut().unwrap().extend(
                         parent["requirements"]
@@ -140,8 +146,24 @@ fn capture(r: &Records, d: &Document) -> Result<Value> {
     Ok(scope)
 }
 pub(super) fn current(r: &Records, d: &Document) -> Result<()> {
+    compare(r, d, &recorded(d)?)
+}
+
+fn compare(r: &Records, d: &Document, saved: &Value) -> Result<()> {
+    let mut observed = capture(r, d)?;
+    if let Some(items) = observed["records"]
+        .get_mut("items")
+        .and_then(Value::as_object_mut)
+    {
+        for (id, item) in items {
+            let prior = &saved["records"]["items"][id];
+            if prior["acceptance_sha256"] == item["acceptance_sha256"] {
+                item["sha256"] = prior["sha256"].clone();
+            }
+        }
+    }
     ensure!(
-        recorded(d)? == capture(r, d)?,
+        saved == &observed,
         "The reviewed delivery scope has changed. Record a new decision."
     );
     Ok(())

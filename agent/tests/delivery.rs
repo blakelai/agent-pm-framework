@@ -359,6 +359,10 @@ fn benefit_measurements_keep_zero_distinct_from_unknown_and_preserve_window() {
     m["measured_at"] = json!("2026-10-05T09:00:00+08:00");
     m["measurement_evidence"] = json!(["[[00_Governance/Project]]"]);
     check(&w, m.clone()).unwrap();
+    let r = Records::load(&w).unwrap();
+    let mut b = document(m.clone());
+    delivery::freeze(&r, &mut b).unwrap();
+    delivery::check(&r, &b).unwrap();
     m["measured_at"] = json!("2026-10-04T09:00:00+08:00");
     assert!(check(&w, m.clone()).is_err());
     m["measured_at"] = json!("2026-10-05T09:00:00+08:00");
@@ -2098,4 +2102,20 @@ fn unscoped_result_proof_cannot_change_after_review() {
             .iter()
             .all(|e| e.problem.is_none())
     );
+}
+
+#[test]
+fn scheduling_preserves_reviewed_scope_but_a_changed_acceptance_basis_does_not() {
+    let (_dir, w) = fixture();
+    record(&w, uat());
+    let path = "05_Backlog/PBI-1.md";
+    let mut item = records::read(&w, path).unwrap().metadata;
+    let old = w.read("08_Verification/UAT/UAT-1.md").unwrap();
+    item["sprint"] = json!(3);
+    put(&w, path, item.clone());
+    check(&w, release()).unwrap();
+    assert_eq!(old, w.read("08_Verification/UAT/UAT-1.md").unwrap());
+    item["title"] = json!("Different acceptance target");
+    put(&w, path, item);
+    assert!(check(&w, release()).is_err());
 }
