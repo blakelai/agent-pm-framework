@@ -165,7 +165,7 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
         }
         out.push(issue);
     }
-    if d.kind == "testcase"
+    if crate::traceability::supports_case_mapping(d)
         && let Ok(links) = crate::traceability::case_criteria(r, d)
     {
         for id in links.into_iter().map(|(id, _)| id).collect::<BTreeSet<_>>() {

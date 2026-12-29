@@ -1204,7 +1204,7 @@ fn change_references(
 ) -> BTreeSet<String> {
     let mut paths = linked_paths(records, document, checks, false);
     let meta = &document.metadata;
-    if document.kind == "testcase"
+    if traceability::supports_case_mapping(document)
         && let Some(pairs) = checks.check(
             "AC_COVERAGE",
             &document.path,
@@ -1218,7 +1218,9 @@ fn change_references(
         );
     }
     paths.extend(traceability::recorded_paths(meta).map(str::to_owned));
-    for relation in traceability::dependencies(&document.kind) {
+    for relation in
+        traceability::relations(&document.kind, traceability::View::InspectionAndEditPaths)
+    {
         let field = relation.field();
         if let Some(targets) = checks.check(
             "DEPENDENCY",
@@ -1284,13 +1286,10 @@ pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTre
             d.path
         );
     }
-    if d.kind == "evidence" {
-        use traceability::Relation;
-        for relation in [Relation::Source, Relation::Repository] {
-            if d.metadata.get(relation.field()).is_some() {
-                let doc = traceability::provenance(records, d, relation)?;
-                paths.insert(doc.path.clone());
-            }
+    for relation in traceability::relations(&d.kind, traceability::View::Provenance) {
+        if d.metadata.get(relation.field()).is_some() {
+            let doc = traceability::provenance(records, d, relation)?;
+            paths.insert(doc.path.clone());
         }
     }
     Ok(paths)

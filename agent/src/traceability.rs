@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
 pub use resolver::{LinkError, Pin, Relation, Step, lineage};
-pub(crate) use resolver::{dependencies, digest, provenance, recorded_paths, source_paths};
+pub(crate) use resolver::{View, digest, provenance, recorded_paths, relations, source_paths};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +44,10 @@ pub(crate) fn declarations(body: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+pub(crate) fn supports_case_mapping(d: &Document) -> bool {
+    relations(&d.kind, View::Acceptance).next().is_some()
+}
+
 /// Explicit TC declarations identify an acceptance criterion by its owning PBI.
 pub(crate) fn case_criteria(
     records: &Records,
@@ -56,7 +60,7 @@ pub(crate) fn metadata_criteria(
     metadata: &Value,
 ) -> Result<BTreeSet<(String, String)>> {
     let mut links = BTreeSet::new();
-    let Some(raw) = metadata.get("covers_ac") else {
+    let Some(raw) = metadata.get(Relation::CoversAc.field()) else {
         return Ok(links);
     };
     let requirements = records.targets(metadata.get("requirements"), &["requirement"])?;
@@ -122,8 +126,8 @@ impl AcceptanceFacts {
     // links remain visible in coverage. Unrelated cases cannot block an item.
     fn collect(records: &Records, target: Option<&Document>) -> Self {
         let mut facts = Self::default();
-        for case in records.active.iter().filter(|d| d.kind == "testcase") {
-            let Some(raw) = case.metadata.get("covers_ac") else {
+        for case in records.active.iter().filter(|d| supports_case_mapping(d)) {
+            let Some(raw) = case.metadata.get(Relation::CoversAc.field()) else {
                 continue;
             };
             if let Some(item) = target
@@ -256,7 +260,7 @@ pub(crate) fn item_facts(records: &Records, pbi: &Document) -> Result<Acceptance
 fn check_legacy_case(records: &Records, pbi: &Document, ac: &str, tc: &str) -> Result<()> {
     let case = records.by_id(tc)?;
     anyhow::ensure!(case.kind == "testcase", "AC must map to a test case");
-    if case.metadata.get("covers_ac").is_some() {
+    if case.metadata.get(Relation::CoversAc.field()).is_some() {
         anyhow::ensure!(
             case_criteria(records, case)?
                 .contains(&(pbi.id.clone().context("Missing PBI ID")?, ac.to_owned())),
@@ -368,10 +372,8 @@ pub fn evidence_for(records: &Records, req: &Document) -> Result<Coverage> {
     let id = req.id.as_deref().context("Requirement needs an id")?;
     let (mut pbis, mut cases) = (vec![], vec![]);
     for d in &records.active {
-        let relation = match d.kind.as_str() {
-            "pbi" => Relation::Satisfies,
-            "testcase" => Relation::Requirements,
-            _ => continue,
+        let Some(relation) = relations(&d.kind, View::RequirementCoverage).next() else {
+            continue;
         };
         if relation
             .targets(records, d)?
@@ -585,7 +587,7 @@ pub fn report(records: &Records) -> Result<Value> {
         body.push('\n');
     }
     body.push_str("\n## Design source freshness\n\nAC links describe design. Matching runs retain their recorded baseline. Neither establishes current verification for stale or unpinned cases.\n");
-    for case in records.active.iter().filter(|d| d.kind == "testcase") {
+    for case in records.active.iter().filter(|d| supports_case_mapping(d)) {
         let issues = index.upstream(case);
         if issues.is_empty() {
             body.push_str(&format!(

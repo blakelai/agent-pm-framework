@@ -181,3 +181,17 @@ The resolver checks unique IDs, paths, AC declarations, block anchors and cycles
 Inspection keeps navigation and recorded reads visible as impact candidates. Validation still checks unsafe links and retains identifiable references from invalid siblings. Freshness follows the saved source inventory, so a changed upstream record can publish while affected consumers await review. No trace operation updates pins, versions, receipts or journals.
 
 The strict trace is available for policy migration. Current writes, coverage and completion keep the existing TC requirement overlap, PBI-side `ac_coverage` and legacy manual case rules. AC-specific requirement attribution, new execution snapshots and changes to author or reviewer instructions remain separate work. Other document types retain their current policies.
+
+### Which links each consumer follows
+
+The ordered relation list in `traceability/resolver.rs` supplies separate views for existing consumers. Their outputs answer different questions.
+
+| Consumer | Stage 1 behavior |
+| --- | --- |
+| Strict lineage | Include typed paths, bare AC and EVD references, provenance and terminal execution or decision evidence. A TC declaring an AC needs overlapping requirements even when the requirements field is absent. |
+| Coverage and edit scope | Coverage uses explicit TC requirements and PBI satisfaction. Both consumers check the AC mapping. Legacy PBI-side selections remain execution obligations. |
+| Freshness | Follow saved source pins. A bare TC without a source inventory is legacy unpinned. A source inventory missing the linked PBI requires review. |
+| Inspection candidates | Include path relations, recorded source paths, contexts, provenance and Wiki references. A bare AC or EVD link alone contributes no candidate. Later matches determine the displayed basis. |
+| Native `pm impact` | The historical affected list follows Wiki references and glossary contexts only. The separate source review uses saved pins. An empty affected list cannot prove independence. |
+
+Keep these discovery exclusions until the AC policy in stage 2 and broader evidence policy in stage 3 are reviewed. Compare the same fixtures across consumers before expanding either report.

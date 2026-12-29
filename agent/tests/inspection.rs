@@ -677,3 +677,152 @@ fn repository_lineage_checks_the_exact_captured_range() {
     .unwrap();
     assert!(lineage(&r, "EVD-CODE").is_err());
 }
+
+#[test]
+fn stage_one_overlap_and_consumer_views_use_the_same_case() {
+    use pm_agent::traceability::{Relation, lineage, report};
+    let (_dir, w) = fixture();
+    put(
+        &w,
+        "04_Requirements/REQ-2.md",
+        json!({"id":"REQ-2","type":"requirement","version":1}),
+        "Other",
+    );
+    put(
+        &w,
+        "05_Backlog/PBI-A.md",
+        json!({"id":"PBI-A","type":"pbi","work_type":"feature","satisfies":["REQ-1"]}),
+        "AC-01: Print.",
+    );
+    let mut tc = json!({"id":"TC-A","type":"testcase","covers_ac":["PBI-A#AC-01"]});
+    for requirements in [
+        None,
+        Some(json!([])),
+        Some(json!(["REQ-2"])),
+        Some(json!(["REQ-1"])),
+    ] {
+        if let Some(ref req) = requirements {
+            tc["requirements"] = req.clone();
+        }
+        put(&w, "08_Verification/TC-A.md", tc.clone(), "Design");
+        let r = Records::load(&w).unwrap();
+        let coverage = report(&r).unwrap();
+        let valid = requirements == Some(json!(["REQ-1"]));
+        assert_eq!(
+            coverage["mapping_diagnostics"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            valid
+        );
+        let trace = lineage(&r, "TC-A");
+        assert_eq!(trace.is_ok(), valid, "{requirements:?}");
+        if valid {
+            let trace = trace.unwrap();
+            assert_eq!(
+                trace.iter().map(|s| s.relation).collect::<Vec<_>>(),
+                [
+                    Relation::Requirements,
+                    Relation::CoversAc,
+                    Relation::Satisfies
+                ]
+            );
+            assert_eq!(
+                coverage["pbi_design"]["PBI-A"]["acceptance_criteria"]["AC-01"],
+                json!(["TC-A"])
+            );
+            let req = coverage["coverage"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["requirement"] == "REQ-1")
+                .unwrap();
+            assert_eq!(req["design_freshness"]["TC-A"]["status"], "legacy_unpinned");
+            assert!(inspect(&w, "PBI-A", Target::Impact).candidates.is_empty());
+            assert_eq!(
+                baselines::impact(&r, "PBI-A").unwrap()["affected"],
+                json!([])
+            );
+            assert!(
+                inspect(&w, "REQ-1", Target::Impact)
+                    .candidates
+                    .iter()
+                    .any(|c| c.id == "TC-A")
+            );
+        }
+    }
+    let pbi = records::read(&w, "05_Backlog/PBI-A.md").unwrap();
+    tc["sources"] = json!([{"resource":pbi.path,"sha256":"0".repeat(64)}]);
+    put(&w, "08_Verification/TC-A.md", tc, "Design");
+    let r = Records::load(&w).unwrap();
+    let report = report(&r).unwrap();
+    assert!(
+        report["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["design_freshness"]["TC-A"]["status"] == "review_required")
+    );
+    assert!(
+        inspect(&w, "PBI-A", Target::Impact)
+            .candidates
+            .iter()
+            .any(|c| c.id == "TC-A")
+    );
+    assert_eq!(
+        baselines::impact(&r, "PBI-A").unwrap()["affected"],
+        json!([])
+    );
+}
+
+#[test]
+fn stage_one_capture_identity_visibility_and_legacy_evidence_impact() {
+    use pm_agent::traceability::{Pin, Relation, lineage};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let (_dir, w) = fixture();
+    repo_fixture(&w);
+    let path = "04_Requirements/BRD-A.md";
+    let meta = json!({"type":"brd","id":"BRD-A","evidence":["EVD-CODE"]});
+    put(&w, path, meta.clone(), "Claim");
+    let mut r = Records::load(&w).unwrap();
+    let trace = lineage(&r, "BRD-A").unwrap();
+    assert_eq!(trace[0].relation, Relation::Evidence);
+    assert_eq!(trace[1].relation, Relation::Repository);
+    assert_eq!(trace[1].pin, Pin::Current);
+    assert!(
+        inspect(&w, "EVD-CODE", Target::Impact)
+            .candidates
+            .is_empty()
+    );
+    assert_eq!(
+        baselines::impact(&r, "EVD-CODE").unwrap()["affected"],
+        json!([])
+    );
+    let idx = r
+        .active
+        .iter()
+        .position(|d| d.kind == "repository")
+        .unwrap();
+    let original = r.active[idx].clone();
+    for value in [json!("other"), Value::Null] {
+        r.active[idx].metadata["repo_id"] = value;
+        assert!(lineage(&r, "BRD-A").is_err());
+    }
+    r.active[idx] = original;
+    r.active[idx].path = "03_Systems/Repositories/.private/REPO-test.md".into();
+    assert!(lineage(&r, "EVD-CODE").is_err());
+    put(&w, path, meta, "[[EVD-CODE]]");
+    let r = Records::load(&w).unwrap();
+    assert_eq!(lineage(&r, "BRD-A").unwrap().len(), 2);
+    assert!(
+        inspect(&w, "EVD-CODE", Target::Impact)
+            .candidates
+            .iter()
+            .any(|c| c.id == "BRD-A")
+    );
+    assert_eq!(
+        baselines::impact(&r, "EVD-CODE").unwrap()["affected"],
+        json!(["BRD-A"])
+    );
+}

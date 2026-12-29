@@ -3,6 +3,7 @@ use crate::{
     baselines,
     records::{self, Records, string},
     sources,
+    traceability::{View, provenance, relations},
     workspace::{Document, Workspace, hash},
 };
 use anyhow::{Context, Result, ensure};
@@ -100,7 +101,7 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 }
             }
         }
-        for relation in crate::traceability::dependencies(&d.kind) {
+        for relation in relations(&d.kind, View::InspectionAndEditPaths) {
             let field = relation.field();
             let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
                 continue;
@@ -164,18 +165,15 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 }
             }
         }
-        if d.kind == "evidence" {
-            use crate::traceability::{Relation, provenance};
-            for relation in [Relation::Source, Relation::Repository] {
-                let field = relation.field();
-                if d.metadata.get(field).is_some() {
-                    match provenance(records, d, relation) {
-                        Ok(t) => {
-                            refs.insert(t.id.clone().unwrap(), format!("evidence {field}"));
-                        }
-                        _ => {
-                            unresolved.insert(format!("{consumer}: unresolved {field}"));
-                        }
+        for relation in relations(&d.kind, View::Provenance) {
+            let field = relation.field();
+            if d.metadata.get(field).is_some() {
+                match provenance(records, d, relation) {
+                    Ok(t) => {
+                        refs.insert(t.id.clone().unwrap(), format!("evidence {field}"));
+                    }
+                    _ => {
+                        unresolved.insert(format!("{consumer}: unresolved {field}"));
                     }
                 }
             }

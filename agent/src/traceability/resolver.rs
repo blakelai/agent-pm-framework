@@ -77,17 +77,41 @@ impl Relation {
     }
 }
 
-// Shared with the permissive impact and edit-scope adapters. Preserve field order
-// because the last match determines the displayed inspection basis.
-pub(crate) fn dependencies(kind: &str) -> &'static [Relation] {
+/// Stage 1 compatibility projections. The legacy impact report scans only
+/// wiki references and contexts. It consumes no typed relations. Inspection
+/// and edit scope also read explicit paths and provenance, in separate passes
+/// to preserve diagnostic order and the winning basis for duplicate targets.
+#[derive(Clone, Copy)]
+pub(crate) enum View {
+    Lineage,
+    InspectionAndEditPaths,
+    Provenance,
+    RequirementCoverage,
+    // Coverage, validation and freshness share the existing AC overlap check.
+    Acceptance,
+}
+
+pub(crate) fn relations(kind: &str, view: View) -> impl Iterator<Item = Relation> {
     use Relation::*;
-    match kind {
-        "brd" | "prd" | "requirement" => &[Parents],
-        "pbi" => &[Parents, Satisfies, Origins, DependsOn],
-        "testcase" => &[Requirements],
-        "test_run" => &[Cases],
+    let ordered: &[Relation] = match kind {
+        "brd" | "prd" | "requirement" => &[Parents, Evidence],
+        "pbi" => &[Parents, Satisfies, Origins, DependsOn, Evidence],
+        "testcase" => &[Requirements, CoversAc],
+        "test_run" => &[Cases, ExecutionEvidence, RequirementVersion],
+        "decision" => &[DecisionEvidence],
+        "evidence" => &[Source, Repository],
         _ => &[],
-    }
+    };
+    ordered.iter().copied().filter(move |rel| match view {
+        View::Lineage => true,
+        View::InspectionAndEditPaths => matches!(
+            rel,
+            Parents | Satisfies | Origins | DependsOn | Requirements | Cases
+        ),
+        View::Provenance => matches!(rel, Source | Repository),
+        View::RequirementCoverage => matches!(rel, Satisfies | Requirements),
+        View::Acceptance => *rel == CoversAc,
+    })
 }
 
 pub(crate) fn provenance<'a>(
@@ -214,10 +238,8 @@ fn resolve<'a>(
 ) -> Result<(&'a Document, Option<&'a str>)> {
     if relation == Relation::CoversAc {
         let (pbi, ac) = criterion(r, Some(raw), true)?;
-        if d.metadata.get("requirements").is_some() {
-            let requirements = Relation::Requirements.targets(r, d)?;
-            super::check_overlap(r, &requirements, pbi)?;
-        }
+        let requirements = Relation::Requirements.targets(r, d)?;
+        super::check_overlap(r, &requirements, pbi)?;
         return Ok((pbi, Some(ac)));
     }
     if relation == Relation::RequirementVersion {
@@ -289,37 +311,22 @@ fn claim_pin<'a>(
         crate::source_navigation::evidence_originals(r, d, &[])?;
         return Ok(Pin::Current);
     }
+    let capture = crate::source_navigation::repository_capture(r, d)?;
+    let text = capture.primary_text;
+    let (lo, hi) = locator
+        .strip_prefix('L')
+        .and_then(|s| s.split_once("-L"))
+        .context("Expected a captured line range")?;
+    let (lo, hi) = (lo.parse::<usize>()?, hi.parse::<usize>()?);
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     ensure!(
-        m["source_id"].is_null() && m["source"].is_null(),
-        "Conflicting evidence origins"
+        lo > 0 && lo <= hi && hi <= sources::capture_lines(&normalized).count(),
+        "Invalid captured line range {locator}"
     );
-    let repo = records::string(m, "repo_id")?;
-    let snap = records::string(m, "snapshot_id")?;
-    let file = records::string(m, "source_path")?;
-    let w = &r.workspace;
-    let manifest = sources::manifest_index(w, &repo, &snap)?;
-    let pins = sources::capture_pins(m, &manifest)?;
-    for (name, sha) in &pins {
-        let text = sources::checked_text(w, &sources::captured_path(&snap, name), sha)?;
-        if *name == file {
-            let (lo, hi) = locator
-                .strip_prefix('L')
-                .and_then(|s| s.split_once("-L"))
-                .context("Expected a captured line range")?;
-            let (lo, hi) = (lo.parse::<usize>()?, hi.parse::<usize>()?);
-            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-            ensure!(
-                lo > 0 && lo <= hi && hi <= sources::capture_lines(&normalized).count(),
-                "Invalid captured line range {locator}"
-            );
-        }
-    }
-    let latest = records::string(&target.metadata, "latest_snapshot")?;
-    if latest != snap {
-        let current = sources::manifest_index(w, &repo, &latest)?;
-        if !sources::changed_capture_files(w, &pins, &current)?.is_empty() {
-            return Ok(Pin::Stale(m["snapshot_id"].as_str().unwrap()));
-        }
+    if capture.stale {
+        return Ok(Pin::Stale(
+            m["snapshot_id"].as_str().context("Missing snapshot ID")?,
+        ));
     }
     Ok(Pin::Current)
 }
@@ -421,15 +428,7 @@ pub fn lineage<'a>(r: &'a Records, id: &str) -> Result<Vec<Step<'a>>> {
                 d.path
             );
         }
-        let extra: &[Relation] = match d.kind.as_str() {
-            "brd" | "prd" | "requirement" | "pbi" => &[Evidence],
-            "testcase" => &[CoversAc],
-            "test_run" => &[ExecutionEvidence, RequirementVersion],
-            "decision" => &[DecisionEvidence],
-            "evidence" => &[Source, Repository],
-            _ => &[],
-        };
-        for &relation in dependencies(&d.kind).iter().chain(extra) {
+        for relation in relations(&d.kind, View::Lineage) {
             let field = relation.field();
             let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
                 continue;

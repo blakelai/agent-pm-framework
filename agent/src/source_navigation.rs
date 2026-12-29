@@ -117,6 +117,58 @@ impl EvidenceCitation<'_> {
     }
 }
 
+/// Verified captured bytes are independent of whether a consumer permits stale evidence.
+pub(crate) struct RepositoryCapture {
+    pub originals: Vec<(String, String)>,
+    pub primary_text: String,
+    pub stale: bool,
+}
+
+pub(crate) fn repository_capture(r: &Records, claim: &Document) -> Result<RepositoryCapture> {
+    let m = &claim.metadata;
+    let w = &r.workspace;
+    ensure!(
+        m["source_id"].is_null() && m["source"].is_null(),
+        "Conflicting evidence origins"
+    );
+    let repo = records::string(m, "repo_id")?;
+    let registration = r.by_id(&format!("REPO-{repo}"))?;
+    ensure!(
+        registration.kind == "repository"
+            && registration.metadata["repo_id"] == repo
+            && visible(&registration.path),
+        "Invalid repository"
+    );
+    let snapshot = records::string(m, "snapshot_id")?;
+    let capture = sources::manifest_index(w, &repo, &snapshot)?;
+    let pins = sources::capture_pins(m, &capture)?;
+    let latest = records::string(&registration.metadata, "latest_snapshot")?;
+    let current = if latest == snapshot {
+        &capture
+    } else {
+        &sources::manifest_index(w, &repo, &latest)?
+    };
+    let mut required = Vec::new();
+    let mut primary = None;
+    for (name, sha) in &pins {
+        ensure!(visible(name), "Hidden capture");
+        let path = sources::captured_path(&snapshot, name);
+        let text = sources::checked_text(w, &path, sha)?;
+        if m["source_path"] == *name {
+            primary = Some(text);
+        }
+        required.push((path, sha.as_str().context("Invalid pin")?.to_owned()));
+    }
+
+    let stale =
+        latest != snapshot && !sources::changed_capture_files(w, &pins, current)?.is_empty();
+    Ok(RepositoryCapture {
+        originals: required,
+        primary_text: primary.context("Missing primary capture")?,
+        stale,
+    })
+}
+
 /// Return the exact pins required for the declared claim. Research notes
 /// already carry their own recursive sources, checked by the packet builder.
 pub(crate) fn evidence_originals(
@@ -128,41 +180,9 @@ pub(crate) fn evidence_originals(
     let w = &r.workspace;
     let digest = records::string(m, "source_sha256")?;
     if !m["repo_id"].is_null() {
-        ensure!(
-            m["source_id"].is_null() && m["source"].is_null(),
-            "Conflicting evidence origins"
-        );
-        let repo = records::string(m, "repo_id")?;
-        let registration = r.by_id(&format!("REPO-{repo}"))?;
-        ensure!(
-            registration.kind == "repository"
-                && registration.metadata["repo_id"] == repo
-                && visible(&registration.path),
-            "Invalid repository"
-        );
-        let snapshot = records::string(m, "snapshot_id")?;
-        let capture = sources::manifest_index(w, &repo, &snapshot)?;
-        let pins = sources::capture_pins(m, &capture)?;
-        let latest = records::string(&registration.metadata, "latest_snapshot")?;
-        let current = if latest == snapshot {
-            &capture
-        } else {
-            &sources::manifest_index(w, &repo, &latest)?
-        };
-        let mut required = Vec::new();
-        for (name, sha) in &pins {
-            ensure!(visible(name), "Hidden capture");
-            let path = sources::captured_path(&snapshot, name);
-            sources::checked_text(w, &path, sha)?;
-            required.push((path, sha.as_str().context("Invalid pin")?.to_owned()));
-        }
-        if latest != snapshot {
-            ensure!(
-                sources::changed_capture_files(w, &pins, current)?.is_empty(),
-                "Evidence differs from latest capture"
-            );
-        }
-        return Ok(required);
+        let capture = repository_capture(r, claim)?;
+        ensure!(!capture.stale, "Evidence differs from latest capture");
+        return Ok(capture.originals);
     }
     let id = records::string(m, "source_id")?;
     records::identifier(&id)?;
