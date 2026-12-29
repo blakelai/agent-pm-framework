@@ -192,7 +192,7 @@ pub(crate) fn relations(kind: &str, view: View) -> impl Iterator<Item = Relation
         ],
         "testcase" => &[Requirements, CoversAc, Basis],
         "test_run" => &[Cases, ExecutionEvidence, RequirementVersion],
-        "decision" => &[DecisionEvidence],
+        "decision" => &[Affected, DecisionEvidence],
         "evidence" => &[Source, Repository],
         _ => &[],
     };
@@ -297,6 +297,7 @@ pub struct Step<'a> {
     pub target: &'a Document,
     pub locator: Option<&'a str>,
     pub derived: bool,
+    pub retired: bool,
     /// File digest, original material or snapshot pin, or historical REQ fingerprint.
     pub pin: Pin<'a>,
     /// Only a claim can have an EVD review. This never authorizes a transition.
@@ -401,6 +402,10 @@ pub(crate) fn reference<'a, 'b>(
     r: &'a Records,
     raw: &'b str,
 ) -> Result<(&'a Document, Option<&'b str>)> {
+    let target = canonical(r, raw)?;
+    Ok((target, validate_locator(target, raw)?))
+}
+pub(super) fn canonical<'a>(r: &'a Records, raw: &str) -> Result<&'a Document> {
     let path = r.dependency_path(raw)?;
     r.require_usable(&path)?;
     let target = r
@@ -410,18 +415,21 @@ pub(crate) fn reference<'a, 'b>(
         .context("Unmanaged dependency")?;
     let id = target.id.as_deref().context("Missing target ID")?;
     ensure!(r.by_id(id)?.path == path, "Identity mismatch: {id}");
-    Ok((target, validate_locator(target, raw)?))
+    Ok(target)
 }
 
-pub(crate) fn validate_locator<'a>(target: &Document, raw: &'a str) -> Result<Option<&'a str>> {
+pub(super) fn locator(raw: &str) -> Option<&str> {
     let reference = raw
         .strip_prefix("[[")
         .and_then(|s| s.strip_suffix("]]"))
         .unwrap_or(raw);
-    let locator = records::split_wiki_alias(reference)
+    records::split_wiki_alias(reference)
         .0
         .split_once('#')
-        .map(|(_, anchor)| anchor);
+        .map(|(_, anchor)| anchor)
+}
+pub(crate) fn validate_locator<'a>(target: &Document, raw: &'a str) -> Result<Option<&'a str>> {
+    let locator = locator(raw);
     if let Some(anchor) = locator {
         let block = anchor
             .strip_prefix('^')
@@ -538,13 +546,34 @@ fn event_pin<'a>(
     }
     pin(d, t)
 }
+pub(super) fn resolved_edge<'a>(
+    r: &'a Records,
+    d: &'a Document,
+    relation: Relation,
+    raw: &'a str,
+    recorded: bool,
+) -> Result<(&'a Document, Option<&'a str>, bool)> {
+    match resolve(r, d, relation, raw) {
+        Ok((t, block)) => Ok((t, block, false)),
+        Err(e)
+            if recorded
+                && !matches!(relation, Relation::CoversAc | Relation::RequirementVersion) =>
+        {
+            let (t, block) = super::retired::prior(r, d, relation, raw).ok_or(e)?;
+            Ok((t, Some(block), true))
+        }
+        Err(e) => Err(e),
+    }
+}
 fn step<'a>(
     r: &'a Records,
     d: &'a Document,
     relation: Relation,
     raw: &'a str,
     derived: bool,
+    recorded: bool,
 ) -> Result<Step<'a>> {
+    let mut retired = false;
     let (target, locator, pin, claim_verified) =
         if matches!(relation, Relation::Source | Relation::Repository) {
             let target = provenance(r, d, relation)?;
@@ -560,7 +589,9 @@ fn step<'a>(
                 Some(crate::reviews::summary(r, d).verified),
             )
         } else {
-            let (target, locator) = resolve(r, d, relation, raw)?;
+            let result = resolved_edge(r, d, relation, raw, recorded)?;
+            retired = result.2;
+            let (target, locator, _) = result;
             let pin = if relation == Relation::RequirementVersion {
                 if records::fingerprint(target)? == raw {
                     Pin::Current
@@ -579,6 +610,7 @@ fn step<'a>(
         target,
         locator,
         derived,
+        retired,
         pin,
         claim_verified,
     })
@@ -593,39 +625,40 @@ pub fn lineage<'a>(r: &'a Records, id: &str) -> Result<Vec<Step<'a>>> {
 }
 
 pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec<Step<'a>>> {
-    walk(r, root, false)
+    walk(r, root, false, None)
 }
-
-/// Inventory validation already inspects each EVD's provenance at the claim.
-/// Keep graph diagnostics on the consumer that declares the broken edge.
-pub(crate) fn inspect_edges(r: &Records, root: &Document) -> Result<()> {
-    match walk(r, root, true) {
-        Err(err) if locator_drift(r, &err) => Ok(()),
-        result => result.map(drop),
+pub(super) fn recorded_lineage<'a>(r: &'a Records, root: &'a Document) -> Result<Vec<Step<'a>>> {
+    walk(r, root, true, None)
+}
+pub(crate) fn inspect_edges(r: &Records, root: &Document) -> Vec<anyhow::Error> {
+    let mut errors = vec![];
+    if let Err(e) = walk(r, root, true, Some(&mut errors)) {
+        errors.push(e)
     }
+    errors
 }
-
-/// The previous consumer still names an exact version. A changed target
-/// can retire a block without rewriting that consumer or validating a new edge.
-pub(super) fn locator_drift(r: &Records, err: &anyhow::Error) -> bool {
-    let Some(link) = err.downcast_ref::<LinkError>() else {
-        return false;
-    };
-    let Some(owner) = r.active.iter().find(|d| d.path == link.consumer) else {
-        return false;
-    };
-    let Ok(path) = r.dependency_path(&link.reference) else {
-        return false;
-    };
-    let Some(target) = r.active.iter().find(|d| d.path == path) else {
-        return false;
-    };
-    matches!(pin(owner, target), Ok(Pin::Stale(_)))
-        && validate_locator(target, &link.reference).is_err()
-        && target.id.as_deref().is_some_and(|id| r.by_id(id).is_ok())
-        && (link.expected.is_empty() || link.expected.contains(&target.kind.as_str()))
-}
-fn walk<'a>(r: &'a Records, root: &'a Document, inspection: bool) -> Result<Vec<Step<'a>>> {
+fn walk<'a>(
+    r: &'a Records,
+    root: &'a Document,
+    recorded: bool,
+    mut diagnostics: Option<&mut Vec<anyhow::Error>>,
+) -> Result<Vec<Step<'a>>> {
+    let inspection = diagnostics.is_some();
+    macro_rules! checked {
+        ($result:expr) => {
+            match $result {
+                Ok(v) => v,
+                Err(e) => {
+                    if let Some(errors) = diagnostics.as_deref_mut() {
+                        errors.push(e);
+                        continue;
+                    } else {
+                        return Err(e);
+                    }
+                }
+            }
+        };
+    }
     use Relation::*;
     let mut steps = Vec::new();
     let mut visiting = BTreeSet::new();
@@ -640,7 +673,9 @@ fn walk<'a>(r: &'a Records, root: &'a Document, inspection: bool) -> Result<Vec<
         if done.contains(&d.path) {
             continue;
         }
-        ensure!(visiting.insert(&d.path), "Dependency cycle at {}", d.path);
+        if !visiting.insert(&d.path) {
+            checked!(Err(anyhow::anyhow!("Dependency cycle at {}", d.path)));
+        }
         stack.push((d, true));
         if d.kind == "evidence" {
             if inspection {
@@ -654,7 +689,7 @@ fn walk<'a>(r: &'a Records, root: &'a Document, inspection: bool) -> Result<Vec<
         }
         for relation in relations(&d.kind, View::Lineage) {
             if relation == Cases && d.metadata.get("execution_scope").is_some() {
-                relation.targets(r, d)?;
+                checked!(relation.targets(r, d));
             }
             let field = relation.field();
             let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
@@ -668,20 +703,25 @@ fn walk<'a>(r: &'a Records, root: &'a Document, inspection: bool) -> Result<Vec<
             let values = if provenance_link {
                 std::slice::from_ref(value)
             } else {
-                value
-                    .as_array()
-                    .with_context(|| format!("{}: {field} must be a list", d.path))?
+                checked!(
+                    value
+                        .as_array()
+                        .with_context(|| format!("{}: {field} must be a list", d.path))
+                )
             };
             let mut seen = BTreeSet::new();
             for entry in values {
-                let raw = entry.as_str().context("Reference must be a string")?;
-                let resolved =
-                    step(r, d, relation, raw, d.path != root.path).with_context(|| LinkError {
-                        consumer: d.path.clone(),
-                        relation,
-                        reference: raw.to_owned(),
-                        expected: relation.expected(d),
-                    })?;
+                let raw = checked!(entry.as_str().context("Reference must be a string"));
+                let resolved = checked!(
+                    step(r, d, relation, raw, d.path != root.path, recorded).with_context(|| {
+                        LinkError {
+                            consumer: d.path.clone(),
+                            relation,
+                            reference: raw.to_owned(),
+                            expected: relation.expected(d),
+                        }
+                    })
+                );
                 let target = resolved.target;
                 if root.kind == "testcase" && relation == Satisfies {
                     let scope = super::case_scope(r, &root.metadata)?;
@@ -702,15 +742,20 @@ fn walk<'a>(r: &'a Records, root: &'a Document, inspection: bool) -> Result<Vec<
                         continue;
                     }
                 }
-                ensure!(
-                    seen.insert((&target.path, resolved.locator)),
-                    "Duplicate {field} target at {}",
-                    target.path
-                );
-                if relation == Basis && matches!(target.kind.as_str(), "decision" | "change") {
-                    crate::delivery::proof::authorized(r, d, target)?;
+                if !seen.insert((&target.path, resolved.locator)) {
+                    checked!(Err(anyhow::anyhow!(
+                        "Duplicate {field} target at {}",
+                        target.path
+                    )));
                 }
+                if relation == Basis && matches!(target.kind.as_str(), "decision" | "change") {
+                    checked!(crate::delivery::proof::check_basis(r, d, target, recorded));
+                }
+                let terminal = resolved.retired || (relation == Affected && d.kind == "decision");
                 steps.push(resolved);
+                if terminal {
+                    continue;
+                }
                 if !crate::delivery::historical(&d.metadata)
                     && !matches!(
                         relation,

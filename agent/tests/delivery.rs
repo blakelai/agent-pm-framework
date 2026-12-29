@@ -2503,3 +2503,91 @@ fn captured_execution_uses_normalized_scope_and_exact_observation_block() {
         assert_eq!(check(&w, uat()).is_ok(), current);
     }
 }
+#[test]
+fn retired_delivery_locator_keeps_frozen_rows_and_other_edges() {
+    for reference in [
+        "PBI-1#^first",
+        "[[05_Backlog/PBI-1#^first|scope]]",
+        "[[PBI-1#^first]]",
+    ] {
+        for ready in [false, true] {
+            let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+            planning_fixture(&w);
+            let p = "05_Backlog/PBI-1.md";
+            let raw = w.read(p).unwrap();
+            workspace::atomic_write(
+                &w.path(p).unwrap(),
+                format!("{raw}\n\nScope ^first\n\nOther ^second\n").as_bytes(),
+            )
+            .unwrap();
+            let mut u = uat();
+            let mut rel = release();
+            u["items"] = json!([reference]);
+            rel["items"] = json!([reference]);
+            if ready {
+                rel["workflow_status"] = json!("ready");
+                for k in ["released_at", "released_by", "release_evidence"] {
+                    rel.as_object_mut().unwrap().remove(k);
+                }
+            }
+            save_outcome(&w, u).unwrap();
+            save_outcome(&w, rel).unwrap();
+            let original = records::read(&w, p).unwrap();
+            let prior = Records::load(&w).unwrap();
+            for suffix in ["changed", "next", "third"] {
+                let mut e = Edit::load(&w, p).unwrap();
+                e.apply(&Target::Body, &original.body.replace("^first", suffix))
+                    .unwrap();
+                let preview = e.preview(&w).unwrap();
+                e.save(&w, &preview).unwrap();
+                let r = Records::load(&w).unwrap();
+                for id in ["UAT-1", "REL-1"] {
+                    let t = traceability::trace(&r, id).unwrap();
+                    assert_eq!(t["status"], "review_required");
+                    assert_eq!(
+                        t["delivery_scope"],
+                        prior.by_id(id).unwrap().metadata["delivery_scope"]
+                    );
+                    assert!(t["direct"].as_array().unwrap().len() > 1);
+                    let row = &t["direct"][0];
+                    assert_eq!(row["locator"], "^first");
+                    assert_eq!(row["recorded"], original.hash);
+                    assert!(
+                        !validation::inspect(&w)
+                            .unwrap()
+                            .iter()
+                            .any(|f| f.level == "ERROR" && f.file.contains(id))
+                    );
+                }
+                if suffix == "third" && !ready && reference.starts_with("[[05") {
+                    let cli = |args: &[&str]| -> Value {
+                        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                            .arg("--vault")
+                            .arg(_dir.path())
+                            .arg("pm")
+                            .args(args)
+                            .output()
+                            .unwrap();
+                        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+                            panic!("{args:?}: {}", String::from_utf8_lossy(&out.stderr))
+                        })
+                    };
+                    assert_eq!(cli(&["trace", "REL-1"])["status"], "review_required");
+                    let impact = cli(&["impact", "PBI-1"]).to_string();
+                    for id in ["REL-1", "UAT-1"] {
+                        assert!(impact.contains(id));
+                    }
+                    assert!(
+                        cli(&["validate"])["findings"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|f| f["code"] == "SOURCE_BLOCK_STALE")
+                    );
+                    assert!(cli(&["coverage"])["coverage"].is_array());
+                }
+                assert!(check(&w, release()).is_err());
+            }
+        }
+    }
+}

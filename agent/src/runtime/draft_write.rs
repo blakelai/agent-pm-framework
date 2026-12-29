@@ -208,7 +208,10 @@ impl Reviewed<'_> {
         if args["expected_hash"].is_null() && !estimate_command(args) {
             crate::workspace::atomic_create_with(&target, packet.candidate.as_bytes(), check)?;
         } else {
-            crate::workspace::atomic_write_with(&target, packet.candidate.as_bytes(), check)?;
+            crate::workspace::atomic_write_with(&target, packet.candidate.as_bytes(), |file| {
+                check(file)?;
+                crate::traceability::retired::observe(w, &packet.path)
+            })?;
         }
         Ok(
             json!({"status":"draft_saved","sha256":packet.candidate_sha256,"semantic_review":"required"}),

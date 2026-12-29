@@ -536,7 +536,8 @@ impl Selection {
                     // recording that outcome, just as for a successful write.
                     let access = crate::vault::preserve_replacement_access(&path, staged);
                     check(staged)?;
-                    access
+                    access?;
+                    crate::traceability::retired::observe(&rt.workspace, &self.target)
                 })?
             }
         }

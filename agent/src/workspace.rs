@@ -422,7 +422,10 @@ impl Workspace {
                 Ok(())
             };
             if expected_hash.is_some() {
-                atomic_write_with(&target, output.as_bytes(), check)?;
+                atomic_write_with(&target, output.as_bytes(), |file| {
+                    check(file)?;
+                    crate::traceability::retired::observe(self, relative)
+                })?;
             } else {
                 atomic_create_with(&target, output.as_bytes(), check)?;
             }

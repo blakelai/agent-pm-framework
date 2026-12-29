@@ -60,6 +60,14 @@ pub(super) fn eligible(
 }
 
 pub(crate) fn authorized(r: &Records, consumer: &Document, target: &Document) -> Result<()> {
+    check_basis(r, consumer, target, false)
+}
+pub(crate) fn check_basis(
+    r: &Records,
+    consumer: &Document,
+    target: &Document,
+    recorded: bool,
+) -> Result<()> {
     let m = &target.metadata;
     ensure!(
         actual_record(target)
@@ -85,6 +93,16 @@ pub(crate) fn authorized(r: &Records, consumer: &Document, target: &Document) ->
         ensure!(approved <= at, "Supporting decision postdates {key}");
     }
     let mut scope = BTreeSet::from([(consumer.path.clone(), None)]);
+    let keys =
+        |d: &Document, rel: traceability::Relation| -> Result<BTreeSet<(String, Option<String>)>> {
+            if !recorded || d.metadata[rel.field()].is_null() {
+                return scope_keys(r, d, rel);
+            }
+            Ok(traceability::scope_links(r, d, rel, true)?
+                .into_iter()
+                .map(|(p, a)| (p, a.map(str::to_owned)))
+                .collect())
+        };
     for rel in traceability::relations(&consumer.kind, traceability::View::Lineage) {
         if matches!(
             rel,
@@ -94,11 +112,13 @@ pub(crate) fn authorized(r: &Records, consumer: &Document, target: &Document) ->
                 | traceability::Relation::Origins
                 | traceability::Relation::Requirements
         ) {
-            scope.extend(scope_keys(r, consumer, rel)?);
+            scope.extend(keys(consumer, rel)?);
         }
     }
-    refs(r, target, "affected_records", &[], true)?;
-    let affected = scope_keys(r, target, traceability::Relation::Affected)?;
+    if !recorded {
+        refs(r, target, "affected_records", &[], true)?;
+    }
+    let affected = keys(target, traceability::Relation::Affected)?;
     ensure!(
         !affected.is_disjoint(&scope),
         "Decision {} does not cover {}",

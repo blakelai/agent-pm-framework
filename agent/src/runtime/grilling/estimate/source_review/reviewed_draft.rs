@@ -466,7 +466,7 @@ impl Runtime {
                     journal.matches_replacement(w, checked, &last.packet.candidate)?,
                     "Review changed before source replacement"
                 );
-                Ok(())
+                crate::traceability::retired::observe(w, path)
             })?;
         }
         ensure!(

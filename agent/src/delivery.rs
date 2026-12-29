@@ -1,7 +1,7 @@
 //! Evidence gates for human-recorded delivery outcomes, never deployment execution.
 pub(crate) mod proof;
 mod scope;
-pub(crate) use scope::acceptance_digest;
+pub(crate) use scope::{acceptance_digest, recorded_locator};
 pub(crate) fn completion(r: &Records, item: &Document, key: &str) -> Result<Vec<Document>> {
     refs(r, item, key, &[], true)
 }

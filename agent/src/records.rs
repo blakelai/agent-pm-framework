@@ -273,7 +273,7 @@ pub struct Records {
     pub workspace: Workspace,
     pub active: Vec<Document>,
     all: Vec<String>,
-    candidate_path: Option<String>,
+    pub(crate) candidate_path: Option<String>,
     pub(crate) invalid: Vec<(Document, String)>,
 }
 impl Records {
@@ -462,48 +462,6 @@ impl Records {
         if candidate.id.is_some() {
             self.active.push(candidate.clone());
         }
-    }
-
-    /// A published decision can retain its old scope when the target is
-    /// revised. It no longer authorizes work on a missing block.
-    pub(crate) fn retired_block(&self, owner: &Document, path: &str, raw: &str) -> bool {
-        if owner.path == path || self.candidate_path.as_deref() == Some(&owner.path) {
-            return false;
-        }
-        let typed = format!("[[{raw}]]");
-        let declared = |field: &str| {
-            owner.metadata[field]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|link| link == &typed))
-        };
-        let historical = owner.kind == "decision"
-            && owner.metadata["workflow_status"] == "accepted"
-            && declared("affected_records");
-        let pinned = crate::traceability::relations(
-            &owner.kind,
-            crate::traceability::View::InspectionAndEditPaths,
-        )
-        .any(|rel| declared(rel.field()))
-            && self
-                .active
-                .iter()
-                .find(|target| target.path == path)
-                .is_some_and(|target| {
-                    owner.metadata["sources"].as_array().is_some_and(|pins| {
-                        pins.iter().any(|row| {
-                            row["resource"] == path
-                                && crate::traceability::digest(row)
-                                    .is_some_and(|h| h != target.hash)
-                        })
-                    })
-                });
-        if self.candidate_path.as_deref() == Some(path) {
-            return (historical || pinned)
-                && read(&self.workspace, path).is_ok_and(|prior| {
-                    crate::traceability::validate_locator(&prior, &typed).is_ok()
-                });
-        }
-        pinned
     }
 
     pub fn resolve_path(&self, reference: &str) -> Result<String> {

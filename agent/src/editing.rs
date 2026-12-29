@@ -938,7 +938,9 @@ impl Edit {
         if self.original.is_none() && self.metadata["type"] == crate::reviews::KIND {
             workspace::atomic_create(&destination, current.content.as_bytes())?;
         } else {
-            workspace::atomic_write(&destination, current.content.as_bytes())?;
+            workspace::atomic_write_with(&destination, current.content.as_bytes(), |_| {
+                crate::traceability::retired::observe(w, &current.path)
+            })?;
         }
         let audit_path = format!("90_Agent/Runs/EDIT-{}.md", uuid::Uuid::new_v4());
         let body = format!(

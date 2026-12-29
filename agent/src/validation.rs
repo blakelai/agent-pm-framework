@@ -309,7 +309,10 @@ fn linked_paths(
                         let (_, body) = profile::frontmatter(&text)?;
                         has_block_anchor(body, anchor)
                     };
-                    if !found && !in_body && records.retired_block(d, &path, reference) {
+                    if !found
+                        && !in_body
+                        && traceability::retired::wiki(records, d, &path, reference)
+                    {
                         retired = true;
                     } else {
                         ensure!(found, "Block reference not found");
@@ -1207,44 +1210,47 @@ fn inspect_record(
             | "glossary"
             | "brd"
     ) {
-        let result = if usage == ProofUse::Recorded {
+        let errors = if usage == ProofUse::Recorded {
             traceability::inspect_edges(records, d)
         } else {
-            traceability::lineage_from(records, d).map(drop)
+            traceability::lineage_from(records, d)
+                .err()
+                .into_iter()
+                .collect()
         };
-        if usage == ProofUse::Recorded
-            && let Err(err) = &result
-            && let Some(link) = err.downcast_ref::<traceability::LinkError>()
-        {
-            let covered = match link.relation {
-                traceability::Relation::Origins => "WORK_ORIGIN",
-                traceability::Relation::Parents => "PARENT_TYPE",
-                traceability::Relation::Evidence => "EVIDENCE_TYPE",
-                traceability::Relation::Satisfies => "REQUIREMENT_LINK",
-                _ => "",
-            };
-            // The inventory already reports an invalid upstream edge or
-            // duplicate identity at its source. Avoid multiplying findings.
-            if link.consumer != d.path
-                || findings
-                    .0
-                    .iter()
-                    .any(|f| f.file == d.path && f.code == covered)
-                || records
-                    .resolve_path(&link.reference)
-                    .ok()
-                    .and_then(|path| records.active.iter().find(|t| t.path == path))
-                    .is_some_and(|t| {
-                        findings
-                            .0
-                            .iter()
-                            .any(|f| f.code == "DUPLICATE_ID" && Some(&f.message) == t.id.as_ref())
-                    })
+        for err in errors {
+            if usage == ProofUse::Recorded
+                && let Some(link) = err.downcast_ref::<traceability::LinkError>()
             {
-                return;
+                let covered = match link.relation {
+                    traceability::Relation::Origins => "WORK_ORIGIN",
+                    traceability::Relation::Parents => "PARENT_TYPE",
+                    traceability::Relation::Evidence => "EVIDENCE_TYPE",
+                    traceability::Relation::Satisfies => "REQUIREMENT_LINK",
+                    _ => "",
+                };
+                // The inventory already reports an invalid upstream edge or
+                // duplicate identity at its source. Avoid multiplying findings.
+                if link.consumer != d.path
+                    || findings
+                        .0
+                        .iter()
+                        .any(|f| f.file == d.path && f.code == covered)
+                    || records
+                        .resolve_path(&link.reference)
+                        .ok()
+                        .and_then(|path| records.active.iter().find(|t| t.path == path))
+                        .is_some_and(|t| {
+                            findings.0.iter().any(|f| {
+                                f.code == "DUPLICATE_ID" && Some(&f.message) == t.id.as_ref()
+                            })
+                        })
+                {
+                    continue;
+                }
             }
+            findings.check::<()>("DEPENDENCY", &d.path, Err(err));
         }
-        findings.check("DEPENDENCY", &d.path, result);
     }
 }
 fn baseline_checks(records: &Records, paths: &[String], findings: &mut Findings) {
@@ -1325,6 +1331,23 @@ pub(crate) fn inspect_inventory(
         .as_ref()
         .and_then(|m| m["document_language"].as_str());
     for d in &records.active {
+        for rel in traceability::relations(&d.kind, traceability::View::InspectionAndEditPaths) {
+            for raw in d.metadata[rel.field()]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.starts_with("[[") && s.contains("#^"))
+            {
+                if traceability::retired::prior(&records, d, rel, raw).is_some() {
+                    findings.warn(
+                        "SOURCE_BLOCK_STALE",
+                        &d.path,
+                        format!("Recheck retired block {raw}"),
+                    );
+                }
+            }
+        }
         if d.kind == "release"
             && d.metadata["workflow_status"] == "ready"
             && d.metadata["workflow_schema"] == crate::delivery::PROFILE

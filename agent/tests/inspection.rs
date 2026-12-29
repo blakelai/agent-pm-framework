@@ -1601,8 +1601,21 @@ fn scoped_decision_and_upstream_block_replacement() {
     let path = "09_Operations/PLAN-OK.md";
     let old = w.read(path).unwrap();
     review_save(&w, brd, &body.replace("^first", "^changed"), &[src], true);
+    for text in ["next", "third"] {
+        review_save(&w, brd, &body.replace("^first", text), &[src], true);
+        assert!(
+            !pm_agent::validation::inspect(&w)
+                .unwrap()
+                .iter()
+                .any(|f| f.level == "ERROR" && f.file.ends_with("DEC-OK.md"))
+        );
+    }
     assert_eq!(w.read(path).unwrap(), old);
     let r = Records::load(&w).unwrap();
+    assert_eq!(
+        pm_agent::traceability::trace(&r, "DEC-OK").unwrap()["status"],
+        "review_required"
+    );
     assert_eq!(
         pm_agent::traceability::trace(&r, "PLAN-OK").unwrap()["status"],
         "review_required"
@@ -1640,7 +1653,9 @@ fn retained_captured_claim_survives_retired_block_without_repinning() {
             .iter()
             .any(|s| s.path.ends_with("/files/src/main.rs"))
     );
-    review_save(&w, brd, &after, &[evd], true);
+    for text in ["changed", "second edit", "third edit"] {
+        review_save(&w, brd, &after.replace("One", text), &[evd], true);
+    }
     let r = Records::load(&w).unwrap();
     for (p, old) in original {
         assert_eq!(w.read(&p).unwrap(), old);
@@ -1654,4 +1669,106 @@ fn retained_captured_claim_survives_retired_block_without_repinning() {
     assert!(valid.get("unresolved_locator").is_none());
     assert_eq!(valid["direct"][0]["locator"], "^second");
     assert_eq!(valid["direct"][0]["pin"], "stale");
+}
+
+#[test]
+fn retired_edge_does_not_hide_invalid_siblings() {
+    let (_dir, w) = fixture();
+    let path = "04_Requirements/BRD-1.md";
+    let plan = "09_Operations/PLAN-X.md";
+    let src = "00_Governance/Project.md";
+    let before=workspace::note(json!({"id":"BRD-1","type":"brd","title":"Scope","language":"en","version":1,"doc_status":"draft"}),"# Scope
+
+One ^first").unwrap();
+    workspace::atomic_write(&w.path(path).unwrap(), before.as_bytes()).unwrap();
+    let body=workspace::note(json!({"id":"PLAN-X","type":"plan","title":"Scope","language":"en","doc_status":"draft","parents":["BRD-1#^first"]}),"# Scope").unwrap();
+    review_save(&w, plan, &body, &[path], true);
+    review_save(
+        &w,
+        path,
+        &before.replace("^first", "^changed"),
+        &[src],
+        true,
+    );
+    let mut d = pm_agent::records::read(&w, plan).unwrap();
+    for invalid in [
+        json!(["ISSUE-MISSING", "PLAN-X"]),
+        json!(["PLAN-X", "ISSUE-MISSING"]),
+    ] {
+        d.metadata["basis"] = invalid;
+        put(&w, plan, d.metadata.clone(), &d.body);
+        let errors: Vec<_> = pm_agent::validation::inspect(&w)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.level == "ERROR" && f.file == plan)
+            .map(|f| f.message)
+            .collect();
+        for id in ["ISSUE-MISSING", "PLAN-X"] {
+            assert!(
+                errors.iter().any(|s| s.contains(&format!("basis: {id}"))),
+                "{errors:?}"
+            );
+        }
+    }
+    d.metadata["basis"] = json!([]);
+    d.metadata["parents"] = json!(["BRD-1#^never"]);
+    put(&w, plan, d.metadata.clone(), &d.body);
+    assert!(pm_agent::traceability::trace(&Records::load(&w).unwrap(), "PLAN-X").is_err());
+}
+
+#[test]
+fn retired_product_scopes_are_bound_to_the_observed_decision() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let (_dir, w) = fixture();
+    repo_fixture(&w);
+    let evd = "01_Sources/Evidence/EVD-CODE.md";
+    let e = records::read(&w, evd).unwrap();
+    let snapshot = e.metadata["snapshot_id"].as_str().unwrap();
+    let original = format!("03_Systems/Snapshots/{snapshot}/files/src/main.rs");
+    let brd = "04_Requirements/BRD-1.md";
+    put(
+        &w,
+        brd,
+        json!({"id":"BRD-1","type":"brd","version":1}),
+        "# Project",
+    );
+    for (id, kind, parent) in [
+        ("PRD-1", "prd", brd),
+        ("REQ-1", "requirement", "04_Requirements/PRD-1.md"),
+    ] {
+        let path = format!("04_Requirements/{id}.md");
+        let body=workspace::note(json!({"id":id,"type":kind,"version":1,"title":"Scope","language":"en","doc_status":"draft","parents":[parent],"evidence":["EVD-CODE"]}),"# Scope\n\nOld ^first").unwrap();
+        review_save(&w, &path, &body, &[parent, evd, &original], true);
+        let dec = format!("07_Decisions/DEC-{id}.md");
+        put(
+            &w,
+            &dec,
+            json!({"id":format!("DEC-{id}"),"type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":[format!("[[{id}#^first|scope]]")],"decision_evidence":["00_Governance/Project.md"]}),
+            "# Outcome",
+        );
+        for change in ["changed", "again"] {
+            review_save(
+                &w,
+                &path,
+                &body.replace("^first", change),
+                &[parent, evd, &original],
+                true,
+            );
+            let r = Records::load(&w).unwrap();
+            let tr = pm_agent::traceability::trace(&r, &format!("DEC-{id}")).unwrap();
+            assert_eq!(tr["direct"][0]["retired"], true);
+            assert_eq!(tr["direct"][0]["pin"], "unpinned");
+        }
+        let raw = w.read(&dec).unwrap();
+        workspace::atomic_write(
+            &w.path(&dec).unwrap(),
+            raw.replace("Outcome", "Different").as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            pm_agent::traceability::trace(&Records::load(&w).unwrap(), &format!("DEC-{id}"))
+                .is_err()
+        );
+    }
 }

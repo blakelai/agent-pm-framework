@@ -1,5 +1,6 @@
 pub(crate) mod execution;
 mod resolver;
+pub(crate) mod retired;
 use crate::{
     records::{self, Records, fingerprint, positive_version, truth},
     workspace::Document,
@@ -474,13 +475,30 @@ pub(crate) fn scoped_refs<'a>(
     d: &'a Document,
     relation: Relation,
 ) -> Result<BTreeSet<(String, Option<&'a str>)>> {
+    scope_links(r, d, relation, false)
+}
+pub(crate) fn scope_links<'a>(
+    r: &'a Records,
+    d: &'a Document,
+    relation: Relation,
+    recorded: bool,
+) -> Result<BTreeSet<(String, Option<&'a str>)>> {
+    let mut seen = BTreeSet::new();
     d.metadata[relation.field()]
         .as_array()
         .context("Missing references")?
         .iter()
         .map(|v| {
-            let (target, anchor) =
-                resolver::resolve(r, d, relation, v.as_str().context("Invalid reference")?)?;
+            let raw = v.as_str().context("Invalid reference")?;
+            let (target, anchor, _) = resolver::resolved_edge(r, d, relation, raw, recorded)?;
+            if relation == Relation::Affected {
+                anyhow::ensure!(
+                    target.id != d.id
+                        && seen.insert(&target.path)
+                        && execution::actual_record(target),
+                    "Expected distinct actual affected records"
+                );
+            }
             Ok((target.path.clone(), anchor))
         })
         .collect()
@@ -971,16 +989,18 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
     let mut pending = !issues.is_empty() || applicability.is_some();
     let mut direct = vec![];
     let mut derived = vec![];
-    let edges = match lineage(r, id) {
-        Ok(steps) => steps,
-        Err(err) if resolver::locator_drift(r, &err) => {
-            return Ok(
-                json!({"id":id,"status":"review_required","issues":issues,"unresolved_locator":err.to_string(),"direct":[],"derived":[],"execution_scope":root.metadata["execution_scope"],"delivery_scope":root.metadata["delivery_scope"]}),
-            );
+    let mut retired = vec![];
+    for edge in resolver::recorded_lineage(r, root)? {
+        if edge.retired {
+            pending = true;
+            retired.push(format!(
+                "{}: {} {}#{}",
+                edge.consumer.path,
+                edge.relation.field(),
+                edge.target.path,
+                edge.locator.unwrap_or_default()
+            ));
         }
-        Err(err) => return Err(err),
-    };
-    for edge in edges {
         let state = match edge.pin {
             Pin::Absent => "unpinned",
             Pin::Current => "current",
@@ -988,7 +1008,7 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
         };
         pending |= edge.pin != Pin::Current || edge.claim_verified == Some(false);
         let t = edge.target;
-        let row = json!({"consumer":edge.consumer.id,"relation":edge.relation.field(),"id":t.id,"type":t.kind,"path":t.path,"locator":edge.locator,"version":t.metadata["version"],"current_sha256":t.hash,"pin":state,"recorded":if let Pin::Stale(h)=edge.pin{Some(h)}else{None},"claim_verified":edge.claim_verified});
+        let row = json!({"retired":edge.retired,"consumer":edge.consumer.id,"relation":edge.relation.field(),"id":t.id,"type":t.kind,"path":t.path,"locator":edge.locator,"version":t.metadata["version"],"current_sha256":t.hash,"pin":state,"recorded":if let Pin::Stale(h)=edge.pin{Some(h)}else{None},"claim_verified":edge.claim_verified});
         if edge.derived {
             derived.push(row)
         } else {
@@ -1003,9 +1023,11 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
         &[],
     )?;
     pending |= truth(decisions) || !blockers.is_empty();
-    Ok(
-        json!({"id":id,"direct":direct,"derived":derived,"pending_decisions":decisions,"applicability_issue":applicability,"blockers":blockers,"issues":issues,"delivery_scope":root.metadata["delivery_scope"],"execution_scope":root.metadata["execution_scope"],"status":if pending{"review_required"}else{"structural_only"}}),
-    )
+    let mut out = json!({"id":id,"direct":direct,"derived":derived,"pending_decisions":decisions,"applicability_issue":applicability,"blockers":blockers,"issues":issues,"delivery_scope":root.metadata["delivery_scope"],"execution_scope":root.metadata["execution_scope"],"status":if pending{"review_required"}else{"structural_only"}});
+    if !retired.is_empty() {
+        out["unresolved_locator"] = json!(retired.join(", "));
+    }
+    Ok(out)
 }
 
 /// A derived product statement may rely on a pinned, fully reviewed branch.

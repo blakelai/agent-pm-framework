@@ -217,3 +217,25 @@ pub(crate) fn freeze(r: &Records, d: &mut Document) -> Result<()> {
     d.metadata["delivery_scope"] = scope;
     Ok(())
 }
+
+pub(crate) fn recorded_locator(d: &Document, field: &str, t: &Document, block: &str) -> bool {
+    if !applies(&d.metadata) {
+        return false;
+    }
+    let (Some(id), Ok(scope)) = (&t.id, recorded(d)) else {
+        return false;
+    };
+    if field == "requirements" {
+        return scope["requirement_locators"][id] == block
+            && scope["requirements"][id].as_str().is_some_and(|token| {
+                token.starts_with(&format!("{id}@"))
+                    && records::fingerprint(t).is_ok_and(|now| now != token)
+            });
+    }
+    let row = &scope["records"][field][id];
+    row["id"] == *id
+        && row["path"] == t.path
+        && row["type"] == t.kind
+        && row["locator"] == block
+        && traceability::digest(row).is_some_and(|h| h != t.hash)
+}
