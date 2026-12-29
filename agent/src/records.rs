@@ -225,20 +225,48 @@ pub(crate) fn record_shape(d: &Document) -> Result<()> {
     Ok(())
 }
 
-/// Only a declared Test-Run can prove an outcome. If the declaration
-/// itself is damaged, the joint execution fields still identify a claim.
-/// No filename, ID prefix or isolated property establishes membership.
+/// Inventory asks whether the note could describe an execution. It never
+/// establishes validity. All three signals are independent of the run ID.
 pub(crate) fn execution_claim(m: &Value) -> bool {
-    m["type"] == "test_run"
-        || [
-            "cases",
-            "requirement_versions",
-            "executed_at",
-            "executed_by",
-            "result",
-        ]
+    m["type"] == "test_run" || frozen_claim(&m["execution_scope"]) || legacy_claim(m)
+}
+
+fn frozen_claim(scope: &Value) -> bool {
+    let Some(fields) = scope.as_object() else {
+        return false;
+    };
+    // The envelope identifies the claim even if a case entry is broken.
+    // A surviving case snapshot also works without any envelope headers.
+    // Any three envelope fields survive the loss of one independent
+    // field. A lone cases list or a build/schema pair is insufficient.
+    if ["schema", "build", "evidence", "cases"]
         .iter()
-        .all(|field| m.get(field).is_some())
+        .filter(|key| fields.contains_key(**key))
+        .count()
+        >= 3
+    {
+        return true;
+    }
+    scope["cases"].as_object().is_some_and(|cases| {
+        cases.values().any(|case| {
+            (case.get("version").is_some() || case.get("sha256").is_some())
+                && (case.get("criteria").is_some() || case.get("requirements").is_some())
+        })
+    })
+}
+
+fn legacy_claim(m: &Value) -> bool {
+    // Scope plus independent execution markers. A UAT case list or a
+    // result on an unrelated document is insufficient on its own.
+    let scope = ["cases", "requirement_versions"]
+        .iter()
+        .filter(|key| m.get(**key).is_some())
+        .count();
+    let markers = ["executed_at", "executed_by", "result"]
+        .iter()
+        .filter(|key| m.get(**key).is_some())
+        .count();
+    scope > 0 && scope + markers >= 3
 }
 
 pub struct Records {
@@ -302,7 +330,7 @@ impl Records {
                             format!("Cannot establish record scope for {path}: {error:#}")
                         })?;
                         ensure!(
-                            meta["type"].is_string()
+                            (meta["type"].is_string() || execution_claim(&meta))
                                 && meta["type"] != "question"
                                 && meta.get("clarification_schema").is_none()
                                 && meta["type"] != crate::reviews::KIND
@@ -789,4 +817,78 @@ pub fn positive_version(meta: &Value) -> Result<i64> {
         .context("Positive integer document version required")?;
     ensure!(version > 0, "Positive integer document version required");
     Ok(version)
+}
+
+#[cfg(test)]
+mod execution_inventory_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn frozen_claim_survives_every_outer_field_subset() {
+        let case = json!({"version":1,"sha256":"1".repeat(64),"criteria":{},"requirements":[format!("REQ-1@1:{}", "2".repeat(64))]});
+        let full = json!({"schema":1,"cases":{"TC-1":case},"build":"v1","evidence":{"proof.md":"3".repeat(64)}});
+        let fields = [
+            "id",
+            "cases",
+            "executed_by",
+            "environment",
+            "build",
+            "requirement_versions",
+            "result",
+            "executed_at",
+            "evidence",
+        ];
+        for scope in [
+            full,
+            json!({"cases":{"TC-1":case}}),
+            json!({"schema":1,"build":"v1","cases":{"TC-1":false}}),
+            json!({"cases":{"TC-1":false},"build":"v1","evidence":{}}),
+        ] {
+            for kind in [
+                None,
+                Some(json!("test_run")),
+                Some(json!("testcase")),
+                Some(json!("Reference")),
+                Some(json!(false)),
+                Some(Value::Null),
+            ] {
+                for mask in 0..(1 << fields.len()) {
+                    for malformed in [json!(false), Value::Null, json!({}), json!(" ")] {
+                        let mut event = json!({"execution_scope":scope});
+                        if let Some(k) = &kind {
+                            event["type"] = k.clone();
+                        }
+                        for (i, key) in fields.iter().enumerate() {
+                            if mask & (1 << i) != 0 {
+                                event[*key] = malformed.clone();
+                            }
+                        }
+                        assert!(execution_claim(&event), "{event}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn distinguish_execution_evidence_from_unrelated_properties() {
+        for m in [
+            json!({"type":"test_run"}),
+            json!({"cases":["TC-1"],"requirement_versions":[],"result":"failed"}),
+            json!({"type":"Reference","executed_at":"bad","result":"failed","cases":["TC-1"]}),
+            json!({"type":"testcase","requirement_versions":[],"result":"failed","executed_by":"QA"}),
+        ] {
+            assert!(execution_claim(&m), "{m}");
+        }
+        for m in [
+            json!({"type":"testcase","id":"TC-1","requirements":["REQ-1"]}),
+            json!({"type":"Reference","execution_scope":{"cases":{"example":"notes"}}}),
+            json!({"type":"uat","cases":["TC-1"],"result":"accepted","evidence":[]}),
+            json!({"type":"Reference","execution_scope":{"schema":1,"build":"x"},"result":"failed"}),
+            json!({"type":"Reference","executed_by":"QA","executed_at":"yesterday","result":"failed"}),
+        ] {
+            assert!(!execution_claim(&m), "{m}");
+        }
+    }
 }

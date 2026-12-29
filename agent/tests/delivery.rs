@@ -1122,6 +1122,29 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
         put(&w, path, base.clone());
     }
     let mut disjoint = fail.clone();
+    disjoint["type"] = json!("Reference");
+    disjoint.as_object_mut().unwrap().remove("executed_by");
+    disjoint["cases"] = json!(["TC-OTHER"]);
+    let mut other = disjoint["execution_scope"]["cases"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TC-1")
+        .unwrap();
+    other["criteria"] = json!({});
+    other["sha256"] = json!(
+        records::read(&w, "08_Verification/TC-OTHER.md")
+            .unwrap()
+            .hash
+    );
+    disjoint["execution_scope"]["cases"]["TC-OTHER"] = other;
+    put(&w, later, disjoint.clone());
+    assert_eq!(latest()["TC-1"].id.as_deref(), Some("TR-1"));
+    disjoint.as_object_mut().unwrap().remove("cases");
+    put(&w, later, disjoint);
+    assert_eq!(latest()["TC-1"].id.as_deref(), Some("TR-1"));
+    check(&w, uat()).unwrap();
+    check(&w, release()).unwrap();
+    let mut disjoint = fail.clone();
     disjoint.as_object_mut().unwrap().remove("execution_scope");
     disjoint["cases"] = json!(["TC-OTHER"]);
     for id in [
@@ -1484,6 +1507,42 @@ fn damaged_runs(base: &Value) -> Vec<(String, Value)> {
             rows.push((format!("{path} {value:?}"), run));
         }
     }
+    for kind in [Some("Reference"), Some("testcase"), None] {
+        for field in [
+            "id",
+            "cases",
+            "executed_by",
+            "executed_at",
+            "environment",
+            "build",
+            "evidence",
+            "requirement_versions",
+            "result",
+        ] {
+            let mut event = base.clone();
+            event.as_object_mut().unwrap().remove(field);
+            if let Some(k) = kind {
+                event["type"] = json!(k);
+            } else {
+                event.as_object_mut().unwrap().remove("type");
+            }
+            rows.push((format!("/type {kind:?} without {field}"), event));
+        }
+    }
+    for field in ["schema", "evidence", "build", "cases"] {
+        let mut event = base.clone();
+        event["type"] = json!("Reference");
+        event.as_object_mut().unwrap().remove("executed_by");
+        event["execution_scope"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        rows.push((format!("/type damaged scope without {field}"), event));
+    }
+    rows.push((
+        "/type scope alone".into(),
+        json!({"execution_scope":base["execution_scope"]}),
+    ));
     for (path, value) in [
         ("/version", json!(2)),
         ("/sha256", json!("1".repeat(64))),
@@ -1732,7 +1791,7 @@ fn unrelated_case(w: &Workspace) {
     put(
         w,
         "08_Verification/TC-OTHER.md",
-        json!({"id":"TC-OTHER","type":"testcase","title":"Independent test","requirements":["[[04_Requirements/REQ-1]]"],"language":"en"}),
+        json!({"id":"TC-OTHER","type":"testcase","version":1,"title":"Independent test","requirements":["[[04_Requirements/REQ-1]]"],"language":"en"}),
     );
 }
 

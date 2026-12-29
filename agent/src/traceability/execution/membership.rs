@@ -80,6 +80,17 @@ impl Roster {
         };
         if let Some(inner) = m["execution_scope"]["cases"].as_object() {
             named.extend(inner.keys().cloned());
+            // Without an outer roster, an independently verified set of
+            // frozen TC revisions can exclude a sibling sharing the REQ.
+            // Positive proof still requires both rosters via targets().
+            if m.get("cases").is_none() && !inner.is_empty() {
+                complete = inner.iter().all(|(id, saved)| {
+                    FrozenCase::parse(saved).is_ok()
+                        && case(r, id).is_ok_and(|tc| {
+                            saved["sha256"] == tc.hash && saved["version"] == tc.metadata["version"]
+                        })
+                });
+            }
         }
         let rows = m["cases"]
             .as_array()
