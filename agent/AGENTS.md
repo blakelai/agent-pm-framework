@@ -2,6 +2,8 @@
 
 ## Development Scope
 
+When changing document writes, revisions, versioning, review, validation or readiness, read [Document lifecycle and validation](Architecture-Decisions/Document-Lifecycle-and-Validation.md). Deviations require an explicit design decision and regression proof.
+
 This file governs contributors working on the pm-agent application. Vault initialization excludes it. Use synthetic projects to test compatibility with Vault governance, settings, approvals and Run records.
 
 ## Project Structure & Module Organization

@@ -97,7 +97,18 @@ impl Source {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlanHold {
+    id: String,
+    path: String,
+    scope: String,
+    linked_scope_units: Vec<usize>,
+    required_classification: Classification,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Packet {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_holds: Vec<PlanHold>,
     /// Populated only after checking the answer against the live Question and session.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resolved_answers: BTreeMap<String, ResolvedAnswer>,
@@ -907,11 +918,11 @@ impl Packet {
             );
         }
         for name in meta["contexts"].as_array().into_iter().flatten() {
-            let doc = records
-                .active
-                .iter()
-                .find(|d| d.kind == "glossary" && d.metadata["context"] == *name)
-                .context("Unrecognized glossary context")?;
+            let doc = crate::validation::glossary_for(
+                &records,
+                name.as_str().context("Invalid glossary context")?,
+            )?
+            .context("Unrecognized glossary context")?;
             ensure!(
                 pinned(&doc.path),
                 "Pin the applicable glossary record {}",
@@ -1213,6 +1224,7 @@ impl Packet {
         }
         check_question_links(w, path, &body, &sources)?;
         let packet = Self {
+            plan_holds: vec![],
             resolved_answers,
             delivery_focused: w.delivery_focused()?,
             document_language: w.language()?,
@@ -1824,6 +1836,7 @@ fn line_offsets(content: &str) -> Vec<std::ops::Range<usize>> {
 
 #[derive(Debug)]
 enum ContractConflict {
+    HeldPlan(Vec<usize>),
     PartialOverlap(usize, usize),
     PlanningOnly(Vec<usize>),
     EmptySupport(Vec<usize>),
@@ -1838,6 +1851,10 @@ enum ContractConflict {
 impl std::fmt::Display for ContractConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::HeldPlan(ids) => write!(
+                f,
+                "Explicitly retain the outstanding decision as unknown. Check linked scope units {ids:?} in plan_holds. For each hold classify a separate unresolved unit unknown with empty evidence and omit applies_decisions. If mixed with an assertion, request author revision. Keep independent supported decisions separate."
+            ),
             Self::PartialOverlap(unit, source) => write!(
                 f,
                 include_str!("../resources/prompts/reviewer/repair-overlap.md"),
@@ -2018,19 +2035,62 @@ fn parse_for(
 
 // This is a write invariant. Historical review replay still checks the
 // original response against the original packet, without granting a new save.
-pub(crate) fn check_plan_holds(
+pub(crate) fn plan_holds(
     packet: &Packet,
-    review: &Review,
     remainder: impl Fn(&str) -> Option<String>,
-) -> Result<()> {
+) -> Result<Vec<PlanHold>> {
     let (meta, body) = parse_note(&packet.candidate)?;
     if meta.get("pending_decisions").is_some()
         && standalone_discussion(&meta, &packet.path)
         && !packet.first_discussion()
         && packet.partial_line.is_none()
     {
-        check_deferred_units(packet, &meta, &body, review, Some(&remainder))?;
+        return deferred_units(packet, &meta, &body, None, Some(&remainder));
     }
+    Ok(vec![])
+}
+
+#[derive(Debug)]
+pub(crate) struct MissingScopes(Vec<PlanHold>);
+impl std::fmt::Display for MissingScopes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Retain each held decision on its own unknown line. Include the exact outstanding scope outside its visible Question link. Keep separate supported claims. {}",
+            serde_json::json!(self.0)
+        )
+    }
+}
+impl std::error::Error for MissingScopes {}
+impl MissingScopes {
+    pub(crate) fn feedback(&self, path: &str) -> Value {
+        json!({"status":"revision_required","code":"PLAN_HOLD_SCOPE","path":path,"stage":"before_review","field":"body","holds":self.0,"instruction":"Resubmit write_draft. For each missing hold put the exact scope outside a visible [[path]] link on a separate unresolved line. Keep independent supported claims separate."})
+    }
+}
+
+fn missing_unknown(holds: &[PlanHold], review: &Review) -> Vec<usize> {
+    holds
+        .iter()
+        .filter(|hold| {
+            !review.assessments.iter().any(|a| {
+                a.classification == Classification::Unknown
+                    && hold.linked_scope_units.contains(&a.unit_id)
+            })
+        })
+        .flat_map(|h| h.linked_scope_units.iter().copied())
+        .collect()
+}
+
+pub(crate) fn check_plan_holds(
+    packet: &Packet,
+    review: &Review,
+    remainder: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let holds = plan_holds(packet, remainder)?;
+    ensure!(
+        missing_unknown(&holds, review).is_empty(),
+        "Retain each held decision on its own unknown line. Include the exact outstanding scope outside its visible Question link."
+    );
     Ok(())
 }
 
@@ -2038,13 +2098,14 @@ type HeldRemainder<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 // Only explicit local links can narrow the existing unknown-unit guard.
 // A link identifies a candidate line for review. It never proves the claim.
-fn check_deferred_units(
+fn deferred_units(
     packet: &Packet,
     metadata: &Value,
     body: &str,
-    review: &Review,
+    first_review: Option<&Review>,
     standalone: Option<&HeldRemainder<'_>>,
-) -> Result<()> {
+) -> Result<Vec<PlanHold>> {
+    let mut holds = vec![];
     use pulldown_cmark::{Event, Tag};
     let parent = std::path::Path::new(&packet.path)
         .parent()
@@ -2141,9 +2202,9 @@ fn check_deferred_units(
         let unit = starts.partition_point(|offset| *offset <= span.start);
         link_target = Some((path, unit));
     }
-    let unknown: BTreeSet<_> = review
-        .assessments
-        .iter()
+    let unknown: BTreeSet<_> = first_review
+        .into_iter()
+        .flat_map(|r| &r.assessments)
         .filter(|a| a.classification == Classification::Unknown)
         .map(|a| a.unit_id)
         .collect();
@@ -2167,25 +2228,32 @@ fn check_deferred_units(
         if let Some(remainder) = standalone {
             let scope =
                 remainder(&source.path).unwrap_or(crate::records::string(pending, "question")?);
-            ensure!(
-                !scope.trim().is_empty()
-                    && linked.get(&source.path).is_some_and(|units| units
-                        .intersection(&unknown)
-                        .any(|unit| {
-                            !raw_html.contains(unit)
-                                && visible.get(unit).is_some_and(|line| line.contains(&scope))
-                                && !linked.iter().any(|(path, ids)| {
-                                    path != &source.path
-                                        && ids.contains(unit)
-                                        && packet
-                                            .sources
-                                            .iter()
-                                            .any(|s| s.path == *path && s.question_context())
-                                })
-                        })),
-                "Retain each held decision on its own unknown line. Include the exact outstanding scope {scope:?} outside the link to {}.",
-                source.path
-            );
+            ensure!(!scope.trim().is_empty(), "Empty verified Question scope");
+            let linked_scope_units = linked
+                .get(&source.path)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|unit| {
+                    !raw_html.contains(unit)
+                        && visible.get(unit).is_some_and(|line| line.contains(&scope))
+                        && !linked.iter().any(|(path, ids)| {
+                            path != &source.path
+                                && ids.contains(unit)
+                                && packet
+                                    .sources
+                                    .iter()
+                                    .any(|s| s.path == *path && s.question_context())
+                        })
+                })
+                .collect();
+            holds.push(PlanHold {
+                id: id.into(),
+                path: source.path.clone(),
+                scope,
+                linked_scope_units,
+                required_classification: Classification::Unknown,
+            });
         } else if let Some(units) = linked.get(&source.path) {
             if units.is_disjoint(&unknown) {
                 return Err(anyhow::Error::new(protocol::Location::Deferred(
@@ -2202,7 +2270,15 @@ fn check_deferred_units(
             );
         }
     }
-    Ok(())
+    let missing: Vec<_> = holds
+        .iter()
+        .filter(|h| h.linked_scope_units.is_empty())
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        return Err(MissingScopes(missing).into());
+    }
+    Ok(holds)
 }
 
 // Every raw locator has already been resolved against the pinned bytes.
@@ -2664,10 +2740,11 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         "Ground a conditional premise in the verified published decision section for the affected work"
     );
     if first {
-        check_deferred_units(packet, &metadata, &body, &review, None)?;
+        deferred_units(packet, &metadata, &body, Some(&review), None)?;
     }
     ensure!(
         !(standalone || first)
+            || !packet.plan_holds.is_empty()
             || review
                 .assessments
                 .iter()
@@ -2926,6 +3003,12 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
     if let Some(error) = partial_overlap {
         return Err(error.into());
     }
+    if standalone && !packet.plan_holds.is_empty() {
+        let missing = missing_unknown(&packet.plan_holds, &review);
+        if !missing.is_empty() {
+            return Err(ContractConflict::HeldPlan(missing).into());
+        }
+    }
     Ok(review)
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3118,6 +3201,89 @@ mod first_discussion_replay {
                 review["assessments"][1]["evidence"] = json!([span(8), span(hi)]);
                 assert!(format.decode(&packet, review.clone()).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn standalone_three_scopes_require_independent_unknown_units() {
+        let (mut packet, mut review) = recorded();
+        packet.path = "09_Operations/PLAN-CLASS.md".into();
+        for answer in packet.resolved_answers.values_mut() {
+            answer.discussion_basis = false;
+            answer.advisory_basis = true;
+        }
+        let mut pending = vec![];
+        let mut body =
+            String::from("# Plan\nManual promotion only.\n## A\n## B\n## C\n## D\n## E\n## F\n");
+        for (i, scope) in [
+            "Waiting list status and notifications?",
+            "Identity and duplicate requests across channels?",
+            "Eligibility review scope?",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = format!("QUESTION-HOLD-{i}");
+            let path = format!("07_Decisions/{id}.md");
+            let content = crate::workspace::note(
+                json!({"type":"question","id":id,"workflow_status":"open","title":scope}),
+                scope,
+            )
+            .unwrap();
+            let sha256 = hash(content.as_bytes());
+            pending.push(json!({"id":id,"question_sha256":sha256,"question":scope}));
+            packet.sources.push(Source {
+                path: path.clone(),
+                sha256,
+                content,
+            });
+            body.push_str(&format!("Pending: {scope} [[{path}]]\n"));
+        }
+        let meta = json!({"type":"delivery_plan","advisory_only":true,"parents":["BRD-CLASS"],"pending_decisions":pending});
+        packet.candidate = crate::workspace::note(
+            meta.clone(),
+            &body.replace("Waiting list status and notifications?", "Notify?"),
+        )
+        .unwrap();
+        let err = plan_holds(&packet, |_| None).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<MissingScopes>().unwrap().0[0].id,
+            "QUESTION-HOLD-0"
+        );
+        packet.candidate = crate::workspace::note(meta, &body).unwrap();
+        packet.candidate_sha256 = hash(packet.candidate.as_bytes());
+        packet.units = review_units(&packet.candidate).unwrap();
+        packet.plan_holds = plan_holds(&packet, |_| None).unwrap();
+        review["checked_sources"] = json!((1..=packet.sources.len()).collect::<Vec<_>>());
+        let mut rows = vec![];
+        for i in 1..=11 {
+            let mut row = review["assessments"][if i == 2 || i >= 9 { 8 } else { 0 }].clone();
+            row["unit_id"] = json!(i);
+            rows.push(row);
+        }
+        review["assessments"] = json!(rows);
+        for format in [WireFormat::ResponsesStrictV1, WireFormat::Legacy] {
+            let mut input = review.clone();
+            if format.legacy() {
+                WireFormat::ResponsesStrictV1
+                    .canonicalize(&packet, &mut input)
+                    .unwrap();
+            }
+            let err = format.decode(&packet, input.clone()).unwrap_err();
+            assert!(
+                matches!(err.downcast_ref::<ContractConflict>(),Some(ContractConflict::HeldPlan(ids)) if ids==&[9,10,11]),
+                "{err}"
+            );
+            for i in 8..11 {
+                let mut row = json!({"unit_id":i+1,"classification":"unknown","rationale":"Open question.","evidence":[]});
+                if !format.legacy() {
+                    row["applies_decisions"] = Value::Null;
+                }
+                input["assessments"][i] = row;
+            }
+            let accepted = format.decode(&packet, input).unwrap();
+            check_plan_holds(&packet, &accepted, |_| None).unwrap();
+            assert_eq!(accepted.assessments[1].applies_decisions.len(), 1);
         }
     }
 

@@ -9877,7 +9877,15 @@ async fn mixed_conditional_plan_exhausts_review_then_separate_unknown_saves_once
     review_discussion(Discussion::Mixed, false, false, false).await;
 }
 
+#[tokio::test]
+async fn held_scope_preflight_then_one_targeted_repair() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        review_discussion(Discussion::Held(protocol), false, false, false).await;
+    }
+}
+
 enum Discussion {
+    Held(Protocol),
     Mixed,
     Automatic,
     UnrelatedUnknown(bool),
@@ -9888,7 +9896,13 @@ enum Discussion {
 }
 
 async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, narrative: bool) {
-    let new = matches!(mode, Discussion::Standalone);
+    let replay = matches!(mode, Discussion::Held(_));
+    let protocol = match &mode {
+        Discussion::Held(p) => p.clone(),
+        _ => Protocol::ChatCompletions,
+    };
+    let chat = |text: &str, calls| fixture_reply(&protocol, text, calls);
+    let new = matches!(mode, Discussion::Standalone | Discussion::Held(_));
     let first_pair = matches!(
         mode,
         Discussion::Automatic
@@ -9948,7 +9962,7 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
     let cfg = w.path(".pm-agent/config.toml").unwrap();
     atomic_write(
         &cfg,
-        toml::to_string(&config(url, Protocol::ChatCompletions))
+        toml::to_string(&config(url, protocol.clone()))
             .unwrap()
             .as_bytes(),
     )
@@ -10548,6 +10562,66 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
             run(vec!["--session", &id, "--independent"]).await;
             assert!(load().draft_reviews.is_empty() && !w.path(plan).unwrap().exists());
         }
+    }
+    if replay {
+        let mut paraphrase = args.clone();
+        paraphrase["content"] = json!(candidate.replace("Delivery order?", "What comes first?"));
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "paraphrase", "write_draft", paraphrase)]),
+            chat("Revise.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let feedback = evidence_result(&load(), "paraphrase");
+        assert_eq!(feedback["code"], "PLAN_HOLD_SCOPE", "{feedback}");
+        assert_eq!(feedback["holds"][0]["scope"], "Delivery order?");
+        assert_eq!(feedback["holds"][0]["path"], *held);
+        assert!(load().draft_reviews.is_empty() && !w.path(plan).unwrap().exists());
+        let decision_id = workspace::parse_note(&w.read(decided).unwrap()).unwrap().0["id"].clone();
+        review["assessments"][1]["applies_decisions"] = json!([decision_id]);
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            for i in [0, 2] {
+                review["assessments"][i]["applies_decisions"] = Value::Null;
+            }
+        }
+        let mut conflated = review.clone();
+        conflated["assessments"][2] = review["assessments"][1].clone();
+        conflated["assessments"][2]["unit_id"] = json!(3);
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "exact", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "conflated", "submit_grounding_review", conflated)],
+            ),
+            chat(
+                "",
+                vec![call(0, "corrected", "submit_grounding_review", review)],
+            ),
+            chat("Conditional.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let s = load();
+        assert_eq!(s.draft_reviews.len(), 2);
+        let first = &s.draft_reviews[0];
+        assert_eq!(first.packet_sha256, s.draft_reviews[1].packet_sha256);
+        assert!(
+            first
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("linked scope units [3]")
+        );
+        assert_eq!(
+            serde_json::to_value(&first.packet).unwrap()["plan_holds"][0]["linked_scope_units"],
+            json!([3])
+        );
+        let preview = s.draft_preview.unwrap();
+        run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
+        assert_eq!(w.read(plan).unwrap(), s.draft_reviews[1].packet.candidate);
+        assert_eq!(w.read(held).unwrap(), before);
+        assert_eq!(load().draft_reviews.len(), 2);
+        server.abort();
+        return;
     }
     let mut bad = args.clone();
     bad["content"] = json!(candidate.replace(
@@ -19631,6 +19705,43 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
         if protocol == Protocol::Responses {
             review["decision_impact"] = Value::Null;
         }
+        let mut empty = workspace::parse_note(&content).unwrap();
+        empty.0["contexts"] = json!([]);
+        empty.0["evidence"] = json!([]);
+        let incomplete = note(empty.0.clone(), &empty.1).unwrap();
+        empty.0["contexts"] = json!(["nonexistent"]);
+        let wrong = note(empty.0, &empty.1).unwrap();
+        let submit = |id, text: &str, refs: Value| {
+            tool(
+                id,
+                "write_draft",
+                json!({"path":target,"expected_hash":null,"content":text,"citations":refs}),
+            )
+        };
+        queue.lock().unwrap().extend([
+            submit("original_only", &incomplete, json!([pins[1]])),
+            submit("citation_only", &incomplete, pins.clone()),
+            submit("wrong_context", &wrong, pins.clone()),
+            fixture_reply(&protocol, "Repair metadata.", vec![]),
+        ]);
+        let out = json_chat(&w)
+            .args(["--session", sid])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        assert!(load().draft_reviews.is_empty() && !w.path(target).unwrap().exists());
+        for id in ["original_only", "citation_only"] {
+            let feedback = result(id);
+            assert_eq!(feedback["status"], "revision_required", "{feedback}");
+            assert_eq!(
+                feedback["possible_evidence"],
+                json!([{"id":"EVD-ENTRY","path":evd}])
+            );
+            assert_eq!(feedback["gaps"][0]["field"], "contexts");
+            assert_eq!(feedback["gaps"][1]["code"], "EVIDENCE_REQUIRED");
+        }
+        assert_eq!(result("wrong_context")["field"], "contexts");
         queue.lock().unwrap().extend([
             tool("draft","write_draft",json!({"path":target,"expected_hash":null,"content":content,"citations":pins})),
             tool("review","submit_grounding_review",review),
@@ -19651,6 +19762,10 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
         assert_eq!(s.questions.len(), 1);
         assert_eq!(s.draft_reviews.len(), 1);
         assert!(w.read(target).unwrap().contains("undecided"));
+        let readiness = result("draft")["readiness"].clone();
+        assert_eq!(readiness["status"], "partial");
+        assert_eq!(readiness["gaps"].as_array().unwrap().len(), 1);
+        assert_eq!(readiness["gaps"][0]["field"], "contexts");
         let calls = store.calls(sid).unwrap();
         assert_eq!(calls.iter().filter(|c| c.name == "write_draft").count(), 1);
         assert_eq!(calls.last().unwrap().name, "ask_clarification");
@@ -19661,7 +19776,7 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
                 .contains("separate write_draft turn")
         );
         assert!(
-            requests[5]
+            requests[9]
                 .to_string()
                 .contains("independent work remains valid under either answer")
         );
@@ -20865,6 +20980,154 @@ async fn evd_preflight_inbox_markdown_checks_only_cited_extraction() {
             readable.push(&extraction);
         }
         check_origin_write(&w, "EVD-TEXT", pins, &readable, case != "altered", false).await;
+    }
+}
+
+#[tokio::test]
+async fn reviewed_product_chain_requires_explicit_links_for_draft_claims() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let src = "01_Sources/Assets/registration.txt";
+        let fact = "Record the enrollment number.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let evd = fixture_evidence(&w, src, fact).await;
+        let glossary = "02_Domain/enrollment/CONTEXT.md";
+        let terms=note(json!({"type":"glossary","id":"LANG-enrollment","context":"enrollment","title":"Enrollment","language":"en","version":1,"doc_status":"draft"}),"# Enrollment").unwrap();
+        atomic_write(&w.path(glossary).unwrap(), terms.as_bytes()).unwrap();
+        let brd = "04_Requirements/BRD-REG.md";
+        let prd = "04_Requirements/PRD-REG.md";
+        let req = "04_Requirements/Items/REQ-REG.md";
+        let pbi = "05_Backlog/PBI-REG.md";
+        let tc = "08_Verification/Cases/TC-REG.md";
+        let (url, queue, _, server) = server(vec![]).await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol.clone()))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let mut session = None::<String>;
+        let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
+        for (path, mut meta, refs, checked) in [
+            (
+                brd,
+                json!({"id":"BRD-REG","type":"brd","evidence":["EVD-REG"]}),
+                vec![src, evd, glossary],
+                vec![src, evd, glossary],
+            ),
+            (
+                prd,
+                json!({"id":"PRD-REG","type":"prd","parents":["BRD-REG"],"evidence":["EVD-REG"]}),
+                vec![brd, evd, src],
+                vec![brd, src, evd, glossary],
+            ),
+            (
+                req,
+                json!({"id":"REQ-REG","type":"requirement","requirement_kind":"FR","parents":["PRD-REG"],"evidence":["EVD-REG"]}),
+                vec![prd, evd, src],
+                vec![prd, brd, src, evd, glossary],
+            ),
+            (
+                pbi,
+                json!({"id":"PBI-REG","type":"pbi","work_type":"feature","delivery_status":"proposed","satisfies":["REQ-REG"]}),
+                vec![req],
+                vec![req, prd, brd, src, evd, glossary],
+            ),
+            (
+                tc,
+                json!({"id":"TC-REG","type":"testcase","covers_ac":["PBI-REG#AC-01"],"workflow_status":"draft"}),
+                vec![pbi],
+                vec![pbi, req, prd, brd, src, evd, glossary],
+            ),
+        ] {
+            let id = meta["id"].as_str().unwrap().to_owned();
+            meta["language"] = json!("en");
+            meta["title"] = json!("Enrollment");
+            meta["doc_status"] = json!("draft");
+            if path != tc {
+                meta["contexts"] = json!(["enrollment"]);
+            }
+            let body = if path == pbi {
+                format!("AC-01: {fact}")
+            } else {
+                fact.to_owned()
+            };
+            if path == prd {
+                let mut incomplete = meta.clone();
+                incomplete["evidence"] = json!([]);
+                let text = note(incomplete, &format!("# Enrollment\n\n{body}")).unwrap();
+                let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+                for (call_id, pins) in [
+                    ("parent-only", json!([pin(brd)])),
+                    ("extra-citation", json!([pin(brd), pin(evd), pin(src)])),
+                ] {
+                    queue.lock().unwrap().push_back(reply("",vec![call(0,call_id,"write_draft",json!({"path":prd,"expected_hash":null,"content":text,"citations":pins}))]));
+                }
+                queue
+                    .lock()
+                    .unwrap()
+                    .push_back(reply("Check claim.", vec![]));
+                let sid = session.as_deref().unwrap();
+                chat_json_output(
+                    json_chat(&w)
+                        .args(["--session", sid, "Draft product requirements."])
+                        .output()
+                        .await
+                        .unwrap(),
+                    0,
+                    "completed",
+                );
+                let store =
+                    store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+                let saved = store.load::<Session>(sid).unwrap();
+                assert_eq!(saved.draft_reviews.len(), 1);
+                assert!(!w.path(prd).unwrap().exists());
+                for id in ["parent-only", "extra-citation"] {
+                    let result = evidence_result(&saved, id);
+                    assert_eq!(result["gaps"][0]["code"], "EVIDENCE_REQUIRED");
+                    assert!(result["gaps"][0]["repair"].as_str().unwrap().contains(evd));
+                }
+            }
+            let content = note(meta, &format!("# Enrollment\n\n{body}")).unwrap();
+            let pins: Vec<_> = refs
+                .iter()
+                .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+                .collect();
+            let mut review = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+            if protocol == Protocol::Responses {
+                review["decision_impact"] = Value::Null;
+            }
+            queue.lock().unwrap().extend([
+                reply("",vec![call(0,&id,"write_draft",json!({"path":path,"expected_hash":null,"content":content,"citations":pins}))]),
+                reply("",vec![call(0,&format!("review-{id}"),"submit_grounding_review",review)]),
+                reply("Saved.",vec![])
+            ]);
+            let mut cmd = json_chat(&w);
+            if let Some(sid) = &session {
+                cmd.args(["--session", sid]);
+            }
+            let output = cmd.arg(format!("Draft {id}.")).output().await.unwrap();
+            assert!(
+                output.status.success(),
+                "{id}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            let events = chat_json_output(output, 0, "completed");
+            let sid = events.last().unwrap()["session_id"].as_str().unwrap();
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let result = evidence_result(&store.load::<Session>(sid).unwrap(), &id);
+            assert_eq!(result["status"], "draft_saved", "{id}: {result}");
+            assert!(result.get("readiness").is_none(), "{result}");
+            assert_eq!(result["sha256"], hash(w.read(path).unwrap().as_bytes()));
+            assert_eq!(
+                workspace::parse_note(&w.read(path).unwrap()).unwrap().0["version"],
+                1
+            );
+            session = Some(sid.to_owned());
+        }
+        server.abort();
     }
 }
 

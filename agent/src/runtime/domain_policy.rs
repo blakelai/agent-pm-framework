@@ -204,7 +204,12 @@ impl decision_draft::Selection {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if names.is_empty() && matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
+        let metadata_gaps = validation::draft_gaps(&records, &candidate);
+        // Preserve the selected-task gap vocabulary in saved continuations.
+        if metadata_gaps
+            .iter()
+            .any(|g| g.field == crate::validation::DraftField::Contexts)
+        {
             gaps.push("contexts".into());
         }
         for name in names {
@@ -212,21 +217,10 @@ impl decision_draft::Selection {
                 .as_str()
                 .filter(|n| !n.trim().is_empty())
                 .context("Invalid glossary context")?;
-            let matching = |d: &&crate::workspace::Document| {
-                d.kind == "glossary" && d.metadata["context"] == name
-            };
-            let mut found = records.active.iter().filter(matching);
-            let first = found.next();
-            ensure!(
-                found.next().is_none()
-                    && !records.invalid.iter().map(|(d, _)| d).any(|d| matching(&d)),
-                "Ambiguous or invalid glossary {name}"
-            );
-            let Some(doc) = first else {
+            let Some(doc) = validation::glossary_for(&records, name)? else {
                 gaps.push(format!("context {name}"));
                 continue;
             };
-            records.require_usable(&doc.path)?;
             let mut supplied = pins.iter().filter(|p| p["path"] == doc.path).peekable();
             ensure!(
                 !supplied.clone().any(|p| p["sha256"] != doc.hash),
@@ -237,7 +231,10 @@ impl decision_draft::Selection {
                 gaps.push(format!("glossary citation {}", doc.path));
             }
         }
-        if crate::traceability::evidence_links(&records, &candidate).is_err() {
+        if metadata_gaps
+            .iter()
+            .any(|g| g.field == crate::validation::DraftField::Evidence)
+        {
             gaps.push("evidence (EVD)".into());
         } else if matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
             && !m["evidence"].is_null()

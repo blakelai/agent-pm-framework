@@ -634,6 +634,41 @@ fn inherited_requirement_uses_only_its_parent_pin_and_verified_original() {
     )
     .unwrap();
     assert_eq!(w.read(req).unwrap(), packet.candidate);
+    let trace = pm_agent::traceability::trace(&Records::load(&w).unwrap(), "REQ-A").unwrap();
+    assert_eq!(trace["status"], "review_required");
+    let edge = trace["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == prd)
+        .unwrap();
+    assert_eq!(edge["pin"], "stale");
+    assert_eq!(edge["recorded"], m["sources"][0]["sha256"]);
+    assert_eq!(edge["current_sha256"], pin(prd)["sha256"]);
+    assert_ne!(edge["recorded"], edge["current_sha256"]);
+    let next = json!({"path":"05_Backlog/PBI-A.md","expected_hash":null,
+        "content":workspace::note(json!({"id":"PBI-A","type":"pbi","title":"New dependent work","language":"en","doc_status":"draft","delivery_status":"proposed","work_type":"feature","satisfies":["REQ-A"]}),"# New work\n\nAC-01: Check the statement.").unwrap(),
+        "citations":[{"path":req,"sha256":pin(req)["sha256"]}]});
+    let error = pm_agent::grounding::Packet::prepare(&w, &next).unwrap_err();
+    let diagnostic = format!("{error:#}");
+    assert_eq!(
+        diagnostic,
+        format!(
+            "Source changed. Recheck the original sources and review stale dependencies of {req} before 05_Backlog/PBI-A.md"
+        )
+    );
+    assert!(!w.path("05_Backlog/PBI-A.md").unwrap().exists());
+    let other = "04_Requirements/BRD-OTHER.md";
+    let other_text=workspace::note(json!({"id":"BRD-OTHER","type":"brd","title":"Separate work","language":"en","doc_status":"draft"}),"# Separate work").unwrap();
+    w.save_draft(
+        other,
+        &other_text,
+        None,
+        &[json!({"path":asset,"sha256":workspace::hash(w.read(&asset).unwrap().as_bytes())})],
+    )
+    .unwrap();
+    assert_eq!(records::read(&w, other).unwrap().metadata["version"], 1);
+    assert_eq!(w.read(req).unwrap(), packet.candidate);
     update(&w, brd, "version", json!(2));
     assert!(prepare().is_err());
 }

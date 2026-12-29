@@ -427,6 +427,63 @@ fn agent_document(path: &str) -> bool {
         ]
         .contains(&path)
 }
+fn missing_context(m: &Value) -> bool {
+    !truth(&m["contexts"])
+}
+
+pub(crate) fn glossary_for<'a>(records: &'a Records, name: &str) -> Result<Option<&'a Document>> {
+    ensure!(!name.trim().is_empty(), "Invalid glossary context");
+    let matching = |d: &&Document| d.kind == "glossary" && d.metadata["context"] == name;
+    let mut found = records.active.iter().filter(matching);
+    let first = found.next();
+    ensure!(
+        found.next().is_none() && !records.invalid.iter().map(|(d, _)| d).any(|d| matching(&d)),
+        "Ambiguous or invalid glossary {name}"
+    );
+    if let Some(doc) = first {
+        records.require_usable(&doc.path)?;
+    }
+    Ok(first)
+}
+
+#[derive(Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DraftField {
+    Contexts,
+    Evidence,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DraftGap {
+    pub code: &'static str,
+    pub field: DraftField,
+    pub repair: String,
+}
+
+// Only declared dependencies of this candidate. A valid inherited product
+// chain deliberately returns an empty slice from evidence_links.
+pub(crate) fn draft_gaps(records: &Records, d: &Document) -> Vec<DraftGap> {
+    let mut gaps = vec![];
+    if !matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
+        return gaps;
+    }
+    if missing_context(&d.metadata) {
+        gaps.push(DraftGap {
+            code:"CONTEXT",
+            field:DraftField::Contexts,
+            repair:"Read CONTEXT-MAP.md. Use write_draft to establish a glossary from verified project terminology if absent, then revise contexts with its context ID and cite the glossary. Leave unknown contexts unset until supported.".into(),
+        });
+    }
+    if let Err(e) = traceability::evidence_links(records, d) {
+        gaps.push(DraftGap {
+            code:"EVIDENCE_REQUIRED",
+            field:DraftField::Evidence,
+            repair:format!("{e:#}. Inspect the original and use pm evidence if needed. Resubmit write_draft with applicable EVD IDs in evidence and EVD plus original pins in citations, or repair the verified parent chain for PRD/REQ."),
+        });
+    }
+    gaps
+}
+
 fn context_names(m: &Value) -> Vec<&str> {
     m["contexts"]
         .as_array()
@@ -435,7 +492,12 @@ fn context_names(m: &Value) -> Vec<&str> {
         .filter_map(Value::as_str)
         .collect()
 }
-fn terminology(d: &Document, contexts: &BTreeMap<String, Glossary<'_>>, findings: &mut Findings) {
+fn terminology(
+    records: &Records,
+    d: &Document,
+    contexts: &BTreeMap<String, Glossary<'_>>,
+    findings: &mut Findings,
+) {
     let names = context_names(&d.metadata);
     let multi = names.iter().copied().collect::<BTreeSet<_>>().len() > 1;
     if multi {
@@ -448,6 +510,10 @@ fn terminology(d: &Document, contexts: &BTreeMap<String, Glossary<'_>>, findings
         .collect::<Vec<_>>()
         .join("\n");
     for name in names {
+        if let Err(error) = glossary_for(records, name) {
+            findings.error("CONTEXT", &d.path, error.to_string());
+            continue;
+        }
         let Some(glossary) = contexts.get(name) else {
             findings.error("CONTEXT", &d.path, format!("Unknown context: {name}"));
             continue;
@@ -1052,14 +1118,14 @@ fn inspect_record(
                     findings.error("OWNERSHIP", &d.path, "Specify the actual owner");
                 }
             }
-            if !truth(&m["contexts"]) {
+            if missing_context(m) {
                 findings.error(
                     "CONTEXT",
                     &d.path,
                     "Specify the applicable domain contexts using actual project glossary records",
                 );
             }
-        } else if !truth(&m["owner"]) || !truth(&m["contexts"]) {
+        } else if !truth(&m["owner"]) || missing_context(m) {
             findings.error("OWNERSHIP", &d.path, "Specify owner and contexts");
         }
         let evidence = findings
@@ -1115,7 +1181,7 @@ fn inspect_record(
                 }
             }
         }
-        terminology(d, contexts, findings);
+        terminology(records, d, contexts, findings);
         if kind == "pbi" {
             // A duplicate owner already has an identity error. Resolving
             // its labels would repeat that error once per criterion.

@@ -1011,15 +1011,10 @@ async fn deliver_under_hold(
                     )
                     .unwrap()
                 );
-                let mut qa = review.clone();
-                qa["assessments"]
-                    .as_array_mut()
-                    .unwrap()
-                    .truncate(if substitute.is_empty() { 4 } else { 5 });
+                let reviews_before = load().draft_reviews.len();
                 let start = load().history.len();
                 queue.lock().unwrap().extend([
                     tool("generic", "write_draft", generic),
-                    tool("unrelated", "submit_grounding_review", qa),
                     fixture_reply(protocol, "Pending.", vec![]),
                 ]);
                 run().await;
@@ -1028,7 +1023,15 @@ async fn deliver_under_hold(
                     "accepted unrelated unknown {substitute}"
                 );
                 let history = serde_json::to_string(&load().history[start..]).unwrap();
-                assert!(history.contains("Retain each held decision"), "{history}");
+                assert!(
+                    history.contains("PLAN_HOLD_SCOPE") && history.contains("revision_required"),
+                    "{history}"
+                );
+                assert_eq!(
+                    load().draft_reviews.len(),
+                    reviews_before,
+                    "unexpected reviewer request for {substitute}"
+                );
                 queue.lock().unwrap().clear();
             }
         }

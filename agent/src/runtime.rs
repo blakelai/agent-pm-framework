@@ -2254,6 +2254,26 @@ impl Runtime {
                             s.blocked_questions.push(b.path.clone());
                         }
                     }
+                    // A foreign hold belongs to its original session and takes
+                    // precedence over this candidate's repair suggestions.
+                    let local_scope = blocked.iter().all(|b| {
+                        s.questions
+                            .iter()
+                            .any(|q| q.is_pending() && q.path == b.path)
+                    });
+                    if local_scope
+                        && s.selection().is_none()
+                        && s.draft_preview.is_none()
+                        && let Ok(text) = &rendered
+                        && let Some(feedback) =
+                            source_refs::metadata_feedback(&self.workspace, &args, text)
+                                .unwrap_or_else(|error| Some(json!({"error":error.to_string()})))
+                    {
+                        record_tool(&mut s.history, &call, &feedback.to_string());
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
+                    }
                     if !blocked.is_empty() {
                         let first_discussion = self.interactive_chat
                             && !self.workspace.path(path)?.exists()
@@ -2263,14 +2283,12 @@ impl Runtime {
                                 .any(|pair| pair.target == path);
                         // Re-entry is confined to a previously reviewed draft identity in
                         // this session, and to its own still-open questions.
-                        if blocked.iter().all(|b| {
-                            s.questions
-                                .iter()
-                                .any(|q| q.is_pending() && q.path == b.path)
-                        }) && let Some(observation) = s.draft_reviews.iter().rev().find(|r| {
-                            r.packet.path == path
-                                && r.outcome == Some(grounding::ReviewOutcome::HumanDecision)
-                        }) && let Ok((meta, _)) = parse_note(&observation.packet.candidate)
+                        if local_scope
+                            && let Some(observation) = s.draft_reviews.iter().rev().find(|r| {
+                                r.packet.path == path
+                                    && r.outcome == Some(grounding::ReviewOutcome::HumanDecision)
+                            })
+                            && let Ok((meta, _)) = parse_note(&observation.packet.candidate)
                             && let (Some(id), Some(kind @ ("brd" | "plan"))) =
                                 (meta["id"].as_str(), meta["type"].as_str())
                         {
@@ -2335,6 +2353,11 @@ impl Runtime {
                             let identity = (id.to_owned(), kind.to_owned());
                             match self.scoped_packet(s, &args, &identity) {
                                 Ok(_) => provisional_identity = Some(identity),
+                                Err(error) if error.is::<grounding::MissingScopes>() => {
+                                    gate = error
+                                        .downcast_ref::<grounding::MissingScopes>()
+                                        .map(|e| e.feedback(path));
+                                }
                                 Err(error) => {
                                     gate = Some(
                                         json!({"status":"blocked_by_clarification","questions":blocked,"reason":error.to_string()}),
@@ -2447,11 +2470,11 @@ impl Runtime {
                             return Err(error.context("Review inputs changed. Restore them or discard pending and re-plan."));
                         }
                         Err(error) => {
-                            record_tool(
-                                &mut s.history,
-                                &call,
-                                &json!({"error":error.to_string()}).to_string(),
-                            );
+                            let feedback = error
+                                .downcast_ref::<grounding::MissingScopes>()
+                                .map(|e| e.feedback(args["path"].as_str().unwrap_or_default()))
+                                .unwrap_or_else(|| json!({"error":error.to_string()}));
+                            record_tool(&mut s.history, &call, &feedback.to_string());
                             s.pending.remove(0);
                             self.save(s)?;
                             continue;
@@ -2983,6 +3006,17 @@ impl Runtime {
                         .and_then(|r| sizing_check(&r.packet))
                     {
                         value["sizing_check"] = check;
+                    }
+                    if let Some(packet) = &reviewed_write
+                        && let Ok(d) =
+                            crate::records::parse_document(&packet.path, &packet.candidate)
+                        && matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
+                        && let Ok(records) = crate::records::Records::for_edit(&self.workspace)
+                    {
+                        let gaps = crate::validation::draft_gaps(&records, &d);
+                        if !gaps.is_empty() {
+                            value["readiness"] = json!({"stage":"downstream","status":"partial","path":packet.path,"gaps":gaps});
+                        }
                     }
                     value["native_revision"] = json!(true);
                     value["arguments_sha256"] = json!(hash(&serde_json::to_vec(&args)?));
@@ -3895,6 +3929,8 @@ impl Runtime {
                 session.bind_reviewed_criteria(w, &mut packet)?;
             }
             session.verify_split_dependencies(w, &packet, &args["citations"])?;
+            packet.plan_holds =
+                grounding::plan_holds(&packet, |path| session.held_remainder(path))?;
             Ok(packet)
         }
     }
