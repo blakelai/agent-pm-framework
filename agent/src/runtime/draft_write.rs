@@ -73,6 +73,7 @@ impl Session {
 
     pub(super) fn check_draft_support(
         &self,
+        w: &Workspace,
         call: &Call,
         packet: &grounding::Packet,
     ) -> Result<()> {
@@ -88,6 +89,7 @@ impl Session {
             "Missing supported review for this draft execution"
         );
         grounding::check_plan_holds(
+            w,
             packet,
             observation.review.as_ref().context("Missing review")?,
             |path| self.held_remainder(path),
@@ -151,7 +153,7 @@ impl Runtime {
         let args = serde_json::from_str(&call.arguments)?;
         let scopes = self.design_bindings(s, packet, &args)?;
         s.replay_support(packet, call.local_id(), &scopes)?;
-        s.check_draft_support(call, packet)
+        s.check_draft_support(&self.workspace, call, packet)
     }
 }
 

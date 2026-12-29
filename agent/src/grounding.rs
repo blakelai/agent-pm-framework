@@ -208,74 +208,263 @@ fn local_link(parent: &std::path::Path, dest: &str, wiki: bool) -> Option<(Strin
     Some((raw, lookup.to_str()?.to_owned(), search_by_suffix))
 }
 
+/// A claim is one physical review unit. Labels contribute to what the
+/// reviewer sees, but a witness must fit entirely in one outside run.
+#[derive(Default)]
+struct ClaimLine {
+    rendered: String,
+    outside: Vec<String>,
+    links: Vec<String>,
+    malformed: bool,
+}
+
+impl ClaimLine {
+    fn boundary(&mut self) {
+        self.outside.push(String::new());
+    }
+
+    fn mentions(&self, scope: &str) -> bool {
+        crate::markdown::heading_label(&self.rendered)
+            .contains(&crate::markdown::heading_label(scope))
+    }
+
+    fn witnesses(&self, scope: &str) -> bool {
+        !self.malformed
+            && self
+                .outside
+                .iter()
+                .map(|run| run.matches(scope).count())
+                .sum::<usize>()
+                == 1
+            && crate::markdown::heading_label(&self.rendered)
+                .matches(&crate::markdown::heading_label(scope))
+                .count()
+                == 1
+    }
+}
+
+#[derive(Default)]
+struct QuestionText {
+    lines: BTreeMap<usize, ClaimLine>,
+    targets: BTreeSet<String>,
+}
+
+/// Resolve each live destination by the same Vault rules used for citation
+/// enforcement. Recorded first-discussion review has no live namespace.
+struct LinkResolver<'a> {
+    workspace: Option<&'a Workspace>,
+    parent: &'a std::path::Path,
+    wiki_paths: Option<Vec<String>>,
+}
+
+impl LinkResolver<'_> {
+    fn resolve(&mut self, dest: &str, wiki: bool) -> Result<Option<String>> {
+        // A query is a URL suffix on a Markdown file link, not part of
+        // the Vault filename. Preserve the recorded lexical interpretation.
+        let dest = if self.workspace.is_some() && !wiki {
+            dest.split_once('?').map_or(dest, |(file, _)| file)
+        } else {
+            dest
+        };
+        let Some((raw, lookup, suffix)) = local_link(self.parent, dest, wiki) else {
+            return Ok(None);
+        };
+        let Some(w) = self.workspace else {
+            return Ok((!suffix).then(|| {
+                if wiki && !lookup.ends_with(".md") {
+                    format!("{lookup}.md")
+                } else {
+                    lookup
+                }
+            }));
+        };
+        if !wiki && (!lookup.ends_with(".md") || !w.path(&lookup)?.is_file()) {
+            return Ok(None);
+        }
+        if suffix && self.wiki_paths.is_none() {
+            let mut paths = vec![];
+            w.visit_documents(&[], |path, _| {
+                paths.push(path);
+                Ok(())
+            })?;
+            self.wiki_paths = Some(paths);
+        }
+        let candidates = if suffix {
+            self.wiki_paths.as_deref().unwrap_or_default()
+        } else {
+            &[]
+        };
+        Ok(
+            crate::records::resolve_file(w, &lookup, &raw, candidates.iter().map(String::as_str))
+                .ok(),
+        )
+    }
+}
+
+impl QuestionText {
+    fn parse(workspace: Option<&Workspace>, path: &str, body: &str) -> Result<Self> {
+        use pulldown_cmark::{Event, LinkType, Tag, TagEnd};
+        let mut resolver = LinkResolver {
+            workspace,
+            parent: std::path::Path::new(path)
+                .parent()
+                .context("Draft has no parent directory")?,
+            wiki_paths: None,
+        };
+        let prose = crate::markdown::Prose::new(body);
+        let mut offset = 0;
+        let mut starts = Vec::new();
+        for line in body.split_inclusive('\n') {
+            if !line.trim().is_empty() {
+                starts.push(offset);
+            }
+            offset += line.len();
+        }
+        let mut result = Self::default();
+        let mut image_depth = 0usize;
+        let mut link = None;
+        let mut label_visible = false;
+        for (event, range) in prose.parser().into_offset_iter() {
+            // Obsidian comments can make a visible token discontinuous in
+            // source. Count it for conflicts, but never splice it into proof.
+            let span = prose.source_range(range.clone());
+            let discontinuous = workspace.is_some() && span.is_none() && !range.is_empty();
+            let span = if discontinuous {
+                prose.source_range(range.start..range.start + 1)
+            } else {
+                span
+            };
+            let unit = span
+                .as_ref()
+                .map(|s| starts.partition_point(|p| *p <= s.start));
+            if discontinuous
+                && matches!(
+                    event,
+                    Event::Text(_) | Event::Code(_) | Event::Start(Tag::Link { .. })
+                )
+                && let Some(id) = unit
+            {
+                result.lines.entry(id).or_default().malformed = true;
+            }
+            let target = match &event {
+                Event::Start(Tag::Link {
+                    dest_url,
+                    link_type,
+                    ..
+                }) => resolver.resolve(dest_url, matches!(link_type, LinkType::WikiLink { .. }))?,
+                Event::Start(Tag::Image {
+                    dest_url,
+                    link_type: LinkType::WikiLink { .. },
+                    ..
+                }) => resolver.resolve(dest_url, true)?,
+                _ => None,
+            };
+            if let Some(path) = &target {
+                result.targets.insert(path.clone());
+            }
+            if workspace.is_some() {
+                match event {
+                    Event::Start(Tag::Image { .. }) => {
+                        if let Some(id) = unit {
+                            result.lines.entry(id).or_default().boundary();
+                        }
+                        image_depth += 1;
+                    }
+                    Event::End(TagEnd::Image) => {
+                        image_depth -= 1;
+                        continue;
+                    }
+                    _ => {}
+                }
+                if image_depth > 0 {
+                    continue;
+                }
+            }
+            match event {
+                Event::Start(Tag::Link { .. }) => {
+                    label_visible = false;
+                    link = Some((unit, target));
+                    if let Some(id) = unit {
+                        let line = result.lines.entry(id).or_default();
+                        line.boundary();
+                        if span.is_some_and(|s| body[s].contains('\n')) {
+                            line.malformed = true;
+                            if workspace.is_none() {
+                                link = Some((None, None));
+                            }
+                        }
+                    }
+                }
+                Event::End(TagEnd::Link) => {
+                    if let Some((Some(id), Some(path))) = link.take() {
+                        let line = result.lines.entry(id).or_default();
+                        line.malformed |= !label_visible || line.links.contains(&path);
+                        line.links.push(path);
+                    }
+                }
+                Event::Text(text) | Event::Code(text) => {
+                    if let Some(id) = unit {
+                        let line = result.lines.entry(id).or_default();
+                        line.rendered.push_str(&text);
+                        if link.is_some() {
+                            label_visible |= text.chars().any(|c| {
+                                c.is_alphanumeric()
+                                    && unicode_width::UnicodeWidthChar::width(c)
+                                        .is_some_and(|w| w > 0)
+                            });
+                        } else {
+                            if line.outside.is_empty() {
+                                line.boundary();
+                            }
+                            line.outside.last_mut().unwrap().push_str(&text);
+                        }
+                    }
+                }
+                Event::Html(_) | Event::InlineHtml(_) => {
+                    if let (Some(id), Some(s)) = (unit, span) {
+                        for n in id..=starts.partition_point(|p| *p < s.end) {
+                            result.lines.entry(n).or_default().malformed = true;
+                        }
+                    }
+                }
+                Event::Start(Tag::TableCell)
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_)
+                | Event::FootnoteReference(_) => {
+                    if let Some(id) = unit {
+                        result.lines.entry(id).or_default().boundary();
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(result)
+    }
+}
+
 /// Links identify local records but do not pin their bytes for the evidence reviewer.
 fn check_question_links(
     w: &Workspace,
     candidate_path: &str,
     body: &str,
     sources: &BTreeMap<String, Source>,
-) -> Result<()> {
+) -> Result<QuestionText> {
     use crate::records;
-    use pulldown_cmark::{Event, LinkType, Tag};
     use std::path::Path;
-    let parent = Path::new(candidate_path)
-        .parent()
-        .context("Draft has no parent directory")?;
-    let prose = crate::markdown::Prose::new(body);
-    let mut wiki_paths = None;
-    for event in prose.parser() {
-        let (dest, wiki) = match event {
-            Event::Start(Tag::Link {
-                dest_url,
-                link_type,
-                ..
-            }) => (dest_url, matches!(link_type, LinkType::WikiLink { .. })),
-            Event::Start(Tag::Image {
-                dest_url,
-                link_type: LinkType::WikiLink { .. },
-                ..
-            }) => (dest_url, true),
-            _ => continue,
-        };
-        let Some((raw, lookup, search_by_suffix)) = local_link(parent, &dest, wiki) else {
-            continue;
-        };
-        let lookup = lookup.as_str();
-        if !wiki && (!lookup.ends_with(".md") || !w.path(lookup)?.is_file()) {
-            continue;
-        }
-        // Only unqualified Wiki links search the Vault by suffix. Explicit relative and
-        // root-relative links must identify the exact file, including an implicit .md.
-        let candidates = if search_by_suffix {
-            if wiki_paths.is_none() {
-                let mut paths = Vec::new();
-                w.visit_documents(&[], |path, _| {
-                    paths.push(path);
-                    Ok(())
-                })?;
-                wiki_paths = Some(paths);
-            }
-            wiki_paths.as_deref().unwrap_or_default()
-        } else {
-            &[]
-        };
-        let Ok(target) =
-            records::resolve_file(w, lookup, &raw, candidates.iter().map(String::as_str))
-        else {
-            continue;
-        };
-        let path = Path::new(&target);
+    let text = QuestionText::parse(Some(w), candidate_path, body)?;
+    for target in &text.targets {
+        let path = Path::new(target);
         if path.parent() == Some(Path::new("07_Decisions"))
             && target.ends_with(".md")
-            && !sources.contains_key(&target)
-            && records::read(w, &target)?.kind == "question"
+            && !sources.contains_key(target)
+            && records::read(w, target)?.kind == "question"
         {
             anyhow::bail!(
                 "Existing local Question linked without a pinned citation: {target}. Cite its read_document source_ref. An open question is not an answer. For a published decision, also read and cite the verified conclusion section. Use read_document to inspect this record and retry with its current path and SHA256 alongside the original sources. The operator need not supply the file. Its scope, answer and resolution still require separate evidence."
             );
         }
     }
-    Ok(())
+    Ok(text)
 }
 
 fn requirement_evidence<'a>(
@@ -699,6 +888,7 @@ impl Packet {
         args: &Value,
         identity: &(String, String),
         first: Option<&crate::runtime::FirstDiscussion>,
+        remainder: impl Fn(&str) -> Option<String>,
     ) -> Result<Self> {
         let path = tools::string(args, "path")?;
         let citations = args["citations"].as_array().context("Missing citations")?;
@@ -1009,7 +1199,7 @@ impl Packet {
         }
         let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
         meta["pending_decisions"] = json!(entries);
-        let mut packet = Self::from_candidate(
+        let (mut packet, text) = Self::candidate_with_links(
             w,
             args,
             crate::draft_lifecycle::prepare(
@@ -1036,10 +1226,19 @@ impl Packet {
                 "A verified conclusion section is required"
             );
         }
+        packet.plan_holds = plan_holds(&packet, &text, remainder)?;
         Ok(packet)
     }
 
     pub(crate) fn from_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
+        Ok(Self::candidate_with_links(w, args, candidate)?.0)
+    }
+
+    fn candidate_with_links(
+        w: &Workspace,
+        args: &Value,
+        candidate: String,
+    ) -> Result<(Self, QuestionText)> {
         let path = tools::string(args, "path")?;
         let citations = args["citations"].as_array().context("Missing citations")?;
         let mut pending: VecDeque<(usize, String, String)> = citations
@@ -1249,7 +1448,7 @@ impl Packet {
                 &crate::records::parse_document(path, &candidate)?,
             )?;
         }
-        check_question_links(w, path, &body, &sources)?;
+        let text = check_question_links(w, path, &body, &sources)?;
         let packet = Self {
             plan_holds: vec![],
             resolved_answers,
@@ -1265,7 +1464,7 @@ impl Packet {
             archive_pins,
         };
         check_upstream_pins(w, &meta, &packet, citations)?;
-        Ok(packet)
+        Ok((packet, text))
     }
     // Use the same canonical, pinned question/asset pair as independent_quote.
     // The two HTML delimiters are navigation, never part of a decision.
@@ -2062,17 +2261,18 @@ fn parse_for(
 
 // This is a write invariant. Historical review replay still checks the
 // original response against the original packet, without granting a new save.
-pub(crate) fn plan_holds(
+fn plan_holds(
     packet: &Packet,
+    text: &QuestionText,
     remainder: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<PlanHold>> {
-    let (meta, body) = parse_note(&packet.candidate)?;
+    let (meta, _) = parse_note(&packet.candidate)?;
     if meta.get("pending_decisions").is_some()
         && standalone_discussion(&meta, &packet.path)
         && !packet.first_discussion()
         && packet.partial_line.is_none()
     {
-        return deferred_units(packet, &meta, &body, None, Some(&remainder));
+        return deferred_units(packet, &meta, text, None, Some(&remainder));
     }
     Ok(vec![])
 }
@@ -2122,11 +2322,17 @@ fn missing_unknown(holds: &[PlanHold], review: &Review) -> Vec<usize> {
 }
 
 pub(crate) fn check_plan_holds(
+    w: &Workspace,
     packet: &Packet,
     review: &Review,
     remainder: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
-    let holds = plan_holds(packet, remainder)?;
+    let (meta, body) = parse_note(&packet.candidate)?;
+    if !standalone_discussion(&meta, &packet.path) || meta.get("pending_decisions").is_none() {
+        return Ok(());
+    }
+    let text = QuestionText::parse(Some(w), &packet.path, &body)?;
+    let holds = plan_holds(packet, &text, remainder)?;
     ensure!(
         missing_unknown(&holds, review).is_empty(),
         "Retain each held decision on its own unknown line. Include the exact outstanding scope outside its visible Question link."
@@ -2141,114 +2347,16 @@ type HeldRemainder<'a> = dyn Fn(&str) -> Option<String> + 'a;
 fn deferred_units(
     packet: &Packet,
     metadata: &Value,
-    body: &str,
+    text: &QuestionText,
     first_review: Option<&Review>,
     standalone: Option<&HeldRemainder<'_>>,
 ) -> Result<Vec<PlanHold>> {
     let mut holds = vec![];
-    use pulldown_cmark::{Event, Tag};
-    let parent = std::path::Path::new(&packet.path)
-        .parent()
-        .context("Draft has no parent directory")?;
-    let prose = crate::markdown::Prose::new(body);
-    // review_units numbers nonempty body lines, including headings.
-    let mut offset = 0;
-    let mut starts = Vec::new();
-    for line in body.split_inclusive('\n') {
-        if !line.trim().is_empty() {
-            starts.push(offset);
+    let mut linked = BTreeMap::<&str, BTreeSet<usize>>::new();
+    for (&id, line) in &text.lines {
+        for path in &line.links {
+            linked.entry(path).or_default().insert(id);
         }
-        offset += line.len();
-    }
-    let mut linked = BTreeMap::<String, BTreeSet<usize>>::new();
-    let mut visible = BTreeMap::<usize, String>::new();
-    let mut rendered = BTreeMap::<usize, String>::new();
-    let mut ambiguous = BTreeMap::<String, BTreeSet<usize>>::new();
-    let mut in_link = false;
-    let mut raw_html = BTreeSet::new();
-    let mut image_depth = 0usize;
-    let mut link_target: Option<(String, usize)> = None;
-    let mut label_visible = false;
-    for (event, range) in prose.parser().into_offset_iter() {
-        // Image descriptions are alternative text, including any nested
-        // Markdown. Neither a premise nor a link label can come from them.
-        if standalone.is_some() {
-            match &event {
-                Event::Start(Tag::Image { .. }) => image_depth += 1,
-                Event::End(pulldown_cmark::TagEnd::Image) => image_depth -= 1,
-                _ => {}
-            }
-            if image_depth > 0 {
-                continue;
-            }
-        }
-        match &event {
-            Event::Start(Tag::Link { .. }) => {
-                in_link = true;
-                label_visible = false;
-                link_target = None;
-            }
-            Event::End(pulldown_cmark::TagEnd::Link) => {
-                in_link = false;
-                if let Some((path, unit)) = link_target.take() {
-                    let first = linked.entry(path.clone()).or_default().insert(unit);
-                    if !label_visible || !first {
-                        ambiguous.entry(path).or_default().insert(unit);
-                    }
-                }
-            }
-            Event::Text(text) | Event::Code(text) if in_link => {
-                if let Some(span) = prose.source_range(range.clone()) {
-                    let unit = starts.partition_point(|offset| *offset <= span.start);
-                    rendered.entry(unit).or_default().push_str(text);
-                }
-                label_visible |= text.chars().any(|c| {
-                    c.is_alphanumeric()
-                        && unicode_width::UnicodeWidthChar::width(c).is_some_and(|w| w > 0)
-                });
-            }
-            // Only plain Markdown can establish the required visible unit.
-            // Do not attempt to infer presentation from HTML attributes.
-            Event::Html(_) | Event::InlineHtml(_) if standalone.is_some() => {
-                if let Some(span) = prose.source_range(range.clone()) {
-                    raw_html.extend(
-                        starts.partition_point(|offset| *offset <= span.start)
-                            ..=starts.partition_point(|offset| *offset < span.end),
-                    );
-                }
-            }
-            Event::Text(text) | Event::Code(text) if standalone.is_some() => {
-                if let Some(span) = prose.source_range(range.clone()) {
-                    let unit = starts.partition_point(|offset| *offset <= span.start);
-                    visible.entry(unit).or_default().push_str(text);
-                    rendered.entry(unit).or_default().push_str(text);
-                }
-            }
-            _ => {}
-        }
-        let Event::Start(Tag::Link {
-            dest_url,
-            link_type,
-            ..
-        }) = event
-        else {
-            continue;
-        };
-        let Some(span) = prose.source_range(range) else {
-            continue;
-        };
-        if body[span.clone()].contains('\n') {
-            continue;
-        }
-        let wiki = matches!(link_type, pulldown_cmark::LinkType::WikiLink { .. });
-        let Some((_, mut path, false)) = local_link(parent, &dest_url, wiki) else {
-            continue;
-        };
-        if wiki && !path.ends_with(".md") {
-            path.push_str(".md");
-        }
-        let unit = starts.partition_point(|offset| *offset <= span.start);
-        link_target = Some((path, unit));
     }
     let unknown: BTreeSet<_> = first_review
         .into_iter()
@@ -2280,15 +2388,11 @@ fn deferred_units(
             // Count occurrences before checking whether a line can witness
             // the hold. A malformed second mention still conflicts with it.
             let linked_scope_units = linked
-                .get(&source.path)
+                .get(source.path.as_str())
                 .into_iter()
                 .flatten()
                 .copied()
-                .filter(|unit| {
-                    [&visible, &rendered]
-                        .iter()
-                        .any(|lines| lines.get(unit).is_some_and(|line| line.contains(&scope)))
-                })
+                .filter(|unit| text.lines[unit].mentions(&scope))
                 .collect();
             holds.push(PlanHold {
                 id: id.into(),
@@ -2298,7 +2402,7 @@ fn deferred_units(
                 required_classification: Classification::Unknown,
                 require_empty_evidence_per_unit: true,
             });
-        } else if let Some(units) = linked.get(&source.path) {
+        } else if let Some(units) = linked.get(source.path.as_str()) {
             if units.is_disjoint(&unknown) {
                 return Err(anyhow::Error::new(protocol::Location::Deferred(
                     units.iter().copied().take(16).collect(),
@@ -2320,16 +2424,10 @@ fn deferred_units(
             let [unit] = h.linked_scope_units.as_slice() else {
                 return true;
             };
-            raw_html.contains(unit)
-                || ambiguous
-                    .get(&h.path)
-                    .is_some_and(|units| units.contains(unit))
-                || visible
-                    .get(unit)
-                    .is_none_or(|line| line.matches(&h.scope).count() != 1)
-                || linked.iter().any(|(path, ids)| {
+            let line = &text.lines[unit];
+            !line.witnesses(&h.scope)
+                || line.links.iter().any(|path| {
                     path != &h.path
-                        && ids.contains(unit)
                         && packet
                             .sources
                             .iter()
@@ -2803,7 +2901,8 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         "Ground a conditional premise in the verified published decision section for the affected work"
     );
     if first {
-        deferred_units(packet, &metadata, &body, Some(&review), None)?;
+        let text = QuestionText::parse(None, &packet.path, &body)?;
+        deferred_units(packet, &metadata, &text, Some(&review), None)?;
     }
     ensure!(
         !(standalone || first)
@@ -3275,7 +3374,83 @@ mod first_discussion_replay {
     }
 
     #[test]
+    fn rendered_question_identity_and_contiguous_witness_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Workspace::at(dir.path().to_owned());
+        let target = "07_Decisions/QUESTION-1.md";
+        std::fs::create_dir(w.path("07_Decisions").unwrap()).unwrap();
+        std::fs::create_dir(w.path("09_Operations").unwrap()).unwrap();
+        std::fs::write(w.path(target).unwrap(), "test").unwrap();
+        let parse =
+            |body: &str| QuestionText::parse(Some(&w), "09_Operations/PLAN.md", body).unwrap();
+        let scope = "Delivery order?";
+        for link in [
+            "[[07_Decisions/QUESTION-1.md]]",
+            "[[QUESTION-1]]",
+            "[[QUESTION-1.md|Pending]]",
+            "[[../07_Decisions/QUESTION-1]]",
+            "[Pending](../07_Decisions/QUESTION-1.md \"Details\")",
+            "[Pending](../07_Decisions/%51UESTION-1.md#heading)",
+            "[Pending](/07_Decisions/QUESTION-1.md)",
+            "[Pending](../07_Decisions/QUESTION-1.md?view=1#heading)",
+        ] {
+            for (words, mentions, witness) in [
+                (scope, true, true),
+                ("**Delivery** order?", true, true),
+                ("Delivery order\\?", true, true),
+                ("Delivery  order?", true, false),
+                ("Delivery\torder?", true, false),
+                ("Delivery&nbsp;order?", true, false),
+                ("Delivery %%hidden%%order?", true, false),
+                ("Delivery order? <br>", true, false),
+                ("Delivery order? Delivery  order?", true, false),
+                ("Manual promotion only.", false, false),
+            ] {
+                let body = format!("{words} {link}");
+                let text = parse(&body);
+                let line = &text.lines[&1];
+                assert_eq!(line.links, [target], "{body}");
+                assert_eq!(
+                    (line.mentions(scope), line.witnesses(scope)),
+                    (mentions, witness),
+                    "{body}"
+                );
+            }
+        }
+        for body in [
+            "Delivery [approved](../07_Decisions/QUESTION-1.md)order?",
+            "[Delivery order?](../07_Decisions/QUESTION-1.md)",
+            "Delivery [order?](../07_Decisions/QUESTION-1.md)",
+            "Delivery order? [](../07_Decisions/QUESTION-1.md)",
+            "Delivery order? [[QUESTION-1]] [[07_Decisions/QUESTION-1.md]]",
+        ] {
+            let text = parse(body);
+            let line = &text.lines[&1];
+            assert!(
+                line.links.contains(&target.to_owned()) && !line.witnesses(scope),
+                "{body}"
+            );
+        }
+        std::fs::write(w.path("09_Operations/QUESTION-1.md").unwrap(), "other").unwrap();
+        assert!(
+            parse("Delivery order? [[QUESTION-1]]").lines[&1]
+                .links
+                .is_empty()
+        );
+        assert_eq!(
+            parse("Delivery order? [[07_Decisions/QUESTION-1.md]]").lines[&1].links,
+            [target]
+        );
+    }
+
+    #[test]
     fn standalone_three_scopes_require_independent_unknown_units() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Workspace::at(dir.path().to_owned());
+        std::fs::create_dir(w.path("07_Decisions").unwrap()).unwrap();
+        let parse = |p: &Packet| {
+            QuestionText::parse(Some(&w), &p.path, &parse_note(&p.candidate).unwrap().1).unwrap()
+        };
         let (mut packet, mut review) = recorded();
         packet.path = "09_Operations/PLAN-CLASS.md".into();
         for answer in packet.resolved_answers.values_mut() {
@@ -3300,6 +3475,7 @@ mod first_discussion_replay {
                 scope,
             )
             .unwrap();
+            std::fs::write(w.path(&path).unwrap(), &content).unwrap();
             let sha256 = hash(content.as_bytes());
             pending.push(json!({"id":id,"question_sha256":sha256,"question":scope}));
             packet.sources.push(Source {
@@ -3315,7 +3491,7 @@ mod first_discussion_replay {
             &body.replace("Waiting list status and notifications?", "Notify?"),
         )
         .unwrap();
-        let err = plan_holds(&packet, |_| None).unwrap_err();
+        let err = plan_holds(&packet, &parse(&packet), |_| None).unwrap_err();
         assert_eq!(
             err.downcast_ref::<MissingScopes>().unwrap().0[0].id,
             "QUESTION-HOLD-0"
@@ -3332,7 +3508,7 @@ mod first_discussion_replay {
                 &body.replace(link, &format!("{link} {extra}")),
             )
             .unwrap();
-            let err = plan_holds(&packet, |_| None).unwrap_err();
+            let err = plan_holds(&packet, &parse(&packet), |_| None).unwrap_err();
             let hold = &err.downcast_ref::<MissingScopes>().unwrap().0[0];
             assert_eq!(hold.id, "QUESTION-HOLD-0");
             assert_eq!(hold.linked_scope_units, [9]);
@@ -3340,7 +3516,7 @@ mod first_discussion_replay {
         packet.candidate = crate::workspace::note(meta, &body).unwrap();
         packet.candidate_sha256 = hash(packet.candidate.as_bytes());
         packet.units = review_units(&packet.candidate).unwrap();
-        packet.plan_holds = plan_holds(&packet, |_| None).unwrap();
+        packet.plan_holds = plan_holds(&packet, &parse(&packet), |_| None).unwrap();
         review["checked_sources"] = json!((1..=packet.sources.len()).collect::<Vec<_>>());
         let mut rows = vec![];
         for i in 1..=11 {
@@ -3403,7 +3579,7 @@ mod first_discussion_replay {
                 historical.fingerprint().unwrap()
             );
             format.decode(&restored, input).unwrap();
-            check_plan_holds(&packet, &accepted, |_| None).unwrap();
+            check_plan_holds(&w, &packet, &accepted, |_| None).unwrap();
             assert_eq!(accepted.assessments[1].applies_decisions.len(), 1);
         }
     }

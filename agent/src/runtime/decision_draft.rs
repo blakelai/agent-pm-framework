@@ -600,7 +600,7 @@ impl Selection {
             // Rebuild the preview and its guidance with the candidate staged.
             // Register dispatch only after all checks, before the atomic rename.
             preview.ensure_current(rt, call, args, s)?;
-            s.check_draft_support(call, &packet)?;
+            s.check_draft_support(&rt.workspace, call, &packet)?;
             rt.validate_selected_guidance(s)?;
             begin()
         };

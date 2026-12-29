@@ -2788,7 +2788,9 @@ impl Runtime {
                         selection.check_write(&self.workspace, s, &args)?;
                     }
                     if let Err(error) =
-                        grounding::check_plan_holds(&packet, &review, |path| s.held_remainder(path))
+                        grounding::check_plan_holds(&self.workspace, &packet, &review, |path| {
+                            s.held_remainder(path)
+                        })
                     {
                         record_tool(
                             &mut s.history,
@@ -3936,13 +3938,14 @@ impl Runtime {
             } else {
                 None
             };
-            let mut packet = grounding::Packet::provisional(w, args, identity, pair.as_ref())?;
+            let mut packet =
+                grounding::Packet::provisional(w, args, identity, pair.as_ref(), |path| {
+                    session.held_remainder(path)
+                })?;
             if identity.1 == "testcase" {
                 session.bind_reviewed_criteria(w, &mut packet)?;
             }
             session.verify_split_dependencies(w, &packet, &args["citations"])?;
-            packet.plan_holds =
-                grounding::plan_holds(&packet, |path| session.held_remainder(path))?;
             Ok(packet)
         }
     }

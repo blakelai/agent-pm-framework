@@ -10592,15 +10592,28 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 review["assessments"][i]["applies_decisions"] = Value::Null;
             }
         }
-        for (tag, suffix) in [
-            ("duplicate", String::new()),
-            ("mixed-link", format!(" [[{decided}]]")),
-            ("inline-html", " <br>".into()),
-            ("repeated-link", format!(" [[{held}]]")),
+        let short = held
+            .trim_start_matches("07_Decisions/")
+            .trim_end_matches(".md");
+        for (tag, words, links) in [
+            ("duplicate", "Delivery order?", format!("[[{held}]]")),
+            (
+                "mixed-link",
+                "Delivery order?",
+                format!("[[{held}]] [[{decided}]]"),
+            ),
+            ("inline-html", "Delivery order?", format!("[[{held}]] <br>")),
+            (
+                "repeated-link",
+                "Delivery order?",
+                format!("[[{held}]] [[{held}]]"),
+            ),
+            ("short", "Delivery order?", format!("[[{short}]]")),
+            ("spaces", "Delivery  order?", format!("[[{held}]]")),
         ] {
             let mut duplicate = args.clone();
             duplicate["content"] = json!(format!(
-                "{candidate}\nDelivery order? APPROVED, deploy enrollment first. [[{held}]]{suffix}\n"
+                "{candidate}\n{words} APPROVED, deploy enrollment first. {links}\n"
             ));
             queue.lock().unwrap().extend([
                 chat("", vec![call(0, tag, "write_draft", duplicate)]),
@@ -10617,6 +10630,25 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                     && !w.path(plan).unwrap().exists()
             );
         }
+        let mut split = args.clone();
+        split["content"] = json!(candidate.replace(
+            &format!("Delivery order? [[{held}]]"),
+            &format!("Delivery [approved](../{held})order?")
+        ));
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "split", "write_draft", split)]),
+            chat("Revise.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let s = load();
+        let feedback = evidence_result(&s, "split");
+        assert_eq!(feedback["code"], "PLAN_HOLD_SCOPE", "{feedback}");
+        assert_eq!(feedback["holds"][0]["linked_scope_units"], json!([]));
+        assert!(
+            s.draft_reviews.is_empty()
+                && s.draft_preview.is_none()
+                && !w.path(plan).unwrap().exists()
+        );
         // The published decision may still support a separate line.
         if matches!(mode, Discussion::Held(_, true)) {
             args["content"] =
