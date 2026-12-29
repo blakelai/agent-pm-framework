@@ -121,18 +121,10 @@ impl Packet {
     ) -> Result<()> {
         let policy = if self.fingerprint()? == digest {
             &CURRENT
-        } else if self.preview_digest(digest)? {
-            &historical::STAGE_TWO
-        } else if self.reviewed_ac_lines.is_empty()
-            && self.digest_with(&historical::STAGE_ONE)? == digest
-        {
-            &historical::STAGE_ONE
         } else {
-            ensure!(
-                self.reviewed_ac_lines.is_empty() && self.digest_with(&historical::V029)? == digest,
-                "Unrecognized historical source policy"
-            );
-            &historical::V029
+            self.previous_policy(digest)?
+                .context("Unrecognized historical source policy")?
+                .text()
         };
         ensure!(
             observations
@@ -342,15 +334,12 @@ impl Observation {
         );
         let review = self.review.as_ref().context("Missing completed review")?;
         let policy = if self.state == "completed"
-            && self.packet.preview_digest(&self.packet_sha256)?
-            && packet.preview_digest(&self.packet_sha256)?
+            && parse_note(&packet.candidate).is_ok_and(|(m, _)| m["type"] == "testcase")
+            && packet.fingerprint()? != self.packet_sha256
+            && let Some(family) = self.packet.previous_policy(&self.packet_sha256)?
+            && packet.previous_policy(&self.packet_sha256)? == Some(family)
         {
-            Interpretation::CompletedPreview
-        } else if self.state == "completed"
-            && self.packet.stage_one_tc_digest(&self.packet_sha256)?
-            && packet.stage_one_tc_digest(&self.packet_sha256)?
-        {
-            Interpretation::CompletedStageOne
+            family.interpretation()
         } else {
             Interpretation::Current
         };

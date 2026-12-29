@@ -66,9 +66,27 @@ fn case_basis(
     )
 }
 
+pub(crate) fn actual_record(d: &Document) -> bool {
+    crate::source_navigation::visible(&d.path)
+        && matches!(
+            d.metadata.get("simulation"),
+            None | Some(Value::Bool(false))
+        )
+}
+
 fn proof(docs: Vec<Document>) -> Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
+    let mut ids = BTreeSet::new();
     for d in docs {
+        ensure!(
+            actual_record(&d)
+                && !d.kind.trim().is_empty()
+                && d.id
+                    .as_deref()
+                    .is_some_and(|id| records::identifier(id).is_ok())
+                && ids.insert(d.id.clone()),
+            "Provide actual, visible execution evidence with distinct IDs"
+        );
         ensure!(
             !matches!(
                 d.kind.as_str(),
@@ -118,8 +136,8 @@ mod frozen;
 use frozen::FrozenCase;
 
 /// Compute the expected identity once per selected case. A frozen event
-/// carries its own membership. Only legacy events use the outer case list
-/// and token set for membership. Neither path examines the outcome or proof.
+/// carries its own membership. Outer membership survives lost or damaged
+/// scope, independently of whether legacy proof can authorize a pass.
 pub(super) struct Identity {
     frozen: Option<FrozenCase>,
     legacy: BTreeSet<String>,
@@ -186,49 +204,118 @@ impl Identity {
             legacy: required,
         })
     }
-    pub(super) fn relevance(&self, r: &Records, tc: &Document, m: &Value) -> Relevance {
-        if let Some(scope) = m.get("execution_scope") {
-            let Some(expected) = &self.frozen else {
-                return Relevance::Disjoint;
-            };
-            let id = tc.id.as_deref().unwrap();
-            if let Some(saved) = scope["cases"].get(id) {
-                return FrozenCase::parse(saved)
-                    .map_or(Relevance::Uncertain, |actual| expected.compare(&actual));
-            }
-            // A damaged inner roster cannot erase an explicit membership.
-            if m["cases"].as_array().is_some_and(|rows| {
-                rows.iter()
-                    .filter_map(Value::as_str)
-                    .any(|raw| raw == id || r.resolve_path(raw).is_ok_and(|path| path == tc.path))
-            }) {
-                return Relevance::Uncertain;
-            }
-        } else if !self.legacy.is_empty()
-            && m["requirement_versions"]
-                .as_array()
-                .is_some_and(|versions| {
-                    self.legacy
-                        .iter()
-                        .all(|token| versions.contains(&json!(token)))
-                })
-        {
-            return Relevance::Exact;
+    pub(super) fn relevance(&self, r: &Records, tc: &Document, m: &Value) -> Result<Relevance> {
+        let id = tc.id.as_deref().unwrap();
+        if let Some(saved) = m["execution_scope"]["cases"].get(id) {
+            return Ok(match &self.frozen {
+                Some(expected) => FrozenCase::parse(saved)
+                    .map_or(Relevance::Uncertain, |actual| expected.compare(&actual)),
+                None => Relevance::Uncertain,
+            });
         }
-        Relevance::Disjoint
+        let named = |raw: &str| raw == id || r.resolve_path(raw).is_ok_and(|path| path == tc.path);
+        // With neither roster intact, surviving REQ tokens can still
+        // implicate this case. They cannot establish positive membership.
+        let inner_empty = m["execution_scope"]["cases"]
+            .as_object()
+            .is_none_or(|map| map.is_empty());
+        let rows = m["cases"].as_array();
+        if inner_empty
+            && rows.is_none_or(|items| !items.iter().any(Value::is_string))
+            && m["requirement_versions"].as_array().is_some_and(|tokens| {
+                tokens.iter().filter_map(Value::as_str).any(|token| {
+                    self.legacy.contains(token)
+                        || self
+                            .frozen
+                            .as_ref()
+                            .is_some_and(|case| case.requirements.contains(token))
+                })
+            })
+        {
+            return Ok(Relevance::Uncertain);
+        }
+        let Some(rows) = rows else {
+            return Ok(if m["cases"].as_str().is_some_and(named) {
+                Relevance::Uncertain
+            } else {
+                Relevance::Disjoint
+            });
+        };
+        if !rows.iter().filter_map(Value::as_str).any(named) {
+            return Ok(Relevance::Disjoint);
+        }
+        if m.get("execution_scope").is_some() || self.legacy.is_empty() {
+            return Ok(Relevance::Uncertain);
+        }
+        let Some(versions) = m["requirement_versions"].as_array() else {
+            return Ok(Relevance::Uncertain);
+        };
+        ensure!(
+            versions.iter().all(Value::is_string),
+            "Requirement version token must be a string"
+        );
+        if self
+            .legacy
+            .iter()
+            .all(|token| versions.contains(&json!(token)))
+        {
+            return Ok(Relevance::Exact);
+        }
+        Ok(
+            if frozen::unique_tokens(&m["requirement_versions"])
+                .is_ok_and(|tokens| !tokens.is_empty())
+            {
+                Relevance::Disjoint
+            } else {
+                Relevance::Uncertain
+            },
+        )
     }
 }
 
-pub(super) fn valid_proof(r: &Records, run: &Document) -> bool {
+pub(super) fn time(m: &Value) -> Option<DateTime<FixedOffset>> {
+    DateTime::parse_from_rfc3339(m["executed_at"].as_str()?).ok()
+}
+
+pub(crate) fn actual_metadata(m: &Value) -> bool {
+    time(m).is_some()
+        && matches!(m["result"].as_str(), Some("passed" | "failed" | "blocked"))
+        && ["executed_by", "environment", "build"]
+            .iter()
+            .all(|key| m[key].as_str().is_some_and(|s| !s.trim().is_empty()))
+}
+
+pub(crate) fn valid_proof(r: &Records, run: &Document, usage: ProofUse) -> bool {
     let m = &run.metadata;
     let Ok(docs) = r.targets(m.get("evidence"), &[]) else {
         return false;
     };
+    if usage == ProofUse::Recorded && m.get("execution_scope").is_none() {
+        return !docs.is_empty()
+            && ["executed_by", "environment", "build"]
+                .iter()
+                .all(|k| truth(&m[k]));
+    }
+    if !actual_record(run)
+        || !actual_metadata(m)
+        || run
+            .id
+            .as_deref()
+            .is_none_or(|id| records::identifier(id).is_err())
+    {
+        return false;
+    }
+    let Ok(pins) = proof(docs) else {
+        return false;
+    };
     match m.get("execution_scope") {
-        None => !docs.is_empty(),
-        Some(scope) => {
-            validate(m).is_ok() && proof(docs).is_ok_and(|pins| json!(pins) == scope["evidence"])
+        None => {
+            Relation::Cases
+                .targets(r, run)
+                .is_ok_and(|cases| !cases.is_empty())
+                && frozen::unique_tokens(&m["requirement_versions"]).is_ok_and(|v| !v.is_empty())
         }
+        Some(scope) => validate(m).is_ok() && json!(pins) == scope["evidence"],
     }
 }
 
@@ -237,7 +324,8 @@ pub(super) fn valid_proof(r: &Records, run: &Document) -> bool {
 pub(crate) fn validate(m: &Value) -> Result<()> {
     let scope = &m["execution_scope"];
     ensure!(
-        scope["schema"] == 1
+        scope.as_object().is_some_and(|fields| fields.len() == 4)
+            && scope["schema"] == 1
             && scope["build"] == m["build"]
             && scope["build"]
                 .as_str()

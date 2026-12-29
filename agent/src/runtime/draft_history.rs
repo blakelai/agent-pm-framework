@@ -731,8 +731,13 @@ impl Session {
 mod publication_window_tests {
     use super::*;
     #[test]
+    // Synthetic completed observations from the f321581 release and
+    // two previews. Session::completed_dispatch independently authenticates
+    // the reservation before supported_candidate can use this response.
     fn completed_preview_receipts_replay_only_as_history() {
         for bytes in [
+            include_str!("../../tests/fixtures/f321581-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/f321581-Responses.json"),
             include_str!("../../tests/fixtures/2a83bd7-ChatCompletions.json"),
             include_str!("../../tests/fixtures/2a83bd7-Responses.json"),
             include_str!("../../tests/fixtures/205bfb7-ChatCompletions.json"),
@@ -745,7 +750,7 @@ mod publication_window_tests {
             assert!(valid(&r));
             assert_ne!(r.packet.fingerprint().unwrap(), r.packet_sha256);
             assert!(r.packet.review_step(&[&r], &[], 0).is_err());
-            for mutation in 0..6 {
+            for mutation in 0..9 {
                 let mut x = r.clone();
                 match mutation {
                     0 if x.packet.reviewed_ac_lines.is_empty() => {
@@ -760,6 +765,11 @@ mod publication_window_tests {
                     2 => x.response = None,
                     3 => x.state = "started".into(),
                     4 => x.packet.sources[0].content.push('!'),
+                    5 => x.terminal.as_mut().unwrap().transport.completed = false,
+                    6 => x.review.as_mut().unwrap().assessments[0]
+                        .rationale
+                        .push('!'),
+                    7 => x.response.as_mut().unwrap()["calls"][0]["arguments"] = json!("{}"),
                     _ => x.packet.candidate.push(' '),
                 }
                 assert!(!valid(&x));

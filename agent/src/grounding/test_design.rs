@@ -10,7 +10,7 @@ pub(super) fn eligible(
     decision: &Decision,
     policy: Interpretation,
 ) -> bool {
-    if policy == Interpretation::CompletedStageOne {
+    if policy == Interpretation::CompletedBeforeAc {
         return false;
     }
     let (Some(lo), Some(hi)) = (e.start_line, e.end_line) else {

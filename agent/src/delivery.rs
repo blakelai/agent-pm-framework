@@ -121,7 +121,7 @@ fn refs(
             "{field} cannot contain self or duplicate references"
         );
         ensure!(
-            !records::truth(&target.metadata["simulation"]),
+            traceability::execution::actual_record(target),
             "{field} includes simulated evidence"
         );
     }
@@ -217,6 +217,10 @@ fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
         ensure!(
             run.metadata["result"] == "passed",
             "UAT cannot select failed or blocked runs"
+        );
+        ensure!(
+            traceability::execution::valid_proof(r, run, usage),
+            "Invalid execution metadata or evidence"
         );
         actual(&run.metadata, "executed_by", "executed_at")?;
         refs(r, run, "evidence", &[], true)?;

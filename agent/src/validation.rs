@@ -1114,6 +1114,7 @@ fn inspect_record(
         ]
         .iter()
         .all(|k| truth(&m[k]))
+            || (frozen && !traceability::execution::actual_metadata(m))
             || (!frozen && !truth(&m["requirement_versions"]))
         {
             findings.error("TEST_RECORD", &d.path, "Missing execution time, actor, environment, build, evidence or requirement versions");

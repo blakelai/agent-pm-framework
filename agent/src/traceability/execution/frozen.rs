@@ -50,19 +50,18 @@ pub(super) fn unique_tokens(value: &Value) -> Result<BTreeSet<String>> {
 }
 
 impl FrozenCase {
-    // TC bytes bind the selected owner/label set. The same TC cannot
-    // legitimately turn into a manual case by losing that set.
+    // An immutable revision changes both the version and its bytes.
+    // A single conflicting key cannot establish a different revision.
+    // Owner pins, mapped tokens and derived hashes are integrity checks,
+    // never independent evidence that this event belongs to another TC.
     pub(super) fn compare(&self, actual: &Self) -> Relevance {
         if self == actual {
-            return Relevance::Exact;
+            Relevance::Exact
+        } else if self.version != actual.version && self.sha256 != actual.sha256 {
+            Relevance::Disjoint
+        } else {
+            Relevance::Uncertain
         }
-        if self.version == actual.version
-            && self.sha256 == actual.sha256
-            && !self.criteria.keys().eq(actual.criteria.keys())
-        {
-            return Relevance::Uncertain;
-        }
-        Relevance::Disjoint
     }
     pub(super) fn parse(value: &Value) -> Result<Self> {
         let case: Self = serde_json::from_value(value.clone()).context("Invalid frozen case")?;

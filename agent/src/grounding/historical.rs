@@ -2,6 +2,31 @@
 //! Suffixes include their original separators and expanded shared guidance.
 //! Never send this text to a provider. No saved observation supplies policy bytes.
 use super::PolicyText;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Family {
+    Released029,
+    StageOne,
+    StageTwo,
+}
+
+impl Family {
+    pub(super) fn text(self) -> &'static PolicyText {
+        match self {
+            Self::Released029 => &V029,
+            Self::StageOne => &STAGE_ONE,
+            Self::StageTwo => &STAGE_TWO,
+        }
+    }
+
+    pub(super) fn interpretation(self) -> super::Interpretation {
+        match self {
+            Self::Released029 | Self::StageOne => super::Interpretation::CompletedBeforeAc,
+            Self::StageTwo => super::Interpretation::CompletedPreview,
+        }
+    }
+}
+
 /// Completed stage-two previews shared a reviewer policy. Never used to
 /// authorize a current dispatch.
 pub(super) const STAGE_TWO: PolicyText = PolicyText {

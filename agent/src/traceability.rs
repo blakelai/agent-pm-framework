@@ -574,86 +574,37 @@ pub(crate) fn results_for(
             execution::Identity::for_case(records, case, usage, &tokens, baseline)?,
         );
     }
+    // Missing timestamps cannot safely be ordered before a pass. For
+    // equal times a failure or unusable envelope wins regardless of order.
     let mut undated = BTreeSet::new();
     type Rank = (DateTime<FixedOffset>, bool, bool);
     let mut latest: BTreeMap<String, (Rank, Document)> = BTreeMap::new();
     for d in runs {
         let m = &d.metadata;
-        if d.kind != "test_run"
-            || truth(&m["simulation"])
-            || (!truth(&m["requirement_versions"]) && m.get("execution_scope").is_none())
-        {
+        if d.kind != "test_run" || m["simulation"] == true {
             continue;
         }
-        let when = m["executed_at"].as_str().and_then(|s| {
-            DateTime::parse_from_rfc3339(s)
-                .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f%:z"))
-                .ok()
-        });
-        let frozen = m.get("execution_scope").is_some();
-        let legacy;
-        let candidates = if frozen {
-            cases
-        } else {
-            // Legacy events have no inner identity. Keep their original
-            // validation errors rather than silently skipping malformed tokens.
-            if when.is_none() {
-                continue;
-            }
-            // An unrelated legacy event cannot veto a selected delivery
-            // gate. General reporting retains its full Vault diagnostics.
-            if baseline.is_some()
-                && !m["cases"].as_array().is_some_and(|rows| {
-                    rows.iter().filter_map(Value::as_str).any(|raw| {
-                        needed.contains_key(raw)
-                            || records
-                                .resolve_path(raw)
-                                .is_ok_and(|path| cases.iter().any(|c| c.path == path))
-                    })
-                })
-            {
-                continue;
-            }
-            let versions = m["requirement_versions"]
-                .as_array()
-                .context("requirement_versions must be a list")?;
-            anyhow::ensure!(
-                versions.iter().all(Value::is_string),
-                "Requirement version token must be a string"
-            );
-            legacy = Relation::Cases.targets(records, d)?;
-            &legacy
-        };
-        for case in candidates {
+        let mut proof = None;
+        for case in cases {
             let id = case.id.as_deref().unwrap();
-            let Some(identity) = needed.get(id) else {
-                continue;
-            };
-            let uncertain = match identity.relevance(records, case, m) {
+            let uncertain = match needed[id].relevance(records, case, m)? {
                 execution::Relevance::Disjoint => continue,
                 execution::Relevance::Exact => false,
                 execution::Relevance::Uncertain => true,
             };
-            let Some(when) = when else {
-                if frozen {
-                    undated.insert(id.to_owned());
-                }
+            let Some(when) = execution::time(m) else {
+                undated.insert(id.to_owned());
                 continue;
             };
-            let rank = (when, uncertain, m["result"] != "passed");
+            let unusable = uncertain
+                || !*proof.get_or_insert_with(|| execution::valid_proof(records, d, usage));
+            let rank = (when, unusable, m["result"] != "passed");
             if latest.get(id).is_none_or(|(previous, _)| rank >= *previous) {
                 latest.insert(id.into(), (rank, d.clone()));
             }
         }
     }
-    latest.retain(|id, ((_, uncertain, _), run)| {
-        !*uncertain
-            && !undated.contains(id)
-            && ["executed_by", "environment", "build"]
-                .iter()
-                .all(|k| truth(&run.metadata[k]))
-            && execution::valid_proof(records, run)
-    });
+    latest.retain(|id, ((_, unusable, _), _)| !*unusable && !undated.contains(id));
     Ok(latest.into_iter().map(|(id, (_, d))| (id, d)).collect())
 }
 pub struct Coverage {

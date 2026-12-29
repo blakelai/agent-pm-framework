@@ -1558,23 +1558,24 @@ impl Packet {
     }
 
     pub(crate) fn matches_previous_digest(&self, digest: &str) -> Result<bool> {
-        Ok(self.preview_digest(digest)?
-            || (self.reviewed_ac_lines.is_empty()
-                && (self.digest_with(&historical::V029)? == digest
-                    || self.digest_with(&historical::STAGE_ONE)? == digest)))
+        Ok(self.previous_policy(digest)?.is_some())
     }
 
-    fn stage_one_tc_digest(&self, digest: &str) -> Result<bool> {
-        Ok(self.reviewed_ac_lines.is_empty()
-            && parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase")
-            && self.digest_with(&historical::STAGE_ONE)? == digest)
-    }
-
-    fn preview_digest(&self, digest: &str) -> Result<bool> {
-        Ok(
-            parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase")
-                && self.digest_with(&historical::STAGE_TWO)? == digest,
-        )
+    // Recognition and replay share one registry. Policies predating reviewed
+    // ACs cannot authenticate a packet containing those bindings.
+    fn previous_policy(&self, digest: &str) -> Result<Option<historical::Family>> {
+        use historical::Family::*;
+        let tc = parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase");
+        for family in [StageTwo, StageOne, Released029] {
+            let applicable = match family {
+                StageTwo => tc,
+                StageOne | Released029 => self.reviewed_ac_lines.is_empty(),
+            };
+            if applicable && self.digest_with(family.text())? == digest {
+                return Ok(Some(family));
+            }
+        }
+        Ok(None)
     }
 
     fn digest_with(&self, text: &PolicyText) -> Result<String> {
@@ -2179,7 +2180,7 @@ fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<Con
 enum Interpretation {
     Current,
     CompletedPreview,
-    CompletedStageOne,
+    CompletedBeforeAc,
 }
 
 fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Result<Review> {
