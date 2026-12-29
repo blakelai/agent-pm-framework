@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
 pub use resolver::{LinkError, Pin, Relation, Step, lineage};
 pub(crate) use resolver::{
-    View, digest, inspect_edges, lineage_from, provenance, recorded_paths, relations, source_paths,
+    View, digest, inspect_edges, lineage_from, provenance, recorded_paths, reference, relations,
+    source_paths, validate_locator,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -468,7 +469,7 @@ pub(crate) fn facts_for(records: &Records, pbi: &Document, usage: ProofUse) -> R
     })
 }
 
-fn scoped_refs<'a>(
+pub(crate) fn scoped_refs<'a>(
     r: &'a Records,
     d: &'a Document,
     relation: Relation,
@@ -970,7 +971,16 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
     let mut pending = !issues.is_empty() || applicability.is_some();
     let mut direct = vec![];
     let mut derived = vec![];
-    for edge in lineage(r, id)? {
+    let edges = match lineage(r, id) {
+        Ok(steps) => steps,
+        Err(err) if resolver::locator_drift(r, &err) => {
+            return Ok(
+                json!({"id":id,"status":"review_required","issues":issues,"unresolved_locator":err.to_string(),"direct":[],"derived":[],"execution_scope":root.metadata["execution_scope"],"delivery_scope":root.metadata["delivery_scope"]}),
+            );
+        }
+        Err(err) => return Err(err),
+    };
+    for edge in edges {
         let state = match edge.pin {
             Pin::Absent => "unpinned",
             Pin::Current => "current",
@@ -1119,7 +1129,12 @@ fn required_edges(r: &Records, d: &Document) -> Result<()> {
 
 /// Check the proposed consumer only. A replacement upstream must still publish
 /// when it changes the meaning of already-pinned downstream work.
-pub(crate) fn check_draft(r: &Records, d: &Document) -> Result<()> {
+pub(crate) fn check_draft(
+    r: &Records,
+    d: &Document,
+    output: &str,
+    citations: &[Value],
+) -> Result<()> {
     use Relation::*;
     if !matches!(
         d.kind.as_str(),
@@ -1138,6 +1153,15 @@ pub(crate) fn check_draft(r: &Records, d: &Document) -> Result<()> {
         return Ok(());
     }
     required_edges(r, d)?;
+    // A declared EVD is always a direct pin. Only original bytes may
+    // already be pinned through another reviewed source in this packet.
+    let indirect = std::cell::LazyCell::new(|| {
+        crate::grounding::Packet::from_candidate(
+            &r.workspace,
+            &json!({"path":d.path,"citations":citations}),
+            output.into(),
+        )
+    });
     let index = crate::freshness::Inventory::scan(r);
     for step in lineage_from(r, d)
         .map_err(|err| anyhow::anyhow!("Recheck the original sources for {}: {err:#}", d.path))?
@@ -1154,9 +1178,29 @@ pub(crate) fn check_draft(r: &Records, d: &Document) -> Result<()> {
         if step.derived {
             continue;
         }
+        if step.relation == Evidence {
+            anyhow::ensure!(
+                step.pin == Pin::Current,
+                "Pin the current EVD at {}",
+                t.path
+            );
+            for (path, sha) in crate::source_navigation::evidence_originals(r, t, citations)? {
+                if !citations
+                    .iter()
+                    .any(|c| c["path"] == path && c["sha256"] == sha)
+                {
+                    let packet = indirect.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                    anyhow::ensure!(
+                        packet.pins().any(|(p, h)| p == &path && h == &sha),
+                        "Pin the original evidence for {} at {path} ({sha})",
+                        t.path
+                    );
+                }
+            }
+        }
         if matches!(
             step.relation,
-            Satisfies | Origins | DependsOn | Basis | CoversAc | Items
+            Satisfies | Origins | DependsOn | Basis | CoversAc | Items | Evidence
         ) || step.relation == Parents
             && matches!(
                 d.kind.as_str(),

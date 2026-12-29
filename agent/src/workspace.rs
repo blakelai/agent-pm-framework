@@ -693,6 +693,8 @@ impl Workspace {
         crate::validation::inspect_draft_links(
             &mut crate::records::Records::for_edit(self)?,
             &candidate,
+            &output,
+            citations,
         )?;
         Ok(output)
     }

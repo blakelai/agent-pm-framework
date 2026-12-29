@@ -138,6 +138,8 @@ The planning view filters PBIs by iteration and shows supplied allocations, capa
 
 The [delivery views](Delivery-Workflows.md) show current workflow checks and missing inputs. N creates a draft in the selected workflow; E edits it through the same review/save controls. UAT uses approved requirement versions and actual tests, release requires matching UAT and operational evidence, and benefit measurements preserve supplied baselines and observation windows. Recorded outcomes remain historical; these screens do not approve or deploy automatically.
 
+**Benefit dates.** The project has no configured business time zone for date-only observation windows. The editor compares release and measurement as instants. For calendar checks it uses the offset supplied in `measured_at`, including when converting the release date. Enter the offset used for the observation window. For a window ending October 5, `2026-10-05T00:30:00+08:00` meets the end date while `2026-10-04T16:30:00Z` falls on October 4. They represent the same instant. A project-wide calendar rule remains unspecified.
+
 | Command | Purpose |
 |---|---|
 | `/skills`, `/skills clear` | Select project Skills / clear additional selections |
@@ -481,7 +483,7 @@ Finish interrupted plans before downgrading. Earlier direct plans remain readabl
 
 ## Upgrading a 0.2.10 preview
 
-The exact PR preview inventories from `2a83bd7`, `205bfb7`, `9e2ddbe` and `e91b853` are recognized by their full managed digests. Back up the Vault including sessions, run `vault status`, review `vault upgrade`, and apply the reviewed plan with `vault upgrade --apply --expect PLAN_SHA256`. Keep local edits or resolve reported conflicts explicitly. The marker version stays 0.2.10. Existing project records and completed reviews stay in place. Unknown same-version markers remain blocked. Never replace the marker by hand.
+The exact PR preview inventories from `2a83bd7`, `205bfb7`, `9e2ddbe`, `e91b853`, `62a863d` and `c7964de` are recognized by their full managed digests. Back up the Vault including sessions, run `vault status`, review `vault upgrade`, and apply the reviewed plan with `vault upgrade --apply --expect PLAN_SHA256`. Keep local edits or resolve reported conflicts explicitly. The marker version stays 0.2.10. Existing project records and completed reviews stay in place. Unknown same-version markers remain blocked. Never replace the marker by hand.
 
 ## Test coverage and execution
 

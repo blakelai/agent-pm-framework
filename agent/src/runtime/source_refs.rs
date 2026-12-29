@@ -199,7 +199,7 @@ pub(super) fn evidence_feedback(
             invalid.push(index);
             continue;
         };
-        let Ok(path) = records.resolve_path(link) else {
+        let Ok((claim, _)) = crate::traceability::reference(records, link) else {
             invalid.push(index);
             if let Some(evidence) = records
                 .target_hint(link, &["evidence"])
@@ -209,7 +209,7 @@ pub(super) fn evidence_feedback(
             }
             continue;
         };
-        let Some(evidence) = evidence_at(&path) else {
+        let Some(evidence) = evidence_at(&claim.path) else {
             invalid.push(index);
             continue;
         };

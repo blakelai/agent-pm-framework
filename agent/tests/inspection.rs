@@ -1501,3 +1501,157 @@ fn reviewed_bare_ids_are_not_filenames() {
         );
     }
 }
+
+fn review_save(w: &Workspace, path: &str, content: &str, inputs: &[&str], ok: bool) {
+    let pins: Vec<_> = inputs
+        .iter()
+        .map(|p| json!({"path":p,"sha256":workspace::hash(w.read(p).unwrap().as_bytes())}))
+        .collect();
+    let old = w.read(path).ok().map(|s| workspace::hash(s.as_bytes()));
+    let result = pm_agent::grounding::Packet::prepare(
+        w,
+        &json!({"path":path,"content":content,"expected_hash":old,"citations":pins}),
+    )
+    .map(drop);
+    let saved = w.save_draft(path, content, old.as_deref(), &pins);
+    assert_eq!(
+        (result.is_ok(), saved.is_ok()),
+        (ok, ok),
+        "{path} {result:?} {saved:?}"
+    );
+}
+#[test]
+fn new_product_claim_pins_canonical_evd_and_original() {
+    let (_d, w) = fixture();
+    let src = "01_Sources/Assets/fact.txt";
+    workspace::atomic_write(&w.path(src).unwrap(), b"Limit").unwrap();
+    let hash = workspace::hash(b"Limit");
+    put(
+        &w,
+        "01_Sources/Notes/SRC-L.md",
+        json!({"id":"SRC-L","type":"source","asset":src,"sha256":hash}),
+        "# Limit",
+    );
+    let actual = "01_Sources/Evidence/Renamed.md";
+    let alias = "01_Sources/Evidence/EVD-L.md";
+    for (p, id) in [(actual, "EVD-L"), (alias, "EVD-OTHER")] {
+        put(
+            &w,
+            p,
+            json!({"type":"evidence","id":id,"source_id":"SRC-L","source_sha256":hash,"locator":"line 1"}),
+            "Limit ^first",
+        );
+    }
+    let brd = "04_Requirements/BRD-1.md";
+    put(
+        &w,
+        brd,
+        json!({"id":"BRD-1","type":"brd","version":1}),
+        "# Project",
+    );
+    for (i, (link, pins, ok)) in [
+        ("EVD-L", vec![brd, alias, src], false),
+        (actual, vec![brd], false),
+        ("EVD-L", vec![brd, actual], false),
+        ("EVD-L#^lost", vec![brd, actual, src], false),
+        ("EVD-L#^first", vec![brd, actual, src], true),
+        (
+            "[[01_Sources/Evidence/Renamed#^first|claim]]",
+            vec![brd, actual, src],
+            true,
+        ),
+        (alias, vec![brd, alias, src], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("PRD-{i}");
+        let content=workspace::note(json!({"id":id,"type":"prd","title":"Limit","language":"en","doc_status":"draft","parents":["BRD-1"],"evidence":[link]}),"# Limit").unwrap();
+        review_save(&w, &format!("04_Requirements/{id}.md"), &content, &pins, ok);
+    }
+}
+#[test]
+fn scoped_decision_and_upstream_block_replacement() {
+    let (_d, w) = fixture();
+    let brd = "04_Requirements/BRD-1.md";
+    let src = "00_Governance/Project.md";
+    let body=workspace::note(json!({"id":"BRD-1","type":"brd","title":"Scope","language":"en","doc_status":"draft","version":1}),"# Scope\n\nScope ^first\n\nAlternative ^second").unwrap();
+    workspace::atomic_write(&w.path(brd).unwrap(), body.as_bytes()).unwrap();
+    for (key, scope, ok) in [
+        ("OTHER", "BRD-1#^second", false),
+        ("MISS", "BRD-1#^missing", false),
+        ("OK", "[[04_Requirements/BRD-1#^first|Scope]]", true),
+    ] {
+        let dec = format!("07_Decisions/DEC-{key}.md");
+        put(
+            &w,
+            &dec,
+            json!({"id":format!("DEC-{key}"),"type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":[scope],"decision_evidence":[src]}),
+            "# Decision",
+        );
+        let draft=workspace::note(json!({"id":format!("PLAN-{key}"),"type":"plan","language":"en","doc_status":"draft","title":"Plan","parents":["BRD-1#^first"],"basis":[dec]}),"# Plan").unwrap();
+        review_save(
+            &w,
+            &format!("09_Operations/PLAN-{key}.md"),
+            &draft,
+            &[brd, &dec],
+            ok,
+        );
+    }
+    let path = "09_Operations/PLAN-OK.md";
+    let old = w.read(path).unwrap();
+    review_save(&w, brd, &body.replace("^first", "^changed"), &[src], true);
+    assert_eq!(w.read(path).unwrap(), old);
+    let r = Records::load(&w).unwrap();
+    assert_eq!(
+        pm_agent::traceability::trace(&r, "PLAN-OK").unwrap()["status"],
+        "review_required"
+    );
+    review_save(&w, path, &old, &[brd, "07_Decisions/DEC-OK.md"], false);
+}
+
+#[test]
+fn retained_captured_claim_survives_retired_block_without_repinning() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let (_dir, w) = fixture();
+    repo_fixture(&w);
+    let evd = "01_Sources/Evidence/EVD-CODE.md";
+    let brd = "04_Requirements/BRD-1.md";
+    let before=workspace::note(json!({"id":"BRD-1","type":"brd","title":"Scope","language":"en","version":1,"doc_status":"draft","evidence":["[[EVD-CODE]]"]}),"# Scope\n\nOne ^first\n\nTwo ^second").unwrap();
+    workspace::atomic_write(&w.path(brd).unwrap(), before.as_bytes()).unwrap();
+    let mut original = vec![];
+    for (name, block) in [
+        ("A", "BRD-1#^first"),
+        ("B", "[[04_Requirements/BRD-1#^first|First]]"),
+        ("C", "BRD-1#^second"),
+    ] {
+        let path = format!("09_Operations/PLAN-{name}.md");
+        let body=workspace::note(json!({"id":format!("PLAN-{name}"),"type":"plan","title":"Scope","language":"en","doc_status":"draft","parents":[block]}),"# Scope").unwrap();
+        review_save(&w, &path, &body, &[brd], true);
+        original.push((path.clone(), w.read(&path).unwrap()));
+    }
+    let after = before.replace("^first", "^changed");
+    let pin = json!({"path":evd,"sha256":workspace::hash(w.read(evd).unwrap().as_bytes())});
+    let packet=pm_agent::grounding::Packet::prepare(&w,&json!({"path":brd,"content":after,"expected_hash":workspace::hash(before.as_bytes()),"citations":[pin]})).unwrap();
+    assert!(
+        packet
+            .sources
+            .iter()
+            .any(|s| s.path.ends_with("/files/src/main.rs"))
+    );
+    review_save(&w, brd, &after, &[evd], true);
+    let r = Records::load(&w).unwrap();
+    for (p, old) in original {
+        assert_eq!(w.read(&p).unwrap(), old);
+    }
+    for id in ["PLAN-A", "PLAN-B"] {
+        let t = pm_agent::traceability::trace(&r, id).unwrap();
+        assert_eq!(t["status"], "review_required");
+        assert!(t["unresolved_locator"].as_str().unwrap().contains("^first"));
+    }
+    let valid = pm_agent::traceability::trace(&r, "PLAN-C").unwrap();
+    assert!(valid.get("unresolved_locator").is_none());
+    assert_eq!(valid["direct"][0]["locator"], "^second");
+    assert_eq!(valid["direct"][0]["pin"], "stale");
+}

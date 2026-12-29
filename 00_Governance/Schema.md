@@ -81,4 +81,8 @@ Use a unique ID or exact Vault path for each typed reference. A scoped document 
 | UAT and release | items and test_runs, UAT requirements and cases, release uat_records, decision and operational evidence |
 | Benefit | releases to actual released scope, data_sources and measurement_evidence |
 
+A bare typed ID identifies the unique record even after a file rename. A file path or wiki link identifies the named document. Append `#^block` for an exact, unique block. An alias changes the display only. Keep retired block references on earlier consumers for review. Never substitute a different block during publication.
+
+Pin each declared EVD directly. Review its original bytes using exact citations or verified transitive pins. When revising a document that retains the same repository claims, follow their immutable source captures into review. Recheck the latest capture and reject changed evidence.
+
 Use `basis` for a directly used glossary, system_analysis, design, contract, accepted decision, change or issue. For decision or change authority, require an accepted outcome with an identified actor, timestamp with timezone and actual decision evidence. Its affected_records must include the consumer or its applicable direct scope. Pin each plan item as well as its parents. Identify the affected assertion and cite its supporting passage. Follow the published Question procedure for clarifications. A navigation link supplies no evidence. Preserve old notes until explicitly revised.

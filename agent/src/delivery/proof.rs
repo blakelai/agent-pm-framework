@@ -72,7 +72,19 @@ pub(crate) fn authorized(r: &Records, consumer: &Document, target: &Document) ->
     if target.kind == "change" {
         check(r, target)?;
     }
-    let mut scope = BTreeSet::from([consumer.path.clone()]);
+    let time = match consumer.kind.as_str() {
+        "uat" => Some("reviewed_at"),
+        "release" | "change" => Some("decided_at"),
+        _ => None,
+    };
+    if let Some(key) = time
+        && !consumer.metadata[key].is_null()
+    {
+        let at = chrono::DateTime::parse_from_rfc3339(&records::string(&consumer.metadata, key)?)?;
+        let approved = chrono::DateTime::parse_from_rfc3339(&records::string(m, "decided_at")?)?;
+        ensure!(approved <= at, "Supporting decision postdates {key}");
+    }
+    let mut scope = BTreeSet::from([(consumer.path.clone(), None)]);
     for rel in traceability::relations(&consumer.kind, traceability::View::Lineage) {
         if matches!(
             rel,
@@ -82,12 +94,13 @@ pub(crate) fn authorized(r: &Records, consumer: &Document, target: &Document) ->
                 | traceability::Relation::Origins
                 | traceability::Relation::Requirements
         ) {
-            scope.extend(rel.targets(r, consumer)?.into_iter().map(|t| t.path));
+            scope.extend(scope_keys(r, consumer, rel)?);
         }
     }
-    let affected = refs(r, target, "affected_records", &[], true)?;
+    refs(r, target, "affected_records", &[], true)?;
+    let affected = scope_keys(r, target, traceability::Relation::Affected)?;
     ensure!(
-        affected.iter().any(|d| scope.contains(&d.path)),
+        !affected.is_disjoint(&scope),
         "Decision {} does not cover {}",
         target.path,
         consumer.path

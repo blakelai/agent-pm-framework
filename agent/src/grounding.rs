@@ -324,8 +324,9 @@ fn check_upstream_pins(
                 let link = reference
                     .as_str()
                     .context("Evidence must link to an EVD record")?;
-                let path = records.dependency_path(link)?;
-                let evd = crate::source_navigation::active_evidence(&records, &path)
+                let (claim, _) = crate::traceability::reference(&records, link)?;
+                let path = &claim.path;
+                let evd = crate::source_navigation::active_evidence(&records, path)
                     .with_context(|| format!("Link an active EVD record in {}", target.path))?;
                 let originals =
                     crate::source_navigation::evidence_originals(&records, evd, citations)
@@ -1019,6 +1020,18 @@ impl Packet {
         let mut archive_pins = BTreeMap::new();
         let mut extractions = Vec::new();
         let records = std::cell::LazyCell::new(|| crate::records::Records::for_edit(w));
+        // A retained repository claim already identifies immutable source
+        // bytes. Follow that exact capture, never the live repository. A
+        // revision still pins the EVD itself and reviews its original text.
+        let retained = std::cell::LazyCell::new(|| -> Option<Value> {
+            let prior = w.read(path).ok()?;
+            let (before, _) = parse_note(&prior).ok()?;
+            let (after, _) = parse_note(&candidate).ok()?;
+            (before["id"] == after["id"]
+                && before["type"] == after["type"]
+                && before["evidence"] == after["evidence"])
+                .then(|| before["evidence"].clone())
+        });
         let mut bytes = candidate.len();
         while let Some((index, source_path, expected)) = pending.pop_front() {
             ensure!(
@@ -1076,6 +1089,7 @@ impl Packet {
                         .iter()
                         .any(|root| std::path::Path::new(&source_path).starts_with(root))
                 {
+                    let origin_index = index;
                     let index = records
                         .as_ref()
                         .map_err(|_| anyhow::anyhow!("Cannot verify repository evidence scope"))?;
@@ -1084,7 +1098,25 @@ impl Packet {
                         claim.path == source_path && claim.hash == digest,
                         "Repository evidence changed"
                     );
-                    crate::source_navigation::evidence_originals(index, claim, citations)?;
+                    let origins =
+                        crate::source_navigation::evidence_originals(index, claim, citations)?;
+                    if citations
+                        .iter()
+                        .any(|c| c["path"] == claim.path && c["sha256"] == claim.hash)
+                        && retained
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .is_some_and(|links| {
+                                links.iter().filter_map(Value::as_str).any(|raw| {
+                                    crate::traceability::reference(index, raw)
+                                        .is_ok_and(|(t, _)| t.path == claim.path)
+                                })
+                            })
+                    {
+                        for (path, sha) in origins {
+                            pending.push_back((origin_index, path, sha));
+                        }
+                    }
                 }
                 if meta.get("clarification_schema").is_some() && meta.get("answer_path").is_some() {
                     let document = crate::records::read(w, &source_path)?;

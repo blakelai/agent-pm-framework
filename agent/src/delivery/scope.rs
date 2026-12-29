@@ -40,9 +40,22 @@ fn pin(d: &Document) -> Value {
     json!({"id":d.id,"type":d.kind,"path":d.path,"version":d.metadata["version"],"sha256":d.hash})
 }
 fn proof(r: &Records, d: &Document, field: &str) -> Result<Value> {
-    Ok(Value::Array(
-        refs(r, d, field, &[], true)?.iter().map(pin).collect(),
-    ))
+    refs(r, d, field, &[], true)?
+        .iter()
+        .enumerate()
+        .map(|(idx, target)| linked_pin(d, field, idx, target))
+        .collect::<Result<Vec<_>>>()
+        .map(Value::Array)
+}
+fn linked_pin(d: &Document, field: &str, index: usize, target: &Document) -> Result<Value> {
+    let mut row = pin(target);
+    let raw = d.metadata[field][index]
+        .as_str()
+        .context("Invalid evidence reference")?;
+    if let Some(locator) = traceability::validate_locator(target, raw)? {
+        row["locator"] = json!(locator);
+    }
+    Ok(row)
 }
 
 /// Only scheduling fields may differ from the reviewed acceptance target.
@@ -85,14 +98,20 @@ fn capture(r: &Records, d: &Document) -> Result<Value> {
         if !matches!(ty, FieldType::List) || key == "candidate_manifest" {
             continue;
         }
-        for target in refs(r, d, key, &[], false)? {
+        for (idx, target) in refs(r, d, key, &[], false)?.into_iter().enumerate() {
             let id = target
                 .id
                 .as_deref()
                 .context("Expected identified delivery record")?;
-            let mut row = pin(&target);
+            let mut row = linked_pin(d, key, idx, &target)?;
+            if key == "decision_evidence" && target.kind == "decision" {
+                row["decision_evidence"] = proof(r, &target, "decision_evidence")?;
+            }
             match key {
                 "requirements" => {
+                    if let Some(locator) = row.get("locator") {
+                        scope["requirement_locators"][id] = locator.clone();
+                    }
                     scope["requirements"][id] = json!(records::fingerprint(
                         &baselines::pinned_document(r, &records::string(m, "baseline_id")?, id)?
                     )?);

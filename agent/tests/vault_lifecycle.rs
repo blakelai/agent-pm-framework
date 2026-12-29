@@ -702,6 +702,7 @@ fn preview_upgrade_recognizes_only_the_exact_managed_inventory() {
         include_str!("fixtures/framework-2a83bd7.json"),
         include_str!("fixtures/framework-205bfb7.json"),
         include_str!("fixtures/framework-9e2ddbe.json"),
+        include_str!("fixtures/framework-c7964de.json"),
         include_str!("fixtures/framework-62a863d.json"),
         include_str!("fixtures/framework-e91b853.json"),
     ] {
@@ -738,10 +739,14 @@ fn preview_upgrade(known: &[u8], edited: bool) {
         fs::write(target, bytes).unwrap();
     }
     let installed: Value = serde_json::from_slice(&current).unwrap();
-    let template = ["80_Templates/TestCase.md", "80_Templates/PBI.md"]
-        .into_iter()
-        .find(|&name| prior["managed"][name] != installed["managed"][name])
-        .expect("Each preview must exercise a changed template");
+    let template = [
+        "80_Templates/TestCase.md",
+        "80_Templates/PBI.md",
+        "00_Governance/Schema.md",
+    ]
+    .into_iter()
+    .find(|&name| prior["managed"][name] != installed["managed"][name])
+    .expect("Each preview must exercise a changed template");
     let ledger = vault.join(".pm-agent/preview-receipt.json");
     fs::create_dir_all(ledger.parent().unwrap()).unwrap();
     fs::write(&ledger, b"synthetic receipt").unwrap();

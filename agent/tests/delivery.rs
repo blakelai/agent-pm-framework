@@ -385,6 +385,30 @@ fn benefit_measurements_keep_zero_distinct_from_unknown_and_preserve_window() {
     assert!(check(&w, m).is_err());
 }
 #[test]
+fn benefit_date_window_uses_the_supplied_measurement_offset() {
+    let local = "2026-10-05T00:30:00+08:00";
+    let utc = "2026-10-04T16:30:00Z";
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(local).unwrap(),
+        chrono::DateTime::parse_from_rfc3339(utc).unwrap()
+    );
+    for (time, eligible) in [(local, true), (utc, false)] {
+        let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+        save_outcome(&w, uat()).unwrap();
+        save_outcome(&w, release()).unwrap();
+        let measured = json!({"id":"BEN-1","type":"benefit","title":"Synthetic metric","language":"en","workflow_schema":PROFILE,"workflow_status":"measured","owner":"Fixture owner","metric":"Synthetic count","unit":"count","measurement_definition":"Count fixture records per observation window","baseline_value":0,"target_value":10,"actual_value":0,"data_sources":["00_Governance/Project.md"],"observation_start":"2026-10-03","observation_end":"2026-10-05","measured_at":time,"measured_by":"Fixture analyst","measurement_evidence":["00_Governance/Project.md"],"releases":["REL-1"]});
+        let saved = save_outcome(&w, measured);
+        assert_eq!(saved.is_ok(), eligible, "{time} {saved:?}");
+        if let Err(err) = saved {
+            assert!(err.to_string().contains("Measurement precedes"), "{err:#}");
+        }
+        assert_eq!(
+            w.path("09_Operations/Benefits/BEN-1.md").unwrap().exists(),
+            eligible
+        );
+    }
+}
+#[test]
 fn done_accepts_reverse_criteria_without_editing_item_and_rejects_disagreements() {
     let (_dir, w) = fixture();
     let p = "05_Backlog/PBI-1.md";
@@ -1930,7 +1954,11 @@ fn accepted_scope_and_actual_release_remain_frozen_after_remapping() {
             ) {
                 continue;
             }
-            set(&mut edit, k, v.as_str().or_else(|| v[0].as_str()).unwrap());
+            if v.is_number() {
+                set(&mut edit, k, &v.to_string());
+            } else {
+                set(&mut edit, k, v.as_str().or_else(|| v[0].as_str()).unwrap());
+            }
         }
         let p = edit.preview(&w).unwrap();
         edit.save(&w, &p).unwrap();
@@ -2213,7 +2241,11 @@ fn save_outcome(w: &Workspace, m: Value) -> anyhow::Result<()> {
             k.as_str(),
             "workflow_schema" | "type" | "title" | "id" | "language"
         ) {
-            set(&mut edit, k, v.as_str().or_else(|| v[0].as_str()).unwrap());
+            if v.is_number() {
+                set(&mut edit, k, &v.to_string());
+            } else {
+                set(&mut edit, k, v.as_str().or_else(|| v[0].as_str()).unwrap());
+            }
         }
     }
     let p = edit.preview(w)?;
@@ -2336,4 +2368,138 @@ fn upstream_revision_invalidates_ready_without_blocking_publication() {
             .any(|f| f.code == "DELIVERY_REVIEW_REQUIRED")
     );
     assert!(check(&w, release()).is_err());
+}
+
+#[test]
+fn authority_requires_exact_scope_time_and_frozen_observation() {
+    for (stamp, affected, valid) in [
+        ("2026-10-02T17:00:00+08:00", "PBI-1", true),
+        ("2026-10-02T17:00:01+08:00", "PBI-1", false),
+        ("2026-10-02T08:30:00Z", "PBI-1#^missing", false),
+    ] {
+        let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+        let obs = "07_Decisions/OBS.md";
+        let proof = json!({"type":"reference","id":"OBS","title":"Go","language":"en"});
+        put(&w, obs, proof.clone());
+        put(
+            &w,
+            "07_Decisions/DEC-OK.md",
+            json!({"id":"DEC-OK","type":"decision","title":"Scope","language":"en","workflow_status":"accepted","decided_by":"Operator","decided_at":stamp,"decision_evidence":["OBS"],"affected_records":[affected]}),
+        );
+        let mut u = uat();
+        u["decision_evidence"] = json!(["DEC-OK"]);
+        let saved = save_outcome(&w, u);
+        assert_eq!(saved.is_ok(), valid, "{stamp} {affected} {saved:?}");
+        if valid {
+            check(&w, release()).unwrap();
+            let old = w.read("08_Verification/UAT/UAT-1.md").unwrap();
+            workspace::atomic_write(
+                &w.path(obs).unwrap(),
+                workspace::note(proof, "# Withdrawn").unwrap().as_bytes(),
+            )
+            .unwrap();
+            assert!(save_outcome(&w, release()).is_err());
+            assert_eq!(old, w.read("08_Verification/UAT/UAT-1.md").unwrap());
+            assert!(
+                Snapshot::load(&w)
+                    .entries
+                    .iter()
+                    .all(|e| e.problem.is_none())
+            );
+        }
+    }
+}
+#[test]
+fn typed_event_links_and_actual_execution_metadata() {
+    for (field, link) in [
+        ("decision_evidence", "00_Governance/Project.md#^none"),
+        ("cases", "[[08_Verification/TC-1#^none|TC]]"),
+    ] {
+        let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+        let mut u = uat();
+        u[field] = json!([link]);
+        assert!(save_outcome(&w, u).is_err(), "{field}");
+    }
+    for (field, value) in [
+        ("executed_by", "unknown"),
+        ("environment", "TBD"),
+        ("environment", "未知"),
+    ] {
+        let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+        let path = "08_Verification/TR-1.md";
+        let mut m = records::read(&w, path).unwrap().metadata;
+        m[field] = json!(value);
+        put(&w, path, m);
+        let r = Records::load(&w).unwrap();
+        assert_eq!(
+            traceability::trace(&r, "TR-1").unwrap()["status"],
+            "review_required"
+        );
+        assert_eq!(
+            traceability::report(&r).unwrap()["coverage"][0]["passed_runs"],
+            json!([])
+        );
+        assert!(save_outcome(&w, uat()).is_err());
+    }
+}
+#[test]
+fn captured_execution_uses_normalized_scope_and_exact_observation_block() {
+    let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+    let tc = "08_Verification/TC-1.md";
+    let mut case = records::read(&w, tc).unwrap().metadata;
+    let p = "05_Backlog/PBI-1.md";
+    let pin = |path: &str| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash});
+    let mut item = records::read(&w, p).unwrap().metadata;
+    item["version"] = json!(1);
+    item["sources"] = json!([pin("04_Requirements/REQ-1.md")]);
+    put(&w, p, item);
+    case["sources"] = json!([pin(p)]);
+    case["covers_ac"] = json!(["PBI-1#AC-01"]);
+    case.as_object_mut().unwrap().remove("requirements");
+    case["version"] = json!(1);
+    put(&w, tc, case);
+    let proof = "07_Decisions/OBS.md";
+    workspace::atomic_write(
+        &w.path(proof).unwrap(),
+        workspace::note(
+            json!({"type":"reference","id":"OBS","title":"Observed","language":"en"}),
+            "# Results\n\nOne ^first\n\nTwo ^second",
+        )
+        .unwrap()
+        .as_bytes(),
+    )
+    .unwrap();
+    assert!(
+        !capture_proof(&w, "00_Governance/Project.md#^missing")
+            .status
+            .success()
+    );
+    let out = capture_proof(&w, "OBS#^first");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let scope: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let path = "08_Verification/TR-1.md";
+    let mut run = records::read(&w, path).unwrap().metadata;
+    run.as_object_mut()
+        .unwrap()
+        .extend(scope.as_object().unwrap().clone());
+    run["execution_scope"]["cases"]["TC-1"]["criteria"]["PBI-1#AC-01"]
+        .as_object_mut()
+        .unwrap()
+        .remove("issue_sha256");
+    for (link, current) in [
+        ("[[07_Decisions/OBS#^first|log]]", true),
+        ("OBS#^second", false),
+        ("OBS", false),
+    ] {
+        run["evidence"] = json!([link]);
+        put(&w, path, run.clone());
+        let r = Records::load(&w).unwrap();
+        let trace = traceability::trace(&r, "TR-1").unwrap();
+        assert_eq!(trace["status"] == "structural_only", current, "{trace}");
+        assert_eq!(check(&w, uat()).is_ok(), current);
+    }
 }

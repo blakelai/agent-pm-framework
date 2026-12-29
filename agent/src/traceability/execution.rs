@@ -3,7 +3,16 @@
 use super::*;
 use anyhow::ensure;
 
-pub(super) fn case_basis(
+pub(super) fn matches_case(r: &Records, case: &Document, row: &Value) -> bool {
+    let Ok(actual) = FrozenCase::parse(row) else {
+        return false;
+    };
+    case_basis(r, case, false, None)
+        .and_then(|value| FrozenCase::parse(&value))
+        .is_ok_and(|expected| expected == actual)
+}
+
+fn case_basis(
     r: &Records,
     case: &Document,
     capture: bool,
@@ -105,12 +114,16 @@ pub(crate) fn identified(value: &str) -> bool {
                 )
         })
 }
-fn proof(r: &Records, docs: Vec<Document>) -> Result<BTreeMap<String, String>> {
+pub(super) fn proof_key(d: &Document, locator: Option<&str>) -> String {
+    locator.map_or_else(|| d.path.clone(), |block| format!("{}#{block}", d.path))
+}
+fn proof(r: &Records, links: &Value) -> Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
     let mut ids = BTreeSet::new();
-    for d in docs {
+    for raw in links.as_array().context("Missing evidence")? {
+        let (d, locator) = resolver::reference(r, raw.as_str().context("Invalid proof link")?)?;
         ensure!(
-            crate::delivery::proof::observation(r, &d)
+            crate::delivery::proof::observation(r, d)
                 && !d.kind.trim().is_empty()
                 && d.id
                     .as_deref()
@@ -122,7 +135,7 @@ fn proof(r: &Records, docs: Vec<Document>) -> Result<BTreeMap<String, String>> {
             !matches!(
                 d.kind.as_str(),
                 "test_run" | "testcase" | "pbi" | "requirement"
-            ) && pins.insert(d.path, d.hash).is_none(),
+            ) && pins.insert(proof_key(d, locator), d.hash.clone()).is_none(),
             "Provide distinct execution evidence"
         );
     }
@@ -156,7 +169,7 @@ pub(crate) fn capture(
         }
         ensure!(tests.insert(id, basis).is_none(), "Duplicate case {id}");
     }
-    let pins = proof(r, r.targets(Some(&json!(evidence)), &[])?)?;
+    let pins = proof(r, &json!(evidence))?;
     Ok(
         json!({"cases":cases,"build":build,"evidence":evidence,"requirement_versions":versions,
         "execution_scope":{"schema":1,"build":build,"evidence":pins,"cases":tests}}),
@@ -272,11 +285,10 @@ pub(super) fn time(m: &Value) -> Option<DateTime<FixedOffset>> {
 
 pub(crate) fn actual_metadata(m: &Value) -> bool {
     time(m).is_some()
-        && m["build"].as_str().is_some_and(identified)
         && matches!(m["result"].as_str(), Some("passed" | "failed" | "blocked"))
         && ["executed_by", "environment", "build"]
             .iter()
-            .all(|key| m[key].as_str().is_some_and(|s| !s.trim().is_empty()))
+            .all(|key| m[key].as_str().is_some_and(identified))
 }
 
 pub(crate) fn valid_proof(r: &Records, run: &Document, usage: ProofUse) -> bool {
@@ -306,7 +318,7 @@ pub(crate) fn valid_proof(r: &Records, run: &Document, usage: ProofUse) -> bool 
     {
         return false;
     }
-    let Ok(pins) = proof(r, docs) else {
+    let Ok(pins) = proof(r, &m["evidence"]) else {
         return false;
     };
     match m.get("execution_scope") {

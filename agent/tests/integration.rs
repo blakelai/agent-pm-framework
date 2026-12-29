@@ -19436,7 +19436,7 @@ async fn check_evd_preflight(provisional: bool) {
             vec![draft(
                 "renamed",
                 json!(["EVD-CLASS-005"]),
-                &[evidence[4].clone()],
+                &[evidence[0].clone()],
             )],
         ),
         chat(
@@ -19509,10 +19509,10 @@ async fn check_evd_preflight(provisional: bool) {
         feedback("both")["missing_citations"],
         json!([evidence[1], evidence[2], evidence[3], pin(src)])
     );
-    assert_eq!(feedback("renamed")["invalid_evidence_indices"], json!([0]));
+    assert_eq!(feedback("renamed")["invalid_evidence_indices"], json!([]));
     assert_eq!(
-        feedback("renamed")["canonical_evidence_paths"],
-        json!([{"index":0,"path":renamed}])
+        feedback("renamed")["missing_citations"],
+        json!([pin(renamed)])
     );
     let unverified = feedback("unverified");
     assert_eq!(unverified["unverified_original_indices"], json!([0, 1]));

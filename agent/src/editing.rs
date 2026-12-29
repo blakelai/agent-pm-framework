@@ -772,6 +772,21 @@ impl Edit {
                 records::string(&d.metadata, key)?;
             }
             require_links(&record_set, &d.metadata, "decision_evidence")?;
+            for key in ["decision_evidence", "affected_records"] {
+                for raw in d.metadata[key].as_array().into_iter().flatten() {
+                    let (target, _) = crate::traceability::reference(
+                        &record_set,
+                        raw.as_str().context("Invalid reference")?,
+                    )?;
+                    ensure!(target.path != d.path, "Self reference");
+                    if key == "decision_evidence" {
+                        ensure!(
+                            delivery::proof::observation(&record_set, target),
+                            "Expected actual decision evidence"
+                        );
+                    }
+                }
+            }
         }
         if d.kind == "risk" && d.metadata["workflow_status"] == "closed" {
             require_links(&record_set, &d.metadata, "evidence")?;

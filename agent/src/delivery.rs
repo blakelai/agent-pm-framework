@@ -132,7 +132,15 @@ fn refs(
         .with_context(|| field.to_owned())?;
     ensure!(!required || !docs.is_empty(), "Supply {field}");
     let mut ids = BTreeSet::new();
-    for target in &docs {
+    for (index, target) in docs.iter().enumerate() {
+        let raw = d.metadata[field][index]
+            .as_str()
+            .context("Expected typed reference")?;
+        let (resolved, _) = traceability::reference(r, raw)?;
+        ensure!(
+            resolved.path == target.path,
+            "Inconsistent {field} identity"
+        );
         ensure!(
             target.id != d.id && ids.insert(target.id.clone()),
             "{field} cannot contain self or duplicate references"
@@ -158,6 +166,19 @@ fn decision(r: &Records, d: &Document, actor: &str, time: &str) -> Result<()> {
     actual(&d.metadata, actor, time)?;
     refs(r, d, "decision_evidence", &[], true)?;
     Ok(())
+}
+fn scope_keys(
+    r: &Records,
+    d: &Document,
+    rel: traceability::Relation,
+) -> Result<BTreeSet<(String, Option<String>)>> {
+    if d.metadata[rel.field()].is_null() {
+        return Ok(BTreeSet::new());
+    }
+    Ok(traceability::scoped_refs(r, d, rel)?
+        .into_iter()
+        .map(|(path, locator)| (path, locator.map(str::to_owned)))
+        .collect())
 }
 fn ids(docs: &[Document]) -> BTreeSet<String> {
     docs.iter().filter_map(|d| d.id.clone()).collect()
@@ -212,12 +233,19 @@ fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
                 "Item execution baseline differs from UAT"
             );
         }
-        item_requirements.extend(ids(
-            &r.targets(item.metadata.get("satisfies"), &["requirement"])?
-        ));
+        item_requirements.extend(scope_keys(r, item, traceability::Relation::Satisfies)?);
     }
+    // A document-level roster lists the selected requirement versions.
+    // Explicit block selections must match the item, never a sibling block.
+    let roster = scope_keys(r, d, traceability::Relation::Requirements)?;
     ensure!(
-        item_requirements == requirement_ids,
+        item_requirements
+            .iter()
+            .all(|(path, block)| roster.contains(&(path.clone(), None))
+                || roster.contains(&(path.clone(), block.clone())))
+            && roster.iter().all(|(path, block)| item_requirements
+                .iter()
+                .any(|(p, b)| p == path && (block.is_none() || block == b))),
         "UAT requirements must match the selected items' satisfies scope"
     );
     let cases = refs(r, d, "cases", &["testcase"], true)?;
@@ -497,17 +525,15 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
                     )? <= chrono::DateTime::parse_from_rfc3339(m["decided_at"].as_str().unwrap())?,
                     "Go decision precedes UAT acceptance"
                 );
-                covered_items.extend(ids(&r.targets(uat.metadata.get("items"), &["pbi"])?));
-                required_runs.extend(ids(
-                    &r.targets(uat.metadata.get("test_runs"), &["test_run"])?
-                ));
+                covered_items.extend(scope_keys(r, uat, traceability::Relation::Items)?);
+                required_runs.extend(scope_keys(r, uat, traceability::Relation::Runs)?);
             }
             ensure!(
-                covered_items == ids(&items),
+                covered_items == scope_keys(r, d, traceability::Relation::Items)?,
                 "Release and UAT item scopes must match"
             );
             ensure!(
-                required_runs == ids(&runs),
+                required_runs == scope_keys(r, d, traceability::Relation::Runs)?,
                 "Release test_runs must match accepted UAT runs"
             );
             if usage != ProofUse::Recorded {

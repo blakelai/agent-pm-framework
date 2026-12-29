@@ -281,6 +281,7 @@ fn linked_paths(
         .map(|r| (r, false))
         .chain(links.map(|r| (r, true)))
     {
+        let mut retired = false;
         findings.check(
             "LINK",
             &d.path,
@@ -308,11 +309,22 @@ fn linked_paths(
                         let (_, body) = profile::frontmatter(&text)?;
                         has_block_anchor(body, anchor)
                     };
-                    ensure!(found, "Block reference not found");
+                    if !found && !in_body && records.retired_block(d, &path, reference) {
+                        retired = true;
+                    } else {
+                        ensure!(found, "Block reference not found");
+                    }
                 }
                 Ok(())
             })(),
         );
+        if retired {
+            findings.warn(
+                "SOURCE_BLOCK_STALE",
+                &d.path,
+                format!("Recheck retired block {reference}"),
+            );
+        }
     }
     // Markdown file links are relative to the containing note. External URLs
     // and anchors without a file do not introduce a Vault document dependency.
@@ -1380,7 +1392,12 @@ pub(crate) fn inspect_candidate(
     inspect_change(&mut records, candidate, true)
 }
 
-pub(crate) fn inspect_draft_links(records: &mut Records, candidate: &Document) -> Result<()> {
+pub(crate) fn inspect_draft_links(
+    records: &mut Records,
+    candidate: &Document,
+    output: &str,
+    citations: &[Value],
+) -> Result<()> {
     for finding in inspect_change(records, candidate, false)? {
         ensure!(
             finding.level != "ERROR",
@@ -1390,7 +1407,7 @@ pub(crate) fn inspect_draft_links(records: &mut Records, candidate: &Document) -
             finding.message
         );
     }
-    traceability::check_draft(records, candidate)
+    traceability::check_draft(records, candidate, output, citations)
 }
 
 fn change_references(

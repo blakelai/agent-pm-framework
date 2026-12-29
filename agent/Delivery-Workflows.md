@@ -74,6 +74,10 @@ The editor freezes `delivery_scope` at acceptance and go, including the baseline
 
 `pm coverage` keeps `releases` for matches to current results. Inspect `historical_releases` for recorded observations, including legacy references marked unverified. Open `pm delivery` for the saved scope. Older records lacking proof cannot authorize a new release. Record a measured benefit against a released scope and an actual observation window.
 
+Match decision authority by canonical record and exact block. A whole-document decision applies to a whole-document reference. It does not silently select a narrower scope. A UAT requirement roster can name the whole version while the item and case agree on the selected block. Explicitly scoped UAT entries must match those selections. Use the same item and run scope for release as for UAT.
+
+A supporting decision must be effective by the event it authorizes. Preserve the decision and the observations behind it. Replacing or withdrawing that evidence requires new review. Unknown execution actors, environments and builds supply no current pass credit. A block cited for execution is part of the proof identity.
+
 For a new acceptance or go, compare runs within the candidate before selecting the latest result. Only valid captured evidence can establish a different build. Unknown builds and contradictory snapshots cannot exclude a possible failure. General completion and coverage still compare results across builds. Recheck a ready release after changing its inputs. The prior decision remains visible.
 
 Cite an actual project log entry, reference, verified claim or intact source for the observation. The operator is responsible for its content. A test design or simulation cannot stand in for an approval, execution, release event or measurement. Freeze acceptance and Definition of Done evidence with each accepted item. Record a measurement at or after the release instant, accounting for timezone offsets.

@@ -380,15 +380,8 @@ pub(super) fn resolve<'a>(
         records::positive_version(&req.metadata)?;
         return Ok((req, None));
     }
-    let path = r.dependency_path(raw)?;
-    r.require_usable(&path)?;
-    let target = r
-        .active
-        .iter()
-        .find(|t| t.path == path)
-        .context("Unmanaged dependency")?;
+    let (target, locator) = reference(r, raw)?;
     let id = target.id.as_deref().context("Missing target ID")?;
-    ensure!(r.by_id(id)?.path == path, "Identity mismatch: {id}");
     let expected = relation.expected(d);
     ensure!(
         !expected.is_empty() || relation != Relation::Origins,
@@ -399,10 +392,28 @@ pub(super) fn resolve<'a>(
         "Expected {expected:?}, found {} {id}",
         target.kind
     );
+    Ok((target, locator))
+}
+
+/// Typed scope uses a unique canonical record and an optional exact block.
+/// File and wiki syntax are resolved as paths. Navigation remains separate.
+pub(crate) fn reference<'a, 'b>(
+    r: &'a Records,
+    raw: &'b str,
+) -> Result<(&'a Document, Option<&'b str>)> {
+    let path = r.dependency_path(raw)?;
+    r.require_usable(&path)?;
+    let target = r
+        .active
+        .iter()
+        .find(|t| t.path == path)
+        .context("Unmanaged dependency")?;
+    let id = target.id.as_deref().context("Missing target ID")?;
+    ensure!(r.by_id(id)?.path == path, "Identity mismatch: {id}");
     Ok((target, validate_locator(target, raw)?))
 }
 
-pub(super) fn validate_locator<'a>(target: &Document, raw: &'a str) -> Result<Option<&'a str>> {
+pub(crate) fn validate_locator<'a>(target: &Document, raw: &'a str) -> Result<Option<&'a str>> {
     let reference = raw
         .strip_prefix("[[")
         .and_then(|s| s.strip_suffix("]]"))
@@ -481,7 +492,13 @@ impl std::fmt::Display for LinkError {
     }
 }
 
-fn event_pin<'a>(r: &Records, d: &'a Document, rel: Relation, t: &Document) -> Result<Pin<'a>> {
+fn event_pin<'a>(
+    r: &Records,
+    d: &'a Document,
+    rel: Relation,
+    t: &Document,
+    locator: Option<&str>,
+) -> Result<Pin<'a>> {
     let id = t.id.as_deref().context("Missing event target ID")?;
     let m = &d.metadata;
     let matches = |value: &'a Value, ok: bool| -> Result<Pin<'a>> {
@@ -495,13 +512,10 @@ fn event_pin<'a>(r: &Records, d: &'a Document, rel: Relation, t: &Document) -> R
     {
         if rel == Relation::Cases {
             let row = &scope["cases"][id];
-            return matches(
-                &row["sha256"],
-                super::execution::case_basis(r, t, false, None).is_ok_and(|basis| basis == *row),
-            );
+            return matches(&row["sha256"], super::execution::matches_case(r, t, row));
         }
         if rel == Relation::ExecutionEvidence {
-            let value = &scope["evidence"][&t.path];
+            let value = &scope["evidence"][super::execution::proof_key(t, locator)];
             return matches(value, *value == t.hash);
         }
     }
@@ -554,7 +568,7 @@ fn step<'a>(
                     Pin::Stale(raw)
                 }
             } else {
-                event_pin(r, d, relation, target)?
+                event_pin(r, d, relation, target, locator)?
             };
             (target, locator, pin, None)
         };
@@ -585,7 +599,31 @@ pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec
 /// Inventory validation already inspects each EVD's provenance at the claim.
 /// Keep graph diagnostics on the consumer that declares the broken edge.
 pub(crate) fn inspect_edges(r: &Records, root: &Document) -> Result<()> {
-    walk(r, root, true).map(drop)
+    match walk(r, root, true) {
+        Err(err) if locator_drift(r, &err) => Ok(()),
+        result => result.map(drop),
+    }
+}
+
+/// The previous consumer still names an exact version. A changed target
+/// can retire a block without rewriting that consumer or validating a new edge.
+pub(super) fn locator_drift(r: &Records, err: &anyhow::Error) -> bool {
+    let Some(link) = err.downcast_ref::<LinkError>() else {
+        return false;
+    };
+    let Some(owner) = r.active.iter().find(|d| d.path == link.consumer) else {
+        return false;
+    };
+    let Ok(path) = r.dependency_path(&link.reference) else {
+        return false;
+    };
+    let Some(target) = r.active.iter().find(|d| d.path == path) else {
+        return false;
+    };
+    matches!(pin(owner, target), Ok(Pin::Stale(_)))
+        && validate_locator(target, &link.reference).is_err()
+        && target.id.as_deref().is_some_and(|id| r.by_id(id).is_ok())
+        && (link.expected.is_empty() || link.expected.contains(&target.kind.as_str()))
 }
 fn walk<'a>(r: &'a Records, root: &'a Document, inspection: bool) -> Result<Vec<Step<'a>>> {
     use Relation::*;
