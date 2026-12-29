@@ -1772,3 +1772,175 @@ fn retired_product_scopes_are_bound_to_the_observed_decision() {
         );
     }
 }
+#[test]
+fn matching_navigation_keeps_exact_retired_scope_only() {
+    let (_dir, w) = fixture();
+    let path = "04_Requirements/BRD-1.md";
+    let src = "00_Governance/Project.md";
+    let old=workspace::note(json!({"id":"BRD-1","type":"brd","title":"Scope","language":"en","version":1,"doc_status":"draft"}),"# Title\n\nOld ^first").unwrap();
+    workspace::atomic_write(&w.path(path).unwrap(), old.as_bytes()).unwrap();
+    let plan = "09_Operations/PLAN-A.md";
+    let m = json!({"id":"PLAN-A","type":"plan","language":"en","title":"Plan","doc_status":"draft","parents":["BRD-1#^first"]});
+    let body = "# Plan\n\n[[BRD-1#^first]]\n\n[[../04_Requirements/BRD-1#^first|Scope]]\n\n[Scope](../04_Requirements/BRD-1.md#^first)";
+    let content = workspace::note(m.clone(), body).unwrap();
+    review_save(&w, plan, &content, &[path], true);
+    for suffix in ["second", "third"] {
+        review_save(&w, path, &old.replace("^first", suffix), &[src], true);
+        let findings = pm_agent::validation::inspect(&w).unwrap();
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.file == plan && f.level == "ERROR")
+        );
+        assert!(
+            findings
+                .iter()
+                .filter(|f| f.file == plan && f.code == "SOURCE_BLOCK_STALE")
+                .count()
+                >= 4
+        );
+    }
+    review_save(&w, plan, &content, &[path], false);
+    for invalid in [
+        "[[BRD-1#^other]]",
+        "[Bad](../04_Requirements/BRD-1.md#^other)",
+    ] {
+        put(&w, plan, m.clone(), &format!("{body}\n\n{invalid}"));
+        assert!(
+            pm_agent::validation::inspect(&w)
+                .unwrap()
+                .iter()
+                .any(|f| f.file == plan && f.code == "LINK" && f.level == "ERROR")
+        );
+    }
+}
+#[test]
+fn decision_draft_checks_supplied_scope_before_review_and_save() {
+    let (_dir, w) = fixture();
+    let brd = "04_Requirements/BRD-1.md";
+    put(
+        &w,
+        brd,
+        json!({"id":"BRD-1","type":"brd","title":"Scope","language":"en","version":1}),
+        "# Title\n\nOld ^first\n\nNew ^second",
+    );
+    let path = "07_Decisions/DEC-ONE.md";
+    for (scope, valid) in [
+        (json!(["BRD-1#^lost"]), false),
+        (json!(["DEC-ONE"]), false),
+        (
+            json!(["BRD-1#^first", "[[04_Requirements/BRD-1#^first|one]]"]),
+            false,
+        ),
+        (json!(["BRD-1#^first", "BRD-1#^second"]), true),
+    ] {
+        let content=workspace::note(json!({"id":"DEC-ONE","type":"decision","language":"en","title":"Scope","workflow_status":"draft","doc_status":"draft","affected_records":scope}),"# Draft").unwrap();
+        review_save(&w, path, &content, &[brd], valid);
+    }
+    let mut d = records::read(&w, path).unwrap();
+    d.metadata["affected_records"] =
+        json!(["BRD-1#^first", "[[04_Requirements/BRD-1#^first|same]]"]);
+    put(&w, path, d.metadata.clone(), &d.body);
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == path && f.code == "DEPENDENCY")
+    );
+    assert!(pm_agent::traceability::trace(&Records::load(&w).unwrap(), "DEC-ONE").is_err());
+    d.metadata["affected_records"] = json!(["DEC-TWO"]);
+    put(&w, path, d.metadata, &d.body);
+    put(
+        &w,
+        "07_Decisions/DEC-TWO.md",
+        json!({"id":"DEC-TWO","type":"decision","workflow_status":"draft","affected_records":["DEC-ONE"]}),
+        "# Other",
+    );
+    assert!(pm_agent::traceability::trace(&Records::load(&w).unwrap(), "DEC-ONE").is_err());
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == path && f.code == "DEPENDENCY")
+    );
+}
+
+#[test]
+fn reused_label_does_not_transfer_decision_authority() {
+    let (_dir, w) = fixture();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    repo_fixture(&w);
+    put(
+        &w,
+        "02_Domain/test/CONTEXT.md",
+        json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test","language":"en"}),
+        "# Test",
+    );
+    let evd = "01_Sources/Evidence/EVD-CODE.md";
+    let brd = "04_Requirements/BRD-1.md";
+    let src = "00_Governance/Project.md";
+    let v1=workspace::note(json!({"id":"BRD-1","type":"brd","title":"Scope","language":"en","doc_status":"draft","version":1,"owner":"Pat","contexts":["test"],"evidence":["[[EVD-CODE]]"]}),"# Scope\n\nPrint ^first").unwrap();
+    workspace::atomic_write(&w.path(brd).unwrap(), v1.as_bytes()).unwrap();
+    let dec = "07_Decisions/DEC-1.md";
+    put(
+        &w,
+        dec,
+        json!({"id":"DEC-1","type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":["[[BRD-1#^first|print]]"],"decision_evidence":[src]}),
+        "# Print",
+    );
+    let before = w.read(dec).unwrap();
+    let plan = |id: &str, basis: &str, ok: bool| {
+        let body=workspace::note(json!({"id":id,"type":"plan","language":"en","doc_status":"draft","title":"Plan","parents":["BRD-1#^first"],"basis":[basis]}),"# Plan").unwrap();
+        review_save(
+            &w,
+            &format!("09_Operations/{id}.md"),
+            &body,
+            &[brd, basis],
+            ok,
+        );
+    };
+    plan("PLAN-1", dec, true);
+    review_save(&w, brd, &v1.replace("^first", "^changed"), &[evd], true);
+    review_save(&w, brd, &v1.replace("Print", "Reprint"), &[evd], true);
+    plan("PLAN-2", dec, false);
+    assert_eq!(w.read(dec).unwrap(), before);
+    let r = Records::load(&w).unwrap();
+    let old = pm_agent::traceability::trace(&r, "DEC-1").unwrap();
+    assert_eq!(old["status"], "review_required");
+    assert_eq!(old["direct"][0]["retired"], true);
+    let mut edit = pm_agent::editing::Edit::create(&w, "decision").unwrap();
+    for (k, v) in [
+        ("id", "DEC-3"),
+        ("title", "Reprint"),
+        ("workflow_status", "accepted"),
+        ("decided_by", "Pat"),
+        ("decided_at", "2026-10-03T09:00:00Z"),
+        ("decision_evidence", src),
+        ("affected_records", "BRD-1#^first"),
+    ] {
+        edit.apply(&pm_agent::editing::Target::Property(k.into()), v)
+            .unwrap();
+    }
+    edit.apply(&pm_agent::editing::Target::Body, "# Reprint")
+        .unwrap();
+    let saved = edit.save(&w, &edit.preview(&w).unwrap()).unwrap();
+    plan("PLAN-3", &saved.path, true);
+    let original = w.read(src).unwrap();
+    workspace::atomic_write(
+        &w.path(src).unwrap(),
+        format!("{original}\nChanged approval evidence").as_bytes(),
+    )
+    .unwrap();
+    plan("PLAN-WITHDRAWN", &saved.path, false);
+    workspace::atomic_write(&w.path(src).unwrap(), original.as_bytes()).unwrap();
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == dec && f.code == "SOURCE_BLOCK_STALE")
+    );
+
+    review_save(&w, brd, &v1.replace("Print", "Export"), &[evd], true);
+    plan("PLAN-4", &saved.path, false);
+}

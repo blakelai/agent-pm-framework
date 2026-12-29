@@ -254,8 +254,30 @@ fn property_wiki_refs<'a>(value: &'a Value, refs: &mut Vec<&'a str>) {
     }
 }
 
-fn has_block_anchor(body: &str, anchor: &str) -> bool {
-    Prose::new(body).block_anchors().any(|(_, id)| id == anchor)
+fn block_link(records: &Records, d: &Document, path: &str, fragment: &str) -> Result<bool> {
+    let Some(anchor) = fragment.strip_prefix('^') else {
+        return Ok(false);
+    };
+    let count = |body: &str| {
+        Prose::new(body)
+            .block_anchors()
+            .filter(|(_, id)| *id == anchor)
+            .count()
+    };
+    let found = if path == d.path {
+        count(&d.body)
+    } else if let Some(t) = records.active.iter().find(|t| t.path == path) {
+        count(&t.body)
+    } else {
+        let text = profile::read_text(&records.workspace, path)?;
+        count(profile::frontmatter(&text)?.1)
+    };
+    if found == 0 && traceability::retired::matches(records, d, path, fragment) {
+        return Ok(true);
+    }
+    ensure!(found > 0, "Block reference not found");
+    ensure!(found == 1, "Ambiguous block reference");
+    Ok(false)
 }
 
 fn linked_paths(
@@ -297,26 +319,8 @@ fn linked_paths(
                 );
                 let (target, _) = records::split_wiki_alias(reference);
                 paths.insert(path.clone());
-                if let Some((_, anchor)) = target.split_once("#^") {
-                    let found = if path == d.path {
-                        has_block_anchor(&d.body, anchor)
-                    } else if let Some(target) =
-                        records.active.iter().find(|record| record.path == path)
-                    {
-                        has_block_anchor(&target.body, anchor)
-                    } else {
-                        let text = profile::read_text(&records.workspace, &path)?;
-                        let (_, body) = profile::frontmatter(&text)?;
-                        has_block_anchor(body, anchor)
-                    };
-                    if !found
-                        && !in_body
-                        && traceability::retired::wiki(records, d, &path, reference)
-                    {
-                        retired = true;
-                    } else {
-                        ensure!(found, "Block reference not found");
-                    }
+                if let Some((_, fragment)) = target.split_once('#') {
+                    retired = block_link(records, d, &path, fragment)?;
                 }
                 Ok(())
             })(),
@@ -336,7 +340,7 @@ fn linked_paths(
         let Event::Start(Tag::Link { dest_url, .. }) = &event else {
             continue;
         };
-        let Some((file, _)) = crate::markdown::local_document_link(&event) else {
+        let Some((file, suffix)) = crate::markdown::local_document_link(&event) else {
             continue;
         };
         if !planned_question && !file.ends_with(".md") {
@@ -360,6 +364,20 @@ fn linked_paths(
             resolved
         };
         if let Some(path) = findings.check("LINK", &d.path, resolved) {
+            if file.ends_with(".md")
+                && let Some((_, fragment)) = suffix.split_once('#')
+                && findings.check(
+                    "LINK",
+                    &d.path,
+                    block_link(records, d, &path, &crate::okf::decode(fragment)),
+                ) == Some(true)
+            {
+                findings.warn(
+                    "SOURCE_BLOCK_STALE",
+                    &d.path,
+                    format!("Recheck retired block {dest_url}"),
+                );
+            }
             paths.insert(path);
         }
     }
@@ -1200,6 +1218,7 @@ fn inspect_record(
     if matches!(
         kind,
         "pbi"
+            | "decision"
             | "plan"
             | "delivery_plan"
             | "prd"
@@ -1337,9 +1356,11 @@ pub(crate) fn inspect_inventory(
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .filter(|s| !s.starts_with("[[") && s.contains("#^"))
+                .filter(|s| s.contains("#^"))
             {
-                if traceability::retired::prior(&records, d, rel, raw).is_some() {
+                if traceability::retired::prior(&records, d, rel, raw).is_some()
+                    && (!raw.starts_with("[[") || traceability::reference(&records, raw).is_ok())
+                {
                     findings.warn(
                         "SOURCE_BLOCK_STALE",
                         &d.path,

@@ -117,6 +117,31 @@ pub(crate) fn identified(value: &str) -> bool {
 pub(super) fn proof_key(d: &Document, locator: Option<&str>) -> String {
     locator.map_or_else(|| d.path.clone(), |block| format!("{}#{block}", d.path))
 }
+/// The envelope binds proof by canonical path and exact locator. A historical
+/// key describes an observation only. Current credit still recomputes proof().
+pub(super) fn recorded_proof(r: &Records, run: &Document, target: &Document, block: &str) -> bool {
+    let m = &run.metadata;
+    if validate(m).is_err() {
+        return false;
+    }
+    let pins = &m["execution_scope"]["evidence"];
+    let key = proof_key(target, Some(block));
+    if pins[&key].as_str().is_none_or(|sha| sha == target.hash) {
+        return false;
+    }
+    let Some(links) = m["evidence"].as_array() else {
+        return false;
+    };
+    let mut paths = BTreeSet::new();
+    links.len() == pins.as_object().map_or(0, |p| p.len())
+        && links.iter().all(|v| {
+            let Some(raw) = v.as_str() else { return false };
+            let Ok(t) = resolver::canonical(r, raw) else {
+                return false;
+            };
+            paths.insert(&t.path) && pins.get(proof_key(t, resolver::locator(raw))).is_some()
+        })
+}
 fn proof(r: &Records, links: &Value) -> Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
     let mut ids = BTreeSet::new();

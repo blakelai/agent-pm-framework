@@ -136,13 +136,20 @@ fn refs(
         let raw = d.metadata[field][index]
             .as_str()
             .context("Expected typed reference")?;
-        let (resolved, _) = traceability::reference(r, raw)?;
+        let (resolved, locator) = traceability::reference(r, raw)?;
         ensure!(
             resolved.path == target.path,
             "Inconsistent {field} identity"
         );
+        // A decision can explicitly cover separate blocks in one document.
+        // Other proof rosters still require distinct record identities.
+        let block = if field == "affected_records" && d.kind == "decision" {
+            locator
+        } else {
+            None
+        };
         ensure!(
-            target.id != d.id && ids.insert(target.id.clone()),
+            target.id != d.id && ids.insert((target.id.clone(), block)),
             "{field} cannot contain self or duplicate references"
         );
         proof::eligible(r, d, field, target)?;

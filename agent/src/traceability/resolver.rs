@@ -554,7 +554,15 @@ pub(super) fn resolved_edge<'a>(
     recorded: bool,
 ) -> Result<(&'a Document, Option<&'a str>, bool)> {
     match resolve(r, d, relation, raw) {
-        Ok((t, block)) => Ok((t, block, false)),
+        Ok((t, block)) => {
+            let superseded = super::retired::superseded(r, d, relation, t, block)?;
+            ensure!(
+                recorded || !superseded,
+                "Reassess the changed decision scope at {}",
+                t.path
+            );
+            Ok((t, block, superseded && block.is_some()))
+        }
         Err(e)
             if recorded
                 && !matches!(relation, Relation::CoversAc | Relation::RequirementVersion) =>
@@ -604,6 +612,12 @@ fn step<'a>(
             (target, locator, pin, None)
         };
     ensure!(target.path != d.path, "Self link");
+    if relation == Relation::Affected && d.kind == "decision" {
+        ensure!(
+            super::execution::actual_record(target),
+            "Expected an actual affected record"
+        );
+    }
     Ok(Step {
         consumer: d,
         relation,
@@ -751,7 +765,8 @@ fn walk<'a>(
                 if relation == Basis && matches!(target.kind.as_str(), "decision" | "change") {
                     checked!(crate::delivery::proof::check_basis(r, d, target, recorded));
                 }
-                let terminal = resolved.retired || (relation == Affected && d.kind == "decision");
+                let terminal = resolved.retired
+                    || (relation == Affected && d.kind == "decision" && target.kind != "decision");
                 steps.push(resolved);
                 if terminal {
                     continue;

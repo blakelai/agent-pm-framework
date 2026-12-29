@@ -848,10 +848,14 @@ impl Edit {
                 }
             }
             delivery::freeze(&record_set, &mut d)?;
+        }
+        if delivery::KINDS.contains(&d.kind.as_str())
+            || d.kind == "decision" && crate::traceability::freeze_decision(&record_set, &mut d)?
+        {
             content = workspace::note(d.metadata.clone(), &d.body)?;
             ensure!(
                 content.len() <= workspace::MAX_FILE as usize,
-                "Delivery record exceeds 2 MiB"
+                "Reviewed record exceeds 2 MiB"
             );
             d.hash = workspace::hash(content.as_bytes());
         }

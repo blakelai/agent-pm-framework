@@ -470,6 +470,56 @@ pub(crate) fn facts_for(records: &Records, pbi: &Document, usage: ProofUse) -> R
     })
 }
 
+/// Bind a newly accepted scoped decision to the version the operator saw.
+/// Existing draft pins must still match. Never refresh them implicitly.
+pub(crate) fn freeze_decision(r: &Records, d: &mut Document) -> Result<bool> {
+    if d.metadata["workflow_status"] != "accepted"
+        || !d.metadata["affected_records"]
+            .as_array()
+            .is_some_and(|links| {
+                links
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|s| resolver::locator(s).is_some())
+            })
+    {
+        return Ok(false);
+    }
+    let mut pins = BTreeMap::new();
+    for rel in [Relation::Affected, Relation::DecisionEvidence] {
+        for raw in d.metadata[rel.field()].as_array().into_iter().flatten() {
+            let (target, _) = resolver::resolve(r, d, rel, raw.as_str().context("Invalid scope")?)?;
+            match resolver::pin(d, target)? {
+                Pin::Current => (),
+                Pin::Stale(_) => {
+                    anyhow::bail!("Reassess the changed decision source at {}", target.path)
+                }
+                Pin::Absent => {
+                    pins.insert(target.path.clone(), target.hash.clone());
+                }
+            }
+        }
+    }
+    if pins.is_empty() {
+        return Ok(false);
+    }
+    {
+        let rows = d
+            .metadata
+            .as_object_mut()
+            .context("Expected decision")?
+            .entry("sources")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("Expected source pins")?;
+        rows.extend(
+            pins.into_iter()
+                .map(|(path, sha)| json!({"resource":path,"sha256":sha})),
+        );
+    }
+    Ok(true)
+}
+
 pub(crate) fn scoped_refs<'a>(
     r: &'a Records,
     d: &'a Document,
@@ -494,7 +544,7 @@ pub(crate) fn scope_links<'a>(
             if relation == Relation::Affected {
                 anyhow::ensure!(
                     target.id != d.id
-                        && seen.insert(&target.path)
+                        && seen.insert((&target.path, anchor))
                         && execution::actual_record(target),
                     "Expected distinct actual affected records"
                 );
@@ -1161,6 +1211,7 @@ pub(crate) fn check_draft(
     if !matches!(
         d.kind.as_str(),
         "prd"
+            | "decision"
             | "requirement"
             | "pbi"
             | "testcase"

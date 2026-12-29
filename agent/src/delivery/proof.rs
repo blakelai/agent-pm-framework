@@ -116,6 +116,7 @@ pub(crate) fn check_basis(
         }
     }
     if !recorded {
+        traceability::scoped_refs(r, target, traceability::Relation::DecisionEvidence)?;
         refs(r, target, "affected_records", &[], true)?;
     }
     let affected = keys(target, traceability::Relation::Affected)?;

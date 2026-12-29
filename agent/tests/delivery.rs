@@ -2502,6 +2502,46 @@ fn captured_execution_uses_normalized_scope_and_exact_observation_block() {
         assert_eq!(trace["status"] == "structural_only", current, "{trace}");
         assert_eq!(check(&w, uat()).is_ok(), current);
     }
+    let before = w.read(proof).unwrap();
+    for suffix in ["changed", "again"] {
+        workspace::atomic_write(
+            &w.path(proof).unwrap(),
+            before.replace("^first", suffix).as_bytes(),
+        )
+        .unwrap();
+        for link in [
+            "OBS#^first",
+            "07_Decisions/OBS.md#^first",
+            "[[07_Decisions/OBS#^first|log]]",
+        ] {
+            run["evidence"] = json!([link]);
+            put(&w, path, run.clone());
+            let r = Records::load(&w).unwrap();
+            let trace = traceability::trace(&r, "TR-1").unwrap();
+            assert_eq!(trace["status"], "review_required");
+            assert_eq!(trace["execution_scope"], run["execution_scope"]);
+            assert!(
+                trace["direct"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|row| row["locator"] == "^first" && row["pin"] == "stale")
+            );
+            assert!(
+                !validation::inspect(&w)
+                    .unwrap()
+                    .iter()
+                    .any(|f| f.file == path && f.code == "LINK")
+            );
+            assert!(check(&w, uat()).is_err());
+        }
+    }
+    for value in [json!("bad"), json!(records::read(&w, proof).unwrap().hash)] {
+        let mut invalid = run.clone();
+        invalid["execution_scope"]["evidence"]["07_Decisions/OBS.md#^first"] = value;
+        put(&w, path, invalid);
+        assert!(traceability::trace(&Records::load(&w).unwrap(), "TR-1").is_err());
+    }
 }
 #[test]
 fn retired_delivery_locator_keeps_frozen_rows_and_other_edges() {
@@ -2588,6 +2628,32 @@ fn retired_delivery_locator_keeps_frozen_rows_and_other_edges() {
                 }
                 assert!(check(&w, release()).is_err());
             }
+        }
+    }
+}
+
+#[test]
+fn operator_decision_rejects_duplicate_canonical_scopes_before_publication() {
+    for state in ["draft", "accepted"] {
+        for (scope, valid) in [
+            ("REQ-1\n[[04_Requirements/REQ-1|same]]", false),
+            ("REQ-1#^missing", false),
+            ("DEC-A", false),
+            ("REQ-1#^first\nREQ-1#^again", true),
+        ] {
+            let (_dir, w) = scoped_fixture_with_blocks(false, true, true);
+            let mut e = draft(&w, "decision", "DEC-A");
+            for (k, v) in [
+                ("workflow_status", state),
+                ("decided_by", "Operator"),
+                ("decided_at", "2026-10-01T08:00:00Z"),
+                ("decision_evidence", "00_Governance/Project.md"),
+                ("affected_records", scope),
+            ] {
+                set(&mut e, k, v);
+            }
+            let result = e.preview(&w).and_then(|p| e.save(&w, &p));
+            assert_eq!(result.is_ok(), valid, "{state} {scope} {:?}", result.err());
         }
     }
 }

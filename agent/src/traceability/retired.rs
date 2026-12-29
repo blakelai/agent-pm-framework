@@ -99,12 +99,20 @@ pub(crate) fn prior<'a, 'b>(
     }
     let block = super::resolver::locator(raw)?;
     let id = block.strip_prefix('^')?;
-    if id.is_empty()
-        || crate::markdown::Prose::new(&t.body)
-            .block_anchors()
-            .any(|(_, a)| a == id)
-    {
+    let count = crate::markdown::Prose::new(&t.body)
+        .block_anchors()
+        .filter(|(_, a)| *a == id)
+        .count();
+    if id.is_empty() || count > 1 {
         return None;
+    }
+    if count == 1 {
+        return superseded(r, d, rel, t, Some(block))
+            .ok()?
+            .then_some((t, block));
+    }
+    if d.kind == "test_run" && rel == Relation::ExecutionEvidence {
+        return super::execution::recorded_proof(r, d, t, block).then_some((t, block));
     }
     if d.metadata.get("delivery_scope").is_some() {
         return crate::delivery::recorded_locator(d, rel.field(), t, block).then_some((t, block));
@@ -128,12 +136,48 @@ pub(crate) fn prior<'a, 'b>(
     }
     None
 }
-pub(crate) fn wiki(r: &Records, d: &Document, path: &str, inner: &str) -> bool {
-    let raw = format!("[[{inner}]]");
+/// Navigation may show the same retired block as an existing typed edge.
+/// Match the resolved destination and exact locator, never the display label.
+pub(crate) fn matches(r: &Records, d: &Document, path: &str, block: &str) -> bool {
     relations(&d.kind, View::InspectionAndEditPaths).any(|rel| {
         d.metadata[rel.field()]
             .as_array()
-            .is_some_and(|list| list.iter().any(|v| v == &raw))
-            && prior(r, d, rel, &raw).is_some_and(|(t, _)| t.path == path)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str())
+            .any(|raw| {
+                super::resolver::locator(raw) == Some(block)
+                    && prior(r, d, rel, raw).is_some_and(|(t, _)| t.path == path)
+            })
     })
+}
+
+/// The same label can return with different semantics. An unversioned
+/// historical scope that survived a replacement cannot authorize that label.
+pub(super) fn superseded(
+    r: &Records,
+    d: &Document,
+    rel: Relation,
+    t: &Document,
+    block: Option<&str>,
+) -> Result<bool> {
+    if d.kind != "decision"
+        || d.metadata["workflow_status"] != "accepted"
+        || !matches!(rel, Relation::Affected | Relation::DecisionEvidence)
+    {
+        return Ok(false);
+    }
+    match pin(d, t)? {
+        Pin::Current => Ok(false),
+        Pin::Stale(_) => Ok(true),
+        Pin::Absent => {
+            let Some(key) = block.and_then(|b| observation(d, rel, t, b)) else {
+                return Ok(false);
+            };
+            r.workspace
+                .path(&file(&key))?
+                .try_exists()
+                .map_err(Into::into)
+        }
+    }
 }
