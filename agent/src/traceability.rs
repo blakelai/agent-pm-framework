@@ -281,14 +281,15 @@ pub(crate) fn excluded_edges(
     Ok(edges)
 }
 pub(crate) fn skip_impact(r: &Records, root: &str, via: &str, to: &str) -> bool {
-    let (Ok(source), Ok(owner), Ok(tc)) = (r.by_id(root), r.by_id(via), r.by_id(to)) else {
+    let (Ok(source), Ok(owner), Ok(consumer)) = (r.by_id(root), r.by_id(via), r.by_id(to)) else {
         return false;
     };
-    excluded_edges(r, tc).is_ok_and(|edges| {
-        edges
-            .get(&owner.path)
-            .is_some_and(|paths| paths.contains(&source.path))
-    })
+    adoption::adopted(r, consumer, owner)
+        || excluded_edges(r, consumer).is_ok_and(|edges| {
+            edges
+                .get(&owner.path)
+                .is_some_and(|paths| paths.contains(&source.path))
+        })
 }
 
 pub(crate) fn metadata_criteria(r: &Records, m: &Value) -> Result<BTreeSet<(String, String)>> {

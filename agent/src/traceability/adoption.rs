@@ -36,7 +36,7 @@ fn verify(r: &Records, decision: &Document, target: &Document) -> Result<()> {
             "Changed approval predecessor"
         );
     }
-    if target.kind == "uat" {
+    let status = if target.kind == "uat" {
         let scope = crate::delivery::recorded(target)?;
         let row = &scope["records"]["decision_evidence"]
             [decision.id.as_deref().context("Missing decision ID")?];
@@ -46,8 +46,19 @@ fn verify(r: &Records, decision: &Document, target: &Document) -> Result<()> {
                 && row["type"] == "decision",
             "Missing approval receipt"
         );
-    }
-    compare(r, decision, target, approved)
+        // The first direct-adoption receipts supported draft only. Even
+        // that legacy form must reproduce the exact immutable input hash.
+        Some(match row.get("approved_uat_status") {
+            Some(value) => value
+                .as_str()
+                .context("Invalid previous UAT status")?
+                .to_owned(),
+            None => "draft".to_owned(),
+        })
+    } else {
+        None
+    };
+    compare(r, decision, target, approved, status.as_deref())
 }
 
 // Before the editor seals a UAT there is no receipt to inspect. The
@@ -60,10 +71,22 @@ pub(crate) fn check_uat_draft(r: &Records, decision: &Document, target: &Documen
             && hash(r.workspace.read(&prior.path)?.as_bytes()) == prior.hash,
         "Changed UAT predecessor"
     );
-    compare(r, decision, target, &prior.hash)
+    compare(
+        r,
+        decision,
+        target,
+        &prior.hash,
+        prior.metadata["workflow_status"].as_str(),
+    )
 }
 
-fn compare(r: &Records, decision: &Document, target: &Document, approved: &str) -> Result<()> {
+fn compare(
+    r: &Records,
+    decision: &Document,
+    target: &Document,
+    approved: &str,
+    status: Option<&str>,
+) -> Result<()> {
     let mut prior = target.metadata.clone();
     let field = if target.kind == "uat" {
         ensure!(
@@ -71,7 +94,12 @@ fn compare(r: &Records, decision: &Document, target: &Document, approved: &str) 
             "Expected accepted UAT"
         );
         prior.as_object_mut().unwrap().remove("delivery_scope");
-        prior["workflow_status"] = json!("draft");
+        let state = status.context("Missing prior UAT state")?;
+        prior["workflow_status"] = json!(state);
+        ensure!(
+            crate::delivery::states("uat").contains(&state) && !crate::delivery::historical(&prior),
+            "Ineligible UAT predecessor"
+        );
         "decision_evidence"
     } else {
         ensure!(

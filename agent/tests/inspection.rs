@@ -2006,7 +2006,7 @@ fn direct_plan_adoption_preserves_approved_content_and_sources() {
         put(
             &w,
             dec,
-            json!({"id":"DEC-WHOLE","type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":[scope],"decision_evidence":[proof],"sources":confirmed_inputs(&w,path,proof)}),
+            json!({"id":"DEC-WHOLE","type":"decision","doc_status":"draft","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":[scope],"decision_evidence":[proof],"sources":confirmed_inputs(&w,path,proof)}),
             "# Print",
         )
     };
@@ -2046,4 +2046,73 @@ fn direct_plan_adoption_preserves_approved_content_and_sources() {
         true,
     );
     review_save(&w, path, &c.replace("Print", "Reprint"), &[brd, dec], false);
+    let impact = |id: &str| baselines::impact(&Records::load(&w).unwrap(), id).unwrap();
+    let direct = impact("PLAN-DIRECT");
+    assert_eq!(direct["source_review"]["steps"], json!([]));
+    assert_eq!(direct["affected"], json!(["PLAN-NEXT"]));
+    let decision = impact("DEC-WHOLE");
+    assert!(
+        decision["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("PLAN-DIRECT"))
+    );
+    let observation = w.read(proof).unwrap();
+    workspace::atomic_write(
+        &w.path(proof).unwrap(),
+        format!("{observation}\nWithdrawn.").as_bytes(),
+    )
+    .unwrap();
+    let stale = impact("PROJECT-TEST");
+    let steps = stale["source_review"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0]["path"], dec);
+    assert_eq!(steps[0]["state"], "controlled_review");
+    assert_eq!(steps[1]["upstream"], json!([dec]));
+    assert_eq!(steps[2]["upstream"], json!([path]));
+    workspace::atomic_write(&w.path(proof).unwrap(), observation.as_bytes()).unwrap();
+    let initial = w.read(brd).unwrap();
+    workspace::atomic_write(
+        &w.path(brd).unwrap(),
+        format!("{initial}\nChanged scope.").as_bytes(),
+    )
+    .unwrap();
+    let report = impact("BRD-1");
+    let review = &report["source_review"];
+    assert_eq!(review["frontier"], json!([path]), "{review}");
+    assert_eq!(review["steps"][0]["state"], "review_now");
+    assert_eq!(review["steps"][1]["state"], "wait_for_upstream");
+    assert_eq!(review["steps"][1]["upstream"], json!([path]));
+    assert!(
+        !report["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("DEC-WHOLE"))
+    );
+    let r = Records::load(&w).unwrap();
+    assert_eq!(
+        pm_agent::traceability::trace(&r, "PLAN-DIRECT").unwrap()["status"],
+        "review_required"
+    );
+    assert_eq!(
+        pm_agent::traceability::trace(&r, "DEC-WHOLE").unwrap()["status"],
+        "structural_only"
+    );
+    // Without exact adoption proof the same pair of source pins is a real cycle.
+    let changed = w.read(path).unwrap().replace("Print", "Reprint");
+    workspace::atomic_write(&w.path(path).unwrap(), changed.as_bytes()).unwrap();
+    let changed = impact("PLAN-DIRECT");
+    assert!(
+        changed["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("DEC-WHOLE"))
+    );
+    let steps = changed["source_review"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    assert!(
+        steps
+            .iter()
+            .all(|row| row["state"] == "cycle_or_downstream")
+    );
 }

@@ -106,6 +106,21 @@ fn capture(r: &Records, d: &Document) -> Result<Value> {
             let mut row = linked_pin(d, key, idx, &target)?;
             if key == "decision_evidence" && target.kind == "decision" {
                 row["decision_evidence"] = proof(r, &target, "decision_evidence")?;
+                // refs() has verified this Decision against the actual UAT
+                // before acceptance. Preserve that status on later reads.
+                if d.kind == "uat"
+                    && traceability::scoped_refs(r, &target, traceability::Relation::Affected)?
+                        .contains(&(d.path.clone(), None))
+                {
+                    if let Some(saved) = m.get("delivery_scope") {
+                        if let Some(state) = saved["records"][key][id].get("approved_uat_status") {
+                            row["approved_uat_status"] = state.clone();
+                        }
+                    } else {
+                        let prior = r.by_id(d.id.as_deref().context("Missing UAT ID")?)?;
+                        row["approved_uat_status"] = prior.metadata["workflow_status"].clone();
+                    }
+                }
             }
             match key {
                 "requirements" => {

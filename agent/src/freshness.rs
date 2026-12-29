@@ -121,7 +121,7 @@ fn impact(r: &Records, d: &Document, current: &Document, pin: &str) -> &'static 
     "review_required"
 }
 
-fn direct(r: &Records, d: &Document) -> Vec<Issue> {
+fn direct(r: &Records, d: &Document, inputs: &mut Vec<String>) -> Vec<Issue> {
     let Some(raw) = d.metadata.get("sources") else {
         return vec![];
     };
@@ -133,6 +133,15 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
     let mut out = vec![];
     for row in rows {
         let path = row["resource"].as_str().unwrap_or("");
+        let current = r.active.iter().find(|a| a.path == path);
+        // Scope of a verified adoption is historical. Keep it in trace,
+        // outside both freshness diagnostics and prerequisite ordering.
+        if current.is_some_and(|t| crate::traceability::adoption::adopted(r, d, t)) {
+            continue;
+        }
+        if raw.is_array() && row["resource"].is_string() {
+            inputs.push(path.to_owned());
+        }
         let pin = crate::traceability::digest(row);
         let mut issue = Issue {
             downstream: d.path.clone(),
@@ -146,13 +155,10 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
             && crate::vault_paths::readable_knowledge(path)
             && let Ok(file) = r.workspace.path(path)
         {
-            let current = r.active.iter().find(|a| a.path == path);
             let digest = current
                 .map(|a| a.hash.clone())
                 .or_else(|| crate::sources::citation_digest(&r.workspace, path).ok());
-            if digest.as_deref() == Some(pin)
-                || current.is_some_and(|t| crate::traceability::adoption::adopted(r, d, t))
-            {
+            if digest.as_deref() == Some(pin) {
                 continue;
             }
             issue.status = match &digest {
@@ -229,18 +235,16 @@ impl Inventory {
         let mut index = Self::default();
         for d in &r.active {
             if d.metadata.get("sources").is_some() {
-                index.issues.insert(d.path.clone(), direct(r, d));
+                let mut inputs = Vec::new();
+                index
+                    .issues
+                    .insert(d.path.clone(), direct(r, d, &mut inputs));
+                index.edges.insert(d.path.clone(), inputs);
                 if let Ok(edges) = crate::traceability::excluded_edges(r, d)
                     && !edges.is_empty()
                 {
                     index.excluded.insert(d.path.clone(), edges);
                 }
-                index.edges.insert(
-                    d.path.clone(),
-                    crate::traceability::source_paths(&d.metadata)
-                        .map(str::to_owned)
-                        .collect(),
-                );
             }
         }
         index
@@ -431,7 +435,8 @@ impl Inventory {
             } else if !issues.is_empty()
                 && (d.metadata["doc_status"] != "draft"
                     || !d.metadata["baseline_id"].is_null()
-                    || d.kind == "question")
+                    || d.kind == "question"
+                    || crate::draft_lifecycle::check_decision(&d.metadata).is_err())
             {
                 "controlled_review"
             } else if !issues.is_empty() {

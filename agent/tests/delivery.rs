@@ -2850,10 +2850,15 @@ fn terminal_decision_survives_pending_and_fresh_draft_requests() {
 
 #[test]
 fn direct_uat_adoption_only_records_the_approved_draft() {
+    for state in ["draft", "in_review", "blocked"] {
+        direct_uat_transition(state);
+    }
+}
+fn direct_uat_transition(state: &str) {
     for subject in ["UAT-1", "UAT-1#^first", "PBI-1"] {
         let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
         let mut u = uat();
-        u["workflow_status"] = json!("draft");
+        u["workflow_status"] = json!(state);
         u.as_object_mut().unwrap().remove("decision_evidence");
         save_outcome(&w, u).unwrap();
         let path = "08_Verification/UAT/UAT-1.md";
@@ -2883,10 +2888,29 @@ fn direct_uat_adoption_only_records_the_approved_draft() {
             set(&mut changed, "reviewed_by", "Another actor");
             assert!(changed.preview(&w).is_err());
         }
+        let approved = w.read(path).unwrap();
+        if subject == "UAT-1" {
+            let other = if state == "draft" {
+                "in_review"
+            } else {
+                "draft"
+            };
+            workspace::atomic_write(
+                &w.path(path).unwrap(),
+                approved
+                    .replace(
+                        &format!("workflow_status: \"{state}\""),
+                        &format!("workflow_status: \"{other}\""),
+                    )
+                    .as_bytes(),
+            )
+            .unwrap();
+            assert!(accept().preview(&w).is_err());
+            workspace::atomic_write(&w.path(path).unwrap(), approved.as_bytes()).unwrap();
+        }
         let e = accept();
         let p = e.preview(&w).unwrap();
         if subject == "UAT-1" {
-            let approved = w.read(path).unwrap();
             workspace::atomic_write(
                 &w.path(path).unwrap(),
                 approved.replace("Only supplied", "Other").as_bytes(),
@@ -2901,6 +2925,22 @@ fn direct_uat_adoption_only_records_the_approved_draft() {
             traceability::trace(&r, "UAT-1").unwrap()["status"],
             "structural_only"
         );
+        let receipt = &r.by_id("UAT-1").unwrap().metadata["delivery_scope"]["records"]["decision_evidence"]
+            ["DEC-ONE"];
+        if subject == "UAT-1" {
+            assert_eq!(receipt["approved_uat_status"], state);
+            let recorded = w.read(path).unwrap();
+            let damaged = recorded.replace(
+                &format!("\"approved_uat_status\":\"{state}\""),
+                "\"approved_uat_status\":\"rejected\"",
+            );
+            assert_ne!(recorded, damaged);
+            workspace::atomic_write(&w.path(path).unwrap(), damaged.as_bytes()).unwrap();
+            assert!(save_outcome(&w, release()).is_err());
+            workspace::atomic_write(&w.path(path).unwrap(), recorded.as_bytes()).unwrap();
+        } else {
+            assert!(receipt.get("approved_uat_status").is_none());
+        }
         save_outcome(&w, release()).unwrap();
     }
 }
