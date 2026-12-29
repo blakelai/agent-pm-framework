@@ -17546,14 +17546,37 @@ async fn workflow_continue_recovers_one_text_reply_and_rechecks_the_preview() {
 #[tokio::test]
 async fn workflow_checks_parallel_question_scope_before_reviewing_a_revision() {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
-        for overlaps in [false, true] {
-            workflow_replay(protocol.clone(), WorkflowCase::Mixed(overlaps)).await;
+        use ParallelBatch::*;
+        for batch in [
+            ReadFirst,
+            TwoQuestions,
+            LateBlocker,
+            Ambiguous,
+            LateRead,
+            DuplicateDraft,
+            Forbidden,
+            Pair,
+            RelatedBlocker,
+        ] {
+            workflow_replay(protocol.clone(), WorkflowCase::Mixed(batch)).await;
         }
     }
 }
 
+enum ParallelBatch {
+    ReadFirst,
+    TwoQuestions,
+    LateBlocker,
+    Ambiguous,
+    LateRead,
+    DuplicateDraft,
+    Forbidden,
+    Pair,
+    RelatedBlocker,
+}
+
 enum WorkflowCase {
-    Mixed(bool),
+    Mixed(ParallelBatch),
     Continue,
     Scheduled,
     Preview,
@@ -17764,31 +17787,83 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     };
     decision_dependencies(&w, &mut args, &mut review).await;
     add_docx(&mut args, &mut review);
-    if let WorkflowCase::Mixed(overlaps) = case {
+    if let WorkflowCase::Mixed(batch) = case {
+        use ParallelBatch::*;
+        let overlaps = matches!(batch, RelatedBlocker | LateBlocker);
+        let invalid = matches!(batch, Ambiguous | LateRead | DuplicateDraft | Forbidden);
+        let prior_calls = store.calls(&id).unwrap().len();
         let prior = pin(brd);
         let before = observed.lock().unwrap().len();
         let mut question = json!({"question":"Which region?","body":"Region is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-REGION.md"]});
-        if overlaps {
-            question["related"] = json!([{"question":"Who prints?","body":"Owner unknown.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-PRINT"]}]);
+        let blocker = json!({"question":"Who prints?","body":"Owner unknown.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-PRINT"]});
+        if matches!(batch, RelatedBlocker) {
+            question["related"] = json!([blocker.clone()]);
         }
-        queue.lock().unwrap().push_back(reply(
-            "",
-            vec![
-                call(0, "revise", "write_draft", args),
-                call(1, "outside", "ask_clarification", question),
+        let ask = |i| call(i, "outside", "ask_clarification", question.clone());
+        let read = |i| call(i, "read", "read_document", json!({"path":brd}));
+        let write = |i| call(i, "revise", "write_draft", args.clone());
+        let calls = match batch {
+            Pair | RelatedBlocker => vec![write(0), ask(1)],
+            ReadFirst => vec![read(0), write(1), ask(2)],
+            LateRead => vec![write(0), ask(1), read(2)],
+            DuplicateDraft => vec![
+                write(0),
+                ask(1),
+                call(2, "again", "write_draft", args.clone()),
             ],
-        ));
-        if !overlaps {
+            Forbidden => vec![
+                ask(0),
+                call(1, "publish", "publish_decision", json!({})),
+                write(2),
+            ],
+            TwoQuestions | LateBlocker | Ambiguous => {
+                let other = match batch {
+                    LateBlocker => blocker,
+                    Ambiguous => json!({"question":"Missing scope"}),
+                    _ => {
+                        json!({"question":"Which currency?","body":"Currency unknown.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-PRICE.md"]})
+                    }
+                };
+                vec![
+                    ask(0),
+                    read(1),
+                    call(2, "source", "read_document", json!({"path":src})),
+                    write(3),
+                    call(4, "second", "ask_clarification", other),
+                ]
+            }
+        };
+        queue.lock().unwrap().push_back(reply("", calls));
+        if !overlaps && !invalid {
             queue.lock().unwrap().push_back(reply(
                 "",
                 vec![call(0, "check", "submit_grounding_review", review)],
             ));
         }
-        let result = fixture.chat(&[], true).await;
+        let result = fixture.chat(&[], !invalid).await;
         assert_eq!(result["task"]["parent_id"], task["id"]);
         assert_eq!(pin(brd), prior);
         assert_eq!(store.load::<Session>(&id).unwrap().questions.len(), 1);
-        if overlaps {
+        let ledger = store.calls(&id).unwrap();
+        let expected_reads = match batch {
+            ReadFirst => vec![brd],
+            TwoQuestions => vec![brd, src],
+            _ => vec![],
+        };
+        let dispatched = &ledger[prior_calls..];
+        assert_eq!(dispatched.len(), expected_reads.len());
+        for (entry, path) in dispatched.iter().zip(expected_reads) {
+            assert_eq!(entry.name, "read_document");
+            assert_eq!(entry.status, "completed");
+            assert_eq!(
+                serde_json::from_str::<Value>(&entry.arguments).unwrap()["path"],
+                path
+            );
+        }
+        if invalid {
+            assert_eq!(observed.lock().unwrap().len(), before + 1);
+            assert!(result["pending"]["preview_id"].is_null());
+        } else if overlaps {
             assert_eq!(observed.lock().unwrap().len(), before + 1);
             assert_eq!(result["task"]["readiness"]["state"], "needs_decision");
             assert!(result["pending"]["preview_id"].is_null());

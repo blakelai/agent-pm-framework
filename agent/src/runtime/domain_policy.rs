@@ -360,22 +360,38 @@ impl Session {
 }
 
 impl Runtime {
-    // A scheduled revision cannot create Questions. Check an unsolicited
-    // sibling against the same dependency closure as a proposed draft before
-    // dropping it. Never execute it or infer independence from prose.
-    pub(super) fn parallel_question(
+    // Classify the entire batch before dispatch. The selected tool set contains
+    // only discovery reads and write_draft. Sibling questions never gain a grant.
+    pub(super) fn parallel_questions(
         &self,
         s: &Session,
-        args: &Value,
-        write: &Call,
+        selected_tools: &[ToolSpec],
     ) -> Result<Option<Readiness>> {
-        tools::validate_arguments(&tools::clarification_spec().parameters, args)?;
-        ensure!(
-            write.arguments.len() <= 64 * 1024,
-            "Oversized parallel draft"
-        );
+        let mut draft = None;
+        let mut asks = Vec::new();
+        for call in &s.pending {
+            ensure!(call.arguments.len() <= 64 * 1024, "Oversized parallel call");
+            let args: Value = serde_json::from_str(&call.arguments)?;
+            if call.name == "ask_clarification" {
+                tools::validate_arguments(&tools::clarification_spec().parameters, &args)?;
+                asks.push(args);
+                continue;
+            }
+            ensure!(
+                draft.is_none(),
+                "Submit a single draft write as the final call"
+            );
+            let spec = selected_tools
+                .iter()
+                .find(|spec| spec.name == call.name)
+                .with_context(|| format!("Unknown tool requested: {}", call.name))?;
+            tools::validate_arguments(&spec.parameters, &args)?;
+            if call.name == "write_draft" {
+                draft = Some(args);
+            }
+        }
+        let mut draft = draft.context("Missing parallel draft")?;
         let w = &self.workspace;
-        let mut draft: Value = serde_json::from_str(&write.arguments)?;
         s.resolve_pins(w, &mut draft)?;
         let selection = s.selection().context("Missing selected revision")?;
         selection.check_write(w, s, &draft)?;
@@ -386,20 +402,22 @@ impl Runtime {
             Some(tools::string(&draft, "content")?),
             draft["citations"].as_array().context("Missing citations")?,
         )?;
-        let plan = self.plan_questions(s, args)?;
-        ensure!(
-            plan.questions.len() + plan.already_open.len()
-                == 1 + args["related"].as_array().map_or(0, Vec::len),
-            "Ambiguous parallel question scope"
-        );
         let mut questions = Vec::new();
-        for item in plan.questions {
-            let q = records::parse_document(&item.path, &item.document)?;
-            records.overlay(&q);
-            questions.push(q);
-        }
-        for path in plan.already_open {
-            questions.push(records::read(w, &path)?);
+        for args in asks {
+            let plan = self.plan_questions(s, &args)?;
+            ensure!(
+                plan.questions.len() + plan.already_open.len()
+                    == 1 + args["related"].as_array().map_or(0, Vec::len),
+                "Ambiguous parallel question scope"
+            );
+            for item in plan.questions {
+                let q = records::parse_document(&item.path, &item.document)?;
+                records.overlay(&q);
+                questions.push(q);
+            }
+            for path in plan.already_open {
+                questions.push(records::read(w, &path)?);
+            }
         }
         for q in questions {
             let impact = clarification::affected_for_work(&records, &q, &scope)?;

@@ -2049,21 +2049,32 @@ impl Runtime {
                 );
                 let mut args: Value = serde_json::from_str(&call.arguments)
                     .context("Tool arguments are invalid JSON")?;
+                let guidance = pending.as_ref().context("Missing pending author context")?;
                 if s.scheduled_revision()
                     && call.name == "ask_clarification"
-                    && let [_, write] = s.pending.as_slice()
-                    && write.name == "write_draft"
+                    && s.pending.iter().any(|c| c.name == "write_draft")
                 {
-                    let blocker = self.parallel_question(s, &args, write)?;
-                    record_tool(
-                        &mut s.history,
-                        &call,
-                        r#"{"status":"outside_selected_operation","question_created":false}"#,
-                    );
-                    s.pending.remove(0);
+                    let blocker = self.parallel_questions(s, &guidance.tools)?;
+                    s.pending.retain(|c| {
+                        if c.name != "ask_clarification" {
+                            return true;
+                        }
+                        record_tool(
+                            &mut s.history,
+                            c,
+                            r#"{"status":"outside_selected_operation","question_created":false}"#,
+                        );
+                        false
+                    });
                     if let Some(stop) = blocker {
-                        let draft = s.pending[0].clone();
-                        s.pause_decision(&draft, record_tool, stop, events);
+                        for skipped in s.pending.drain(..) {
+                            record_tool(
+                                &mut s.history,
+                                &skipped,
+                                r#"{"status":"blocked_by_clarification"}"#,
+                            );
+                        }
+                        s.pause_for_readiness(stop, events);
                         return Ok(());
                     }
                     self.save(s)?;
@@ -2072,7 +2083,6 @@ impl Runtime {
                 if s.selection().is_some() && !attempted_decision_write {
                     reads.push((call.name.clone(), args.clone()));
                 }
-                let guidance = pending.as_ref().context("Missing pending author context")?;
                 let system = &guidance.review_basis();
                 let spec = guidance
                     .tools
