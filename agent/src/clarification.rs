@@ -897,6 +897,71 @@ fn blockers_in(
     blockers_at(records, path, content, citations, execution::Target::Live)
 }
 
+// A sibling REQ question may reach the owner through satisfies. Only
+// exclude it for a case whose old and proposed criteria both prove separation.
+fn independent_case(
+    r: &Records,
+    q: &Document,
+    path: &str,
+    text: &str,
+    citations: &[Value],
+) -> Result<bool> {
+    if q.metadata["workflow_status"] != "open"
+        || q.metadata["blocking_scope"] != "records"
+        || q.metadata.get("answer_path").is_some()
+    {
+        return Ok(false);
+    }
+    let tc = records::parse_document(path, text)?;
+    if tc.kind != "testcase" {
+        return Ok(false);
+    }
+    let mut siblings = crate::traceability::sibling_requirements(r, &tc)?;
+    if let Some(old) = r.active.iter().find(|d| d.path == path) {
+        let prior = crate::traceability::sibling_requirements(r, old)?;
+        siblings.retain(|p| prior.contains(p));
+    }
+    if siblings.is_empty() {
+        return Ok(false);
+    }
+    let roots = active_roots(r, &q.metadata)?;
+    if roots.is_empty() || !roots.is_subset(&siblings) {
+        return Ok(false);
+    }
+    let mut direct = crate::validation::scope_dependencies(r, &tc)?;
+    direct.extend(
+        citations
+            .iter()
+            .filter_map(|c| c["path"].as_str().map(str::to_owned)),
+    );
+    // Suppress only the owner's unselected satisfies edges. A second
+    // dependency reaching that same REQ still blocks the candidate.
+    let owners = crate::traceability::case_criteria(r, &tc)?
+        .into_iter()
+        .map(|(id, _)| r.by_id(&id).map(|d| d.path.clone()))
+        .collect::<Result<BTreeSet<_>>>()?;
+    if let Some(old) = r.active.iter().find(|d| d.path == path) {
+        direct.extend(crate::validation::scope_dependencies(r, old)?);
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(p) = direct.pop_first() {
+        if !seen.insert(p.clone()) {
+            continue;
+        }
+        if p == q.path || roots.contains(&p) {
+            return Ok(false);
+        }
+        if let Some(doc) = r.active.iter().find(|d| d.path == p) {
+            let mut edges = crate::validation::scope_dependencies(r, doc)?;
+            if owners.contains(&p) {
+                edges.retain(|target| !siblings.contains(target));
+            }
+            direct.extend(edges);
+        }
+    }
+    Ok(true)
+}
+
 fn blockers_at(
     records: &Records,
     path: &str,
@@ -931,6 +996,12 @@ fn blockers_at(
                     let hit = targets
                         .iter()
                         .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}")));
+                    if hit.is_some()
+                        && let Some(text) = content
+                        && independent_case(records, q, path, text, citations).unwrap_or(false)
+                    {
+                        continue;
+                    }
                     if hit.is_some()
                         && let Some(text) = content
                         && execution::permits_at(
@@ -1015,7 +1086,10 @@ pub(crate) fn provisional_questions(
             .iter()
             .filter(|p| affected.contains_key(*p))
             .collect();
-        if intersections.is_empty() || execution::permits(w, q, path, content, citations)? {
+        if intersections.is_empty()
+            || independent_case(&records, q, path, content, citations)?
+            || execution::permits(w, q, path, content, citations)?
+        {
             continue;
         }
         if meta["type"] == "plan" && meta["advisory_only"] == true {

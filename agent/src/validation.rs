@@ -148,6 +148,7 @@ fn property_types(d: &Document, findings: &mut Findings) {
         "test_runs",
         "covers_ac",
         "ac_coverage",
+        "ac_requirements",
     ] {
         if let Some(value) = d.metadata.get(field) {
             if !value.is_array() {
@@ -988,6 +989,18 @@ fn inspect_record(
         }
         terminology(d, contexts, findings);
         if kind == "pbi" {
+            // A duplicate owner already has an identity error. Resolving
+            // its labels would repeat that error once per criterion.
+            if d.id.as_deref().is_some_and(|id| records.by_id(id).is_ok())
+                && (m.get("ac_requirements").is_some()
+                    || m["satisfies"].as_array().is_some_and(|a| a.len() > 1))
+            {
+                for ac in traceability::declared_criteria(&d.body) {
+                    if let Err(e) = traceability::criterion_requirements(records, d, &ac) {
+                        findings.warn("AC_SCOPE", &d.path, e.to_string());
+                    }
+                }
+            }
             pbi(records, d, &parents, contexts, findings);
         }
         if m["doc_status"] == "draft" || m["delivery_status"] == "proposed" {
@@ -999,20 +1012,23 @@ fn inspect_record(
         }
     }
     if kind == "testcase" {
-        findings.check(
-            "AC_COVERAGE",
-            &d.path,
-            traceability::case_criteria(records, d),
-        );
+        if m.get("covers_ac").is_some() {
+            findings.check(
+                "AC_COVERAGE",
+                &d.path,
+                traceability::case_criteria(records, d),
+            );
+        }
         findings.check(
             "TEST_TRACE",
             &d.path,
-            require_targets(
-                records,
-                m.get("requirements"),
-                &["requirement"],
-                "Test case must link to requirements",
-            ),
+            traceability::case_scope(records, m).and_then(|scope| {
+                ensure!(
+                    !scope.criteria.is_empty() || !scope.requirements.is_empty(),
+                    "Test case must link to requirements or exact criteria"
+                );
+                Ok(())
+            }),
         );
     }
     if kind == "test_run" {
@@ -1029,16 +1045,24 @@ fn inspect_record(
                 "Test run must specify cases",
             ),
         );
+        let frozen = m.get("execution_scope").is_some();
+        if frozen {
+            findings.check(
+                "EXECUTION_SCOPE",
+                &d.path,
+                traceability::execution::validate(m),
+            );
+        }
         if ![
             "executed_at",
             "executed_by",
             "environment",
             "build",
             "evidence",
-            "requirement_versions",
         ]
         .iter()
         .all(|k| truth(&m[k]))
+            || (!frozen && !truth(&m["requirement_versions"]))
         {
             findings.error("TEST_RECORD", &d.path, "Missing execution time, actor, environment, build, evidence or requirement versions");
         }
@@ -1423,6 +1447,22 @@ fn inspect_change(
                 *n = n.saturating_sub(1);
                 present
             });
+            // An upstream AC edit publishes first. Keep the consumer's old
+            // links and pins visible for re-evaluation, even on a remap.
+            if !entering_done
+                && candidate.kind == "pbi"
+                && d.kind == "testcase"
+                && matches!(f.code, "AC_COVERAGE" | "TEST_TRACE")
+                && d.metadata["covers_ac"].as_array().is_some_and(|links| {
+                    links.iter().any(|v| {
+                        v.as_str()
+                            .and_then(|s| s.split_once('#'))
+                            .is_some_and(|(id, _)| Some(id) == candidate.id.as_deref())
+                    })
+                })
+            {
+                continue;
+            }
             // Chat may cite a work-in-progress record with outstanding readiness inputs.
             // Existing structural and provenance failures still block a dependent write.
             let required = readiness

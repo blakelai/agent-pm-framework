@@ -26,6 +26,9 @@ pub enum Relation {
 
 impl Relation {
     pub(crate) fn targets(self, r: &Records, d: &Document) -> Result<Vec<Document>> {
+        if self == Self::Requirements && d.kind == "testcase" {
+            return Ok(super::case_scope(r, &d.metadata)?.requirements);
+        }
         r.targets(d.metadata.get(self.field()), self.expected(d))
     }
     pub(crate) fn field(self) -> &'static str {
@@ -77,17 +80,15 @@ impl Relation {
     }
 }
 
-/// Stage 1 compatibility projections. The legacy impact report scans only
-/// wiki references and contexts. It consumes no typed relations. Inspection
-/// and edit scope also read explicit paths and provenance, in separate passes
-/// to preserve diagnostic order and the winning basis for duplicate targets.
+/// Inspection and edit scope also read explicit paths and provenance.
+/// CaseScope handles AC links separately from path-shaped references.
 #[derive(Clone, Copy)]
 pub(crate) enum View {
     Lineage,
     InspectionAndEditPaths,
     Provenance,
     RequirementCoverage,
-    // Coverage, validation and freshness share the existing AC overlap check.
+    // Coverage, validation and freshness share the exact criterion mapping.
     Acceptance,
 }
 
@@ -152,7 +153,7 @@ pub(crate) fn source_paths(meta: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|s| s["resource"].as_str())
 }
 
-fn valid_digest(h: &str) -> bool {
+pub(super) fn valid_digest(h: &str) -> bool {
     h.len() == 64
         && h.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -181,7 +182,7 @@ pub struct Step<'a> {
     pub claim_verified: Option<bool>,
 }
 
-fn pin<'a>(d: &'a Document, target: &Document) -> Result<Pin<'a>> {
+pub(super) fn pin<'a>(d: &'a Document, target: &Document) -> Result<Pin<'a>> {
     let Some(rows) = d.metadata.get("sources") else {
         return Ok(Pin::Absent);
     };
@@ -230,7 +231,7 @@ pub(super) fn criterion<'a, 'b>(
     Ok((pbi, ac))
 }
 
-fn resolve<'a>(
+pub(super) fn resolve<'a>(
     r: &'a Records,
     d: &'a Document,
     relation: Relation,
@@ -238,8 +239,7 @@ fn resolve<'a>(
 ) -> Result<(&'a Document, Option<&'a str>)> {
     if relation == Relation::CoversAc {
         let (pbi, ac) = criterion(r, Some(raw), true)?;
-        let requirements = Relation::Requirements.targets(r, d)?;
-        super::check_overlap(r, &requirements, pbi)?;
+        super::case_scope(r, &d.metadata)?;
         return Ok((pbi, Some(ac)));
     }
     if relation == Relation::RequirementVersion {
@@ -275,6 +275,10 @@ fn resolve<'a>(
         "Expected {expected:?}, found {} {id}",
         target.kind
     );
+    Ok((target, validate_locator(target, raw)?))
+}
+
+pub(super) fn validate_locator<'a>(target: &Document, raw: &'a str) -> Result<Option<&'a str>> {
     let reference = raw
         .strip_prefix("[[")
         .and_then(|s| s.strip_suffix("]]"))
@@ -296,7 +300,7 @@ fn resolve<'a>(
             "Unknown or ambiguous block: {anchor}"
         );
     }
-    Ok((target, locator))
+    Ok(locator)
 }
 
 fn claim_pin<'a>(
@@ -404,8 +408,11 @@ fn step<'a>(
 /// Execution and approval links stop at their recorded references. Following
 /// today's case to infer yesterday's tested requirements would change history.
 pub fn lineage<'a>(r: &'a Records, id: &str) -> Result<Vec<Step<'a>>> {
+    lineage_from(r, r.by_id(id)?)
+}
+
+pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec<Step<'a>>> {
     use Relation::*;
-    let root = r.by_id(id)?;
     let mut steps = Vec::new();
     let mut visiting = BTreeSet::new();
     let mut done = BTreeSet::new();
@@ -451,6 +458,25 @@ pub fn lineage<'a>(r: &'a Records, id: &str) -> Result<Vec<Step<'a>>> {
                         expected: relation.expected(d),
                     })?;
                 let target = resolved.target;
+                if root.kind == "testcase" && relation == Satisfies {
+                    let scope = super::case_scope(r, &root.metadata)?;
+                    let mut relevant = !scope
+                        .criteria
+                        .iter()
+                        .any(|(owner, _)| Some(owner) == d.id.as_ref());
+                    for (owner, ac) in scope.criteria {
+                        if Some(&owner) == d.id.as_ref()
+                            && super::criterion_requirements(r, d, &ac)?
+                                .iter()
+                                .any(|req| req.path == target.path)
+                        {
+                            relevant = true;
+                        }
+                    }
+                    if !relevant {
+                        continue;
+                    }
+                }
                 steps.push(resolved);
                 if !matches!(
                     relation,

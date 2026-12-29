@@ -188,7 +188,7 @@ fn uat_scope(r: &Records, d: &Document) -> Result<()> {
     let cases = refs(r, d, "cases", &["testcase"], true)?;
     let mut covered = BTreeSet::new();
     for case in &cases {
-        let scope = ids(&r.targets(case.metadata.get("requirements"), &["requirement"])?);
+        let scope = ids(&traceability::case_scope(r, &case.metadata)?.requirements);
         ensure!(
             !scope.is_empty() && scope.is_subset(&requirement_ids),
             "UAT case scope is outside selected requirements"

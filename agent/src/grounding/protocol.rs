@@ -121,7 +121,15 @@ impl Packet {
     ) -> Result<()> {
         let policy = if self.fingerprint()? == digest {
             &CURRENT
+        } else if self.reviewed_ac_lines.is_empty()
+            && self.digest_with(&historical::STAGE_ONE)? == digest
+        {
+            &historical::STAGE_ONE
         } else {
+            ensure!(
+                self.reviewed_ac_lines.is_empty() && self.digest_with(&historical::V029)? == digest,
+                "Unrecognized historical source policy"
+            );
             &historical::V029
         };
         ensure!(

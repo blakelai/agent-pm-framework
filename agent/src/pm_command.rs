@@ -95,6 +95,11 @@ pm_commands! {
         #[arg(long)]
         strict: bool,
     });
+    "execution-scope", msg!(pm_command.capture_execution_scope), None => Governance(ExecutionScope {
+        #[arg(long,required=true)] case:Vec<String>,
+        #[arg(long)] build:String,
+        #[arg(long,required=true)] evidence:Vec<String>,
+    });
     "coverage", msg!(pm_command.check_requirement_coverage), None => Governance(Coverage);
     "plan", msg!(pm_command.calculate_effort_and_capacity), None => Planning;
     "status", msg!(pm_command.review_project_status), None => Governance(Status);

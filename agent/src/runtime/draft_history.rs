@@ -662,6 +662,71 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Bind only an actual saved, replayable review, never an inventory of reads.
+    pub(super) fn bind_reviewed_criteria(
+        &self,
+        w: &Workspace,
+        packet: &mut grounding::Packet,
+    ) -> Result<()> {
+        let r = records::Records::for_edit(w)?;
+        let scope = crate::traceability::case_scope(&r, &parse_note(&packet.candidate)?.0)?;
+        let saves = self.reviewed_saves(w)?;
+        // A pinned requirement in the packet alone cannot vouch for a
+        // derived unit. Its own save must replay at the identical bytes.
+        if scope.requirements.iter().any(|req| {
+            saves
+                .get(&req.path)
+                .is_none_or(|o| o.candidate_sha256 != req.hash)
+        }) {
+            return Ok(());
+        }
+        for (id, ac) in scope.criteria {
+            let p = r.by_id(&id)?;
+            let Some(observation) = saves.get(&p.path).filter(|o| o.candidate_sha256 == p.hash)
+            else {
+                continue;
+            };
+            let review = observation.replay(&observation.packet)?;
+            let Some((_, text)) = crate::traceability::declarations(&p.body)
+                .into_iter()
+                .find(|(label, _)| label == &ac)
+            else {
+                continue;
+            };
+            let mut units = observation.packet.units.iter().filter(|u| u.text == text);
+            let Some(unit) = units.next() else {
+                continue;
+            };
+            if units.next().is_some()
+                || !review.assessments.iter().any(|a| {
+                    a.unit_id == unit.id
+                        && a.classification == grounding::Classification::Supported
+                        && !a.evidence.is_empty()
+                })
+            {
+                continue;
+            }
+            let mut lines = observation
+                .packet
+                .candidate
+                .lines()
+                .enumerate()
+                .filter(|(_, s)| *s == text);
+            if let Some((line, _)) = lines.next()
+                && lines.next().is_none()
+            {
+                packet
+                    .reviewed_ac_lines
+                    .entry(p.path.clone())
+                    .or_default()
+                    .insert(line + 1);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod publication_window_tests {
     use super::*;

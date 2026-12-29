@@ -1,3 +1,4 @@
+pub(crate) mod execution;
 mod resolver;
 use crate::{
     records::{self, Records, fingerprint, positive_version, truth},
@@ -6,7 +7,9 @@ use crate::{
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
 pub use resolver::{LinkError, Pin, Relation, Step, lineage};
-pub(crate) use resolver::{View, digest, provenance, recorded_paths, relations, source_paths};
+pub(crate) use resolver::{
+    View, digest, lineage_from, provenance, recorded_paths, relations, source_paths,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,47 +58,150 @@ pub(crate) fn case_criteria(
 ) -> Result<BTreeSet<(String, String)>> {
     metadata_criteria(records, &case.metadata)
 }
-pub(crate) fn metadata_criteria(
-    records: &Records,
-    metadata: &Value,
-) -> Result<BTreeSet<(String, String)>> {
-    let mut links = BTreeSet::new();
-    let Some(raw) = metadata.get(Relation::CoversAc.field()) else {
-        return Ok(links);
-    };
-    let requirements = records.targets(metadata.get("requirements"), &["requirement"])?;
-    for entry in raw.as_array().context("covers_ac must be a list")? {
-        links.insert(case_criterion(records, &requirements, entry)?);
+/// One mapping per AC, stored by the owner. No fallback to a multi-REQ union.
+pub(crate) fn criterion_requirements(r: &Records, p: &Document, ac: &str) -> Result<Vec<Document>> {
+    let id = p.id.as_deref().context("Missing PBI id")?;
+    let satisfied = Relation::Satisfies.targets(r, p)?;
+    for raw in p.metadata["satisfies"].as_array().into_iter().flatten() {
+        resolver::resolve(
+            r,
+            p,
+            Relation::Satisfies,
+            raw.as_str().context("Invalid satisfied requirement")?,
+        )?;
     }
-    Ok(links)
+    let mut map = BTreeMap::new();
+    if let Some(raw) = p.metadata.get("ac_requirements") {
+        for row in raw.as_array().context("ac_requirements must be a list")? {
+            let (label, req) = row
+                .as_str()
+                .and_then(|s| s.split_once('='))
+                .context("Use AC-01=REQ-ID in ac_requirements")?;
+            resolver::criterion(r, Some(&format!("{id}#{label}")), true)?;
+            let target = r.by_id(req)?;
+            anyhow::ensure!(
+                satisfied.iter().any(|s| s.path == target.path)
+                    && map.insert(label, target).is_none(),
+                "Duplicate or unsatisfied ac_requirements entry {id}#{label}={req}"
+            );
+        }
+    }
+    if let Some(req) = map.get(ac) {
+        return Ok(vec![(*req).clone()]);
+    }
+    if satisfied.len() == 1 {
+        return Ok(satisfied);
+    }
+    if satisfied.is_empty()
+        && p.metadata["work_type"] == "bug"
+        && matches!(Relation::Origins.targets(r,p)?.as_slice(),[issue] if issue.kind=="issue")
+    {
+        resolver::resolve(
+            r,
+            p,
+            Relation::Origins,
+            p.metadata["origins"][0]
+                .as_str()
+                .context("Invalid issue origin")?,
+        )?;
+        return Ok(vec![]);
+    }
+    anyhow::bail!(
+        "Unresolved {id}#{ac}: supply ac_requirements for multiple requirements; origins alone only qualify for issue-only bugs"
+    )
 }
 
-pub(crate) fn requires_case(work: &str) -> bool {
-    matches!(work, "feature" | "migration" | "bug")
-}
-
-fn case_criterion(
-    records: &Records,
-    requirements: &[Document],
-    entry: &Value,
-) -> Result<(String, String)> {
-    let (pbi, ac) = resolver::criterion(records, entry.as_str(), false)?;
-    check_overlap(records, requirements, pbi)?;
-    Ok((pbi.id.clone().unwrap(), ac.to_owned()))
-}
-
-fn check_overlap(records: &Records, requirements: &[Document], pbi: &Document) -> Result<()> {
-    let id = pbi.id.as_deref().unwrap();
-    let satisfies = Relation::Satisfies.targets(records, pbi)?;
-    anyhow::ensure!(
-        requirements
-            .iter()
-            .any(|r| satisfies.iter().any(|s| s.path == r.path)),
-        "Test case and PBI must share a requirement: TC.requirements must overlap {id}.satisfies. origins alone do not qualify. For an origin-only enabler record inspectable acceptance and DoD evidence at completion; do not invent a requirement."
-    );
+/// An author or executor must be able to verify the immediate basis
+/// recorded by the owner. Reading the target today cannot supply its pin.
+pub(crate) fn verify_basis(r: &Records, p: &Document, ac: &str) -> Result<()> {
+    let mut targets = criterion_requirements(r, p, ac)?;
+    if targets.is_empty() {
+        targets = Relation::Origins.targets(r, p)?;
+    }
+    for target in targets {
+        anyhow::ensure!(
+            resolver::pin(p, &target)? == Pin::Current,
+            "Review {}#{ac}: missing or stale {} pin",
+            p.path,
+            target.path
+        );
+    }
     Ok(())
 }
 
+pub(crate) struct CaseScope {
+    pub criteria: BTreeSet<(String, String)>,
+    pub requirements: Vec<Document>,
+}
+pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
+    let mut criteria = BTreeSet::new();
+    let explicit = r.targets(m.get("requirements"), &["requirement"])?;
+    for (target, reference) in explicit
+        .iter()
+        .zip(m["requirements"].as_array().into_iter().flatten())
+    {
+        resolver::validate_locator(target, reference.as_str().context("Invalid requirement")?)?;
+    }
+    let mut selected = BTreeMap::new();
+    if let Some(raw) = m.get("covers_ac") {
+        for entry in raw.as_array().context("covers_ac must be a list")? {
+            let (p, ac) = resolver::criterion(r, entry.as_str(), true)?;
+            anyhow::ensure!(
+                criteria.insert((p.id.clone().unwrap(), ac.into())),
+                "Duplicate covers_ac {entry}"
+            );
+            for req in criterion_requirements(r, p, ac)? {
+                selected.insert(req.path.clone(), req);
+            }
+        }
+    }
+    if criteria.is_empty() {
+        return Ok(CaseScope {
+            criteria,
+            requirements: explicit,
+        });
+    }
+    if m.get("requirements").is_some() {
+        anyhow::ensure!(
+            explicit.len() == selected.len()
+                && explicit.iter().map(|d| &d.path).collect::<BTreeSet<_>>()
+                    == selected.keys().collect::<BTreeSet<_>>(),
+            "TC.requirements conflicts with covers_ac mapping {criteria:?}. Review the case against the mapped requirement before migration."
+        );
+    }
+    Ok(CaseScope {
+        criteria,
+        requirements: selected.into_values().collect(),
+    })
+}
+
+/// Only a positively identified sibling of an exact mapped AC can be
+/// excluded from owner expansion. Direct citations always stay in scope.
+pub(crate) fn sibling_requirements(r: &Records, d: &Document) -> Result<BTreeSet<String>> {
+    if d.kind != "testcase" {
+        return Ok(BTreeSet::new());
+    }
+    let scope = case_scope(r, &d.metadata)?;
+    let mut siblings = BTreeSet::new();
+    for (id, _) in scope.criteria {
+        let p = r.by_id(&id)?;
+        for req in Relation::Satisfies.targets(r, p)? {
+            if !scope.requirements.iter().any(|s| s.path == req.path)
+                && !recorded_paths(&d.metadata).any(|path| path == req.path)
+            {
+                siblings.insert(req.path);
+            }
+        }
+    }
+    Ok(siblings)
+}
+
+pub(crate) fn metadata_criteria(r: &Records, m: &Value) -> Result<BTreeSet<(String, String)>> {
+    Ok(case_scope(r, m)?.criteria)
+}
+pub(crate) fn requires_case(work: &str) -> bool {
+    matches!(work, "feature" | "migration" | "bug")
+}
 type Designs = BTreeMap<String, BTreeSet<String>>;
 
 #[derive(serde::Serialize)]
@@ -142,11 +248,22 @@ impl AcceptanceFacts {
                 continue;
             }
             let result = (|| -> Result<()> {
-                let requirements = Relation::Requirements.targets(records, case)?;
+                let mut visible = case.metadata.clone();
+                if let Some(entries) = visible["covers_ac"].as_array_mut() {
+                    entries
+                        .retain(|entry| resolver::criterion(records, entry.as_str(), true).is_ok());
+                }
+                let scope = case_scope(records, &visible);
                 let id = case.id.as_ref().context("Missing TC ID")?;
                 records.by_id(id)?;
                 for entry in raw.as_array().context("covers_ac must be a list")? {
-                    match case_criterion(records, &requirements, entry) {
+                    match resolver::criterion(records, entry.as_str(), true).and_then(|(p, ac)| {
+                        criterion_requirements(records, p, ac)?;
+                        if let Err(e) = &scope {
+                            anyhow::bail!("{e}");
+                        }
+                        Ok((p.id.clone().unwrap(), ac.to_owned()))
+                    }) {
                         Ok((pbi, ac)) => {
                             facts
                                 .designs
@@ -267,7 +384,14 @@ fn check_legacy_case(records: &Records, pbi: &Document, ac: &str, tc: &str) -> R
             "Legacy mapping conflicts with TC covers_ac"
         );
     }
-    let reqs = Relation::Satisfies.targets(records, pbi)?;
+    if !case_criteria(records, case)?.is_empty() {
+        return Ok(());
+    }
+    let reqs = if pbi.metadata.get("ac_requirements").is_some() {
+        criterion_requirements(records, pbi, ac)?
+    } else {
+        Relation::Satisfies.targets(records, pbi)?
+    };
     let tested = Relation::Requirements.targets(records, case)?;
     anyhow::ensure!(
         reqs.is_empty() || reqs.iter().any(|r| tested.iter().any(|t| t.path == r.path)),
@@ -316,10 +440,10 @@ pub fn latest_results_from(
                 "environment",
                 "build",
                 "evidence",
-                "requirement_versions",
             ]
             .iter()
             .all(|k| truth(&m[k]))
+            || (!truth(&m["requirement_versions"]) && m.get("execution_scope").is_none())
         {
             continue;
         }
@@ -344,13 +468,22 @@ pub fn latest_results_from(
             .collect::<Result<_>>()?;
         for case in Relation::Cases.targets(records, d)? {
             let id = case.id.as_deref().unwrap();
-            let Some(required) = needed.get(id).filter(|s| !s.is_empty()) else {
+            let Some(required) = needed.get(id) else {
                 continue;
             };
+            if required.is_empty()
+                && (m.get("execution_scope").is_none()
+                    || !case_scope(records, &case.metadata)?.requirements.is_empty())
+            {
+                continue;
+            }
             if !required
                 .iter()
                 .all(|token| versions.contains(token.as_str()))
             {
+                continue;
+            }
+            if !execution::matches(records, d, &case) {
                 continue;
             }
             let rank = (when, m["result"] != "passed");
@@ -375,8 +508,11 @@ pub fn evidence_for(records: &Records, req: &Document) -> Result<Coverage> {
         let Some(relation) = relations(&d.kind, View::RequirementCoverage).next() else {
             continue;
         };
-        if relation
-            .targets(records, d)?
+        let targets = match relation.targets(records, d) {
+            Err(_) if d.kind == "testcase" && d.metadata.get("covers_ac").is_some() => continue,
+            other => other?,
+        };
+        if targets
             .iter()
             .any(|target| target.id.as_deref() == Some(id))
         {
@@ -443,7 +579,7 @@ pub fn report(records: &Records) -> Result<Value> {
     let index = crate::freshness::Inventory::scan(records);
     let AcceptanceFacts {
         mut designs,
-        diagnostics,
+        mut diagnostics,
         ..
     } = AcceptanceFacts::collect(records, None);
     let mut policy = BTreeMap::new();
@@ -463,9 +599,32 @@ pub fn report(records: &Records) -> Result<Value> {
         };
         policy.insert(id.clone(),json!({"work_type":work,"case_policy":mode,"satisfies":linked.ok().map(|items|items.into_iter().filter_map(|d|d.id).collect::<Vec<_>>()),"done_evidence":["acceptance_evidence","dod_evidence"]}));
         let map = designs.entry(id.clone()).or_default();
+        let mut scope = BTreeMap::new();
         for ac in declared_criteria(&pbi.body) {
-            map.entry(ac).or_default();
+            map.entry(ac.clone()).or_default();
+            match criterion_requirements(records, pbi, &ac) {
+                Ok(reqs) => {
+                    scope.insert(
+                        ac,
+                        reqs.into_iter().filter_map(|d| d.id).collect::<Vec<_>>(),
+                    );
+                }
+                Err(e)
+                    if required
+                        || pbi.metadata["ac_requirements"]
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty()) =>
+                {
+                    diagnostics.push(MappingError {
+                        path: pbi.path.clone(),
+                        entry: Some(json!(ac)),
+                        message: e.to_string(),
+                    });
+                }
+                _ => {}
+            }
         }
+        policy.get_mut(id).unwrap()["ac_requirements"] = json!(scope);
     }
     for req in records.active.iter().filter(|d| d.kind == "requirement") {
         let coverage = evidence_for(records, req)?;
@@ -502,10 +661,11 @@ pub fn report(records: &Records) -> Result<Value> {
         let mut freshness = BTreeMap::new();
         let mut current_runs = BTreeSet::new();
         for run in &coverage.runs {
-            if Relation::Cases
-                .targets(records, run)?
-                .iter()
-                .all(|tc| tc.metadata.get("sources").is_some() && index.upstream(tc).is_empty())
+            if run.metadata.get("execution_scope").is_some()
+                && Relation::Cases
+                    .targets(records, run)?
+                    .iter()
+                    .all(|tc| tc.metadata.get("sources").is_some() && index.upstream(tc).is_empty())
             {
                 current_runs.insert(run.id.clone());
             }
@@ -534,7 +694,14 @@ pub fn report(records: &Records) -> Result<Value> {
         for pbi in &coverage.pbis {
             let id = pbi.id.as_ref().context("Missing PBI ID")?;
             if let Some(map) = designs.get(id) {
-                for (ac, cases) in map {
+                let map: BTreeMap<_, _> = map
+                    .iter()
+                    .filter(|(ac, _)| {
+                        criterion_requirements(records, pbi, ac)
+                            .is_ok_and(|reqs| reqs.iter().any(|r| r.id == req.id))
+                    })
+                    .collect();
+                for (ac, cases) in &map {
                     if cases.is_empty() && policy[id]["case_policy"] == "required" {
                         gaps.push(format!("Missing test design for {id}#{ac}"));
                     }
@@ -565,7 +732,7 @@ pub fn report(records: &Records) -> Result<Value> {
     }
     if designs.values().any(|ac| !ac.is_empty()) || !diagnostics.is_empty() {
         body.push_str("\n## Acceptance criterion design coverage\n");
-        body.push_str("\nAC mappings show structural links only. Review each flow against its REQ, including unchanged values and prohibited side effects. Product cases link TC.requirements to PBI.satisfies. Origins alone do not qualify. All work needs acceptance and DoD evidence at completion.\n");
+        body.push_str("\nAC mappings show structural links only. Review each flow against its REQ, including unchanged values and prohibited side effects. Product cases derive requirements from covers_ac and ac_requirements. Issue-only bugs confer no REQ coverage. All work needs acceptance and DoD evidence at completion.\n");
         for (id, map) in &designs {
             let mode = policy[id]["case_policy"]
                 .as_str()

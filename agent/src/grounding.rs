@@ -32,6 +32,7 @@ struct PolicyText {
     pending: &'static str,
     independent: &'static str,
     product: &'static str,
+    testcase: &'static str,
     first_discussion: &'static str,
     capacity: &'static str,
     windows: &'static str,
@@ -50,6 +51,7 @@ const CURRENT: PolicyText = PolicyText {
     grounding: POLICY,
     pending: include_str!("../resources/prompts/reviewer/pending.md"),
     independent: include_str!("../resources/prompts/reviewer/independent.md"),
+    testcase: include_str!("../resources/prompts/reviewer/testcase.md"),
     product: include_str!("../resources/prompts/reviewer/product.md"),
     first_discussion: include_str!("../resources/prompts/reviewer/first-discussion.md"),
     capacity: include_str!("../resources/prompts/reviewer/capacity.md"),
@@ -103,6 +105,9 @@ pub struct Packet {
     pub candidate_sha256: String,
     pub candidate: String,
     pub sources: Vec<Source>,
+    /// Exact physical declaration lines with replayed supported AC reviews.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reviewed_ac_lines: BTreeMap<String, BTreeSet<usize>>,
     /// Integrity-only originals. Only the verified extracted text has line IDs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub archive_pins: BTreeMap<String, String>,
@@ -271,15 +276,37 @@ fn check_upstream_pins(
     let Some((field, kind)) = meta["type"].as_str().and_then(design_parent) else {
         return Ok(());
     };
-    if meta[field].is_null() || meta[field].as_array().is_some_and(Vec::is_empty) {
-        ensure!(
-            meta["type"] != "testcase",
-            "A test design needs an existing requirement in requirements. Inspect its acceptance criteria before drafting."
-        );
-        return Ok(());
-    }
     let records = crate::records::Records::for_edit(w)?;
-    for target in records.targets(meta.get(field), &[kind])? {
+    let targets = if meta["type"] == "testcase" {
+        let scope = crate::traceability::case_scope(&records, meta)?;
+        for (id, ac) in &scope.criteria {
+            let p = records.by_id(id)?;
+            ensure!(
+                citations
+                    .iter()
+                    .any(|c| c["path"] == p.path && c["sha256"] == p.hash),
+                "Pin the current acceptance item {}",
+                p.path
+            );
+            crate::records::positive_version(&p.metadata)?;
+            crate::traceability::verify_basis(&records, p, ac)?;
+        }
+        if !scope.criteria.is_empty() {
+            let case = crate::records::parse_document(&packet.path, &packet.candidate)?;
+            for edge in crate::traceability::lineage_from(&records, &case)? {
+                ensure!(
+                    edge.target.path != packet.path
+                        && !matches!(edge.pin, crate::traceability::Pin::Stale(_)),
+                    "Stale or circular acceptance lineage at {}",
+                    edge.target.path
+                );
+            }
+        }
+        scope.requirements
+    } else {
+        records.targets(meta.get(field), &[kind])?
+    };
+    for target in targets {
         ensure!(
             packet
                 .sources
@@ -316,6 +343,20 @@ fn check_upstream_pins(
                 }
             }
         }
+    }
+    if meta["type"] == "testcase" && !meta["covers_ac"].as_array().is_some_and(|a| !a.is_empty()) {
+        ensure!(
+            w.path(&packet.path)?.exists()
+                && !records
+                    .targets(meta.get("requirements"), &["requirement"])?
+                    .is_empty()
+                && crate::traceability::case_criteria(
+                    &records,
+                    &crate::records::read(w, &packet.path)?
+                )?
+                .is_empty(),
+            "A new test design needs covers_ac with the exact PBI-ID#AC-01"
+        );
     }
     Ok(())
 }
@@ -409,14 +450,23 @@ fn design_lineage(
     let mut current = meta;
     let mut lineage = Vec::new();
     while let Some((field, expected)) = design_parent(tools::string(current, "type")?) {
-        let mut parents = records.targets(current.get(field), &[expected])?;
+        let scoped = field == "requirements"
+            && current["covers_ac"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty());
+        let mut parents = if scoped {
+            crate::traceability::case_scope(records, current)?.requirements
+        } else {
+            records.targets(current.get(field), &[expected])?
+        };
         ensure!(
             parents.len() == 1,
             "Scoped design needs one explicit {expected} in {field}"
         );
         let parent = parents.remove(0);
         crate::records::positive_version(&parent.metadata)?;
-        if lineage.is_empty() {
+        // The owning PBI supplies the first requirement pin for an AC case.
+        if !scoped && lineage.is_empty() {
             ensure!(
                 citations
                     .iter()
@@ -424,7 +474,7 @@ fn design_lineage(
                 "Pin the current parent {expected} at {}",
                 parent.path
             );
-        } else {
+        } else if !scoped {
             ensure!(
                 current["sources"].as_array().is_some_and(|links| links
                     .iter()
@@ -505,8 +555,8 @@ fn testcase_acceptance_parent(
     for (field, parent) in [("satisfies", &lineage[0]), ("parents", &lineage[1])] {
         let targets = records.targets(m.get(field), &[&parent.kind])?;
         ensure!(
-            targets.len() == 1
-                && targets[0].path == parent.path
+            (field == "satisfies" || targets.len() == 1)
+                && targets.iter().any(|t| t.path == parent.path)
                 && m["sources"].as_array().is_some_and(|pins| pins
                     .iter()
                     .any(|pin| pin["resource"] == parent.path && pin["sha256"] == parent.hash)),
@@ -811,10 +861,16 @@ impl Packet {
         for parent in &lineage {
             for (id, _, digest) in &pending {
                 ensure!(
-                    citations
-                        .iter()
-                        .any(|c| c["path"] == format!("07_Decisions/{id}.md")
-                            && c["sha256"] == *digest),
+                    (identity.1 == "testcase"
+                        && lineage.last().is_some_and(|p| p.kind == "pbi"
+                            && p.metadata["sources"].as_array().is_some_and(|rows| rows
+                                .iter()
+                                .any(|v| v["resource"] == format!("07_Decisions/{id}.md")
+                                    && v["sha256"] == *digest))))
+                        || citations
+                            .iter()
+                            .any(|c| c["path"] == format!("07_Decisions/{id}.md")
+                                && c["sha256"] == *digest),
                     "Pin the affected Question alongside its BRD"
                 );
                 ensure!(
@@ -863,6 +919,7 @@ impl Packet {
                         "parents" | "work_packages" | "forecast_version" | "forecast_input"
                     ))
                 || (identity.1 == "testcase" && key == "covers_ac")
+                || (identity.1 == "pbi" && key == "ac_requirements")
             {
                 continue;
             }
@@ -1088,6 +1145,7 @@ impl Packet {
             partial_line: None,
             candidate,
             sources: sources.into_values().collect(),
+            reviewed_ac_lines: BTreeMap::new(),
             archive_pins,
         };
         check_upstream_pins(w, &meta, &packet, citations)?;
@@ -1327,8 +1385,14 @@ impl Packet {
         if kind == Some("plan") && meta["advisory_only"] == true {
             policy.push_str(text.advisory);
         }
-        if provisional && kind.and_then(design_parent).is_some() {
+        if provisional
+            && kind.and_then(design_parent).is_some()
+            && (kind != Some("testcase") || text.testcase.is_empty())
+        {
             policy.push_str(text.design);
+        }
+        if kind == Some("testcase") {
+            policy.push_str(text.testcase);
         }
         if kind == Some("plan") && meta["forecast_version"] == 1 {
             policy.push_str(text.packages);
@@ -1493,7 +1557,9 @@ impl Packet {
     }
 
     pub(crate) fn matches_previous_digest(&self, digest: &str) -> Result<bool> {
-        Ok(self.digest_with(&historical::V029)? == digest)
+        Ok(self.reviewed_ac_lines.is_empty()
+            && (self.digest_with(&historical::V029)? == digest
+                || self.digest_with(&historical::STAGE_ONE)? == digest))
     }
 
     fn digest_with(&self, text: &PolicyText) -> Result<String> {
@@ -2441,7 +2507,8 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                                 .any(|e| package_quote(packet, p, k, e))
                         })
                     })) && (marker_only
-                        || assessment.evidence.iter().any(|e| (!provisional
+                        || assessment.evidence.iter().any(|e| (packet.reviewed_ac_lines.get(&e.path).is_some_and(|lines|matches!((e.start_line,e.end_line),(Some(lo),Some(hi)) if (lo..=hi).all(|n|lines.contains(&n))))
+                            || !provisional
                             || !first
                                 && !standalone
                                 && !discussion_pair(&metadata, &packet.path)
@@ -2455,7 +2522,7 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                             .iter()
                             .any(|prefix| e.path.starts_with(prefix)))
                             && packet.independent_quote(e, false))),
-                    "Supported candidate unit requires source quotations independent of any pending question"
+                    "Supported candidate unit {} requires source quotations independent of any pending question. Cite an original or an eligible reviewed AC line for derived test design",assessment.unit_id
                 )
             }
             Classification::NeedsClarification => {

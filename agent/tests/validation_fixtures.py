@@ -13,6 +13,10 @@ from pmkit.vault import by_id, catalog, content_hash, digest, read_note, save_no
 destination = Path(sys.argv[1]).resolve()
 base = destination / "base"
 build_fixture(base)
+# Keep this legacy parity matrix focused on unrelated diagnostics. AC ambiguity
+# and migration are exercised independently by the native inspection fixtures.
+pbi_path, pbi_meta, pbi_body = by_id(base, "PBI-001")
+save_note(pbi_path, dict(pbi_meta, ac_requirements=["AC-01=REQ-001", "AC-02=REQ-003"]), pbi_body)
 if len(sys.argv) > 2 and sys.argv[2] == "base-only":
     sys.exit(0)
 
@@ -20,6 +24,8 @@ if len(sys.argv) > 2 and sys.argv[2] == "base-only":
 def edit(root, id_, **values):
     path, meta, body = by_id(root, id_)
     meta.update(values)
+    if values.get("satisfies") == []:
+        meta.pop("ac_requirements", None)
     if values.get("type") == "":
         path.write_text('---\n' + '\n'.join(f'{k}: {json.dumps(v, ensure_ascii=False)}' for k, v in meta.items()) + '\n---\n' + body)
     else:

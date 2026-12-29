@@ -1,5 +1,6 @@
 {
   "validate_project_documents": "Validate project documents",
+  "capture_execution_scope": "Capture test scope and proof fingerprints",
   "check_requirement_coverage": "Check requirement coverage",
   "calculate_effort_and_capacity": "Calculate effort and capacity",
   "review_project_status": "Review project status",

@@ -67,7 +67,7 @@ fn reviewed_pbi(r: &Records, tc: &Document, pbi: &Document, pin: &str) -> Option
     (old.kind == "pbi" && old.id.is_some() && old.id == pbi.id).then_some(old)
 }
 
-fn basis(doc: &Document) -> Value {
+pub(crate) fn basis(doc: &Document) -> Value {
     let mut m = doc.metadata.clone();
     if let Some(obj) = m.as_object_mut() {
         for field in [
@@ -166,8 +166,38 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
         out.push(issue);
     }
     if crate::traceability::supports_case_mapping(d)
+        && d.metadata.get("covers_ac").is_some()
+        && crate::traceability::case_criteria(r, d).is_err()
+    {
+        out.push(Issue {
+            downstream: d.path.clone(),
+            source: "covers_ac".into(),
+            recorded: None,
+            current: None,
+            status: "malformed",
+            impact: "review_required",
+        });
+    }
+    if crate::traceability::supports_case_mapping(d)
         && let Ok(links) = crate::traceability::case_criteria(r, d)
     {
+        if d.metadata["version"].as_u64().is_some() {
+            for (id, ac) in &links {
+                let Ok(owner) = r.by_id(id) else { continue };
+                if crate::records::positive_version(&owner.metadata).is_err()
+                    || crate::traceability::verify_basis(r, owner, ac).is_err()
+                {
+                    out.push(Issue {
+                        downstream: d.path.clone(),
+                        source: format!("{id}#{ac}"),
+                        recorded: None,
+                        current: Some(owner.hash.clone()),
+                        status: "unpinned",
+                        impact: "review_required",
+                    });
+                }
+            }
+        }
         for id in links.into_iter().map(|(id, _)| id).collect::<BTreeSet<_>>() {
             if let Ok(item) = r.by_id(&id)
                 && !rows.iter().any(|v| v["resource"] == item.path)

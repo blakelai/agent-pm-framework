@@ -78,7 +78,7 @@ The guard applies to Agent runtime draft writes. Human edits in Obsidian or type
 See [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md) and [clarification](Clarification.md).
 
 
-For new test designs, put scoped acceptance links in TC front matter, e.g. `covers_ac: ["PBI-001#AC-01"]`, with requirements and pinned PBI citations. Read the reverse mapping using pm coverage. Leave the existing PBI unchanged.
+For new test designs, put scoped acceptance links in TC front matter, e.g. `covers_ac: ["PBI-001#AC-01"]`, and pin the current PBI. The reviewer receives the transitive evidence through saved source pins. A provisional TC can cite only the eligible physical AC lines in `reviewed_ac_lines` for derived units. The runtime verifies a supported saved PBI review against the native ledger and the exact declaration. A missing receipt leaves original evidence necessary. Read the reverse mapping using pm coverage. Leave the existing PBI unchanged.
 
 
 ### Routing a gap

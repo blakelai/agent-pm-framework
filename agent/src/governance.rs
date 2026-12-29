@@ -299,6 +299,11 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
         | Command::RepoAdd { .. }
         | Command::OkfExport { .. }
         | Command::OkfCheck { .. } => unreachable!(),
+        Command::ExecutionScope {
+            case,
+            build,
+            evidence,
+        } => traceability::execution::capture(&records, &case, &build, &evidence),
         Command::Coverage => traceability::report(&records),
         Command::Status => status(&records),
         Command::Delivery => Ok(crate::delivery::Snapshot::from_records(&records).value()),

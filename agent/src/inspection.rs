@@ -101,6 +101,18 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 }
             }
         }
+        if d.kind == "testcase" {
+            match crate::traceability::case_scope(records, &d.metadata) {
+                Ok(scope) => {
+                    for (id, ac) in scope.criteria {
+                        refs.insert(id, format!("covers_ac: {ac}"));
+                    }
+                }
+                Err(e) => {
+                    unresolved.insert(format!("{consumer}: {e}"));
+                }
+            }
+        }
         for relation in relations(&d.kind, View::InspectionAndEditPaths) {
             let field = relation.field();
             let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
@@ -190,6 +202,17 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
     while let Some(from) = queue.pop_front() {
         if let Some(edges) = reverse.get(&from) {
             for (to, basis) in edges {
+                if from != id
+                    && records.by_id(to).is_ok_and(|tc| {
+                        crate::traceability::sibling_requirements(records, tc).is_ok_and(|others| {
+                            records
+                                .by_id(id)
+                                .is_ok_and(|root| others.contains(&root.path))
+                        })
+                    })
+                {
+                    continue;
+                }
                 if !chains.contains_key(to) {
                     let mut chain = chains[&from].clone();
                     chain.push(Edge {

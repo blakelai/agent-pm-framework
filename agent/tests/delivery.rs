@@ -548,7 +548,7 @@ fn native_coverage_distinguishes_design_from_current_pins_and_preserves_history(
     let current = cli("coverage");
     assert_eq!(
         current["coverage"][0]["current_pinned_passed_runs"],
-        json!(["TR-1"])
+        json!([]) // no historical TC snapshot
     );
     let (mut scheduled, body) = workspace::parse_note(&old).unwrap();
     scheduled["sprint"] = json!(3);

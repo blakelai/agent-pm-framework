@@ -679,7 +679,7 @@ fn repository_lineage_checks_the_exact_captured_range() {
 }
 
 #[test]
-fn stage_one_overlap_and_consumer_views_use_the_same_case() {
+fn single_requirement_inference_and_consumer_views_use_the_same_case() {
     use pm_agent::traceability::{Relation, lineage, report};
     let (_dir, w) = fixture();
     put(
@@ -699,6 +699,8 @@ fn stage_one_overlap_and_consumer_views_use_the_same_case() {
         None,
         Some(json!([])),
         Some(json!(["REQ-2"])),
+        Some(json!(["[[REQ-1#^absent]]"])),
+        Some(json!(["REQ-1", "REQ-1"])),
         Some(json!(["REQ-1"])),
     ] {
         if let Some(ref req) = requirements {
@@ -707,7 +709,7 @@ fn stage_one_overlap_and_consumer_views_use_the_same_case() {
         put(&w, "08_Verification/TC-A.md", tc.clone(), "Design");
         let r = Records::load(&w).unwrap();
         let coverage = report(&r).unwrap();
-        let valid = requirements == Some(json!(["REQ-1"]));
+        let valid = requirements.is_none() || requirements == Some(json!(["REQ-1"]));
         assert_eq!(
             coverage["mapping_diagnostics"]
                 .as_array()
@@ -720,12 +722,12 @@ fn stage_one_overlap_and_consumer_views_use_the_same_case() {
         if valid {
             let trace = trace.unwrap();
             assert_eq!(
-                trace.iter().map(|s| s.relation).collect::<Vec<_>>(),
-                [
-                    Relation::Requirements,
-                    Relation::CoversAc,
-                    Relation::Satisfies
-                ]
+                trace
+                    .iter()
+                    .filter(|s| s.relation != Relation::Requirements)
+                    .map(|s| s.relation)
+                    .collect::<Vec<_>>(),
+                [Relation::CoversAc, Relation::Satisfies]
             );
             assert_eq!(
                 coverage["pbi_design"]["PBI-A"]["acceptance_criteria"]["AC-01"],
@@ -738,10 +740,10 @@ fn stage_one_overlap_and_consumer_views_use_the_same_case() {
                 .find(|v| v["requirement"] == "REQ-1")
                 .unwrap();
             assert_eq!(req["design_freshness"]["TC-A"]["status"], "legacy_unpinned");
-            assert!(inspect(&w, "PBI-A", Target::Impact).candidates.is_empty());
+            assert!(!inspect(&w, "PBI-A", Target::Impact).candidates.is_empty());
             assert_eq!(
                 baselines::impact(&r, "PBI-A").unwrap()["affected"],
-                json!([])
+                json!(["TC-A"])
             );
             assert!(
                 inspect(&w, "REQ-1", Target::Impact)
@@ -771,7 +773,7 @@ fn stage_one_overlap_and_consumer_views_use_the_same_case() {
     );
     assert_eq!(
         baselines::impact(&r, "PBI-A").unwrap()["affected"],
-        json!([])
+        json!(["TC-A"])
     );
 }
 
@@ -825,4 +827,273 @@ fn stage_one_capture_identity_visibility_and_legacy_evidence_impact() {
         baselines::impact(&r, "EVD-CODE").unwrap()["affected"],
         json!(["BRD-A"])
     );
+}
+
+#[test]
+fn first_print_design_does_not_cover_reprint() {
+    use pm_agent::traceability::{lineage, report};
+    let (_dir, w) = fixture();
+    put(
+        &w,
+        "04_Requirements/REQ-2.md",
+        json!({"id":"REQ-2","type":"requirement","version":1}),
+        "Reprint",
+    );
+    let mut p = json!({"id":"PBI-A","type":"pbi","version":1,"work_type":"feature","satisfies":["REQ-1","REQ-2"],"ac_requirements":["AC-01=REQ-1","AC-02=REQ-2"]});
+    let tc = json!({"id":"TC-A","type":"testcase","version":1,"covers_ac":["PBI-A#AC-01"]});
+    put(
+        &w,
+        "08_Verification/TC-A.md",
+        tc.clone(),
+        "Compare case sets",
+    );
+    for mapping in [
+        json!(["AC-01=REQ-1", "AC-02=REQ-2"]),
+        json!([]),
+        json!(["AC-01=REQ-1", "AC-01=REQ-2"]),
+        json!(["AC-01=UNKNOWN"]),
+        json!(["AC-01=REQ-1", "AC-03=REQ-2"]),
+        json!(["AC-01"]),
+    ] {
+        let valid = mapping == json!(["AC-01=REQ-1", "AC-02=REQ-2"]);
+        p["ac_requirements"] = mapping;
+        put(
+            &w,
+            "05_Backlog/PBI-A.md",
+            p.clone(),
+            "AC-01: Print.\nAC-02: Reprint.",
+        );
+        let r = Records::load(&w).unwrap();
+        let v = report(&r).unwrap();
+        for row in v["coverage"].as_array().unwrap() {
+            assert_eq!(
+                row["cases"],
+                if valid && row["requirement"] == "REQ-1" {
+                    json!(["TC-A"])
+                } else {
+                    json!([])
+                }
+            );
+        }
+        assert_eq!(lineage(&r, "TC-A").is_ok(), valid);
+        if valid {
+            assert!(
+                !inspect(&w, "REQ-2", Target::Impact)
+                    .candidates
+                    .iter()
+                    .any(|d| d.id == "TC-A")
+            );
+            let q = "QUESTION-REPRINT";
+            let meta=pm_agent::clarification::ask_metadata(&w,&json!({"question":"Which reprint policy?","blocking_scope":"records","affected_ids":["REQ-2"]}),q,"fixture").unwrap();
+            put(&w, "07_Decisions/QUESTION-REPRINT.md", meta, "Open");
+            let path = "08_Verification/TC-NEW.md";
+            let mut next = tc.clone();
+            next["id"] = json!("TC-NEW");
+            for (ac, clear) in [("AC-01", true), ("AC-02", false)] {
+                next["covers_ac"] = json!([format!("PBI-A#{ac}")]);
+                let text = workspace::note(next.clone(), "# Test").unwrap();
+                assert_eq!(
+                    pm_agent::clarification::blockers(&w, path, Some(&text), &[])
+                        .unwrap()
+                        .is_empty(),
+                    clear
+                );
+            }
+        }
+        assert_eq!(
+            v["mapping_diagnostics"].as_array().unwrap().is_empty(),
+            valid
+        );
+    }
+}
+
+#[test]
+fn execution_scope_is_frozen_before_remapping() {
+    use pm_agent::traceability::report;
+    let (_dir, w) = fixture();
+    put(
+        &w,
+        "04_Requirements/REQ-2.md",
+        json!({"id":"REQ-2","type":"requirement","version":1}),
+        "Reprint",
+    );
+    let owner = "05_Backlog/PBI-A.md";
+    let mut p = json!({"id":"PBI-A","type":"pbi","version":1,"satisfies":["REQ-1","REQ-2"],"ac_requirements":["AC-01=REQ-1","AC-02=REQ-2"]});
+    p["sources"] = json!(
+        ["04_Requirements/REQ-1.md", "04_Requirements/REQ-2.md"]
+            .map(|path| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash}))
+    );
+    let body = "AC-01: Print.\nAC-02: Reprint.";
+    put(&w, owner, p.clone(), body);
+    let tc = "08_Verification/TC-A.md";
+    let mut m = json!({"id":"TC-A","type":"testcase","version":1,"covers_ac":["PBI-A#AC-01"],"sources":[{"resource":owner,"sha256":records::read(&w,owner).unwrap().hash}]});
+    put(&w, tc, m.clone(), "Compare sets");
+    let proof = "08_Verification/PROOF.md";
+    put(
+        &w,
+        proof,
+        json!({"id":"PROOF","type":"reference"}),
+        "Before and after samples",
+    );
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args([
+            "pm",
+            "execution-scope",
+            "--case",
+            "TC-A",
+            "--build",
+            "v1",
+            "--evidence",
+            "PROOF",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let frozen: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        frozen["execution_scope"]
+            .to_string()
+            .contains("PBI-A#AC-01")
+    );
+    assert!(!frozen["execution_scope"].to_string().contains("REQ-2"));
+    let run = "08_Verification/TR-A.md";
+    put(
+        &w,
+        run,
+        json!({"id":"TR-A","type":"test_run","executed_at":"2026-10-02T08:00:00Z","executed_by":"QA","environment":"fixture","build":"v1","cases":["TC-A"],"evidence":["PROOF"],"result":"passed","requirement_versions":frozen["requirement_versions"],"execution_scope":frozen["execution_scope"]}),
+        "Synthetic",
+    );
+    let saved = w.read(run).unwrap();
+    let passes = || {
+        report(&Records::load(&w).unwrap()).unwrap()["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["passed_runs"] == json!(["TR-A"]))
+            .map(|v| v["requirement"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(passes(), vec![json!("REQ-1")]);
+    let mut scheduled = p.clone();
+    scheduled["sprint"] = json!(3);
+    put(&w, owner, scheduled, body);
+    assert_eq!(passes(), vec![json!("REQ-1")]);
+    put(&w, owner, p.clone(), &body.replace("Print.", "Changed."));
+    assert!(passes().is_empty());
+    put(&w, owner, p.clone(), body);
+    let mut malformed = records::read(&w, run).unwrap().metadata;
+    malformed["execution_scope"]["cases"]["TC-A"]["criteria"]["PBI-A#AC-01"]["requirements"] =
+        json!([]);
+    put(&w, run, malformed, "Synthetic");
+    assert!(passes().is_empty());
+    workspace::atomic_write(&w.path(run).unwrap(), saved.as_bytes()).unwrap();
+    put(&w, tc, m.clone(), "Different observation");
+    assert!(passes().is_empty());
+    put(&w, tc, m.clone(), "Compare sets");
+    put(
+        &w,
+        proof,
+        json!({"id":"PROOF","type":"reference"}),
+        "Different proof",
+    );
+    assert!(passes().is_empty());
+    put(
+        &w,
+        proof,
+        json!({"id":"PROOF","type":"reference"}),
+        "Before and after samples",
+    );
+    p["ac_requirements"] = json!(["AC-01=REQ-2", "AC-02=REQ-1"]);
+    put(&w, owner, p, body);
+    m["sources"][0]["sha256"] = json!(records::read(&w, owner).unwrap().hash);
+    put(&w, tc, m, "Compare sets");
+    assert!(passes().is_empty());
+    assert_eq!(saved, w.read(run).unwrap());
+}
+
+#[test]
+fn issue_origin_execution_has_no_product_requirement() {
+    use pm_agent::traceability::{latest_results, lineage};
+    let (_dir, w) = fixture();
+    let issue = "07_Decisions/ISSUE-1.md";
+    put(
+        &w,
+        issue,
+        json!({"type":"issue","id":"ISSUE-1"}),
+        "Duplicate record",
+    );
+    let owner = "05_Backlog/PBI-BUG.md";
+    let pin = |path: &str| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash});
+    put(
+        &w,
+        owner,
+        json!({"type":"pbi","version":1,"work_type":"bug","id":"PBI-BUG","origins":["ISSUE-1"],"sources":[pin(issue)]}),
+        "AC-01: Preserve the record.",
+    );
+    put(
+        &w,
+        "08_Verification/TC-BUG.md",
+        json!({"type":"testcase","id":"TC-BUG","version":1,"covers_ac":["PBI-BUG#AC-01"],"sources":[pin(owner)]}),
+        "Verify original record",
+    );
+    put(
+        &w,
+        "08_Verification/PROOF.md",
+        json!({"type":"reference","id":"PROOF"}),
+        "Observed unchanged ID",
+    );
+    let capture = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args([
+                "pm",
+                "execution-scope",
+                "--case",
+                "TC-BUG",
+                "--build",
+                "v1",
+                "--evidence",
+                "PROOF",
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = capture();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut run: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(run["requirement_versions"], json!([]));
+    run.as_object_mut().unwrap().extend(json!({"id":"TR-BUG","type":"test_run","executed_by":"QA","executed_at":"2026-10-02T08:00:00Z","environment":"test","result":"passed"}).as_object().unwrap().clone());
+    put(&w, "08_Verification/TR-BUG.md", run, "Synthetic result");
+    let passes = || {
+        let r = Records::load(&w).unwrap();
+        assert!(
+            lineage(&r, "TC-BUG")
+                .unwrap()
+                .iter()
+                .any(|e| e.target.path == issue)
+        );
+        latest_results(&r, &[r.by_id("TC-BUG").unwrap().clone()], &[])
+            .unwrap()
+            .contains_key("TC-BUG")
+    };
+    assert!(passes());
+    put(
+        &w,
+        issue,
+        json!({"type":"issue","id":"ISSUE-1"}),
+        "Changed expectation",
+    );
+    assert!(!passes());
+    assert!(!capture().status.success());
 }

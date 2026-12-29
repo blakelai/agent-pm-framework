@@ -478,3 +478,9 @@ Implementation references: [OpenAI function calling](https://developers.openai.c
 Direct questions and questions raised by a grounding review save the planned paths, exact contents and hashes in the private session database before creating notes. Resume the original Chat with the same database and Vault. If a planned path has changed, preserve the edited file outside the Vault and move it away from that path, or restore its exact original bytes. In the resumed Chat enter `/recover-questions`, or run `pm-agent chat --session ID --recover-questions` from the CLI. It verifies existing files, recreates missing planned notes and opens the original round for F12. A remaining conflict keeps the plan pending. Recovery does not submit an answer, run the model or write a candidate draft.
 
 Finish interrupted plans before downgrading. Earlier direct plans remain readable. If an older pending draft has a saved clarification review or completed grounding receipt but no publication plan, preserve the Vault and database and restore a matching backup. Generic reconciliation remains available for unknown external operations. Inspect historical orphan notes independently. Their ownership cannot be reconstructed from a filename.
+
+## Test coverage and execution
+
+Use `pm coverage` after changing a PBI, its `ac_requirements`, or a test. A case names its exact `covers_ac` and pins the owning PBI. A first-print case cannot verify a separate reprint requirement. Resolve conflicting legacy links explicitly. See the [schema](../00_Governance/Schema.md#pbis-and-verification).
+
+At execution use `pm-agent --vault PATH pm execution-scope --case TC-PRINT --build BUILD-ID --evidence PROOF-ID`. Copy the returned fields into a [Test-Run](../80_Templates/Test-Run.md) alongside the actual observations. This read-only command records no event. Never reconstruct missing history. A changed test, proof or expectation needs fresh verification.

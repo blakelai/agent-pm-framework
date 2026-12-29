@@ -195,3 +195,17 @@ The ordered relation list in `traceability/resolver.rs` supplies separate views 
 | Native `pm impact` | The historical affected list follows Wiki references and glossary contexts only. The separate source review uses saved pins. An empty affected list cannot prove independence. |
 
 Keep these discovery exclusions until the AC policy in stage 2 and broader evidence policy in stage 3 are reviewed. Compare the same fixtures across consumers before expanding either report.
+
+## Traceability migration, stage 2
+
+This replaces the stage 1 TC behavior above. Use `traceability::case_scope` for both a proposed case and a stored case. Resolve each `covers_ac` to a unique declaration, then select its owner's `ac_requirements` entry. A single satisfied requirement is sufficient when the mapping is omitted. Multiple satisfied requirements need an explicit mapping for each selected AC. An issue-only bug can point to its issue without creating requirement coverage. Missing scope and conflicting explicit requirements need review. Legacy manual cases without an AC retain their explicit requirements. An upstream publication leaves downstream pins and versions intact.
+
+For provisional work, a supported AC can justify instructions for observing the established behavior. For example, a tester can record the case IDs before printing and compare them afterwards. Saying that a particular production portal exists or that an operator may allocate a new number introduces a separate claim. The reviewer needs independent original evidence for that claim. The runtime only offers exact AC declaration lines after replaying the saved owner and requirement reviews against their current bytes. It checks the dependency chain and pending decisions independently. The reviewer decides whether a proposed observation proves the expectation. Equal counts can conceal an addition and a deletion. A wording revision returns to the author without a save or a new decision.
+
+`pm execution-scope` captures case, owner, criterion, mapped requirement or issue, build and evidence identities. Keep the returned fields with the observed outcome, actor, environment and time. Structural validation reads the saved envelope. Current pass matching compares that envelope with the current design and proof. A later remap cannot move a run to another requirement. Legacy results remain readable without acquiring frozen proof. Upgrading managed guidance does not rewrite cases, runs or confirmed journals.
+
+### Stage 3 regression boundary
+
+Historical UAT and release evaluation still need separate work. In `delivery.rs`, `uat_scope` follows current PBI and case links while only the requirements are frozen. Choosing the latest result before applying the review cutoff can hide a prior pass. The baseline inventory in `baselines.rs` excludes PBI and TC snapshots.
+
+Test an accepted UAT followed by a changed AC mapping and a later matching failure. Historical acceptance must remain tied to its original scope and review time. Current verification must report the failure and release readiness must be evaluated separately. Also test a matching failure **before** the review that supersedes the prior pass. Keep incomplete legacy history readable and report unavailable proof without manufacturing retrospective acceptance.

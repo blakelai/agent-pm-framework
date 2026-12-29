@@ -3798,16 +3798,10 @@ async fn classroom_booking(focused: bool) {
         json!({"type":"pbi","id":"PBI-SMALL","satisfies":["[[REQ-SMALL]]"]}),
         json!([req_pin]),
     );
-    let t = args(
-        tc,
-        json!({"type":"testcase","id":"TC-SMALL","requirements":["[[REQ-SMALL]]"]}),
-        json!([req_pin]),
-    );
     let mut script = Vec::new();
     for (id, draft, sources) in [
         ("req", r, vec![brd, prd, original, evd]),
         ("pbi", b, vec![brd, prd, req, original, evd]),
-        ("tc", t, vec![brd, prd, req, original, evd]),
     ] {
         script.push(chat("", vec![call(0, id, "write_draft", draft.clone())]));
         script.push(chat("",vec![call(0,&format!("review-{id}"),"submit_grounding_review",json!({"decision":"supported","checked_sources":sources,"assessments":assessment_values(draft["content"].as_str().unwrap(),brd,rule),"findings":[],"question":"","body":""}))]));
@@ -3826,6 +3820,25 @@ async fn classroom_booking(focused: bool) {
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
+    );
+    let t = args(
+        tc,
+        json!({"type":"testcase","id":"TC-SMALL","covers_ac":["PBI-SMALL#AC-1"]}),
+        json!([pin(pbi, &w.read(pbi).unwrap())]),
+    );
+    queue.lock().unwrap().extend([
+        chat("",vec![call(0,"tc","write_draft",t.clone())]),
+        chat("",vec![call(0,"review-tc","submit_grounding_review",json!({"decision":"supported","checked_sources":[brd,prd,req,original,evd,pbi],"assessments":assessment_values(t["content"].as_str().unwrap(),original,rule),"findings":[],"question":"","body":""}))]),
+        chat("Test design saved.",vec![])
+    ]);
+    assert!(
+        chat_command()
+            .args(["--session", &id, "--independent"])
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
     );
     let session: Session = store.load(&id).unwrap();
     assert_eq!(
@@ -7644,6 +7657,15 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         let args =
             json!({"path":target,"expected_hash":null,"content":content,"citations":citations});
         let mut result = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""});
+        if target.ends_with("TC-REQ-ONLY.md") {
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, "no-ac", "write_draft", args)]),
+                chat("Identify the owning AC.", vec![]),
+            ]);
+            cli(vec!["--session".into(), id.clone(), "--independent".into()]).await;
+            assert!(!w.path(target).unwrap().exists());
+            continue;
+        }
         if reject {
             result["decision"] = json!("revise_draft");
             result["assessments"][1] = json!({"unit_id":2,"classification":"needs_clarification","rationale":"Entry point is not established.","evidence":[]});
@@ -7735,7 +7757,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         .find(|row| row["requirement"] == "REQ-PURCHASE")
         .unwrap();
     assert!(
-        row["cases"]
+        !row["cases"]
             .as_array()
             .unwrap()
             .contains(&json!("TC-REQ-ONLY"))
@@ -7744,7 +7766,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         row["acceptance_criteria"]["PBI-PURCHASE"]["AC-01"],
         json!(["TC-PURCHASE"])
     );
-    std::fs::remove_file(w.path("08_Verification/Cases/TC-REQ-ONLY.md").unwrap()).unwrap();
+
     std::fs::remove_file(w.path("08_Verification/Cases/TC-PURCHASE.md").unwrap()).unwrap();
     std::fs::remove_file(w.path(pbi_path).unwrap()).unwrap();
     std::fs::remove_file(w.path(req_path).unwrap()).unwrap();
@@ -11359,6 +11381,7 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                 m.as_object_mut().unwrap().remove("origins");
                 let mut ps = vec![input];
                 if design {
+                    m["version"] = json!(1);
                     ps.push(&archive);
                 }
                 if path == qa {
@@ -13069,8 +13092,8 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
         let calculate = || success(&["pm", "plan"]);
         #[cfg(unix)]
         if design {
-            let content=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","language":"en","doc_status":"draft","workflow_status":"draft","requirements":["REQ-CURRENT"],"covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"]}),"# Paper\n\nVerify the printed number.").unwrap();
-            let write = json!({"path":case,"content":content,"expected_hash":null,"citations":[pin(input),pin(dev),pin(qa),pin(&archive)]});
+            let content=note(json!({"id":"TC-CURRENT","type":"testcase","title":"Paper","language":"en","doc_status":"draft","workflow_status":"draft","covers_ac":["PBI-DEV#AC-01","PBI-QA#AC-01"]}),"# Paper\n\nVerify the printed number.").unwrap();
+            let write = json!({"path":case,"content":content,"expected_hash":null,"citations":[pin(dev),pin(qa)]});
             let prepare = || pm_agent::grounding::Packet::prepare(&w, &write);
             assert!(prepare().is_err());
             let review = success(&["questions", "estimate-scope", sibling]);
@@ -13112,9 +13135,10 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                 assert!(prepare().is_err());
                 save(path, &old);
             }
-            let mut no_origin = write.clone();
-            no_origin["citations"].as_array_mut().unwrap().pop();
-            assert!(pm_agent::grounding::Packet::prepare(&w, &no_origin).is_err());
+            let mut missing_owner = write.clone();
+            missing_owner["citations"].as_array_mut().unwrap().pop();
+            assert!(pm_agent::grounding::Packet::prepare(&w, &missing_owner).is_err());
+            assert!(packet.sources.iter().any(|s| s.path == archive));
             let checked = packet.sources.iter().map(|s| &s.path).collect::<Vec<_>>();
             let verdict = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&content,&archive,behavior),"findings":[],"question":"","body":""});
             queue.lock().unwrap().extend([
@@ -20483,17 +20507,29 @@ async fn requirement_evidence_precedes_review_and_dependent_writes() {
     atomic_write(&w.path(src).unwrap(), facts.as_bytes()).unwrap();
     atomic_write(&w.path(req).unwrap(), saved.as_bytes()).unwrap();
     for (path, content) in &children {
+        let (candidate, pins, checks) = if *path == tc {
+            let (mut meta, body) = workspace::parse_note(content).unwrap();
+            meta.as_object_mut().unwrap().remove("requirements");
+            meta["covers_ac"] = json!(["PBI-REG#AC-01"]);
+            (
+                note(meta, &body).unwrap(),
+                json!([pin(pbi)]),
+                json!([pbi, req, prd, evd, src]),
+            )
+        } else {
+            (
+                content.replace(facts, &format!("AC-01: {facts}")),
+                json!([current]),
+                json!([req, prd, evd, src]),
+            )
+        };
         queue.lock().unwrap().extend([
-            write("child", path, content.clone(), json!([current])),
-            review(content, json!([req, prd, evd, src])),
+            write("child", path, candidate.clone(), pins),
+            review(&candidate, checks),
             chat("Saved.", vec![]),
         ]);
         run().await;
-        assert!(
-            w.read(path)
-                .unwrap()
-                .contains(current["sha256"].as_str().unwrap())
-        );
+        assert!(w.path(path).unwrap().exists());
     }
     let changed = format!("{}\nAlso record the date.\n", w.read(req).unwrap());
     atomic_write(&w.path(req).unwrap(), changed.as_bytes()).unwrap();
@@ -20517,13 +20553,16 @@ async fn requirement_evidence_precedes_review_and_dependent_writes() {
         error.contains("Source hash mismatch") && error.contains(req),
         "{error}"
     );
-    for (path, _) in &children {
-        assert!(
-            w.read(path)
-                .unwrap()
-                .contains(current["sha256"].as_str().unwrap())
-        );
-    }
+    assert!(
+        w.read(pbi)
+            .unwrap()
+            .contains(current["sha256"].as_str().unwrap())
+    );
+    assert!(
+        w.read(tc)
+            .unwrap()
+            .contains(pin(pbi)["sha256"].as_str().unwrap())
+    );
     assert!(queue.lock().unwrap().is_empty());
     task.abort();
 }
@@ -24481,3 +24520,193 @@ mod review_controls;
 
 #[path = "support/author_guidance.rs"]
 mod author_guidance;
+
+#[tokio::test]
+async fn first_print_revision_keeps_unrelated_reprint_open() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let source = "01_Sources/Assets/print.txt";
+        let facts = "First print preserves the booking number and creates no new case.";
+        atomic_write(&w.path(source).unwrap(), facts.as_bytes()).unwrap();
+        let evd = fixture_evidence(&w, source, facts).await;
+        let (url, queue, _, task) = server(vec![]).await;
+        let cfg = config(url, protocol.clone());
+        let rt = Runtime::open_chat(w.clone(), cfg.clone()).await.unwrap();
+        let mut s = Session::new(&cfg, "brd").unwrap();
+        rt.input(&mut s, "Prepare a receipt design.").unwrap();
+        let brd = "04_Requirements/BRD-FIRST.md";
+        let prd = "04_Requirements/PRD-FIRST.md";
+        let req = "04_Requirements/REQ-FIRST.md";
+        let pbi = "05_Backlog/PBI-FIRST.md";
+        let tc = "08_Verification/Cases/TC-FIRST.md";
+        let mut paths = vec![source.to_string()];
+        let mut held = String::new();
+        let mut question = String::new();
+        let unsupported = "08_Verification/Cases/TC-REPRINT.md";
+        let drafts = [
+            (brd, json!({}), "Assign a number on missing-number reprint."),
+            (brd, json!({}), facts),
+            (prd, json!({"parents":["BRD-FIRST"]}), facts),
+            (
+                req,
+                json!({"parents":["PRD-FIRST"],"evidence":["EVD-REG"],"requirement_kind":"FR"}),
+                facts,
+            ),
+            (
+                pbi,
+                json!({"parents":["PRD-FIRST"],"satisfies":["REQ-FIRST"],"work_type":"feature","delivery_status":"proposed"}),
+                "AC-01: First print preserves the booking number and creates no new case.",
+            ),
+            (
+                tc,
+                json!({"covers_ac":["PBI-FIRST#AC-01"]}),
+                "Verify first print under AC-01.\nRecord booking number and total count.\nPrint and compare number and count.\nUnchanged values prove no case was added.",
+            ),
+            (
+                tc,
+                json!({"covers_ac":["PBI-FIRST#AC-01"]}),
+                "Verify first print under AC-01.\nRecord booking number and case identifiers before printing.\nPrint and compare the booking number and complete identifier set.\nVerify unchanged IDs and no case creation in the audit interval.",
+            ),
+            (
+                unsupported,
+                json!({"covers_ac":["PBI-FIRST#AC-01"]}),
+                "Use the approved production portal to allocate a new number on reprint.",
+            ),
+        ];
+        for (i, (target, extra, body)) in drafts.into_iter().enumerate() {
+            if i > 0 {
+                rt.continue_independent(&mut s).unwrap();
+            }
+            if i == 3 {
+                paths.push(evd.into());
+            }
+            let mut meta = json!({"type": (["brd","brd","prd","requirement","pbi","testcase","testcase","testcase"][i]),"id":Path::new(target).file_stem().unwrap().to_str().unwrap(),"doc_status":"draft","language":w.language().unwrap(),"version":1,"title":"First print"});
+            meta.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let content = note(meta, &format!("# First print\n\n{body}")).unwrap();
+            let citations = paths
+                .iter()
+                .filter(|p| i < 5 || p.as_str() == pbi)
+                .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+                .collect::<Vec<_>>();
+            let args =
+                json!({"path":target,"expected_hash":null,"content":content,"citations":citations});
+            let mut review = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,source,facts),"findings":[],"question":"","body":""});
+            if i >= 5 {
+                let line = fixture_line(&w.read(pbi).unwrap(), "AC-01:");
+                for unit in review["assessments"].as_array_mut().unwrap() {
+                    unit["classification"] = json!("supported");
+                    unit["evidence"] = json!([{"path":pbi,"line":line}]);
+                }
+            }
+            if i == 0 || i == 5 || i == 7 {
+                let n = if i == 5 { 5 } else { 2 };
+                let reason = if i == 7 {
+                    "Neither the route, approval nor reprint policy is established."
+                } else if i == 0 {
+                    "Missing-number reprint policy is unknown."
+                } else {
+                    "An addition and deletion can cancel. Compare complete case identifiers and creation events."
+                };
+                review["decision"] = json!(if i == 0 {
+                    "needs_clarification"
+                } else {
+                    "revise_draft"
+                });
+                review["assessments"][n - 1] = json!({"unit_id":n,"classification":"needs_clarification","rationale":reason,"evidence":[]});
+                review["findings"] = json!([{"unit_id":n,"reason":reason,"decision_impact":if i==0{"decision"}else{"wording"},"question":null,"suggestion":null,"deferred_until":null}]);
+                if i == 0 {
+                    review["question"] = json!("How should missing-number reprint behave?");
+                    review["body"] = json!(reason);
+                }
+                if protocol == Protocol::ChatCompletions {
+                    review["findings"][0]
+                        .as_object_mut()
+                        .unwrap()
+                        .retain(|_, v| !v.is_null());
+                }
+            }
+            {
+                let mut replies = queue.lock().unwrap();
+                replies.push_back(fixture_reply(
+                    &protocol,
+                    "",
+                    vec![call(0, &format!("write{i}"), "write_draft", args)],
+                ));
+                replies.push_back(fixture_reply(
+                    &protocol,
+                    "",
+                    vec![call(
+                        0,
+                        &format!("review{i}"),
+                        "submit_grounding_review",
+                        review,
+                    )],
+                ));
+                if i > 0 {
+                    replies.push_back(fixture_reply(&protocol, "Pending reprint.", vec![]));
+                }
+            }
+            rt.run(&mut s, None, &events().0, &CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(
+                s.draft_reviews.len(),
+                i + 1,
+                "{protocol:?} {i} {:?} {:?}",
+                s.error,
+                s.history.iter().rev().nth(1)
+            );
+            assert_eq!(
+                w.path(target).unwrap().exists(),
+                i != 0 && i != 5 && i != 7,
+                "{protocol:?} {i} {:?} {:?}",
+                s.error,
+                s.history.last()
+            );
+            if i == 0 {
+                held = s.questions[0].path.clone();
+                question = w.read(&held).unwrap();
+                paths.push(held.clone());
+            } else if i == 5 || i == 7 {
+                assert!(matches!(
+                    s.draft_reviews
+                        .last()
+                        .unwrap()
+                        .review
+                        .as_ref()
+                        .unwrap()
+                        .decision,
+                    pm_agent::grounding::Decision::ReviseDraft
+                ));
+            } else if i == 6 {
+                let packet = &s.draft_reviews.last().unwrap().packet;
+                let meta = workspace::parse_note(&packet.candidate).unwrap().0;
+                assert_eq!(meta["sources"].as_array().unwrap().len(), 1);
+                assert_eq!(meta["sources"][0]["resource"], pbi);
+                assert!(meta.get("requirements").is_none());
+                let mut unverified = packet.clone();
+                unverified.reviewed_ac_lines.clear();
+                let raw =
+                    s.draft_reviews.last().unwrap().response.as_ref().unwrap()["calls"].clone();
+                let completion = pm_agent::provider::Completion {
+                    reasoning: String::new(),
+                    text: String::new(),
+                    items: vec![],
+                    usage: None,
+                    calls: serde_json::from_value(raw).unwrap(),
+                };
+                assert!(pm_agent::grounding::parse(&unverified, &completion).is_err());
+            } else {
+                paths.push(target.into());
+            }
+            assert_eq!(s.questions.len(), 1);
+            assert_eq!(w.read(&held).unwrap(), question);
+        }
+        let data = tools::run_pm(&w, "coverage", &[]).await.unwrap();
+        assert_eq!(data["coverage"][0]["cases"], json!(["TC-FIRST"]));
+        assert_eq!(data["coverage"][0]["passed_runs"], json!([]));
+        task.abort();
+    }
+}

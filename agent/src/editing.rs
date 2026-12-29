@@ -191,6 +191,7 @@ fn fields(kind: &str) -> Vec<(&'static str, FieldType)> {
             ("ready_at", Timestamp),
             ("readiness_evidence", List),
             ("ac_coverage", List),
+            ("ac_requirements", List),
             ("acceptance_evidence", List),
             ("dod_evidence", List),
         ]),

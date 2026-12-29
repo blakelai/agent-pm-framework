@@ -3811,7 +3811,10 @@ impl Runtime {
             } else {
                 None
             };
-            let packet = grounding::Packet::provisional(w, args, identity, pair.as_ref())?;
+            let mut packet = grounding::Packet::provisional(w, args, identity, pair.as_ref())?;
+            if identity.1 == "testcase" {
+                session.bind_reviewed_criteria(w, &mut packet)?;
+            }
             session.verify_split_dependencies(w, &packet, &args["citations"])?;
             Ok(packet)
         }

@@ -179,6 +179,12 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
         }
         let text = format!("{}\n{}", serde_json::to_string(&d.metadata)?, d.body);
         let mut refs = BTreeSet::new();
+        if d.kind == "testcase"
+            && let Ok(scope) = crate::traceability::case_scope(records, &d.metadata)
+        {
+            refs.extend(scope.criteria.into_iter().map(|(id, _)| id));
+            refs.extend(scope.requirements.into_iter().filter_map(|d| d.id));
+        }
         for raw in records::wiki_refs(&text) {
             if let Ok(target) = records.resolve(raw)
                 && let Some(id) = bypath.get(target.path.as_str())
@@ -208,6 +214,14 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
     while let Some(next) = queue.pop_front() {
         if let Some(downstream) = reverse.get(&next) {
             for d in downstream {
+                if next != id
+                    && records.by_id(d).is_ok_and(|tc| {
+                        crate::traceability::sibling_requirements(records, tc)
+                            .is_ok_and(|others| others.contains(&source.path))
+                    })
+                {
+                    continue;
+                }
                 if d != id && reached.insert(d.clone()) {
                     queue.push_back(d.clone());
                 }

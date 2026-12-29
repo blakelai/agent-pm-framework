@@ -11,13 +11,14 @@ depends_on: []
 delivery_status: "proposed"
 work_type: "feature"
 satisfies: []
+ac_requirements: []
 language: "en"
 title: "Product backlog item"
 ---
 
 # Product backlog item
 
-Use the [work-type table](../00_Governance/Schema.md#pbis-and-verification) to choose the origin fields. Feature and migration use parents and satisfies. For a bug, enabler or spike, add origins linking the actual source of the work. Origins alone do not enable product TC coverage. For an origin-only enabler, specify an inspectable outcome and plan acceptance and DoD evidence instead.
+Use the [work-type table](../00_Governance/Schema.md#pbis-and-verification) to choose the origin fields. Feature and migration use parents and satisfies. For a bug, enabler or spike, add origins linking the actual source of the work. For multiple satisfied requirements map each AC once, e.g. `AC-01=REQ-FIRST`. A single issue origin can support bug regression without REQ credit. For an origin-only enabler, specify an inspectable outcome and plan acceptance and DoD evidence instead.
 
 ## Outcome and value
 
@@ -45,4 +46,4 @@ timebox_days: 1
 
 ## Readiness, acceptance and DoD evidence
 
-At ready, add ready_by, ready_at and readiness_evidence. Feature and migration also need an approved baseline_id covering the PRD, requirements and applicable glossaries. At done, supply acceptance_evidence and dod_evidence. For feature, migration and bug, map each numbered criterion through covers_ac on the TC using a shared requirement. Preserve existing legacy ac_coverage only.
+At ready, add ready_by, ready_at and readiness_evidence. Feature and migration also need an approved baseline_id covering the PRD, requirements and applicable glossaries. At done, supply acceptance_evidence and dod_evidence. For feature, migration and bug, map each numbered criterion through covers_ac on the TC naming this PBI and exact AC. Preserve existing legacy ac_coverage only.

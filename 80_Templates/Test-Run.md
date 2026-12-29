@@ -4,6 +4,7 @@ id: "RUN-TEST-NEW"
 result: null
 cases: []
 requirement_versions: []
+execution_scope: {}
 executed_at: null
 executed_by: null
 environment: null
@@ -17,6 +18,8 @@ title: "Test execution record"
 # Test execution record
 
 ## Executed scope and exact requirement versions
+
+At execution run `pm-agent --vault PATH pm execution-scope --case TC-PRINT --build BUILD-ID --evidence PROOF-ID`. Repeat flags for cases with the same result and for additional proof records. Copy cases, build, evidence, requirement_versions and the inline JSON execution_scope into the record. Preserve the actual actor, environment, time, observed result and evidence separately. Never backfill an old execution from current documents.
 
 ## Environment, build, actor and time
 
