@@ -26,11 +26,21 @@ pub enum Relation {
 
 impl Relation {
     pub(crate) fn targets(self, r: &Records, d: &Document) -> Result<Vec<Document>> {
+        if self == Self::Cases {
+            return super::execution::membership::targets(r, d);
+        }
         if self == Self::Requirements && d.kind == "testcase" {
             return Ok(super::case_scope(r, &d.metadata)?.requirements);
         }
         r.targets(d.metadata.get(self.field()), self.expected(d))
     }
+    pub(crate) fn path(self, r: &Records, d: &Document, raw: &str) -> Result<String> {
+        if self == Self::Cases && d.metadata.get("execution_scope").is_some() {
+            return Ok(super::execution::membership::case(r, raw)?.path.clone());
+        }
+        r.resolve_path(raw)
+    }
+
     pub(crate) fn field(self) -> &'static str {
         match self {
             Self::Parents => "parents",
@@ -237,6 +247,9 @@ pub(super) fn resolve<'a>(
     relation: Relation,
     raw: &'a str,
 ) -> Result<(&'a Document, Option<&'a str>)> {
+    if relation == Relation::Cases && d.metadata.get("execution_scope").is_some() {
+        return Ok((super::execution::membership::case(r, raw)?, None));
+    }
     if relation == Relation::CoversAc {
         let (pbi, ac) = criterion(r, Some(raw), true)?;
         super::case_scope(r, &d.metadata)?;
@@ -436,6 +449,9 @@ pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec
             );
         }
         for relation in relations(&d.kind, View::Lineage) {
+            if relation == Cases && d.metadata.get("execution_scope").is_some() {
+                relation.targets(r, d)?;
+            }
             let field = relation.field();
             let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
                 continue;

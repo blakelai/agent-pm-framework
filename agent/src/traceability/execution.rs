@@ -113,9 +113,9 @@ pub(crate) fn capture(
     let mut versions = BTreeSet::new();
     let inventory = crate::freshness::Inventory::scan(r);
     for id in cases {
-        let tc = r.by_id(id)?;
+        let tc = membership::case(r, id)?;
         ensure!(
-            tc.kind == "testcase" && inventory.upstream(tc).is_empty(),
+            inventory.upstream(tc).is_empty(),
             "Review {id} and its upstream pins"
         );
         lineage(r, id)?;
@@ -133,6 +133,7 @@ pub(crate) fn capture(
 }
 
 mod frozen;
+pub(crate) mod membership;
 use frozen::FrozenCase;
 
 /// Compute the expected identity once per selected case. A frozen event
@@ -204,46 +205,7 @@ impl Identity {
             legacy: required,
         })
     }
-    pub(super) fn relevance(&self, r: &Records, tc: &Document, m: &Value) -> Result<Relevance> {
-        let id = tc.id.as_deref().unwrap();
-        if let Some(saved) = m["execution_scope"]["cases"].get(id) {
-            return Ok(match &self.frozen {
-                Some(expected) => FrozenCase::parse(saved)
-                    .map_or(Relevance::Uncertain, |actual| expected.compare(&actual)),
-                None => Relevance::Uncertain,
-            });
-        }
-        let named = |raw: &str| raw == id || r.resolve_path(raw).is_ok_and(|path| path == tc.path);
-        // With neither roster intact, surviving REQ tokens can still
-        // implicate this case. They cannot establish positive membership.
-        let inner_empty = m["execution_scope"]["cases"]
-            .as_object()
-            .is_none_or(|map| map.is_empty());
-        let rows = m["cases"].as_array();
-        if inner_empty
-            && rows.is_none_or(|items| !items.iter().any(Value::is_string))
-            && m["requirement_versions"].as_array().is_some_and(|tokens| {
-                tokens.iter().filter_map(Value::as_str).any(|token| {
-                    self.legacy.contains(token)
-                        || self
-                            .frozen
-                            .as_ref()
-                            .is_some_and(|case| case.requirements.contains(token))
-                })
-            })
-        {
-            return Ok(Relevance::Uncertain);
-        }
-        let Some(rows) = rows else {
-            return Ok(if m["cases"].as_str().is_some_and(named) {
-                Relevance::Uncertain
-            } else {
-                Relevance::Disjoint
-            });
-        };
-        if !rows.iter().filter_map(Value::as_str).any(named) {
-            return Ok(Relevance::Disjoint);
-        }
+    fn legacy_relevance(&self, m: &Value) -> Result<Relevance> {
         if m.get("execution_scope").is_some() || self.legacy.is_empty() {
             return Ok(Relevance::Uncertain);
         }
@@ -286,6 +248,13 @@ pub(crate) fn actual_metadata(m: &Value) -> bool {
 }
 
 pub(crate) fn valid_proof(r: &Records, run: &Document, usage: ProofUse) -> bool {
+    if run.kind != "test_run"
+        || r.require_usable(&run.path).is_err()
+        || records::record_shape(run).is_err()
+        || membership::targets(r, run).is_err()
+    {
+        return false;
+    }
     let m = &run.metadata;
     let Ok(docs) = r.targets(m.get("evidence"), &[]) else {
         return false;
@@ -309,12 +278,7 @@ pub(crate) fn valid_proof(r: &Records, run: &Document, usage: ProofUse) -> bool 
         return false;
     };
     match m.get("execution_scope") {
-        None => {
-            Relation::Cases
-                .targets(r, run)
-                .is_ok_and(|cases| !cases.is_empty())
-                && frozen::unique_tokens(&m["requirement_versions"]).is_ok_and(|v| !v.is_empty())
-        }
+        None => frozen::unique_tokens(&m["requirement_versions"]).is_ok_and(|v| !v.is_empty()),
         Some(scope) => validate(m).is_ok() && json!(pins) == scope["evidence"],
     }
 }
@@ -342,17 +306,7 @@ pub(crate) fn validate(m: &Value) -> Result<()> {
                 .all(|h| h.as_str().is_some_and(resolver::valid_digest)),
         "Missing or malformed proof hash"
     );
-    let cases = scope["cases"]
-        .as_object()
-        .context("Missing captured tests")?;
-    ensure!(
-        !cases.is_empty()
-            && m["cases"]
-                .as_array()
-                .is_some_and(|rows| rows.len() == cases.len()
-                    && cases.keys().all(|id| rows.contains(&json!(id)))),
-        "Case list differs from captured scope"
-    );
+    let cases = membership::frozen_cases(m)?;
     let mut versions = BTreeSet::new();
     for case in cases.values() {
         versions.extend(FrozenCase::parse(case)?.requirements);

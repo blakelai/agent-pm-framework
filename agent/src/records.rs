@@ -74,7 +74,7 @@ pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
     Ok(document(path, text, metadata, body))
 }
 
-fn document(path: &str, text: &str, metadata: Value, body: String) -> Document {
+pub(crate) fn document(path: &str, text: &str, metadata: Value, body: String) -> Document {
     Document {
         path: path.into(),
         title: metadata["title"].as_str().unwrap_or(path).into(),
@@ -225,6 +225,22 @@ pub(crate) fn record_shape(d: &Document) -> Result<()> {
     Ok(())
 }
 
+/// Only a declared Test-Run can prove an outcome. If the declaration
+/// itself is damaged, the joint execution fields still identify a claim.
+/// No filename, ID prefix or isolated property establishes membership.
+pub(crate) fn execution_claim(m: &Value) -> bool {
+    m["type"] == "test_run"
+        || [
+            "cases",
+            "requirement_versions",
+            "executed_at",
+            "executed_by",
+            "result",
+        ]
+        .iter()
+        .all(|field| m.get(field).is_some())
+}
+
 pub struct Records {
     pub workspace: Workspace,
     pub active: Vec<Document>,
@@ -273,12 +289,16 @@ impl Records {
                 let d = match parsed {
                     Ok(d) => d,
                     Err(error) => {
-                        if unique_ids || path == SETTINGS || path == "00_Governance/Project.md" {
+                        let yaml = parse_note(&text);
+                        if (unique_ids && !yaml.as_ref().is_ok_and(|(m, _)| execution_claim(m)))
+                            || path == SETTINGS
+                            || path == "00_Governance/Project.md"
+                        {
                             return Err(error);
                         }
                         // General YAML can identify a note even when its flat Properties are invalid.
                         // Keep its identity and edges for scope checks, never as a usable record.
-                        let (meta, body) = parse_note(&text).with_context(|| {
+                        let (meta, body) = yaml.with_context(|| {
                             format!("Cannot establish record scope for {path}: {error:#}")
                         })?;
                         ensure!(
@@ -297,24 +317,74 @@ impl Records {
                         continue;
                     }
                 };
-                if !truth(&d.metadata["id"]) {
+                if !execution_claim(&d.metadata) && !truth(&d.metadata["id"]) {
                     continue;
                 }
                 active.push(d);
             }
         }
-        let records = Self {
+        let mut records = Self {
             workspace: workspace.clone(),
             active,
             all,
             invalid,
             candidate_path: None,
         };
+        records.index_executions();
         if unique_ids {
             records.ensure_unique_ids()?;
         }
         Ok(records)
     }
+    // An execution can be evidence against a pass even when it cannot
+    // be addressed by ID. Preserve its document and error for selection,
+    // without exposing it as an active record or a usable link target.
+    pub(crate) fn index_executions(&mut self) {
+        let mut ids = BTreeSet::new();
+        let mut duplicates = BTreeSet::new();
+        for id in self
+            .active
+            .iter()
+            .chain(self.invalid.iter().map(|(d, _)| d))
+            .filter_map(|d| d.id.as_ref())
+        {
+            if !ids.insert(id.clone()) {
+                duplicates.insert(id.clone());
+            }
+        }
+        for d in std::mem::take(&mut self.active) {
+            if execution_claim(&d.metadata) {
+                let error = match d.id.as_deref() {
+                    _ if d.kind != "test_run" => Some("Invalid execution record type".to_owned()),
+                    Some(id) if identifier(id).is_ok() => duplicates
+                        .contains(id)
+                        .then(|| format!("Duplicate document ID: {id}")),
+                    _ => Some("Test run requires a valid ID".to_string()),
+                };
+                if let Some(reason) = error {
+                    let error = format!("{}: {reason}", d.path);
+                    self.invalid.push((d, error));
+                    continue;
+                }
+            }
+            self.active.push(d);
+        }
+    }
+
+    pub(crate) fn execution_inventory(&self) -> impl Iterator<Item = &Document> {
+        self.execution_claims_from(&self.active)
+    }
+
+    pub(crate) fn execution_claims_from<'a>(
+        &'a self,
+        selected: &'a [Document],
+    ) -> impl Iterator<Item = &'a Document> {
+        selected
+            .iter()
+            .chain(self.invalid.iter().map(|(d, _)| d))
+            .filter(|d| execution_claim(&d.metadata))
+    }
+
     pub(crate) fn ensure_unique_ids(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
         for id in self.active.iter().filter_map(|d| d.id.as_ref()) {

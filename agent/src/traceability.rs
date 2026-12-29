@@ -543,7 +543,14 @@ pub fn latest_results(
     cases: &[Document],
     requirements: &[Document],
 ) -> Result<BTreeMap<String, Document>> {
-    latest_results_from(records, cases, requirements, &records.active)
+    results_for(
+        records,
+        cases,
+        requirements,
+        records.execution_inventory(),
+        ProofUse::Current,
+        None,
+    )
 }
 pub fn latest_results_from(
     records: &Records,
@@ -551,14 +558,21 @@ pub fn latest_results_from(
     requirements: &[Document],
     runs: &[Document],
 ) -> Result<BTreeMap<String, Document>> {
-    results_for(records, cases, requirements, runs, ProofUse::Current, None)
+    results_for(
+        records,
+        cases,
+        requirements,
+        records.execution_claims_from(runs),
+        ProofUse::Current,
+        None,
+    )
 }
 
-pub(crate) fn results_for(
+pub(crate) fn results_for<'a>(
     records: &Records,
     cases: &[Document],
     requirements: &[Document],
-    runs: &[Document],
+    runs: impl IntoIterator<Item = &'a Document>,
     usage: ProofUse,
     baseline: Option<&str>,
 ) -> Result<BTreeMap<String, Document>> {
@@ -581,13 +595,14 @@ pub(crate) fn results_for(
     let mut latest: BTreeMap<String, (Rank, Document)> = BTreeMap::new();
     for d in runs {
         let m = &d.metadata;
-        if d.kind != "test_run" || m["simulation"] == true {
+        if !records::execution_claim(m) || m["simulation"] == true {
             continue;
         }
+        let roster = execution::membership::Roster::read(records, d);
         let mut proof = None;
         for case in cases {
             let id = case.id.as_deref().unwrap();
-            let uncertain = match needed[id].relevance(records, case, m)? {
+            let uncertain = match roster.relevance(&needed[id], id, m)? {
                 execution::Relevance::Disjoint => continue,
                 execution::Relevance::Exact => false,
                 execution::Relevance::Uncertain => true,

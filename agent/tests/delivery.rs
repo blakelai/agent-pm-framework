@@ -1074,6 +1074,7 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
         put(&w, later, damaged);
         assert!(latest().is_empty(), "{field}");
     }
+    unrelated_case(&w);
     let pass = records::read(&w, run).unwrap().metadata;
     std::fs::remove_file(w.path(later).unwrap()).unwrap();
     for (name, event) in proof_variants(&w, &pass) {
@@ -1093,6 +1094,28 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
         for (name, damaged) in damaged_runs(base) {
             put(&w, path, damaged);
             assert!(latest().is_empty(), "{path} {name}");
+            if name.starts_with("/type")
+                || name.starts_with("/id")
+                || name.contains("duplicate run")
+            {
+                let r = Records::load(&w).unwrap();
+                assert!(
+                    traceability::latest_results_from(
+                        &r,
+                        &[r.by_id("TC-1").unwrap().clone()],
+                        &[r.by_id("REQ-1").unwrap().clone()],
+                        &r.active
+                    )
+                    .unwrap()
+                    .is_empty()
+                );
+                assert!(
+                    validation::inspect(&w)
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.level == "ERROR" && f.code == "DELIVERY_WORKFLOW")
+                );
+            }
             assert!(check(&w, uat()).is_err(), "{path} {name}");
             assert!(check(&w, release()).is_err(), "{path} {name}");
         }
@@ -1101,7 +1124,19 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
     let mut disjoint = fail.clone();
     disjoint.as_object_mut().unwrap().remove("execution_scope");
     disjoint["cases"] = json!(["TC-OTHER"]);
-    put(&w, later, disjoint);
+    for id in [
+        json!("TR-2"),
+        Value::Null,
+        json!(false),
+        json!(123),
+        json!(" "),
+    ] {
+        disjoint["id"] = id;
+        put(&w, later, disjoint.clone());
+        assert_eq!(latest()["TC-1"].id.as_deref(), Some("TR-1"));
+        check(&w, uat()).unwrap();
+        check(&w, release()).unwrap();
+    }
     assert_eq!(latest()["TC-1"].id.as_deref(), Some("TR-1"));
     check(&w, uat()).unwrap();
     check(&w, release()).unwrap();
@@ -1414,6 +1449,8 @@ fn shared_case_uses_complete_approved_baseline_before_item_projection() {
 fn damaged_runs(base: &Value) -> Vec<(String, Value)> {
     let mut rows = Vec::new();
     for path in [
+        "/type",
+        "/id",
         "/execution_scope",
         "/execution_scope/schema",
         "/execution_scope/cases",
@@ -1464,6 +1501,33 @@ fn damaged_runs(base: &Value) -> Vec<(String, Value)> {
             .unwrap() = value;
         rows.push((path.into(), run));
     }
+    for cases in [
+        json!([" "]),
+        json!(["UNKNOWN"]),
+        json!(["REQ-1"]),
+        json!([1]),
+        json!(["TC-OTHER", " "]),
+        json!(["TC-OTHER", false]),
+        json!(["TC-OTHER", "TC-OTHER"]),
+        json!(["TC-1", "TC-OTHER"]),
+    ] {
+        for frozen in [false, true] {
+            let mut run = base.clone();
+            if !frozen {
+                run.as_object_mut().unwrap().remove("execution_scope");
+            }
+            run["cases"] = cases.clone();
+            rows.push((format!("frozen={frozen} {cases}"), run));
+        }
+    }
+    if base["id"] == "TR-2" {
+        let mut duplicate = base.clone();
+        duplicate["id"] = json!("TR-1");
+        rows.push(("duplicate run ID".into(), duplicate));
+    }
+    let mut relabeled = base.clone();
+    relabeled["type"] = json!("Reference");
+    rows.push(("relabeled execution".into(), relabeled));
     let mut lost = base.clone();
     lost.as_object_mut().unwrap().remove("execution_scope");
     lost.as_object_mut().unwrap().remove("cases");
@@ -1590,6 +1654,7 @@ fn new_done_requires_the_attached_global_winner() {
     set(&mut e, "delivery_status", "done");
     e.preview(&w).unwrap();
     let mut tr = records::read(&w, run).unwrap().metadata;
+    unrelated_case(&w);
     let preview = e.preview(&w).unwrap();
     for (name, event) in proof_variants(&w, &tr).into_iter().chain(damaged_runs(&tr)) {
         put(&w, run, event);
@@ -1618,7 +1683,14 @@ fn new_done_requires_the_attached_global_winner() {
     for (name, damaged) in damaged_runs(&tr) {
         put(&w, later, damaged);
         assert!(e.preview(&w).is_err(), "{name}");
+        assert!(e.save(&w, &preview).is_err(), "{name}");
     }
+    let mut separate = tr.clone();
+    separate.as_object_mut().unwrap().remove("execution_scope");
+    separate.as_object_mut().unwrap().remove("id");
+    separate["cases"] = json!(["[[08_Verification/TC-OTHER]]"]);
+    put(&w, later, separate);
+    e.preview(&w).unwrap();
     let mut broken = tr.clone();
     broken["execution_scope"]["cases"]["TC-1"]["criteria"] = json!({});
     put(&w, later, broken);
@@ -1653,5 +1725,93 @@ fn new_done_requires_the_attached_global_winner() {
             .unwrap()
             .iter()
             .any(|f| f.code == "DONE_TEST_RESULTS" && f.level == "ERROR")
+    );
+}
+
+fn unrelated_case(w: &Workspace) {
+    put(
+        w,
+        "08_Verification/TC-OTHER.md",
+        json!({"id":"TC-OTHER","type":"testcase","title":"Independent test","requirements":["[[04_Requirements/REQ-1]]"],"language":"en"}),
+    );
+}
+
+#[test]
+fn frozen_case_id_survives_rename_and_filename_collision() {
+    let (_dir, w) = fixture();
+    let pin = |path: &str| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash});
+    let p = "05_Backlog/PBI-1.md";
+    let mut item = records::read(&w, p).unwrap().metadata;
+    item["version"] = json!(1);
+    item["sources"] = json!([pin("04_Requirements/REQ-1.md")]);
+    put(&w, p, item);
+    let t = "08_Verification/TC-1.md";
+    let named = "08_Verification/My-test.md";
+    let run = "08_Verification/TR-1.md";
+    std::fs::rename(w.path(t).unwrap(), w.path(named).unwrap()).unwrap();
+    put(
+        &w,
+        named,
+        json!({"id":"TC-1","type":"testcase","title":"Named case","language":"en","version":1,"sources":[pin(p)],"covers_ac":["PBI-1#AC-01"]}),
+    );
+    freeze_first_run(&w, run);
+    let mut u = uat();
+    u["cases"] = json!([named]);
+    put(&w, "08_Verification/UAT/UAT-1.md", u.clone());
+    for collision in [false, true] {
+        if collision {
+            put(
+                &w,
+                t,
+                json!({"id":"TC-2","type":"testcase","title":"Shadow","language":"en","requirements":["REQ-1"]}),
+            );
+        }
+        let r = Records::load(&w).unwrap();
+        let steps = traceability::lineage(&r, "TR-1").unwrap();
+        assert!(steps.iter().any(|edge| edge.target.path == named));
+        assert!(!steps.iter().any(|edge| edge.target.path == t));
+        let impacted = |id: &str| {
+            pm_agent::inspection::load(
+                &w,
+                &pm_agent::inspection::Request {
+                    id: id.into(),
+                    target: Default::default(),
+                },
+            )
+            .unwrap()
+            .candidates
+            .iter()
+            .any(|c| c.id == "TR-1")
+        };
+        assert!(impacted("TC-1"));
+        if collision {
+            assert!(!impacted("TC-2"));
+        }
+        assert_eq!(
+            traceability::report(&r).unwrap()["coverage"][0]["current_pinned_passed_runs"],
+            json!(["TR-1"])
+        );
+        assert!(
+            !validation::inspect(&w)
+                .unwrap()
+                .iter()
+                .any(|f| f.level == "ERROR" && f.file == run)
+        );
+        check(&w, u.clone()).unwrap();
+        check(&w, release()).unwrap();
+    }
+    let original = records::read(&w, run).unwrap().metadata;
+    for bad in [named, "TC-2", "REQ-1", "UNKNOWN"] {
+        let mut m = original.clone();
+        m["cases"] = json!([bad]);
+        put(&w, run, m);
+        assert!(check(&w, u.clone()).is_err());
+    }
+    put(&w, run, original);
+    put(&w, t, records::read(&w, named).unwrap().metadata);
+    assert!(
+        !capture_proof(&w, "00_Governance/Project.md")
+            .status
+            .success()
     );
 }

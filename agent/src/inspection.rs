@@ -126,7 +126,7 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 let resolved = item
                     .as_str()
                     .context("Reference must be a string")
-                    .and_then(|raw| records.resolve_path(raw));
+                    .and_then(|raw| relation.path(records, d, raw));
                 match resolved {
                     Ok(path) if bypath.contains_key(path.as_str()) => {
                         refs.insert(

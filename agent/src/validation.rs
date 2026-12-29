@@ -72,6 +72,7 @@ fn managed(path: &str) -> bool {
 }
 fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Records {
     let mut active = vec![];
+    let mut invalid_runs = vec![];
     let mut ids = BTreeSet::new();
     for folder in records::MANAGED {
         for path in paths
@@ -100,15 +101,36 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             else {
                 // The Properties error remains visible. A readable YAML string ID still
                 // participates in collision detection, without admitting the record.
-                if let Ok((meta, _)) = crate::workspace::parse_note(&text)
-                    && let Some(id) = meta["id"].as_str().filter(|id| !id.is_empty())
-                    && !ids.insert(id.to_owned())
-                {
-                    findings.error("DUPLICATE_ID", path, id);
+                if let Ok((meta, body)) = crate::workspace::parse_note(&text) {
+                    if let Some(id) = meta["id"].as_str().filter(|id| !id.is_empty())
+                        && !ids.insert(id.to_owned())
+                    {
+                        findings.error("DUPLICATE_ID", path, id);
+                    }
+                    if records::execution_claim(&meta) {
+                        invalid_runs.push((
+                            records::document(path, &text, meta, body),
+                            format!("Invalid Test-Run properties: {path}"),
+                        ));
+                    }
                 }
                 continue;
             };
             findings.check("PROPERTY_TYPE", path, records::record_shape(&d));
+            if records::execution_claim(&d.metadata) && d.kind != "test_run" {
+                findings.error("TEST_RECORD", path, "Invalid execution record type");
+                active.push(d);
+                continue;
+            }
+            if d.kind == "test_run"
+                && d.id
+                    .as_deref()
+                    .is_none_or(|id| records::identifier(id).is_err())
+            {
+                findings.error("TEST_RECORD", path, "Test run requires a valid ID");
+                active.push(d);
+                continue;
+            }
             if !truth(&d.metadata["id"]) {
                 continue;
             }
@@ -123,7 +145,7 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             active.push(d);
         }
     }
-    Records::for_validation(
+    let mut records = Records::for_validation(
         workspace,
         active,
         paths
@@ -131,7 +153,10 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             .filter(|p| !Path::new(p).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE))
             .cloned()
             .collect(),
-    )
+    );
+    records.invalid = invalid_runs;
+    records.index_executions();
+    records
 }
 fn property_types(d: &Document, findings: &mut Findings) {
     let path = &d.path;
@@ -623,9 +648,9 @@ fn pbi(
                 let runs = records.targets(m.get("acceptance_evidence"), &["test_run"])?;
                 // The attachment records which evidence was accepted. Only
                 // historical inspection may restrict selection to that list.
-                let candidates = match usage {
-                    ProofUse::Current => &records.active,
-                    ProofUse::Recorded => &runs,
+                let candidates: Vec<_> = match usage {
+                    ProofUse::Current => records.execution_inventory().collect(),
+                    ProofUse::Recorded => runs.iter().collect(),
                 };
                 let mut latest = traceability::results_for(
                     records,
@@ -1077,12 +1102,7 @@ fn inspect_record(
         findings.check(
             "TEST_TRACE",
             &d.path,
-            require_targets(
-                records,
-                m.get("cases"),
-                &["testcase"],
-                "Test run must specify cases",
-            ),
+            traceability::Relation::Cases.targets(records, d),
         );
         let frozen = m.get("execution_scope").is_some();
         if !frozen
@@ -1311,7 +1331,11 @@ fn change_references(
         if let Some(targets) = checks.check(
             "DEPENDENCY",
             &document.path,
-            records.targets(meta.get(field).filter(|v| !v.is_null()), &[]),
+            if relation == traceability::Relation::Cases && meta.get("execution_scope").is_some() {
+                relation.targets(records, document)
+            } else {
+                records.targets(meta.get(field).filter(|v| !v.is_null()), &[])
+            },
         ) {
             paths.extend(targets.into_iter().map(|d| d.path));
         } else {
@@ -1323,7 +1347,7 @@ fn change_references(
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                    .filter_map(|reference| records.resolve_path(reference).ok()),
+                    .filter_map(|reference| relation.path(records, document, reference).ok()),
             );
         }
     }

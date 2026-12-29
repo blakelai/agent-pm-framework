@@ -212,6 +212,10 @@ A provisional case uses a closed set of observations in `grounding/test_design/i
 
 ### Current execution proof
 
+A frozen Test-Run stores exact TC IDs. Resolve these IDs through the unique managed testcase index even if a different file has the matching filename. Legacy case references retain Vault path semantics. A complete list of other resolved cases establishes separate membership. Missing, duplicate, malformed or unresolved entries leave membership uncertain when requirement fingerprints overlap.
+
+Both loaders keep identifiable Test-Runs with unusable IDs in the execution inventory. If the type is damaged, the joint presence of cases, requirement versions, execution time, executor and result still identifies a possible execution. They can displace a pass but cannot provide positive evidence or serve as link targets. Recorded Done inspection uses its attachments. Current checks include competing events regardless of attachment.
+
 A later event naming the same case still competes when it loses the entire scope. An absent scope cannot supply current AC proof. Treat a different case ID or a different immutable TC revision (both version and hash differ) as separate. A lone conflicting fingerprint or changed derived basis leaves the outcome uncertain. If both case lists are lost, matching requirement tokens still prevent an older pass from winning. A later valid execution can supersede a dated damaged event. At equal times, failures and unusable evidence take precedence.
 
 Require nonblank text for the executor, environment and build, a timestamp with timezone, and an explicit passed, failed or blocked result. Ignore explicitly simulated executions. Reject malformed simulation flags and simulated or hidden proof even if its hash matches. Capture and current validation use the same proof checks. A matching hash establishes which bytes were supplied. It cannot establish that a human actually performed the test.

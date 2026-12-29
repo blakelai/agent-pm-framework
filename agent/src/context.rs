@@ -397,7 +397,15 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
                     continue;
                 }
 
-                match records.resolve(raw) {
+                let resolved = if field == "cases"
+                    && d.kind == "test_run"
+                    && d.metadata.get("execution_scope").is_some()
+                {
+                    crate::traceability::execution::membership::by_id(raw, |id| records.by_id(id))
+                } else {
+                    records.resolve(raw)
+                };
+                match resolved {
                     Ok(target)
                         if field == "sources"
                             && reference["sha256"].is_string()
