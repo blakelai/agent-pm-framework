@@ -721,6 +721,16 @@ mod tests {
             let mut ask = json!({"question":"What deadline applies?","existing_question":p,"body":"Still missing","blocking_scope":"records","affected_ids":["REQ-SCOPE"]});
             let same = rt.plan_questions(&restored, &ask).unwrap();
             assert!(same.questions.is_empty() && same.already_open.is_empty());
+            atomic_write(
+                &w.path(p).unwrap(),
+                format!("{before}\nChanged evidence.").as_bytes(),
+            )
+            .unwrap();
+            assert!(
+                rt.plan_questions(&restored, &ask)
+                    .is_err_and(|e| e.is::<clarification::InvalidQuestionScope>())
+            );
+            atomic_write(&w.path(p).unwrap(), before.as_bytes()).unwrap();
             ask.as_object_mut().unwrap().remove("existing_question");
             ask["question"] = json!("Which separate limit applies?");
             assert_eq!(

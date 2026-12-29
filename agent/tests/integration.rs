@@ -17579,7 +17579,44 @@ async fn workflow_checks_filtered_questions_against_the_revision() {
     }
 }
 
+#[tokio::test]
+async fn workflow_verifies_explicit_question_references_before_dispatch() {
+    use Reference::*;
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for reference in [
+            Missing,
+            WrongPath,
+            ChangedScope,
+            Published,
+            Open,
+            Related,
+            Exact,
+            Overlap,
+            Fresh,
+        ] {
+            workflow_replay(
+                protocol.clone(),
+                WorkflowCase::Mixed(ParallelBatch::Reference(reference)),
+            )
+            .await;
+        }
+    }
+}
+
+enum Reference {
+    Missing,
+    WrongPath,
+    ChangedScope,
+    Published,
+    Open,
+    Related,
+    Exact,
+    Overlap,
+    Fresh,
+}
+
 enum ParallelBatch {
+    Reference(Reference),
     Held,
     HeldOverlap,
     Incidental,
@@ -17663,7 +17700,9 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
     let held = matches!(
         case,
-        WorkflowCase::Mixed(ParallelBatch::Held | ParallelBatch::HeldOverlap)
+        WorkflowCase::Mixed(
+            ParallelBatch::Held | ParallelBatch::HeldOverlap | ParallelBatch::Reference(_)
+        )
     );
     let scheduled = held || matches!(case, WorkflowCase::Scheduled);
     let mut first = json!({"question":"B-Q1: How should legacy receipts print?", "body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});
@@ -17675,7 +17714,13 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
           {"question":"Which login?","body":"Login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]},
           {"question":"Which region?","body":"Region is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-REGION.md"]}
         ]);
-        if matches!(case, WorkflowCase::Mixed(ParallelBatch::HeldOverlap)) {
+        if matches!(
+            case,
+            WorkflowCase::Mixed(
+                ParallelBatch::HeldOverlap
+                    | ParallelBatch::Reference(Reference::ChangedScope | Reference::Overlap)
+            )
+        ) {
             first["related"][1]["affected_paths"] = json!([brd]);
         }
     }
@@ -17758,7 +17803,12 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         queue.lock().unwrap().push_back(reply("Staged.", vec![]));
     }
     run(vec!["--session", &id, "--answer", decided, decision]).await;
-    if held {
+    if held
+        && !matches!(
+            case,
+            WorkflowCase::Mixed(ParallelBatch::Reference(Reference::Open))
+        )
+    {
         for (n, q) in start.questions.iter().skip(1).enumerate() {
             let answer = "Pending";
             queue.lock().unwrap().push_back(reply(
@@ -17834,14 +17884,31 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     decision_dependencies(&w, &mut args, &mut review).await;
     add_docx(&mut args, &mut review);
     if let WorkflowCase::Mixed(batch) = case {
+        use self::Reference as Ref;
         use ParallelBatch::*;
         let overlaps = matches!(
             batch,
-            RelatedBlocker | LateBlocker | IncidentalOverlap | HeldOverlap
+            RelatedBlocker
+                | LateBlocker
+                | IncidentalOverlap
+                | HeldOverlap
+                | Reference(Ref::Overlap)
         );
         let invalid = matches!(
             batch,
-            IncidentalInvalid | Ambiguous | LateRead | DuplicateDraft | Forbidden
+            IncidentalInvalid
+                | Ambiguous
+                | LateRead
+                | DuplicateDraft
+                | Forbidden
+                | Reference(
+                    Ref::Missing
+                        | Ref::WrongPath
+                        | Ref::ChangedScope
+                        | Ref::Published
+                        | Ref::Open
+                        | Ref::Related
+                )
         );
         let prior_calls = store.calls(&id).unwrap().len();
         let prior = pin(brd);
@@ -17856,6 +17923,32 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         if matches!(batch, IncidentalInvalid) {
             question["affected_paths"] = json!([]);
         }
+        if let Reference(reference) = &batch {
+            let region = &start.questions[2].path;
+            let mut currency = json!({"question":"What currency applies?","body":"Currency unknown.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-PRICE.md"]});
+            match reference {
+                Ref::Fresh => question = currency,
+                Ref::Missing | Ref::Related => {
+                    currency["existing_question"] = json!("07_Decisions/QUESTION-unavailable.md");
+                    if matches!(reference, Ref::Related) {
+                        question["related"] = json!([currency]);
+                    } else {
+                        question = currency;
+                    }
+                }
+                Ref::WrongPath => question["existing_question"] = json!(start.questions[1].path),
+                Ref::Published => question["existing_question"] = json!(decided),
+                Ref::Open | Ref::ChangedScope | Ref::Exact | Ref::Overlap => {
+                    question["existing_question"] = json!(region);
+                    if matches!(reference, Ref::Exact | Ref::Overlap) {
+                        question["question"] = json!("What region applies?");
+                    }
+                    if matches!(reference, Ref::Overlap) {
+                        question["affected_paths"] = json!([brd]);
+                    }
+                }
+            }
+        }
         let blocker = json!({"question":"Who prints?","body":"Owner unknown.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-PRINT"]});
         if matches!(batch, RelatedBlocker) {
             question["related"] = json!([blocker.clone()]);
@@ -17865,7 +17958,8 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         let write = |i| call(i, "revise", "write_draft", args.clone());
         let calls = match batch {
             Pair | RelatedBlocker => vec![write(0), ask(1)],
-            Held | HeldOverlap | Incidental | IncidentalOverlap | IncidentalInvalid | ReadFirst => {
+            Reference(_) | Held | HeldOverlap | Incidental | IncidentalOverlap
+            | IncidentalInvalid | ReadFirst => {
                 vec![read(0), write(1), ask(2)]
             }
             LateRead => vec![write(0), ask(1), read(2)],
@@ -17897,7 +17991,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             }
         };
         queue.lock().unwrap().push_back(reply("", calls));
-        if !overlaps && !invalid {
+        if !overlaps && (!invalid || matches!(batch, Reference(_))) {
             queue.lock().unwrap().push_back(reply(
                 "",
                 vec![call(0, "check", "submit_grounding_review", review)],
@@ -17913,7 +18007,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
         );
         let ledger = store.calls(&id).unwrap();
         let expected_reads = match batch {
-            ReadFirst | Held | Incidental => vec![brd],
+            ReadFirst | Held | Incidental | Reference(Ref::Exact | Ref::Fresh) => vec![brd],
             TwoQuestions => vec![brd, src],
             _ => vec![],
         };

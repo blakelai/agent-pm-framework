@@ -3502,6 +3502,9 @@ impl Runtime {
         'items: for item in
             std::iter::once(args).chain(args["related"].as_array().into_iter().flatten())
         {
+            // A supplied path is a claim about one held question. Never
+            // substitute a title match or fall back to a fresh question.
+            let reference = item.get("existing_question");
             if focused {
                 if item["decision_impact"] == "operator_requested" {
                     let quote = item["request_quote"].as_str().unwrap_or("").trim();
@@ -3511,7 +3514,7 @@ impl Runtime {
                     }
                 }
                 match item["decision_impact"].as_str() {
-                    Some("incidental_management") if publish => continue,
+                    Some("incidental_management") if publish && reference.is_none() => continue,
                     Some("decision" | "operator_requested" | "incidental_management") if item["blocking_scope"].is_string() => {}
                     _ => return Err(anyhow::anyhow!("Delivery-focused questions need decision_impact, explicit scope and an explanation of what depends on the answer").context(clarification::InvalidQuestionScope)),
                 }
@@ -3522,9 +3525,13 @@ impl Runtime {
             let mut meta = clarification::ask_metadata(&self.workspace, item, &id, &s.id)?;
             for prior in s.questions.iter().filter(|q| {
                 q.is_pending()
-                    && (q.question.trim() == question.trim()
-                        || s.held_remainder(&q.path).as_deref() == Some(question.trim())
-                        || item["existing_question"] == q.path)
+                    && match reference {
+                        Some(path) => path == &q.path,
+                        None => {
+                            q.question.trim() == question.trim()
+                                || s.held_remainder(&q.path).as_deref() == Some(question.trim())
+                        }
+                    }
             }) {
                 let existing = crate::records::read(&self.workspace, &prior.path)?;
                 if existing.metadata["workflow_status"] == "open"
@@ -3545,7 +3552,7 @@ impl Runtime {
                         if publish {
                             continue 'items;
                         }
-                    } else if prior.question.trim() != question.trim() {
+                    } else if reference.is_some() || prior.question.trim() != question.trim() {
                         continue;
                     } else if publish
                         && s.excluded_questions.get(&prior.path) == Some(&existing.hash)
@@ -3557,6 +3564,11 @@ impl Runtime {
                     }
                     continue 'items;
                 }
+            }
+            if reference.is_some() {
+                return Err(anyhow::anyhow!(
+                    "existing_question requires the exact path of a current held question with unchanged scope"
+                ).context(clarification::InvalidQuestionScope));
             }
             if !seen.insert(question.trim()) {
                 return Err(anyhow::anyhow!(
