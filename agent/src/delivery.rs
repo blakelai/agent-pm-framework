@@ -1,4 +1,5 @@
 //! Evidence gates for human-recorded delivery outcomes, never deployment execution.
+use crate::traceability::ProofUse;
 use crate::{
     baselines,
     editing::FieldType,
@@ -146,7 +147,7 @@ fn ids(docs: &[Document]) -> BTreeSet<String> {
 
 /// Check all selected UAT cases against the approved requirement versions.
 /// A selected older pass cannot hide a newer failure for the same version.
-fn uat_scope(r: &Records, d: &Document) -> Result<()> {
+fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
     let baseline = records::string(&d.metadata, "baseline_id")?;
     baselines::approval(r, &baseline)?;
     let requirements = refs(r, d, "requirements", &["requirement"], true)?;
@@ -167,7 +168,7 @@ fn uat_scope(r: &Records, d: &Document) -> Result<()> {
             "UAT acceptance needs completed item {}",
             item.title
         );
-        crate::validation::completed_item(r, item)?;
+        crate::validation::completed_item(r, item, usage)?;
         if matches!(
             item.metadata["work_type"].as_str(),
             Some("feature" | "migration")
@@ -200,7 +201,7 @@ fn uat_scope(r: &Records, d: &Document) -> Result<()> {
         "Each UAT requirement needs a selected case"
     );
     let runs = refs(r, d, "test_runs", &["test_run"], true)?;
-    let latest = traceability::latest_results(r, &cases, &pinned)?;
+    let latest = traceability::results_for(r, &cases, &pinned, &r.active, usage)?;
     let run_ids = ids(&runs);
     for case in &cases {
         let run = latest
@@ -234,6 +235,14 @@ fn uat_scope(r: &Records, d: &Document) -> Result<()> {
 /// Legacy Change/Release records retain their old contract. They are visibly
 /// unreviewed in the delivery view and cannot be edited into new outcomes there.
 pub fn check(r: &Records, d: &Document) -> Result<()> {
+    check_for(r, d, ProofUse::Current)
+}
+pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
+    let usage = if historical(&d.metadata) {
+        usage
+    } else {
+        ProofUse::Current
+    };
     if !KINDS.contains(&d.kind.as_str()) {
         return Ok(());
     }
@@ -323,7 +332,7 @@ pub fn check(r: &Records, d: &Document) -> Result<()> {
         "uat" => {
             decision(r, d, "reviewed_by", "reviewed_at")?;
             if state == "accepted" {
-                uat_scope(r, d)?;
+                uat_scope(r, d, usage)?;
             }
         }
         "release" => {
@@ -356,7 +365,7 @@ pub fn check(r: &Records, d: &Document) -> Result<()> {
                         && uat.metadata["baseline_id"] == baseline,
                     "Release requires accepted UAT on the same baseline"
                 );
-                check(r, uat)?;
+                check_for(r, uat, usage)?;
                 ensure!(
                     chrono::DateTime::parse_from_rfc3339(
                         uat.metadata["reviewed_at"].as_str().unwrap()
@@ -455,7 +464,9 @@ impl Snapshot {
             let problem = if legacy {
                 Some("Legacy/unsupported schema: no delivery-v1 outcome check; create a linked new record".into())
             } else {
-                check(r, d).err().map(|e| format!("{e:#}"))
+                check_for(r, d, ProofUse::Recorded)
+                    .err()
+                    .map(|e| format!("{e:#}"))
             };
             let next_gate = if legacy || historical(&d.metadata) {
                 "Historical or legacy record; open linked evidence and use a new record for a correction".into()

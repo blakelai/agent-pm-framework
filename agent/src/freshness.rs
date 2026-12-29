@@ -220,6 +220,7 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
 pub(crate) struct Inventory {
     pub issues: BTreeMap<String, Vec<Issue>>,
     edges: BTreeMap<String, Vec<String>>,
+    excluded: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
 }
 impl Inventory {
     pub fn scan(r: &Records) -> Self {
@@ -227,6 +228,11 @@ impl Inventory {
         for d in &r.active {
             if d.metadata.get("sources").is_some() {
                 index.issues.insert(d.path.clone(), direct(r, d));
+                if let Ok(edges) = crate::traceability::excluded_edges(r, d)
+                    && !edges.is_empty()
+                {
+                    index.excluded.insert(d.path.clone(), edges);
+                }
                 index.edges.insert(
                     d.path.clone(),
                     crate::traceability::source_paths(&d.metadata)
@@ -244,8 +250,27 @@ impl Inventory {
         let mut out = vec![];
         while let Some(path) = todo.pop() {
             if seen.insert(path) {
-                out.extend(self.issues.get(path).into_iter().flatten());
-                todo.extend(self.edges.get(path).into_iter().flatten());
+                let relevant = |source: &str| {
+                    !self
+                        .excluded
+                        .get(&d.path)
+                        .and_then(|e| e.get(path))
+                        .is_some_and(|blocked| blocked.contains(source))
+                };
+                out.extend(
+                    self.issues
+                        .get(path)
+                        .into_iter()
+                        .flatten()
+                        .filter(|i| relevant(&i.source)),
+                );
+                todo.extend(
+                    self.edges
+                        .get(path)
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| relevant(p)),
+                );
             }
         }
         out
@@ -383,6 +408,16 @@ impl Inventory {
                 .flatten()
                 .copied()
                 .filter(|s| affected.contains(s))
+                .filter(|s| {
+                    !self
+                        .excluded
+                        .get(p)
+                        .is_some_and(|edges| edges.contains_key(*s))
+                        || self
+                            .upstream(d)
+                            .iter()
+                            .any(|issue| issue.downstream != d.path)
+                })
                 .collect::<Vec<_>>();
             let issues = self.issues.get(p).map(Vec::as_slice).unwrap_or_default();
             let state = if d.id.as_ref().is_some_and(|id| ids[id] > 1) {

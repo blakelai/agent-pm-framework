@@ -96,23 +96,35 @@ pub(crate) fn capture(
     )
 }
 
-pub(super) fn matches(r: &Records, run: &Document, tc: &Document) -> bool {
+/// Rank matching outcomes before checking the selected proof. An invalid
+/// more recent observation cannot make a superseded pass current again.
+pub(super) fn matches(r: &Records, run: &Document, tc: &Document, usage: ProofUse) -> bool {
     let m = &run.metadata;
     let Some(scope) = m.get("execution_scope") else {
         // Preserve the old explicit-REQ mode only. Never infer AC execution
         // from a legacy run after migration to a versioned AC design.
         return tc.metadata.get("requirements").is_some()
-            && (tc.metadata["version"].is_null()
+            && (usage == ProofUse::Recorded
+                || tc.metadata["version"].is_null()
                 || tc.metadata["covers_ac"]
                     .as_array()
                     .is_none_or(Vec::is_empty));
     };
     let id = tc.id.as_deref().unwrap();
-    validate(m).is_ok()
-        && r.targets(m.get("evidence"), &[])
-            .and_then(proof)
-            .is_ok_and(|pins| json!(pins) == scope["evidence"])
-        && case_basis(r, tc, false).is_ok_and(|basis| scope["cases"][id] == basis)
+    case_basis(r, tc, false).is_ok_and(|basis| scope["cases"][id] == basis)
+}
+
+pub(super) fn valid_proof(r: &Records, run: &Document) -> bool {
+    let m = &run.metadata;
+    let Ok(docs) = r.targets(m.get("evidence"), &[]) else {
+        return false;
+    };
+    match m.get("execution_scope") {
+        None => !docs.is_empty(),
+        Some(scope) => {
+            validate(m).is_ok() && proof(docs).is_ok_and(|pins| json!(pins) == scope["evidence"])
+        }
+    }
 }
 
 /// Validate the historical envelope without reading any current TC, PBI

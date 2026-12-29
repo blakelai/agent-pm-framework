@@ -1,5 +1,6 @@
 ---
 id: "TC-NEW"
+version: 1
 type: "testcase"
 covers_ac: []
 owner: null
@@ -13,7 +14,7 @@ title: "Test case"
 
 ## Purpose and covered acceptance criteria
 
-List exact IDs in `covers_ac`, e.g. `["PBI-PRINT#AC-01"]`. Cite the owning PBI. Derive the requirement from its AC mapping.
+List exact IDs in `covers_ac`, e.g. `["PBI-PRINT#AC-01"]`. Cite the current positive-version PBI. On a manual draft, verify the PBI’s saved bytes and record its Vault path and SHA256 in `sources`. The agent manages this pin on reviewed writes. Derive the requirement from its AC mapping.
 
 ## Preconditions, data and environment
 

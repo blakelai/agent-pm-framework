@@ -62,13 +62,19 @@ pub(crate) fn case_criteria(
 pub(crate) fn criterion_requirements(r: &Records, p: &Document, ac: &str) -> Result<Vec<Document>> {
     let id = p.id.as_deref().context("Missing PBI id")?;
     let satisfied = Relation::Satisfies.targets(r, p)?;
+    let mut unique = BTreeSet::new();
     for raw in p.metadata["satisfies"].as_array().into_iter().flatten() {
-        resolver::resolve(
+        let (req, _) = resolver::resolve(
             r,
             p,
             Relation::Satisfies,
             raw.as_str().context("Invalid satisfied requirement")?,
         )?;
+        anyhow::ensure!(
+            unique.insert(&req.path),
+            "Ambiguous or duplicate satisfies target {}",
+            req.path
+        );
     }
     let mut map = BTreeMap::new();
     if let Some(raw) = p.metadata.get("ac_requirements") {
@@ -136,11 +142,15 @@ pub(crate) struct CaseScope {
 pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
     let mut criteria = BTreeSet::new();
     let explicit = r.targets(m.get("requirements"), &["requirement"])?;
+    let mut provided = BTreeSet::new();
+    let mut required = BTreeSet::new();
     for (target, reference) in explicit
         .iter()
         .zip(m["requirements"].as_array().into_iter().flatten())
     {
-        resolver::validate_locator(target, reference.as_str().context("Invalid requirement")?)?;
+        let locator =
+            resolver::validate_locator(target, reference.as_str().context("Invalid requirement")?)?;
+        provided.insert((target.path.clone(), locator));
     }
     let mut selected = BTreeMap::new();
     if let Some(raw) = m.get("covers_ac") {
@@ -151,6 +161,17 @@ pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
                 "Duplicate covers_ac {entry}"
             );
             for req in criterion_requirements(r, p, ac)? {
+                for raw in p.metadata["satisfies"].as_array().into_iter().flatten() {
+                    let (target, locator) = resolver::resolve(
+                        r,
+                        p,
+                        Relation::Satisfies,
+                        raw.as_str().context("Invalid requirement")?,
+                    )?;
+                    if target.path == req.path {
+                        required.insert((target.path.clone(), locator));
+                    }
+                }
                 selected.insert(req.path.clone(), req);
             }
         }
@@ -163,9 +184,7 @@ pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
     }
     if m.get("requirements").is_some() {
         anyhow::ensure!(
-            explicit.len() == selected.len()
-                && explicit.iter().map(|d| &d.path).collect::<BTreeSet<_>>()
-                    == selected.keys().collect::<BTreeSet<_>>(),
+            explicit.len() == provided.len() && provided == required,
             "TC.requirements conflicts with covers_ac mapping {criteria:?}. Review the case against the mapped requirement before migration."
         );
     }
@@ -194,6 +213,41 @@ pub(crate) fn sibling_requirements(r: &Records, d: &Document) -> Result<BTreeSet
         }
     }
     Ok(siblings)
+}
+
+/// Only an unselected owner → requirement edge can be pruned. A separate
+/// design, decision or direct citation remains an independent impact path.
+pub(crate) fn excluded_edges(
+    r: &Records,
+    d: &Document,
+) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let mut edges = BTreeMap::new();
+    if d.kind == "testcase" {
+        let siblings = sibling_requirements(r, d)?;
+        if !siblings.is_empty() {
+            for (owner, _) in case_criteria(r, d)? {
+                let p = r.by_id(&owner)?;
+                let excluded = Relation::Satisfies
+                    .targets(r, p)?
+                    .into_iter()
+                    .map(|req| req.path)
+                    .filter(|path| siblings.contains(path))
+                    .collect();
+                edges.insert(p.path.clone(), excluded);
+            }
+        }
+    }
+    Ok(edges)
+}
+pub(crate) fn skip_impact(r: &Records, root: &str, via: &str, to: &str) -> bool {
+    let (Ok(source), Ok(owner), Ok(tc)) = (r.by_id(root), r.by_id(via), r.by_id(to)) else {
+        return false;
+    };
+    excluded_edges(r, tc).is_ok_and(|edges| {
+        edges
+            .get(&owner.path)
+            .is_some_and(|paths| paths.contains(&source.path))
+    })
 }
 
 pub(crate) fn metadata_criteria(r: &Records, m: &Value) -> Result<BTreeSet<(String, String)>> {
@@ -400,6 +454,14 @@ fn check_legacy_case(records: &Records, pbi: &Document, ac: &str, tc: &str) -> R
     Ok(())
 }
 
+/// Recorded validation can read historical explicit requirement proof.
+/// Only current checks can authorize a new outcome or award coverage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProofUse {
+    Recorded,
+    Current,
+}
+
 pub fn latest_results(
     records: &Records,
     cases: &[Document],
@@ -412,6 +474,16 @@ pub fn latest_results_from(
     cases: &[Document],
     requirements: &[Document],
     runs: &[Document],
+) -> Result<BTreeMap<String, Document>> {
+    results_for(records, cases, requirements, runs, ProofUse::Current)
+}
+
+pub(crate) fn results_for(
+    records: &Records,
+    cases: &[Document],
+    requirements: &[Document],
+    runs: &[Document],
+    usage: ProofUse,
 ) -> Result<BTreeMap<String, Document>> {
     let mut tokens = BTreeMap::new();
     for req in requirements {
@@ -434,15 +506,6 @@ pub fn latest_results_from(
         let m = &d.metadata;
         if d.kind != "test_run"
             || truth(&m["simulation"])
-            || ![
-                "executed_at",
-                "executed_by",
-                "environment",
-                "build",
-                "evidence",
-            ]
-            .iter()
-            .all(|k| truth(&m[k]))
             || (!truth(&m["requirement_versions"]) && m.get("execution_scope").is_none())
         {
             continue;
@@ -454,9 +517,6 @@ pub fn latest_results_from(
         }) else {
             continue;
         };
-        if !matches!(records.targets(m.get("evidence"), &[]), Ok(v) if !v.is_empty()) {
-            continue;
-        }
         let versions: BTreeSet<_> = m["requirement_versions"]
             .as_array()
             .context("requirement_versions must be a list")?
@@ -483,7 +543,7 @@ pub fn latest_results_from(
             {
                 continue;
             }
-            if !execution::matches(records, d, &case) {
+            if !execution::matches(records, d, &case, usage) {
                 continue;
             }
             let rank = (when, m["result"] != "passed");
@@ -492,6 +552,12 @@ pub fn latest_results_from(
             }
         }
     }
+    latest.retain(|_, (_, run)| {
+        ["executed_by", "environment", "build"]
+            .iter()
+            .all(|k| truth(&run.metadata[k]))
+            && execution::valid_proof(records, run)
+    });
     Ok(latest.into_iter().map(|(id, (_, d))| (id, d)).collect())
 }
 pub struct Coverage {

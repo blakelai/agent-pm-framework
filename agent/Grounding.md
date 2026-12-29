@@ -80,6 +80,8 @@ See [evidence policy](../90_Agent/Evidence-and-Clarification-Policy.md) and [cla
 
 For new test designs, put scoped acceptance links in TC front matter, e.g. `covers_ac: ["PBI-001#AC-01"]`, and pin the current PBI. The reviewer receives the transitive evidence through saved source pins. A provisional TC can cite only the eligible physical AC lines in `reviewed_ac_lines` for derived units. The runtime verifies a supported saved PBI review against the native ledger and the exact declaration. A missing receipt leaves original evidence necessary. Read the reverse mapping using pm coverage. Leave the existing PBI unchanged.
 
+For provisional tests, use a heading such as `# AC-01` and cite the exact reviewed declaration for each derived step. Supported forms include `Verify AC-01.`, `Record the initial state for AC-01.`, `Perform the action specified in AC-01.`, `Compare the observed result with AC-01.` and `Expected: ` followed by the exact criterion text. The runtime also checks narrowly derived identifier comparisons for preservation rules. These forms license no extra assertion. Cite a separately pinned original passage for a new fact. Resolve new choices through the applicable decision workflow first. A wording revision can discuss a mapped requirement passage without granting permission to save that unit.
+
 
 ### Routing a gap
 

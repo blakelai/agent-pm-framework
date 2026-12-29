@@ -202,15 +202,7 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
     while let Some(from) = queue.pop_front() {
         if let Some(edges) = reverse.get(&from) {
             for (to, basis) in edges {
-                if from != id
-                    && records.by_id(to).is_ok_and(|tc| {
-                        crate::traceability::sibling_requirements(records, tc).is_ok_and(|others| {
-                            records
-                                .by_id(id)
-                                .is_ok_and(|root| others.contains(&root.path))
-                        })
-                    })
-                {
+                if crate::traceability::skip_impact(records, id, &from, to) {
                     continue;
                 }
                 if !chains.contains_key(to) {

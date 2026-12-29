@@ -24600,11 +24600,15 @@ async fn first_print_revision_keeps_unrelated_reprint_open() {
                     unit["evidence"] = json!([{"path":pbi,"line":line}]);
                 }
             }
-            if i == 0 || i == 5 || i == 7 {
+            if i == 5 {
+                // A verified requirement passage can support feedback on the
+                // proposed purpose even without a direct AC quote on this unit.
+                review["assessments"][1]["evidence"] =
+                    json!([{"path":req,"line":fixture_line(&w.read(req).unwrap(),facts)}]);
+            }
+            if i == 0 || i == 5 {
                 let n = if i == 5 { 5 } else { 2 };
-                let reason = if i == 7 {
-                    "Neither the route, approval nor reprint policy is established."
-                } else if i == 0 {
+                let reason = if i == 0 {
                     "Missing-number reprint policy is unknown."
                 } else {
                     "An addition and deletion can cancel. Compare complete case identifiers and creation events."
@@ -24669,7 +24673,9 @@ async fn first_print_revision_keeps_unrelated_reprint_open() {
                 held = s.questions[0].path.clone();
                 question = w.read(&held).unwrap();
                 paths.push(held.clone());
-            } else if i == 5 || i == 7 {
+            } else if i == 7 {
+                assert!(s.draft_reviews.last().unwrap().review.is_none());
+            } else if i == 5 {
                 assert!(matches!(
                     s.draft_reviews
                         .last()

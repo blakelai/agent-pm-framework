@@ -1,5 +1,6 @@
 ---
 id: "PBI-NEW"
+version: 1
 type: "pbi"
 doc_status: "draft"
 owner: null
@@ -17,6 +18,8 @@ title: "Product backlog item"
 ---
 
 # Product backlog item
+
+Before test design, verify the current requirement or issue and pin its Vault path and file SHA256 in `sources`. The agent manages versions and source pins on reviewed drafts. Use the actual positive revision for manual work.
 
 Use the [work-type table](../00_Governance/Schema.md#pbis-and-verification) to choose the origin fields. Feature and migration use parents and satisfies. For a bug, enabler or spike, add origins linking the actual source of the work. For multiple satisfied requirements map each AC once, e.g. `AC-01=REQ-FIRST`. A single issue origin can support bug regression without REQ credit. For an origin-only enabler, specify an inspectable outcome and plan acceptance and DoD evidence instead.
 

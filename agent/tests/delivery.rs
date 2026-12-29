@@ -22,6 +22,9 @@ fn put(w: &Workspace, path: &str, m: Value) {
     .unwrap();
 }
 fn fixture() -> (tempfile::TempDir, Workspace) {
+    scoped_fixture(false)
+}
+fn scoped_fixture(multi: bool) -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("00_Governance")).unwrap();
     std::fs::write(dir.path().join("00_Governance/Project.md"), workspace::note(json!({"id":"PROJECT-TEST","type":"project","title":"Synthetic project","language":"en"}), "# Synthetic project").unwrap()).unwrap();
@@ -61,12 +64,16 @@ fn fixture() -> (tempfile::TempDir, Workspace) {
         "02_Domain/fixture/CONTEXT.md",
         json!({"id":"LANG-fixture","type":"glossary","title":"Synthetic glossary","context":"fixture","language":"en","version":1,"doc_status":"draft"}),
     );
-    baselines::capture(
-        &Records::load(&w).unwrap(),
-        "BASE-1",
-        &["REQ-1".into(), "PRD-1".into(), "LANG-fixture".into()],
-    )
-    .unwrap();
+    let mut scope = vec!["REQ-1".into(), "PRD-1".into(), "LANG-fixture".into()];
+    if multi {
+        put(
+            &w,
+            "04_Requirements/REQ-2.md",
+            json!({"type":"requirement","id":"REQ-2","version":1,"doc_status":"draft","title":"Reprint","language":"en"}),
+        );
+        scope.push("REQ-2".into());
+    }
+    baselines::capture(&Records::load(&w).unwrap(), "BASE-1", &scope).unwrap();
     let (_, hash) = baselines::load(&w, "BASE-1").unwrap();
     put(
         &w,
@@ -915,5 +922,110 @@ async fn greenfield_capacity_requires_exact_figures_and_supported_comparison() {
     assert_eq!(
         inspect(meta, line).await,
         (json!("fail"), json!("fail"), false)
+    );
+}
+
+#[test]
+fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope() {
+    let (_dir, w) = fixture();
+    let t = "08_Verification/TC-1.md";
+    let p = "05_Backlog/PBI-1.md";
+    let run = "08_Verification/TR-1.md";
+    let mut tc = records::read(&w, t).unwrap().metadata;
+    tc["version"] = json!(1);
+    tc["covers_ac"] = json!(["PBI-1#AC-01"]);
+    put(&w, t, tc.clone());
+    put(&w, "08_Verification/UAT/UAT-1.md", uat());
+    put(&w, "06_Delivery/Releases/REL-1.md", release());
+    let intact = || {
+        let findings = validation::inspect(&w).unwrap();
+        assert!(
+            !findings.iter().any(|f| f.level == "ERROR"
+                && matches!(f.code, "DONE_TEST_RESULTS" | "DELIVERY_WORKFLOW")),
+            "{}",
+            serde_json::to_string(&findings).unwrap()
+        );
+    };
+    let old = w.read(run).unwrap();
+    assert!(
+        validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "LEGACY_EXECUTION_SCOPE" && f.level == "WARN")
+    );
+    intact();
+    assert_eq!(w.read(run).unwrap(), old);
+    assert!(check(&w, uat()).is_err());
+    assert!(check(&w, release()).is_err());
+    let report = traceability::report(&Records::load(&w).unwrap()).unwrap();
+    assert_eq!(report["coverage"][0]["passed_runs"], json!([]));
+    let pin = |path: &str| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash});
+    let mut item = records::read(&w, p).unwrap().metadata;
+    item["version"] = json!(1);
+    item["sources"] = json!([pin("04_Requirements/REQ-1.md")]);
+    put(&w, p, item);
+    tc.as_object_mut().unwrap().remove("requirements");
+    tc["sources"] = json!([pin(p)]);
+    put(&w, t, tc);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args([
+            "pm",
+            "execution-scope",
+            "--case",
+            "TC-1",
+            "--build",
+            "synthetic-sha",
+            "--evidence",
+            "00_Governance/Project.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let scoped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut event = records::read(&w, run).unwrap().metadata;
+    event
+        .as_object_mut()
+        .unwrap()
+        .extend(scoped.as_object().unwrap().clone());
+    put(&w, run, event);
+    check(&w, uat()).unwrap();
+    check(&w, release()).unwrap();
+    intact();
+    assert_eq!(
+        traceability::report(&Records::load(&w).unwrap()).unwrap()["coverage"][0]["current_pinned_passed_runs"],
+        json!(["TR-1"])
+    );
+}
+
+#[test]
+fn manual_case_cannot_complete_ambiguous_multi_requirement_item() {
+    let (_dir, w) = scoped_fixture(true);
+    let p = "05_Backlog/PBI-1.md";
+    check(&w, uat()).unwrap();
+    let mut item = records::read(&w, p).unwrap().metadata;
+    item["satisfies"] = json!(["[[04_Requirements/REQ-1]]", "[[04_Requirements/REQ-2]]"]);
+    item["ac_coverage"] = json!(["AC-01=TC-1", "AC-02=TC-1"]);
+    workspace::atomic_write(
+        &w.path(p).unwrap(),
+        workspace::note(item, "# Synthetic item\n\nAC-01: Print.\nAC-02: Reprint.")
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    let err = check(&w, uat()).unwrap_err().to_string();
+    assert!(err.contains("AC_SCOPE"), "{err}");
+    assert!(
+        !validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.file == p && f.level == "ERROR"),
+        "{}",
+        serde_json::to_string(&validation::inspect(&w).unwrap()).unwrap()
     );
 }

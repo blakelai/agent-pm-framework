@@ -695,3 +695,45 @@ fn reset_reviews_current_inventory_only_and_blocks_unknown_or_newer_markers() {
         "unknown historical ownership"
     );
 }
+
+#[test]
+fn preview_upgrade_recognizes_only_the_exact_managed_inventory() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let vault = root.join("project");
+    result(cli(root, &vault, &["vault", "init"]));
+    let marker = vault.join(MARKER);
+    let current = fs::read(&marker).unwrap();
+    let known = include_bytes!("fixtures/framework-2a83bd7.json");
+    let mut altered: Value = serde_json::from_slice(known).unwrap();
+    altered["managed"]["AGENTS.md"] = Value::String("0".repeat(64));
+    fs::write(&marker, serde_json::to_vec(&altered).unwrap()).unwrap();
+    assert!(!cli(root, &vault, &["vault", "upgrade"]).status.success());
+    altered["content_sha256"] = Value::String(pm_agent::workspace::hash(
+        &serde_json::to_vec(&altered["managed"]).unwrap(),
+    ));
+    fs::write(&marker, serde_json::to_vec(&altered).unwrap()).unwrap();
+    assert!(!cli(root, &vault, &["vault", "upgrade"]).status.success());
+    fs::write(&marker, known).unwrap();
+    let original = vault.join("08_Verification/Cases/TC-OLD.md");
+    fs::create_dir_all(original.parent().unwrap()).unwrap();
+    fs::write(&original, b"Legacy project work").unwrap();
+    assert_eq!(
+        result(cli(root, &vault, &["vault", "status"]))["status"],
+        "upgrade_available"
+    );
+    let plan = result(cli(root, &vault, &["vault", "upgrade"]));
+    result(cli(
+        root,
+        &vault,
+        &[
+            "vault",
+            "upgrade",
+            "--apply",
+            "--expect",
+            plan["plan_sha256"].as_str().unwrap(),
+        ],
+    ));
+    assert_eq!(fs::read(&marker).unwrap(), current);
+    assert_eq!(fs::read(&original).unwrap(), b"Legacy project work");
+}

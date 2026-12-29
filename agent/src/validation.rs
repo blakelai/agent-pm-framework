@@ -1,4 +1,5 @@
 //! Deterministic readiness and provenance checks; findings never establish approval.
+use crate::traceability::ProofUse;
 use crate::{
     baselines, governance,
     locale::Catalog,
@@ -442,6 +443,7 @@ pub(crate) const ENABLER_ORIGINS: &[&str] = &[
 
 fn pbi(
     records: &Records,
+    usage: ProofUse,
     d: &Document,
     parents: &[Document],
     contexts: &BTreeMap<String, Glossary<'_>>,
@@ -564,6 +566,15 @@ fn pbi(
     for error in links.errors {
         findings.error("AC_COVERAGE", &d.path, error);
     }
+    if usage == ProofUse::Current && requirements.len() > 1 {
+        for ac in &acs {
+            findings.check(
+                "AC_SCOPE",
+                &d.path,
+                traceability::criterion_requirements(records, d, ac),
+            );
+        }
+    }
     let mapped: BTreeSet<_> = links.designs.keys().cloned().collect();
     if mapped != acs {
         findings.error(
@@ -597,7 +608,7 @@ fn pbi(
                     .map(|id| records.by_id(id).cloned())
                     .collect::<Result<Vec<_>>>()?;
                 let runs = records.targets(m.get("acceptance_evidence"), &["test_run"])?;
-                let latest = traceability::latest_results_from(records, &cases, &pinned, &runs)?;
+                let latest = traceability::results_for(records, &cases, &pinned, &runs, usage)?;
                 ensure!(
                     latest.values().all(|r| r.metadata["result"] == "passed")
                         && links
@@ -813,6 +824,7 @@ fn provisional_ownership_draft(d: &Document) -> bool {
 }
 fn inspect_record(
     records: &Records,
+    usage: ProofUse,
     delivery_focused: bool,
     d: &Document,
     language: Option<&str>,
@@ -843,7 +855,7 @@ fn inspect_record(
     findings.check(
         "DELIVERY_WORKFLOW",
         &d.path,
-        crate::delivery::check(records, d),
+        crate::delivery::check_for(records, d, usage),
     );
     if let Some(language) = language
         && [
@@ -1001,7 +1013,7 @@ fn inspect_record(
                     }
                 }
             }
-            pbi(records, d, &parents, contexts, findings);
+            pbi(records, usage, d, &parents, contexts, findings);
         }
         if m["doc_status"] == "draft" || m["delivery_status"] == "proposed" {
             findings.warn(
@@ -1046,6 +1058,20 @@ fn inspect_record(
             ),
         );
         let frozen = m.get("execution_scope").is_some();
+        if !frozen
+            && records
+                .targets(m.get("cases"), &["testcase"])
+                .is_ok_and(|cases| {
+                    cases.iter().any(|tc| {
+                        tc.metadata["version"].is_u64()
+                            && tc.metadata["covers_ac"]
+                                .as_array()
+                                .is_some_and(|v| !v.is_empty())
+                    })
+                })
+        {
+            findings.warn("LEGACY_EXECUTION_SCOPE",&d.path,"Historical requirement evidence only. No frozen case or criterion proof for a new transition.");
+        }
         if frozen {
             findings.check(
                 "EXECUTION_SCOPE",
@@ -1157,7 +1183,15 @@ pub(crate) fn inspect_inventory(
         .as_ref()
         .and_then(|m| m["document_language"].as_str());
     for d in &records.active {
-        inspect_record(&records, focused, d, language, &contexts, &mut findings);
+        inspect_record(
+            &records,
+            ProofUse::Recorded,
+            focused,
+            d,
+            language,
+            &contexts,
+            &mut findings,
+        );
     }
     let inventory = crate::freshness::Inventory::scan(&records);
     for issue in inventory.issues.values().flatten() {
@@ -1174,7 +1208,7 @@ pub(crate) fn inspect_inventory(
     Ok((findings.0, records, inventory))
 }
 /// Reuse PBI completion checks for delivery gates without recursively checking releases.
-pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
+pub(crate) fn completed_item(records: &Records, item: &Document, usage: ProofUse) -> Result<()> {
     ensure!(
         item.kind == "pbi" && item.metadata["delivery_status"] == "done",
         "Expected a completed PBI"
@@ -1183,6 +1217,7 @@ pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
     check_links(records, item, &mut findings);
     inspect_record(
         records,
+        usage,
         false,
         item,
         None,
@@ -1378,6 +1413,7 @@ fn inspect_change(
         if readiness || impacted.contains(&d.path) {
             inspect_record(
                 records,
+                ProofUse::Recorded,
                 focused,
                 d,
                 Some(&language),
@@ -1415,6 +1451,7 @@ fn inspect_change(
     if readiness {
         inspect_record(
             records,
+            ProofUse::Current,
             focused,
             candidate,
             Some(&language),
@@ -1430,7 +1467,15 @@ fn inspect_change(
         let related = inbound || impacted.contains(&d.path);
         let structural = checks.0.len();
         if readiness || related {
-            inspect_record(records, focused, d, Some(&language), &contexts, &mut checks);
+            inspect_record(
+                records,
+                ProofUse::Recorded,
+                focused,
+                d,
+                Some(&language),
+                &contexts,
+                &mut checks,
+            );
         }
         if related && let Some(id) = &d.id {
             records.by_id(id)?;
@@ -1495,6 +1540,7 @@ pub(crate) fn candidate_findings(
     let contexts = glossaries(records);
     inspect_record(
         records,
+        ProofUse::Current,
         false,
         candidate,
         Some(language),

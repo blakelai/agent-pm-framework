@@ -1,6 +1,7 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
 pub mod package_forecast;
 mod protocol;
+mod test_design;
 mod wire;
 use crate::{
     provider::{Completion, ToolSpec},
@@ -344,7 +345,7 @@ fn check_upstream_pins(
             }
         }
     }
-    if meta["type"] == "testcase" && !meta["covers_ac"].as_array().is_some_and(|a| !a.is_empty()) {
+    if meta["type"] == "testcase" && meta["covers_ac"].as_array().is_none_or(Vec::is_empty) {
         ensure!(
             w.path(&packet.path)?.exists()
                 && !records
@@ -2475,6 +2476,13 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                 );
             }
         }
+        if provisional
+            && metadata["type"] == "testcase"
+            && !packet.reviewed_ac_lines.is_empty()
+            && matches!(review.decision, Decision::Supported)
+        {
+            test_design::check_save(packet, &metadata, assessment)?;
+        }
         match assessment.classification {
             Classification::Supported => {
                 if assessment.evidence.is_empty() {
@@ -2507,8 +2515,12 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                                 .any(|e| package_quote(packet, p, k, e))
                         })
                     })) && (marker_only
-                        || assessment.evidence.iter().any(|e| (packet.reviewed_ac_lines.get(&e.path).is_some_and(|lines|matches!((e.start_line,e.end_line),(Some(lo),Some(hi)) if (lo..=hi).all(|n|lines.contains(&n))))
-                            || !provisional
+                        || assessment.evidence.iter().any(|e| (test_design::supports(
+                            packet,
+                            assessment,
+                            e,
+                            &review.decision
+                        ) || !provisional
                             || !first
                                 && !standalone
                                 && !discussion_pair(&metadata, &packet.path)
@@ -2522,7 +2534,8 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                             .iter()
                             .any(|prefix| e.path.starts_with(prefix)))
                             && packet.independent_quote(e, false))),
-                    "Supported candidate unit {} requires source quotations independent of any pending question. Cite an original or an eligible reviewed AC line for derived test design",assessment.unit_id
+                    "Supported candidate unit {} requires source quotations independent of any pending question. Cite an original or an eligible reviewed AC line for derived test design",
+                    assessment.unit_id
                 )
             }
             Classification::NeedsClarification => {
