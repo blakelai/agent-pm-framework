@@ -2091,7 +2091,7 @@ impl std::fmt::Display for MissingScopes {
 impl std::error::Error for MissingScopes {}
 impl MissingScopes {
     pub(crate) fn feedback(&self, path: &str) -> Value {
-        json!({"status":"revision_required","code":"PLAN_HOLD_SCOPE","path":path,"stage":"before_review","field":"body","holds":self.0,"instruction":"Resubmit write_draft. For each listed hold use exactly one unresolved line containing the exact scope outside a visible [[path]] link. Remove duplicate or conflicting assertions. Keep independent supported claims on separate lines."})
+        json!({"status":"revision_required","code":"PLAN_HOLD_SCOPE","path":path,"stage":"before_review","field":"body","holds":self.0,"instruction":"Resubmit write_draft. For each listed hold use exactly one unresolved line containing the exact scope outside a visible [[path]] link. Remove duplicate or conflicting assertions, HTML and other Question links from that line. Keep independent supported claims on separate lines."})
     }
 }
 
@@ -2162,10 +2162,12 @@ fn deferred_units(
     }
     let mut linked = BTreeMap::<String, BTreeSet<usize>>::new();
     let mut visible = BTreeMap::<usize, String>::new();
+    let mut rendered = BTreeMap::<usize, String>::new();
+    let mut ambiguous = BTreeMap::<String, BTreeSet<usize>>::new();
     let mut in_link = false;
     let mut raw_html = BTreeSet::new();
     let mut image_depth = 0usize;
-    let mut link_target = None;
+    let mut link_target: Option<(String, usize)> = None;
     let mut label_visible = false;
     for (event, range) in prose.parser().into_offset_iter() {
         // Image descriptions are alternative text, including any nested
@@ -2188,13 +2190,18 @@ fn deferred_units(
             }
             Event::End(pulldown_cmark::TagEnd::Link) => {
                 in_link = false;
-                if let Some((path, unit)) = link_target.take()
-                    && (standalone.is_none() || label_visible)
-                {
-                    linked.entry(path).or_default().insert(unit);
+                if let Some((path, unit)) = link_target.take() {
+                    let first = linked.entry(path.clone()).or_default().insert(unit);
+                    if !label_visible || !first {
+                        ambiguous.entry(path).or_default().insert(unit);
+                    }
                 }
             }
             Event::Text(text) | Event::Code(text) if in_link => {
+                if let Some(span) = prose.source_range(range.clone()) {
+                    let unit = starts.partition_point(|offset| *offset <= span.start);
+                    rendered.entry(unit).or_default().push_str(text);
+                }
                 label_visible |= text.chars().any(|c| {
                     c.is_alphanumeric()
                         && unicode_width::UnicodeWidthChar::width(c).is_some_and(|w| w > 0)
@@ -2214,6 +2221,7 @@ fn deferred_units(
                 if let Some(span) = prose.source_range(range.clone()) {
                     let unit = starts.partition_point(|offset| *offset <= span.start);
                     visible.entry(unit).or_default().push_str(text);
+                    rendered.entry(unit).or_default().push_str(text);
                 }
             }
             _ => {}
@@ -2269,22 +2277,17 @@ fn deferred_units(
             let scope =
                 remainder(&source.path).unwrap_or(crate::records::string(pending, "question")?);
             ensure!(!scope.trim().is_empty(), "Empty verified Question scope");
+            // Count occurrences before checking whether a line can witness
+            // the hold. A malformed second mention still conflicts with it.
             let linked_scope_units = linked
                 .get(&source.path)
                 .into_iter()
                 .flatten()
                 .copied()
                 .filter(|unit| {
-                    !raw_html.contains(unit)
-                        && visible.get(unit).is_some_and(|line| line.contains(&scope))
-                        && !linked.iter().any(|(path, ids)| {
-                            path != &source.path
-                                && ids.contains(unit)
-                                && packet
-                                    .sources
-                                    .iter()
-                                    .any(|s| s.path == *path && s.question_context())
-                        })
+                    [&visible, &rendered]
+                        .iter()
+                        .any(|lines| lines.get(unit).is_some_and(|line| line.contains(&scope)))
                 })
                 .collect();
             holds.push(PlanHold {
@@ -2313,10 +2316,26 @@ fn deferred_units(
     }
     let missing: Vec<_> = holds
         .iter()
-        // A second rendering may be an assertion about the very same
-        // decision. Require the author to separate the claims instead of
-        // asking the reviewer to relabel conflicting prose as unknown.
-        .filter(|h| h.linked_scope_units.len() != 1)
+        .filter(|h| {
+            let [unit] = h.linked_scope_units.as_slice() else {
+                return true;
+            };
+            raw_html.contains(unit)
+                || ambiguous
+                    .get(&h.path)
+                    .is_some_and(|units| units.contains(unit))
+                || visible
+                    .get(unit)
+                    .is_none_or(|line| line.matches(&h.scope).count() != 1)
+                || linked.iter().any(|(path, ids)| {
+                    path != &h.path
+                        && ids.contains(unit)
+                        && packet
+                            .sources
+                            .iter()
+                            .any(|s| s.path == *path && s.question_context())
+                })
+        })
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -3301,6 +3320,23 @@ mod first_discussion_replay {
             err.downcast_ref::<MissingScopes>().unwrap().0[0].id,
             "QUESTION-HOLD-0"
         );
+        let link = "[[07_Decisions/QUESTION-HOLD-0.md]]";
+        for extra in [
+            "<br>",
+            "[[07_Decisions/QUESTION-HOLD-1.md]]",
+            link,
+            "Waiting list status and notifications?",
+        ] {
+            packet.candidate = crate::workspace::note(
+                meta.clone(),
+                &body.replace(link, &format!("{link} {extra}")),
+            )
+            .unwrap();
+            let err = plan_holds(&packet, |_| None).unwrap_err();
+            let hold = &err.downcast_ref::<MissingScopes>().unwrap().0[0];
+            assert_eq!(hold.id, "QUESTION-HOLD-0");
+            assert_eq!(hold.linked_scope_units, [9]);
+        }
         packet.candidate = crate::workspace::note(meta, &body).unwrap();
         packet.candidate_sha256 = hash(packet.candidate.as_bytes());
         packet.units = review_units(&packet.candidate).unwrap();

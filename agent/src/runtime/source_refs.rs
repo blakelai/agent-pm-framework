@@ -183,7 +183,7 @@ pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Resu
         let name = name.as_str().context("Invalid contexts entry")?;
         let Some(doc) = crate::validation::glossary_for(&records, name)? else {
             return Ok(Some(
-                json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"CONTEXT","instruction":format!("Unknown context {name}. Read CONTEXT-MAP.md and use an existing glossary context ID or leave contexts empty for partial work.")}),
+                json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"CONTEXT","context":name,"instruction":format!("Unknown context {name}. Read CONTEXT-MAP.md and use an existing glossary context ID or leave contexts empty for partial work.")}),
             ));
         };
         if !crate::validation::glossary_pinned(doc, citations)? {
@@ -410,15 +410,28 @@ pub(super) fn archive_context<'a>(
     ))
 }
 
-pub(super) fn report_readiness(w: &Workspace, packet: &grounding::Packet, value: &mut Value) {
+pub(super) fn report_readiness(
+    w: &Workspace,
+    packet: &grounding::Packet,
+    value: &mut Value,
+    feedback: Option<Value>,
+) {
+    // Preserve all repair details. Only the operation envelope changes
+    // when preflight describes downstream readiness on an unchanged save.
+    let mut readiness = feedback.unwrap_or_else(|| json!({}));
     if let Ok(d) = crate::records::parse_document(&packet.path, &packet.candidate)
         && matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
         && let Ok(records) = crate::records::Records::for_edit(w)
     {
         let gaps = crate::validation::draft_gaps(&records, &d);
         if !gaps.is_empty() {
-            value["readiness"] =
-                json!({"stage":"downstream","status":"partial","path":packet.path,"gaps":gaps});
+            readiness["gaps"] = json!(gaps);
         }
+    }
+    if readiness != json!({}) {
+        readiness["stage"] = json!("downstream");
+        readiness["status"] = json!("partial");
+        readiness["path"] = json!(packet.path);
+        value["readiness"] = readiness;
     }
 }

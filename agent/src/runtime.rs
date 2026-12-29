@@ -2504,14 +2504,12 @@ impl Runtime {
                             "draft_revalidation_required"
                         };
                         let mut result = json!({"status":status,"path":packet.path,"sha256":packet.candidate_sha256,"instruction":include_str!("../resources/prompts/task/unchanged.md")});
-                        source_refs::report_readiness(&self.workspace, &packet, &mut result);
-                        if let Some(feedback) = revision_feedback {
-                            for key in ["possible_evidence", "missing_citation"] {
-                                if let Some(hint) = feedback.get(key) {
-                                    result["readiness"][key] = hint.clone();
-                                }
-                            }
-                        }
+                        source_refs::report_readiness(
+                            &self.workspace,
+                            &packet,
+                            &mut result,
+                            revision_feedback,
+                        );
                         record_tool(&mut s.history, &call, &result.to_string());
                         s.pending.remove(0);
                         self.save(s)?;
@@ -3030,7 +3028,7 @@ impl Runtime {
                         value["sizing_check"] = check;
                     }
                     if let Some(packet) = &reviewed_write {
-                        source_refs::report_readiness(&self.workspace, packet, &mut value);
+                        source_refs::report_readiness(&self.workspace, packet, &mut value, None);
                     }
                     value["native_revision"] = json!(true);
                     value["arguments_sha256"] = json!(hash(&serde_json::to_vec(&args)?));

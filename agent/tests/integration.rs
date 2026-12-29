@@ -10592,24 +10592,36 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 review["assessments"][i]["applies_decisions"] = Value::Null;
             }
         }
-        let mut duplicate = args.clone();
-        duplicate["content"] = json!(format!(
-            "{candidate}\nDelivery order? APPROVED, deploy enrollment first. [[{held}]]\n"
-        ));
-        queue.lock().unwrap().extend([
-            chat("", vec![call(0, "duplicate", "write_draft", duplicate)]),
-            chat("Revise.", vec![]),
-        ]);
-        run(vec!["--session", &id, "--independent"]).await;
-        let s = load();
-        let feedback = evidence_result(&s, "duplicate");
-        assert_eq!(feedback["status"], "revision_required", "{feedback}");
-        assert_eq!(feedback["holds"][0]["linked_scope_units"], json!([3, 4]));
-        assert!(
-            s.draft_reviews.is_empty()
-                && s.draft_preview.is_none()
-                && !w.path(plan).unwrap().exists()
-        );
+        for (tag, suffix) in [
+            ("duplicate", String::new()),
+            ("mixed-link", format!(" [[{decided}]]")),
+            ("inline-html", " <br>".into()),
+            ("repeated-link", format!(" [[{held}]]")),
+        ] {
+            let mut duplicate = args.clone();
+            duplicate["content"] = json!(format!(
+                "{candidate}\nDelivery order? APPROVED, deploy enrollment first. [[{held}]]{suffix}\n"
+            ));
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, tag, "write_draft", duplicate)]),
+                chat("Revise.", vec![]),
+            ]);
+            run(vec!["--session", &id, "--independent"]).await;
+            let s = load();
+            let feedback = evidence_result(&s, tag);
+            assert_eq!(feedback["status"], "revision_required", "{feedback}");
+            assert_eq!(feedback["holds"][0]["linked_scope_units"], json!([3, 4]));
+            assert!(
+                s.draft_reviews.is_empty()
+                    && s.draft_preview.is_none()
+                    && !w.path(plan).unwrap().exists()
+            );
+        }
+        // The published decision may still support a separate line.
+        if matches!(mode, Discussion::Held(_, true)) {
+            args["content"] =
+                json!(candidate.replace("首波人工補位", &format!("首波人工補位 [[{decided}]]")));
+        }
         let mut conflated = review.clone();
         if matches!(mode, Discussion::Held(_, true)) {
             conflated["assessments"][2]["evidence"] = review["assessments"][1]["evidence"].clone();
@@ -19718,6 +19730,78 @@ fn evidence_result(s: &Session, id: &str) -> Value {
             .unwrap(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn unchanged_unpinned_context_keeps_the_complete_repair() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let src = "01_Sources/Assets/brief.md";
+        let fact = "Show the existing code.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let evd = fixture_evidence(&w, src, fact).await;
+        let glossary = "02_Domain/enrollment/CONTEXT.md";
+        let terms=note(json!({"type":"glossary","id":"LANG-enrollment","context":"enrollment","title":"Enrollment","language":"en","version":1,"doc_status":"draft"}),"# Enrollment").unwrap();
+        atomic_write(&w.path(glossary).unwrap(), terms.as_bytes()).unwrap();
+        let path = "04_Requirements/BRD-ENTRY.md";
+        let content=note(json!({"id":"BRD-ENTRY","type":"brd","language":"en","title":"Registration","doc_status":"draft","evidence":["EVD-REG"],"contexts":["enrollment"]}),&format!("# Registration\n\n{fact}")).unwrap();
+        let pins =
+            [evd, src].map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}));
+        w.save_draft(path, &content, None, &pins).unwrap();
+        let previous = w.read(path).unwrap();
+        let (url, queue, _, server) = server(vec![]).await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol.clone()))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        for code in ["GLOSSARY_PIN_REQUIRED", "CONTEXT"] {
+            if code == "CONTEXT" {
+                std::fs::rename(w.path(glossary).unwrap(), w.path("removed.txt").unwrap()).unwrap();
+            }
+            queue.lock().unwrap().extend([
+                fixture_reply(&protocol,"",vec![call(0,code,"write_draft",json!({"path":path,"content":content,"expected_hash":hash(previous.as_bytes()),"citations":pins}))]),
+                fixture_reply(&protocol,"Checked.",vec![]),
+            ]);
+            let out = chat_json_output(
+                json_chat(&w)
+                    .arg("Check enrollment.")
+                    .output()
+                    .await
+                    .unwrap(),
+                0,
+                "completed",
+            );
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let s = store
+                .load::<Session>(out.last().unwrap()["session_id"].as_str().unwrap())
+                .unwrap();
+            let result = evidence_result(&s, code);
+            assert_eq!(result["status"], "draft_revalidation_required", "{result}");
+            let r = &result["readiness"];
+            assert_eq!(r["status"], "partial");
+            assert_eq!(r["stage"], "downstream");
+            assert_eq!(r["path"], path);
+            assert_eq!(r["field"], "contexts");
+            assert_eq!(r["context"], "enrollment");
+            assert_eq!(r["code"], code);
+            assert!(r["instruction"].as_str().unwrap().contains("Read"));
+            if code == "GLOSSARY_PIN_REQUIRED" {
+                assert_eq!(
+                    r["missing_citation"],
+                    json!({"path":glossary,"sha256":hash(terms.as_bytes())})
+                );
+            } else {
+                assert!(r.get("missing_citation").is_none());
+            }
+            assert!(s.draft_reviews.is_empty());
+            assert_eq!(w.read(path).unwrap(), previous);
+        }
+        server.abort();
+    }
 }
 
 #[tokio::test]
