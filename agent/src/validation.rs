@@ -577,9 +577,20 @@ fn pbi(
     }
     for field in ["acceptance_evidence", "dod_evidence"] {
         findings.check(
-            "DONE_EVIDENCE",
+            if field == "acceptance_evidence"
+                && traceability::requires_case(work)
+                && usage != ProofUse::Recorded
+            {
+                "DONE_TEST_RESULTS"
+            } else {
+                "DONE_EVIDENCE"
+            },
             &d.path,
-            require_targets(records, m.get(field), &[], &format!("Missing {field}")),
+            if usage == ProofUse::Recorded {
+                require_targets(records, m.get(field), &[], &format!("Missing {field}"))
+            } else {
+                crate::delivery::completion(records, d, field)
+            },
         );
     }
     if !traceability::requires_case(work) {
@@ -650,7 +661,7 @@ fn pbi(
                 // The attachment records which evidence was accepted. Only
                 // historical inspection may restrict selection to that list.
                 let candidates: Vec<_> = match usage {
-                    ProofUse::Current | ProofUse::At(_) => records.execution_inventory().collect(),
+                    ProofUse::Current | ProofUse::Candidate(_,_) => records.execution_inventory().collect(),
                     ProofUse::Recorded => runs.iter().collect(),
                 };
                 let mut latest = traceability::results_for(
@@ -1027,10 +1038,21 @@ fn inspect_record(
             .unwrap_or_default();
         let expected = traceability::Relation::Parents.expected(d);
         let declared = m["parents"].as_array().cloned().unwrap_or_default();
+        // Invalid REQ parents have their own diagnostic. Compare explicit
+        // PBI parents only when the upstream has a resolvable product scope.
         let infer = kind == "pbi"
-            && declared.is_empty()
             && !expected.is_empty()
-            && m["satisfies"].as_array().is_some_and(|a| !a.is_empty());
+            && (usage != ProofUse::Recorded
+                || declared.is_empty()
+                || traceability::Relation::Satisfies
+                    .targets(records, d)
+                    .is_ok_and(|reqs| {
+                        reqs.iter().all(|req| {
+                            traceability::Relation::Parents
+                                .targets(records, req)
+                                .is_ok()
+                        })
+                    }));
         let parents = findings
             .check(
                 "PARENT_TYPE",
@@ -1160,6 +1182,58 @@ fn inspect_record(
         );
     }
     source(records, d, findings);
+    if matches!(
+        kind,
+        "pbi"
+            | "plan"
+            | "delivery_plan"
+            | "prd"
+            | "requirement"
+            | "system_analysis"
+            | "design"
+            | "contract"
+            | "glossary"
+            | "brd"
+    ) {
+        let result = if usage == ProofUse::Recorded {
+            traceability::inspect_edges(records, d)
+        } else {
+            traceability::lineage_from(records, d).map(drop)
+        };
+        if usage == ProofUse::Recorded
+            && let Err(err) = &result
+            && let Some(link) = err.downcast_ref::<traceability::LinkError>()
+        {
+            let covered = match link.relation {
+                traceability::Relation::Origins => "WORK_ORIGIN",
+                traceability::Relation::Parents => "PARENT_TYPE",
+                traceability::Relation::Evidence => "EVIDENCE_TYPE",
+                traceability::Relation::Satisfies => "REQUIREMENT_LINK",
+                _ => "",
+            };
+            // The inventory already reports an invalid upstream edge or
+            // duplicate identity at its source. Avoid multiplying findings.
+            if link.consumer != d.path
+                || findings
+                    .0
+                    .iter()
+                    .any(|f| f.file == d.path && f.code == covered)
+                || records
+                    .resolve_path(&link.reference)
+                    .ok()
+                    .and_then(|path| records.active.iter().find(|t| t.path == path))
+                    .is_some_and(|t| {
+                        findings
+                            .0
+                            .iter()
+                            .any(|f| f.code == "DUPLICATE_ID" && Some(&f.message) == t.id.as_ref())
+                    })
+            {
+                return;
+            }
+        }
+        findings.check("DEPENDENCY", &d.path, result);
+    }
 }
 fn baseline_checks(records: &Records, paths: &[String], findings: &mut Findings) {
     for d in &records.active {
@@ -1239,6 +1313,13 @@ pub(crate) fn inspect_inventory(
         .as_ref()
         .and_then(|m| m["document_language"].as_str());
     for d in &records.active {
+        if d.kind == "release"
+            && d.metadata["workflow_status"] == "ready"
+            && d.metadata["workflow_schema"] == crate::delivery::PROFILE
+            && let Err(err) = crate::delivery::applicability(&records, d)
+        {
+            findings.warn("DELIVERY_REVIEW_REQUIRED", &d.path, format!("{err:#}"));
+        }
         inspect_record(
             &records,
             ProofUse::Recorded,

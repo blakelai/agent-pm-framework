@@ -3,7 +3,7 @@
 use super::*;
 use anyhow::ensure;
 
-fn case_basis(
+pub(super) fn case_basis(
     r: &Records,
     case: &Document,
     capture: bool,
@@ -74,12 +74,43 @@ pub(crate) fn actual_record(d: &Document) -> bool {
         )
 }
 
-fn proof(docs: Vec<Document>) -> Result<BTreeMap<String, String>> {
+/// An empty estimate or placeholder can be recorded, never credited as a build.
+pub(crate) fn identified(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.split('@').all(|part| {
+            let s = part.trim().to_ascii_lowercase();
+            !s.is_empty()
+                && !s.starts_with('<')
+                && !s.starts_with('{')
+                && !matches!(
+                    s.as_str(),
+                    "unknown"
+                        | "unspecified"
+                        | "not known"
+                        | "not available"
+                        | "none"
+                        | "n/a"
+                        | "na"
+                        | "null"
+                        | "tbd"
+                        | "tba"
+                        | "pending"
+                        | "placeholder"
+                        | "?"
+                        | "-"
+                        | "未知"
+                        | "待定"
+                        | "未定"
+                )
+        })
+}
+fn proof(r: &Records, docs: Vec<Document>) -> Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
     let mut ids = BTreeSet::new();
     for d in docs {
         ensure!(
-            actual_record(&d)
+            crate::delivery::proof::observation(r, &d)
                 && !d.kind.trim().is_empty()
                 && d.id
                     .as_deref()
@@ -106,7 +137,7 @@ pub(crate) fn capture(
     evidence: &[String],
 ) -> Result<Value> {
     ensure!(
-        !build.trim().is_empty() && !cases.is_empty(),
+        identified(build) && !cases.is_empty(),
         "Need a build and cases"
     );
     let mut tests = BTreeMap::new();
@@ -125,7 +156,7 @@ pub(crate) fn capture(
         }
         ensure!(tests.insert(id, basis).is_none(), "Duplicate case {id}");
     }
-    let pins = proof(r.targets(Some(&json!(evidence)), &[])?)?;
+    let pins = proof(r, r.targets(Some(&json!(evidence)), &[])?)?;
     Ok(
         json!({"cases":cases,"build":build,"evidence":evidence,"requirement_versions":versions,
         "execution_scope":{"schema":1,"build":build,"evidence":pins,"cases":tests}}),
@@ -241,6 +272,7 @@ pub(super) fn time(m: &Value) -> Option<DateTime<FixedOffset>> {
 
 pub(crate) fn actual_metadata(m: &Value) -> bool {
     time(m).is_some()
+        && m["build"].as_str().is_some_and(identified)
         && matches!(m["result"].as_str(), Some("passed" | "failed" | "blocked"))
         && ["executed_by", "environment", "build"]
             .iter()
@@ -274,7 +306,7 @@ pub(crate) fn valid_proof(r: &Records, run: &Document, usage: ProofUse) -> bool 
     {
         return false;
     }
-    let Ok(pins) = proof(docs) else {
+    let Ok(pins) = proof(r, docs) else {
         return false;
     };
     match m.get("execution_scope") {

@@ -244,10 +244,18 @@ fn pbi_status_and_remaining_estimates_use_actual_readiness_inputs() {
 #[test]
 fn feature_readiness_and_done_require_the_pinned_baseline_and_passing_run() {
     let (_d, w) = fixture();
+    let asset = "01_Sources/Assets/fixture.txt";
+    workspace::atomic_write(&w.path(asset).unwrap(), b"Rule").unwrap();
+    put(
+        &w,
+        "01_Sources/Notes/SOURCE-1.md",
+        json!({"id":"SOURCE-1","type":"source","title":"Fixture","asset":asset,"sha256":workspace::hash(b"Rule")}),
+        "# Rule",
+    );
     put(
         &w,
         "01_Sources/Evidence/EVD-1.md",
-        json!({"id":"EVD-1","type":"evidence","title":"Fixture evidence"}),
+        json!({"id":"EVD-1","type":"evidence","title":"Fixture evidence","source_id":"SOURCE-1","source_sha256":workspace::hash(b"Rule"),"locator":"line 1"}),
         "# Evidence",
     );
     put(
@@ -276,8 +284,23 @@ fn feature_readiness_and_done_require_the_pinned_baseline_and_passing_run() {
     );
     let mut e = Edit::load(&w, "05_Backlog/PBI-1.md").unwrap();
     set(&mut e, "work_type", "feature");
+    set(&mut e, "origins", "");
     set(&mut e, "parents", "[[04_Requirements/PRD/PRD-1]]");
     set(&mut e, "satisfies", "[[04_Requirements/REQ-1]]");
+    put(
+        &w,
+        "04_Requirements/PRD/PRD-2.md",
+        json!({"id":"PRD-2","type":"prd","title":"Other","version":1}),
+        "# Other",
+    );
+    set(&mut e, "parents", "PRD-2");
+    assert!(e.preview(&w).unwrap_err().to_string().contains("disagree"));
+    set(&mut e, "parents", "");
+    set(&mut e, "depends_on", "PBI-1");
+    assert!(e.preview(&w).is_err());
+    set(&mut e, "depends_on", "");
+    e.preview(&w).unwrap();
+    set(&mut e, "parents", "[[04_Requirements/PRD/PRD-1]]");
     set(&mut e, "delivery_status", "ready");
     set(&mut e, "ready_by", "Synthetic team");
     set(&mut e, "ready_at", "2026-11-02");

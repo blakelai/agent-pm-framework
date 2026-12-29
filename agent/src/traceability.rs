@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
 pub use resolver::{LinkError, Pin, Relation, Step, lineage};
 pub(crate) use resolver::{
-    View, digest, lineage_from, provenance, recorded_paths, relations, source_paths,
+    View, digest, inspect_edges, lineage_from, provenance, recorded_paths, relations, source_paths,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -533,9 +533,9 @@ fn check_legacy_case(
 /// Recorded validation can read historical explicit requirement proof.
 /// Only current checks can authorize a new outcome or award coverage.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProofUse {
+pub(crate) enum ProofUse<'a> {
     Recorded,
-    At(DateTime<FixedOffset>),
+    Candidate(&'a Value, Option<DateTime<FixedOffset>>),
     Current,
 }
 
@@ -599,10 +599,21 @@ pub(crate) fn results_for<'a>(
         if !records::execution_claim(m) || m["simulation"] == true {
             continue;
         }
-        if let ProofUse::At(cutoff) = usage
-            && execution::time(m).is_some_and(|t| t > cutoff)
-        {
-            continue;
+        if let ProofUse::Candidate(candidate, cutoff) = usage {
+            if cutoff.is_some_and(|limit| execution::time(m).is_some_and(|t| t > limit)) {
+                continue;
+            }
+            // Only a valid, frozen observation can establish disjoint builds.
+            // Keep missing, contradictory and malformed claims in the ranking.
+            if let Some(build) = m["execution_scope"]["build"].as_str()
+                && candidate["candidate_build"] != build
+                && !candidate["candidate_manifest"]
+                    .as_array()
+                    .is_some_and(|rows| rows.contains(&json!(build)))
+                && execution::valid_proof(records, d, usage)
+            {
+                continue;
+            }
         }
         let roster = execution::membership::Roster::read(records, d);
         let mut proof = None;
@@ -947,7 +958,16 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
     let root = r.by_id(id)?;
     let index = crate::freshness::Inventory::scan(r);
     let issues = index.upstream(root);
-    let mut pending = !issues.is_empty();
+    let applicability = match root.kind.as_str() {
+        "test_run" if !execution::valid_proof(r, root, ProofUse::Current) => {
+            Some("Invalid current execution proof".to_owned())
+        }
+        "uat" | "release" | "benefit" => crate::delivery::applicability(r, root)
+            .err()
+            .map(|e| format!("{e:#}")),
+        _ => required_edges(r, root).err().map(|e| format!("{e:#}")),
+    };
+    let mut pending = !issues.is_empty() || applicability.is_some();
     let mut direct = vec![];
     let mut derived = vec![];
     for edge in lineage(r, id)? {
@@ -974,7 +994,7 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
     )?;
     pending |= truth(decisions) || !blockers.is_empty();
     Ok(
-        json!({"id":id,"direct":direct,"derived":derived,"pending_decisions":decisions,"blockers":blockers,"issues":issues,"delivery_scope":root.metadata["delivery_scope"],"execution_scope":root.metadata["execution_scope"],"status":if pending{"review_required"}else{"structural_only"}}),
+        json!({"id":id,"direct":direct,"derived":derived,"pending_decisions":decisions,"applicability_issue":applicability,"blockers":blockers,"issues":issues,"delivery_scope":root.metadata["delivery_scope"],"execution_scope":root.metadata["execution_scope"],"status":if pending{"review_required"}else{"structural_only"}}),
     )
 }
 
@@ -1044,7 +1064,7 @@ pub(crate) fn product_parents(r: &Records, d: &Document) -> Result<Vec<Document>
     for req in Relation::Satisfies.targets(r, d)? {
         let linked = Relation::Parents.targets(r, &req)?;
         if linked.is_empty() {
-            return Ok(explicit);
+            continue;
         }
         for parent in linked {
             parents.insert(parent.path.clone(), parent);
@@ -1064,6 +1084,37 @@ pub(crate) fn product_parents(r: &Records, d: &Document) -> Result<Vec<Document>
         "Ambiguous product parent. Specify exact parents."
     );
     Ok(parents.into_values().collect())
+}
+
+/// Required product scope must be present before a review can grant support.
+fn required_edges(r: &Records, d: &Document) -> Result<()> {
+    match d.kind.as_str() {
+        "prd" | "requirement" => {
+            anyhow::ensure!(
+                !Relation::Parents.targets(r, d)?.is_empty(),
+                "Missing upstream {} parent",
+                Relation::Parents.expected(d)[0]
+            );
+            evidence_links(r, d).context(
+                "EVIDENCE_REQUIRED: supply supporting evidence with EVD and original source pins in citations or an exact verified parent chain",
+            )?;
+        }
+        "pbi" => {
+            product_parents(r, d)?;
+            let relation = match d.metadata["work_type"].as_str() {
+                Some("feature" | "migration") => Relation::Satisfies,
+                Some("bug" | "enabler" | "spike") => Relation::Origins,
+                _ => anyhow::bail!("Expected a PBI work_type"),
+            };
+            anyhow::ensure!(
+                !relation.targets(r, d)?.is_empty(),
+                "Missing PBI {}",
+                relation.field()
+            );
+        }
+        _ => (),
+    }
+    Ok(())
 }
 
 /// Check the proposed consumer only. A replacement upstream must still publish
@@ -1086,9 +1137,7 @@ pub(crate) fn check_draft(r: &Records, d: &Document) -> Result<()> {
     ) {
         return Ok(());
     }
-    if d.kind == "pbi" {
-        product_parents(r, d)?;
-    }
+    required_edges(r, d)?;
     let index = crate::freshness::Inventory::scan(r);
     for step in lineage_from(r, d)
         .map_err(|err| anyhow::anyhow!("Recheck the original sources for {}: {err:#}", d.path))?
@@ -1107,7 +1156,7 @@ pub(crate) fn check_draft(r: &Records, d: &Document) -> Result<()> {
         }
         if matches!(
             step.relation,
-            Satisfies | Origins | DependsOn | Basis | CoversAc
+            Satisfies | Origins | DependsOn | Basis | CoversAc | Items
         ) || step.relation == Parents
             && matches!(
                 d.kind.as_str(),
@@ -1130,15 +1179,6 @@ pub(crate) fn check_draft(r: &Records, d: &Document) -> Result<()> {
                 "Source changed. Recheck the original sources and review stale dependencies of {} before {}",
                 t.path,
                 d.path
-            );
-        }
-        if step.relation == Basis && matches!(t.kind.as_str(), "decision" | "change") {
-            anyhow::ensure!(
-                t.metadata["workflow_status"] == "accepted"
-                    && execution::actual_record(t)
-                    && truth(&t.metadata["decision_evidence"]),
-                "Unresolved decision at {}",
-                t.path
             );
         }
     }

@@ -45,7 +45,7 @@ async fn recovery(protocol: Protocol, case: &str) {
     let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
     let path = w.path(args["path"].as_str().unwrap()).unwrap();
     let baseline = if matches!(case, "baseline" | "unchanged" | "unrelated") {
-        let original=note(json!({"id":"PRD-GROUND","type":"prd","title":"Grounding fixture","version":1,"doc_status":"draft","language":"en"}),"# Grounding fixture\n\nPrevious text.").unwrap();
+        let original=note(json!({"id":"PRD-GROUND","type":"contract","title":"Grounding fixture","version":1,"doc_status":"draft","language":"en"}),"# Grounding fixture\n\nPrevious text.").unwrap();
         atomic_write(&path, original.as_bytes()).unwrap();
         args["expected_hash"] = json!(hash(original.as_bytes()));
         Some(

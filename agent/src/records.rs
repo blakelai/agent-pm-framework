@@ -580,8 +580,25 @@ impl Records {
         }
         Ok(())
     }
+    /// Only typed values adopt IDs. Explicit file/wiki links keep path semantics.
+    pub(crate) fn dependency_path(&self, reference: &str) -> Result<String> {
+        let id = reference_target(reference);
+        if !reference.starts_with("[[")
+            && !id.contains('/')
+            && !id.ends_with(".md")
+            && (self
+                .active
+                .iter()
+                .chain(self.invalid.iter().map(|(d, _)| d))
+                .any(|d| d.id.as_deref() == Some(id))
+                || id.contains('-') && identifier(id).is_ok())
+        {
+            return Ok(self.by_id(id)?.path.clone());
+        }
+        self.resolve_path(reference)
+    }
     pub fn resolve(&self, reference: &str) -> Result<Document> {
-        let path = self.resolve_path(reference)?;
+        let path = self.dependency_path(reference)?;
         self.require_usable(&path)?;
         if let Some(document) = self.active.iter().find(|d| d.path == path) {
             return Ok(document.clone());

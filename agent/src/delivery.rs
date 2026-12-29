@@ -1,5 +1,10 @@
 //! Evidence gates for human-recorded delivery outcomes, never deployment execution.
+pub(crate) mod proof;
 mod scope;
+pub(crate) use scope::acceptance_digest;
+pub(crate) fn completion(r: &Records, item: &Document, key: &str) -> Result<Vec<Document>> {
+    refs(r, item, key, &[], true)
+}
 use crate::traceability::ProofUse;
 use crate::{
     baselines,
@@ -132,6 +137,7 @@ fn refs(
             target.id != d.id && ids.insert(target.id.clone()),
             "{field} cannot contain self or duplicate references"
         );
+        proof::eligible(r, d, field, target)?;
         ensure!(
             traceability::execution::actual_record(target),
             "{field} includes simulated evidence"
@@ -140,7 +146,7 @@ fn refs(
     Ok(docs)
 }
 fn actual(m: &Value, actor: &str, time: &str) -> Result<()> {
-    records::string(m, actor)?;
+    proof::actor(&records::string(m, actor)?)?;
     let t = records::string(m, time)?;
     ensure!(
         chrono::DateTime::parse_from_rfc3339(&t).is_ok(),
@@ -162,7 +168,12 @@ fn ids(docs: &[Document]) -> BTreeSet<String> {
 fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
     let baseline = records::string(&d.metadata, "baseline_id")?;
     baselines::approval(r, &baseline)?;
-    if let ProofUse::At(at) = usage {
+    let usage = if usage == ProofUse::Current {
+        ProofUse::Candidate(&d.metadata, None)
+    } else {
+        usage
+    };
+    if let ProofUse::Candidate(_, Some(at)) = usage {
         for run in refs(r, d, "test_runs", &["test_run"], true)? {
             ensure!(
                 chrono::DateTime::parse_from_rfc3339(&records::string(
@@ -306,11 +317,22 @@ fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
 }
 /// Legacy Change/Release records retain their old contract. They are visibly
 /// unreviewed in the delivery view and cannot be edited into new outcomes there.
+pub(crate) fn applicability(r: &Records, d: &Document) -> Result<()> {
+    check(r, d)?;
+    if d.kind == "uat" && d.metadata["workflow_status"] == "accepted" {
+        uat_scope(r, d, ProofUse::Current)?;
+    }
+    Ok(())
+}
 pub fn check(r: &Records, d: &Document) -> Result<()> {
     check_for(r, d, ProofUse::Current)
 }
 pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
-    let usage = if historical(&d.metadata) {
+    let usage = if historical(&d.metadata)
+        || d.kind == "release"
+            && d.metadata["workflow_status"] == "ready"
+            && d.metadata.get("delivery_scope").is_some()
+    {
         usage
     } else {
         ProofUse::Current
@@ -415,10 +437,13 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
             decision(r, d, "reviewed_by", "reviewed_at")?;
             if state == "accepted" {
                 let scope_use = if usage == ProofUse::Current {
-                    ProofUse::At(chrono::DateTime::parse_from_rfc3339(&records::string(
+                    ProofUse::Candidate(
                         m,
-                        "reviewed_at",
-                    )?)?)
+                        Some(chrono::DateTime::parse_from_rfc3339(&records::string(
+                            m,
+                            "reviewed_at",
+                        )?)?),
+                    )
                 } else {
                     usage
                 };
@@ -518,6 +543,8 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
             let end = planning::date(&records::string(m, "observation_end")?)?;
             ensure!(start <= end, "Observation window is inverted");
             if state == "measured" {
+                actual(m, "measured_by", "measured_at")?;
+                let at = chrono::DateTime::parse_from_rfc3339(m["measured_at"].as_str().unwrap())?;
                 if usage != ProofUse::Recorded {
                     for release in refs(r, d, "releases", &["release"], true)? {
                         ensure!(
@@ -525,13 +552,13 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
                             "Expected an actual release"
                         );
                         scope::recorded(&release)?;
+                        let released = chrono::DateTime::parse_from_rfc3339(&records::string(
+                            &release.metadata,
+                            "released_at",
+                        )?)?;
                         ensure!(
-                            chrono::DateTime::parse_from_rfc3339(&records::string(
-                                &release.metadata,
-                                "released_at"
-                            )?)?
-                            .date_naive()
-                                <= start,
+                            released <= at
+                                && released.with_timezone(at.offset()).date_naive() <= start,
                             "Observation precedes release"
                         );
                     }
@@ -540,8 +567,6 @@ pub(crate) fn check_for(r: &Records, d: &Document, usage: ProofUse) -> Result<()
                     m["actual_value"].as_f64().is_some_and(f64::is_finite),
                     "Supply actual_value; unknown is not zero"
                 );
-                actual(m, "measured_by", "measured_at")?;
-                let at = chrono::DateTime::parse_from_rfc3339(m["measured_at"].as_str().unwrap())?;
                 ensure!(
                     at.date_naive() >= end,
                     "Measurement precedes the observation window end"
@@ -598,13 +623,7 @@ impl Snapshot {
                 && matches!(d.kind.as_str(), "uat" | "release")
                 && scope::applies(&d.metadata)
             {
-                let current = check(r, d).and_then(|_| {
-                    if d.kind == "uat" {
-                        uat_scope(r, d, ProofUse::Current)
-                    } else {
-                        Ok(())
-                    }
-                });
+                let current = applicability(r, d);
                 match current {
                     Ok(()) => "Historical decision. Current evidence matches. A new decision requires separate approval.".into(),
                     Err(e) => format!("Historical decision. Current evidence unavailable. {e:#}"),
@@ -705,6 +724,12 @@ fn candidate(m: &Value, runs: &[Document]) -> Result<()> {
         .iter()
         .map(|d| records::string(&d.metadata, "build"))
         .collect::<Result<BTreeSet<_>>>()?;
+    ensure!(
+        builds
+            .iter()
+            .all(|b| traceability::execution::identified(b)),
+        "Expected a known build identity"
+    );
     let rows = m["candidate_manifest"].as_array();
     ensure!(
         m["candidate_manifest"].is_null() || rows.is_some(),

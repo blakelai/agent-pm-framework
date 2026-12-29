@@ -33,7 +33,7 @@ fn file(w: &Workspace, path: &str, kind: &str, expected: Option<&str>) -> Result
     )
 }
 
-fn material_asset(d: &Document) -> Result<(&str, &str)> {
+pub(crate) fn material_asset(d: &Document) -> Result<(&str, &str)> {
     let asset = d.metadata["asset"]
         .as_str()
         .context("Source has no asset path")?;

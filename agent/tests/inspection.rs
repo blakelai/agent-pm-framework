@@ -1328,3 +1328,176 @@ fn navigation_does_not_adopt_a_question_but_typed_scope_does() {
         );
     }
 }
+
+#[test]
+fn reviewed_draft_contract_matches_review_and_save() {
+    let (_tmp, w) = fixture();
+    let brd = "04_Requirements/BRD-1.md";
+    let pbi = "05_Backlog/PBI-1.md";
+    let dec = "07_Decisions/DEC-1.md";
+    put(
+        &w,
+        brd,
+        json!({"type":"brd","id":"BRD-1","version":1}),
+        "# Need",
+    );
+    put(
+        &w,
+        pbi,
+        json!({"type":"pbi","id":"PBI-1","version":1,"work_type":"feature","satisfies":["REQ-1"]}),
+        "AC-01: Observe",
+    );
+    put(
+        &w,
+        dec,
+        json!({"type":"decision","id":"DEC-1","workflow_status":"accepted","decision_evidence":["00_Governance/Project.md"]}),
+        "# Candidate",
+    );
+    let yes = "07_Decisions/DEC-YES.md";
+    let unrelated = "07_Decisions/DEC-OTHER.md";
+    for (path, id, affected) in [(yes, "DEC-YES", brd), (unrelated, "DEC-OTHER", pbi)] {
+        put(
+            &w,
+            path,
+            json!({"type":"decision","id":id,"workflow_status":"accepted","decision_evidence":["00_Governance/Project.md"],"decided_by":"Operator","decided_at":"2026-10-02T09:00:00Z","affected_records":[affected]}),
+            "# Confirmed",
+        );
+    }
+    for (kind, id, mut m, pins, ok) in [
+        (
+            "plan",
+            "PLAN-E",
+            json!({"parents":["BRD-1"],"basis":["DEC-YES"]}),
+            vec![brd, yes],
+            true,
+        ),
+        (
+            "plan",
+            "PLAN-F",
+            json!({"parents":["BRD-1"],"basis":["DEC-OTHER"]}),
+            vec![brd, unrelated],
+            false,
+        ),
+        ("prd", "PRD-A", json!({}), vec![brd], false),
+        (
+            "prd",
+            "PRD-B",
+            json!({"parents":["BRD-1"]}),
+            vec![brd],
+            false,
+        ),
+        (
+            "pbi",
+            "PBI-B",
+            json!({"work_type":"bug","delivery_status":"proposed"}),
+            vec![brd],
+            false,
+        ),
+        (
+            "pbi",
+            "PBI-F",
+            json!({"work_type":"feature","delivery_status":"proposed"}),
+            vec![brd],
+            false,
+        ),
+        (
+            "plan",
+            "PLAN-A",
+            json!({"parents":["BRD-1"],"items":["PBI-1"]}),
+            vec![brd],
+            false,
+        ),
+        (
+            "plan",
+            "PLAN-B",
+            json!({"parents":["BRD-1"]}),
+            vec![brd],
+            true,
+        ),
+        (
+            "plan",
+            "PLAN-C",
+            json!({"parents":["BRD-1"],"basis":["DEC-1"]}),
+            vec![brd, dec],
+            false,
+        ),
+        (
+            "plan",
+            "PLAN-D",
+            json!({"parents":["BRD-1"],"items":["PBI-1"]}),
+            vec![brd, pbi],
+            true,
+        ),
+    ] {
+        let folder = match kind {
+            "prd" => "04_Requirements",
+            "plan" => "09_Operations",
+            _ => "05_Backlog",
+        };
+        let path = format!("{folder}/{id}.md");
+        m.as_object_mut().unwrap().extend(
+            json!({"type":kind,"id":id,"title":"Work","language":"en","doc_status":"draft"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let content = workspace::note(m, "# Work\nAC-01: Observe.").unwrap();
+        let pins: Vec<_> = pins
+            .iter()
+            .map(|p| json!({"path":p,"sha256":records::read(&w,p).unwrap().hash}))
+            .collect();
+        let prepared = pm_agent::grounding::Packet::prepare(
+            &w,
+            &json!({"path":path,"content":content,"citations":pins}),
+        )
+        .map(|_| ());
+        let saved = w.save_draft(&path, &content, None, &pins);
+        assert_eq!(
+            (prepared.is_ok(), saved.is_ok()),
+            (ok, ok),
+            "{id} {prepared:?} {saved:?}"
+        );
+    }
+}
+
+#[test]
+fn reviewed_bare_ids_are_not_filenames() {
+    let (_tmp, w) = fixture();
+    let actual = "03_Systems/Analysis/renamed.md";
+    let other = "03_Systems/Analysis/DESIGN-X.md";
+    for (path, id) in [(actual, "DESIGN-X"), (other, "DESIGN-OTHER")] {
+        put(
+            &w,
+            path,
+            json!({"type":"design","id":id,"version":1}),
+            "# Design",
+        );
+    }
+    let path = "09_Operations/PLAN-A.md";
+    for (link, target) in [
+        ("DESIGN-X", actual),
+        (other, other),
+        ("[[03_Systems/Analysis/DESIGN-X]]", other),
+    ] {
+        put(
+            &w,
+            path,
+            json!({"type":"plan","id":"PLAN-A","basis":[link]}),
+            "# Plan",
+        );
+        let r = Records::load(&w).unwrap();
+        let trace = pm_agent::traceability::trace(&r, "PLAN-A").unwrap();
+        assert_eq!(trace["direct"][0]["path"], target);
+        assert_eq!(
+            r.targets(Some(&json!([link])), &["design"]).unwrap()[0].path,
+            target
+        );
+        assert_eq!(
+            baselines::impact(&r, "DESIGN-X").unwrap()["affected"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("PLAN-A")),
+            target == actual
+        );
+    }
+}

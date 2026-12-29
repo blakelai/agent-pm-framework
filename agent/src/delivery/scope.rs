@@ -45,6 +45,16 @@ fn proof(r: &Records, d: &Document, field: &str) -> Result<Value> {
     ))
 }
 
+/// Only scheduling fields may differ from the reviewed acceptance target.
+pub(crate) fn acceptance_digest(item: &Document) -> Result<String> {
+    let mut basis = item.metadata.clone();
+    let fields = basis.as_object_mut().context("Expected PBI metadata")?;
+    for key in ["sprint", "ready_after", "due_date"] {
+        fields.remove(key);
+    }
+    Ok(hash(&serde_json::to_vec(&(basis, &item.body))?))
+}
+
 fn capture(r: &Records, d: &Document) -> Result<Value> {
     let m = &d.metadata;
     let mut scope = json!({"schema":1,"requirements":{},"records":{}});
@@ -52,6 +62,7 @@ fn capture(r: &Records, d: &Document) -> Result<Value> {
         let id = records::string(m, "baseline_id")?;
         let (_, sha) = baselines::load(&r.workspace, &id)?;
         let decision = r.resolve(&baselines::approved_decision(r, &id, &sha)?)?;
+        super::decision(r, &decision, "decided_by", "decided_at")?;
         ensure!(
             traceability::execution::actual_record(&decision),
             "Invalid baseline approval"
@@ -88,15 +99,10 @@ fn capture(r: &Records, d: &Document) -> Result<Value> {
                     continue;
                 }
                 "items" => {
-                    // Scheduling alone cannot change a reviewed acceptance target.
-                    // Retain completion evidence, status and every other property.
-                    let mut basis = target.metadata.clone();
-                    let fields = basis.as_object_mut().context("Expected PBI metadata")?;
-                    for key in ["sprint", "ready_after", "due_date"] {
-                        fields.remove(key);
+                    row["acceptance_sha256"] = json!(acceptance_digest(&target)?);
+                    for field in ["acceptance_evidence", "dod_evidence"] {
+                        row[field] = proof(r, &target, field)?;
                     }
-                    row["acceptance_sha256"] =
-                        json!(hash(&serde_json::to_vec(&(basis, &target.body))?));
                     row["criteria"] = json!(traceability::declarations(&target.body));
                     row["ac_requirements"] = target.metadata["ac_requirements"].clone();
                     row["satisfies"] = target.metadata["satisfies"].clone();
@@ -151,6 +157,14 @@ pub(super) fn current(r: &Records, d: &Document) -> Result<()> {
 
 fn compare(r: &Records, d: &Document, saved: &Value) -> Result<()> {
     let mut observed = capture(r, d)?;
+    preserve_item_pins(&mut observed, saved);
+    ensure!(
+        saved == &observed,
+        "The reviewed delivery scope has changed. Record a new decision."
+    );
+    Ok(())
+}
+fn preserve_item_pins(observed: &mut Value, saved: &Value) {
     if let Some(items) = observed["records"]
         .get_mut("items")
         .and_then(Value::as_object_mut)
@@ -162,11 +176,6 @@ fn compare(r: &Records, d: &Document, saved: &Value) -> Result<()> {
             }
         }
     }
-    ensure!(
-        saved == &observed,
-        "The reviewed delivery scope has changed. Record a new decision."
-    );
-    Ok(())
 }
 pub(crate) fn freeze(r: &Records, d: &mut Document) -> Result<()> {
     if !applies(&d.metadata) {
@@ -182,6 +191,7 @@ pub(crate) fn freeze(r: &Records, d: &mut Document) -> Result<()> {
         if d.metadata["workflow_status"] == "released" {
             previous["records"]["release_evidence"] = scope["records"]["release_evidence"].clone();
         }
+        preserve_item_pins(&mut scope, &previous);
         ensure!(scope == previous, "Cannot replace reviewed scope");
     }
     scope["sha256"] = json!(seal(d, &scope)?);

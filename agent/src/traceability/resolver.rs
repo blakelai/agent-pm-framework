@@ -21,6 +21,9 @@ pub enum Relation {
     Cases,
     RequirementVersion,
     ExecutionEvidence,
+    AcceptanceEvidence,
+    DoneEvidence,
+    ReadinessEvidence,
     DecisionEvidence,
     Items,
     Runs,
@@ -51,7 +54,7 @@ impl Relation {
         if self == Self::Cases && d.metadata.get("execution_scope").is_some() {
             return Ok(super::execution::membership::case(r, raw)?.path.clone());
         }
-        r.resolve_path(raw)
+        r.dependency_path(raw)
     }
 
     pub(crate) fn field(self) -> &'static str {
@@ -68,6 +71,9 @@ impl Relation {
             Self::Cases => "cases",
             Self::RequirementVersion => "requirement_versions",
             Self::DecisionEvidence => "decision_evidence",
+            Self::AcceptanceEvidence => "acceptance_evidence",
+            Self::DoneEvidence => "dod_evidence",
+            Self::ReadinessEvidence => "readiness_evidence",
             Self::Items => "items",
             Self::Runs => "test_runs",
             Self::Uats => "uat_records",
@@ -125,7 +131,10 @@ impl Relation {
                 "change",
                 "issue",
             ],
-            Self::ExecutionEvidence
+            Self::AcceptanceEvidence
+            | Self::DoneEvidence
+            | Self::ReadinessEvidence
+            | Self::ExecutionEvidence
             | Self::DecisionEvidence
             | Self::MeasurementEvidence
             | Self::ReleaseEvidence
@@ -170,7 +179,17 @@ pub(crate) fn relations(kind: &str, view: View) -> impl Iterator<Item = Relation
             ReleaseEvidence,
         ],
         "benefit" => &[Releases, DataSources, MeasurementEvidence],
-        "pbi" => &[Parents, Satisfies, Origins, DependsOn, Evidence, Basis],
+        "pbi" => &[
+            Parents,
+            Satisfies,
+            Origins,
+            DependsOn,
+            Evidence,
+            Basis,
+            AcceptanceEvidence,
+            DoneEvidence,
+            ReadinessEvidence,
+        ],
         "testcase" => &[Requirements, CoversAc, Basis],
         "test_run" => &[Cases, ExecutionEvidence, RequirementVersion],
         "decision" => &[DecisionEvidence],
@@ -178,7 +197,9 @@ pub(crate) fn relations(kind: &str, view: View) -> impl Iterator<Item = Relation
         _ => &[],
     };
     ordered.iter().copied().filter(move |rel| match view {
-        View::Lineage => true,
+        // Completion is downstream of design. Never derive the design
+        // from a run that executes it.
+        View::Lineage => !matches!(rel, AcceptanceEvidence | DoneEvidence | ReadinessEvidence),
         View::InspectionAndEditPaths => matches!(
             rel,
             Parents
@@ -197,6 +218,10 @@ pub(crate) fn relations(kind: &str, view: View) -> impl Iterator<Item = Relation
                 | MeasurementEvidence
                 | ReleaseEvidence
                 | DecisionEvidence
+                | AcceptanceEvidence
+                | DoneEvidence
+                | ReadinessEvidence
+                | ExecutionEvidence
                 | ImpactEvidence
                 | Cutover
                 | Rollback
@@ -355,7 +380,7 @@ pub(super) fn resolve<'a>(
         records::positive_version(&req.metadata)?;
         return Ok((req, None));
     }
-    let path = r.resolve_path(raw)?;
+    let path = r.dependency_path(raw)?;
     r.require_usable(&path)?;
     let target = r
         .active
@@ -456,6 +481,49 @@ impl std::fmt::Display for LinkError {
     }
 }
 
+fn event_pin<'a>(r: &Records, d: &'a Document, rel: Relation, t: &Document) -> Result<Pin<'a>> {
+    let id = t.id.as_deref().context("Missing event target ID")?;
+    let m = &d.metadata;
+    let matches = |value: &'a Value, ok: bool| -> Result<Pin<'a>> {
+        let Some(sha) = value.as_str() else {
+            return Ok(Pin::Absent);
+        };
+        Ok(if ok { Pin::Current } else { Pin::Stale(sha) })
+    };
+    if d.kind == "test_run"
+        && let Some(scope) = m.get("execution_scope")
+    {
+        if rel == Relation::Cases {
+            let row = &scope["cases"][id];
+            return matches(
+                &row["sha256"],
+                super::execution::case_basis(r, t, false, None).is_ok_and(|basis| basis == *row),
+            );
+        }
+        if rel == Relation::ExecutionEvidence {
+            let value = &scope["evidence"][&t.path];
+            return matches(value, *value == t.hash);
+        }
+    }
+    if let Some(scope) = m.get("delivery_scope")
+        && matches!(d.kind.as_str(), "release" | "uat" | "benefit")
+    {
+        if rel == Relation::Requirements {
+            let token = &scope["requirements"][id];
+            return matches(token, *token == records::fingerprint(t)?);
+        }
+        let row = &scope["records"][rel.field()][id];
+        return matches(
+            &row["sha256"],
+            row["path"] == t.path
+                && row["type"] == t.kind
+                && (row["sha256"] == t.hash
+                    || rel == Relation::Items
+                        && row["acceptance_sha256"] == crate::delivery::acceptance_digest(t)?),
+        );
+    }
+    pin(d, t)
+}
 fn step<'a>(
     r: &'a Records,
     d: &'a Document,
@@ -486,7 +554,7 @@ fn step<'a>(
                     Pin::Stale(raw)
                 }
             } else {
-                pin(d, target)?
+                event_pin(r, d, relation, target)?
             };
             (target, locator, pin, None)
         };
@@ -511,6 +579,15 @@ pub fn lineage<'a>(r: &'a Records, id: &str) -> Result<Vec<Step<'a>>> {
 }
 
 pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec<Step<'a>>> {
+    walk(r, root, false)
+}
+
+/// Inventory validation already inspects each EVD's provenance at the claim.
+/// Keep graph diagnostics on the consumer that declares the broken edge.
+pub(crate) fn inspect_edges(r: &Records, root: &Document) -> Result<()> {
+    walk(r, root, true).map(drop)
+}
+fn walk<'a>(r: &'a Records, root: &'a Document, inspection: bool) -> Result<Vec<Step<'a>>> {
     use Relation::*;
     let mut steps = Vec::new();
     let mut visiting = BTreeSet::new();
@@ -528,6 +605,9 @@ pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec
         ensure!(visiting.insert(&d.path), "Dependency cycle at {}", d.path);
         stack.push((d, true));
         if d.kind == "evidence" {
+            if inspection {
+                continue;
+            }
             ensure!(
                 d.metadata["source_id"].is_null() != d.metadata["repo_id"].is_null(),
                 "Expected a unique evidence origin: {}",
@@ -543,6 +623,10 @@ pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec
                 continue;
             };
             let provenance_link = matches!(relation, Source | Repository);
+            if inspection && relation == Parents && !value.is_array() {
+                // property_types reports malformed parents on the declaring document.
+                continue;
+            }
             let values = if provenance_link {
                 std::slice::from_ref(value)
             } else {
@@ -585,6 +669,9 @@ pub(crate) fn lineage_from<'a>(r: &'a Records, root: &'a Document) -> Result<Vec
                     "Duplicate {field} target at {}",
                     target.path
                 );
+                if relation == Basis && matches!(target.kind.as_str(), "decision" | "change") {
+                    crate::delivery::proof::authorized(r, d, target)?;
+                }
                 steps.push(resolved);
                 if !crate::delivery::historical(&d.metadata)
                     && !matches!(

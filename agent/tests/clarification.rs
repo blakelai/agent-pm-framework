@@ -152,7 +152,7 @@ fn sessions_delete_cli_requires_current_review_and_withdraws_owned_questions() {
 }
 
 fn draft(id: &str, body: &str) -> String {
-    workspace::note(json!({"type":"requirement","id":id,"title":"Synthetic","language":"en","doc_status":"draft","version":1}),body).unwrap()
+    workspace::note(json!({"type":"contract","id":id,"title":"Synthetic","language":"en","doc_status":"draft","version":1}),body).unwrap()
 }
 
 #[test]

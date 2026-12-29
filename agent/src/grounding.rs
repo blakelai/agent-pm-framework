@@ -324,7 +324,7 @@ fn check_upstream_pins(
                 let link = reference
                     .as_str()
                     .context("Evidence must link to an EVD record")?;
-                let path = records.resolve_path(link)?;
+                let path = records.dependency_path(link)?;
                 let evd = crate::source_navigation::active_evidence(&records, &path)
                     .with_context(|| format!("Link an active EVD record in {}", target.path))?;
                 let originals =

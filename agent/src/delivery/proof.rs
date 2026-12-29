@@ -1,0 +1,100 @@
+//! Evidence roles are separate from references to scope and operational plans.
+//! Operator-supplied records are attestations. No document proves an identity.
+use super::*;
+use traceability::execution::{actual_record, identified};
+
+pub(crate) fn observation(r: &Records, d: &Document) -> bool {
+    if !actual_record(d) || d.id.as_deref().is_none_or(|id| r.by_id(id).is_err()) {
+        return false;
+    }
+    match d.kind.to_ascii_lowercase().as_str() {
+        // Existing operator workflows use the project log or a standalone reference.
+        "project" => d.path == "00_Governance/Project.md",
+        "reference" => !d.body.trim().is_empty(),
+        "evidence" => {
+            crate::reviews::summary(r, d).verified
+                && crate::source_navigation::evidence_originals(r, d, &[]).is_ok()
+        }
+        "source" => crate::source_navigation::material_asset(d).is_ok_and(|(asset, sha)| {
+            crate::source_navigation::visible(asset)
+                && r.workspace
+                    .path(asset)
+                    .and_then(|p| crate::sources::bytes(&p, 50_000_000))
+                    .is_ok_and(|b| crate::workspace::hash(&b) == sha)
+        }),
+        _ => false,
+    }
+}
+
+pub(super) fn eligible(
+    r: &Records,
+    consumer: &Document,
+    field: &str,
+    target: &Document,
+) -> Result<()> {
+    let valid = match field {
+        "acceptance_evidence" if target.kind == "test_run" => {
+            target.metadata["result"] == "passed"
+                && traceability::execution::valid_proof(r, target, ProofUse::Current)
+        }
+        "decision_evidence" if target.kind == "decision" && consumer.kind != "decision" => {
+            authorized(r, consumer, target).is_ok()
+        }
+        "decision_evidence"
+        | "dod_evidence"
+        | "acceptance_evidence"
+        | "release_evidence"
+        | "measurement_evidence"
+        | "data_sources"
+        | "impact_evidence" => observation(r, target),
+        _ => true,
+    };
+    ensure!(
+        valid,
+        "{} requires actual {field} proof. Ineligible {} at {}",
+        consumer.path,
+        target.kind,
+        target.path
+    );
+    Ok(())
+}
+
+pub(crate) fn authorized(r: &Records, consumer: &Document, target: &Document) -> Result<()> {
+    let m = &target.metadata;
+    ensure!(
+        actual_record(target)
+            && m["workflow_status"] == "accepted"
+            && matches!(target.kind.as_str(), "decision" | "change"),
+        "Unresolved decision at {}",
+        target.path
+    );
+    decision(r, target, "decided_by", "decided_at")?;
+    if target.kind == "change" {
+        check(r, target)?;
+    }
+    let mut scope = BTreeSet::from([consumer.path.clone()]);
+    for rel in traceability::relations(&consumer.kind, traceability::View::Lineage) {
+        if matches!(
+            rel,
+            traceability::Relation::Parents
+                | traceability::Relation::Items
+                | traceability::Relation::Satisfies
+                | traceability::Relation::Origins
+                | traceability::Relation::Requirements
+        ) {
+            scope.extend(rel.targets(r, consumer)?.into_iter().map(|t| t.path));
+        }
+    }
+    let affected = refs(r, target, "affected_records", &[], true)?;
+    ensure!(
+        affected.iter().any(|d| scope.contains(&d.path)),
+        "Decision {} does not cover {}",
+        target.path,
+        consumer.path
+    );
+    Ok(())
+}
+pub(super) fn actor(value: &str) -> Result<()> {
+    ensure!(identified(value), "Expected an identified actor");
+    Ok(())
+}

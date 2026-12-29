@@ -210,6 +210,7 @@ fn fields(kind: &str) -> Vec<(&'static str, FieldType)> {
             ("decided_by", Text),
             ("decided_at", Timestamp),
             ("decision_evidence", List),
+            ("affected_records", List),
         ]),
         _ => {}
     }

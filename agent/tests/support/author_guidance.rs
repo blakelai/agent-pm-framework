@@ -341,14 +341,14 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
 }
 
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full 5fa2e71bbfea13e1d9a1c1fde9566420a8eab800e7cbbc1c6f5c878f2fdffb28 2a4194cfab893f0ecb12c288d952f9772b12253ed959404c5bcc6c60b795f857
-ChatCompletions en delivery-focused 58bb6408f3ac895eccf2c10ddb370a7754b2bc6c1e32ba8e818e87ee3c0a0ef0 c2d3449fa5fb42eed8678766992905024a888ede183cfe4fb332f81acfe82b9c
-ChatCompletions zh-TW full 0f389321d9e839c47306b211b753e944c9aecc65fce4559bf53931792c5320a0 82c7104c95c583df167a54b27f3224c34fe0d91a7c9488e4d93a07d4b03ed702
-ChatCompletions zh-TW delivery-focused c40b5692e737840e39ebbc4bc195715bc0ace968b908d09341ae79a6ab402c81 47a06c69651d62101ee34789559d676a262e1e9eb2c1aae653f227959d5fa8e8
-Responses en full e39ef4e3a12adaea07f3a9b39e2a4a7aed80316ce81c96900f66cdb802370a72 4a06461f45887941ed59c3768d87e76e6807a5a7ed7085aa3e5c0c80fc0726dd
-Responses en delivery-focused bea2af784b6a1663cad1ca4546bbd5b17810af51d3a101835fd6464f85cbeedf c508c3baae6092092c3fa63aeb899d2ce402211820481ea4a10e4f94b090d595
-Responses zh-TW full 302069357c3816ad2258761800165c02d8f2b69bf0602634a49b92d92278e5a2 4044eb43ff40c41b4b574948cd742468d1e9736346a67397c4cfc5fb48093947
-Responses zh-TW delivery-focused 0189ee1c073bc3f667b4a10c0b102c7433fe2013545de6c5009ba5ea716284ba 78e4eb86bfade66f7babfb58b2348e1c3ebfe094211df1a4981740ed9ab19d40
+pub(super) const REQUESTS: &str = "ChatCompletions en full 958e66c5ca66f2349aa052690c6e8f3f6038a654b3d1cec597437c8480771b03 bd94712ee57d567a22ddd104191b55d9e4665fe3ac0f1b80917edcd3cad2dfb4
+ChatCompletions en delivery-focused 40be40e5d05e0334af4e5f73d6d7af6488c2660d19aba97badde1d71f447000a afb7f86b38642b1663ee4a8d8baf8ffc49cd431ee3b8e607883049dd420cd98a
+ChatCompletions zh-TW full e99a927b8bd21cfd28cf1cce26591e1cb0a98697cc2b07b6ab5a4c5b799120a4 fc0feb9ecc77c690e1dccaf908c056f94c8e5512c64439d775c40d0ff7f4c253
+ChatCompletions zh-TW delivery-focused 856729585776dc2c5026fdd97b05bbb558ef656531ac2162b44fbe3228f64b1d 4621f87980c9734c17142384bc0ce599d8e30fc460711c4cfda3376cf89bc1c9
+Responses en full 48a353dfbe9d55dad09c0011ed47b686cbeabc4e89c47b39fbd03e6d41b26282 0e8b992873c652704195012a146645ceccb6adaa543738c17b8ea8eb263267d6
+Responses en delivery-focused 62337950ee7ef9c8aaa773f4e68559c0e3be9ec28da1f86c4a8b1c96ed2056fc 5022d9cce27179e5bd7660b851a6ed1d5f1c9f81419d0dca8acac07f3fdfd16f
+Responses zh-TW full 4ff4c7aae3a49802a6a3942eee01d64905223fa7aa48d30ef367ece98811a6a3 37471149b1ef0231e136e04d3e4f8aabd845b1742d429f4ad3803b6d0d750b8b
+Responses zh-TW delivery-focused 8edc410da33b407ca44475b75db62557571e0a401c551993814790735355ea47 639f326e8e1c579b4f86ad44bf994f2a3fbbc3534370a57f2e69563c6edd9de8
 ";
 
 // Run against actual selected PRD saves from this CLI and optional older CLIs.
@@ -450,6 +450,11 @@ fn customize_vault(w: &Workspace) {
 }
 
 fn check_plan(system: &str, pending: bool) {
+    assert!(!system.contains("Keep its PRD parent."));
+    assert_eq!(
+        system.contains("Derive its unambiguous PRD through the requirement."),
+        pending
+    );
     assert!(system.contains("Local review vocabulary."));
     for clause in [
         "delivery_plan, omit version, doc_status: draft",
@@ -916,7 +921,7 @@ async fn deliver_under_hold(
         drafts.push((plan,json!({"type":"delivery_plan","id":"PLAN-CLASS-SIGNUP","advisory_only":true,"parents":[brd]}),format!("{decision}\n\nConditional March–June synthetic rehearsal only. 56–89 developer days vs 80.58 capacity, high-end shortage 8.42 days.\n\nQA effort unknown. July onward uncommitted. No approval.\n\n{pending}")));
     } else {
         drafts.extend([
-            (prd,json!({"type":"prd","id":"PRD-BOOK-PRINT","parents":[brd]}),facts.into()),
+            (prd,json!({"type":"prd","id":"PRD-BOOK-PRINT","parents":[brd],"evidence":["EVD-REG"]}),facts.into()),
             (req,json!({"type":"requirement","id":"REQ-BOOK-PRINT-VALUE","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),facts.into()),
             (unchanged,json!({"type":"requirement","id":"REQ-BOOK-PRINT-UNCHANGED","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),"Reprint creates no new booking.".into()),
             (pbi,json!({"type":"pbi","id":"PBI-BOOK-PRINT-DEV","parents":[prd],"work_type":"feature","delivery_status":"proposed","satisfies":["REQ-BOOK-PRINT-VALUE"]}),"AC-01: Print BK-0138 with room A and 14:00.".into()),
@@ -927,7 +932,7 @@ async fn deliver_under_hold(
         meta["title"] = json!("Scope");
         meta["version"] = json!(1);
         meta["language"] = json!(w.language().unwrap());
-        if path == req {
+        if path == prd {
             paths.push(evd);
         }
         if path == tc {

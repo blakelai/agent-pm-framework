@@ -988,9 +988,21 @@ mod tests {
         let source = "00_Governance/Project.md";
         let other = "01_Sources/Assets/a.txt";
         atomic_write(&w.path(other).unwrap(), b"one").unwrap();
-        let pins = || {
-            [source, other].map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
-        };
+        let asset = "01_Sources/Assets/fixture.txt";
+        atomic_write(&w.path(asset).unwrap(), b"Rule").unwrap();
+        let evd = "01_Sources/Evidence/EVD-V.md";
+        for (p, m) in [
+            (
+                "01_Sources/Notes/SRC-V.md",
+                json!({"type":"source","id":"SRC-V","asset":asset,"sha256":hash(b"Rule")}),
+            ),
+            (
+                evd,
+                json!({"type":"evidence","id":"EVD-V","source_id":"SRC-V","locator":"line 1","source_sha256":hash(b"Rule")}),
+            ),
+        ] {
+            atomic_write(&w.path(p).unwrap(), note(m, "# Rule").unwrap().as_bytes()).unwrap();
+        }
         for (kind, root, id) in [
             ("glossary", "02_Domain", "LANG-V"),
             ("design", "03_Systems/Analysis", "DESIGN-V"),
@@ -1004,7 +1016,36 @@ mod tests {
             ("delivery_plan", "09_Operations", "PLAN-D"),
         ] {
             let path = &format!("{root}/{id}.md");
-            let draft=note(json!({"id":id,"type":kind,"title":"Test","doc_status":"draft","language":"en","version":88}),"# First").unwrap();
+            let mut meta = json!({"id":id,"type":kind,"title":"Test","doc_status":"draft","language":"en","version":88});
+            let input = format!("01_Sources/Assets/{id}.txt");
+            let other = input.as_str();
+            atomic_write(&w.path(other).unwrap(), b"one").unwrap();
+            let mut paths = vec![source, other];
+            match kind {
+                "prd" | "requirement" => {
+                    let parent = if kind == "prd" {
+                        "04_Requirements/BRD-V.md"
+                    } else {
+                        "04_Requirements/PRD-V.md"
+                    };
+                    paths.extend([parent, asset, evd]);
+                    meta["parents"] = json!([parent]);
+                    meta["evidence"] = json!([evd]);
+                }
+                "pbi" => {
+                    paths.push("04_Requirements/REQ-V.md");
+                    meta["satisfies"] = json!(["REQ-V"]);
+                    meta["work_type"] = json!("feature");
+                }
+                _ => (),
+            }
+            let pins = || {
+                paths
+                    .iter()
+                    .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+                    .collect::<Vec<_>>()
+            };
+            let draft = note(meta, "# First").unwrap();
             let saved = w.save_draft(path, &draft, None, &pins()).unwrap();
             let original = w.read(path).unwrap();
             assert_eq!(parse_note(&original).unwrap().0["version"], 1, "{kind}");
@@ -1044,10 +1085,10 @@ mod tests {
     #[test]
     fn draft_metadata_only_changes_preserve_legacy_bytes_and_protected_targets() {
         let (_dir, w) = workspace();
-        let path = "04_Requirements/PRD-PAPER.md";
+        let path = "04_Requirements/BRD-PAPER.md";
         let source = "00_Governance/Project.md";
         let pins = [json!({"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())})];
-        let meta = json!({"type":"prd","id":"PRD-PAPER","doc_status":"draft","title":"Paper","language":"en","steps":["review","print"],"generated":{"by":"agent","at":"old"}});
+        let meta = json!({"type":"brd","id":"BRD-PAPER","doc_status":"draft","title":"Paper","language":"en","steps":["review","print"],"generated":{"by":"agent","at":"old"}});
         let original = sourced_note(meta.clone(), "# Paper", &pins).unwrap();
         let persist = |bytes: &str| {
             atomic_write(&w.path(path).unwrap(), bytes.as_bytes()).unwrap();
@@ -1094,7 +1135,7 @@ mod tests {
             assert_eq!(w.read(path).unwrap(), bytes);
         }
         assert!(
-            w.prepare_draft("05_Backlog/PRD-PAPER.md", &original, None, &pins)
+            w.prepare_draft("05_Backlog/BRD-PAPER.md", &original, None, &pins)
                 .is_err()
         );
     }
@@ -1141,7 +1182,7 @@ mod tests {
         let source = w.read("00_Governance/Project.md").unwrap();
         let citation = json!({"path":"00_Governance/Project.md","sha256":hash(source.as_bytes())});
         let draft = note(
-            json!({"type":"prd","title":"Draft","id":"PRD-1","language":"en","doc_status":"draft"}),
+            json!({"type":"contract","title":"Draft","id":"PRD-1","language":"en","doc_status":"draft"}),
             "# Draft",
         )
         .unwrap();

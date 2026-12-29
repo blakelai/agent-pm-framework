@@ -360,6 +360,18 @@ fn benefit_measurements_keep_zero_distinct_from_unknown_and_preserve_window() {
     m["measurement_evidence"] = json!(["[[00_Governance/Project]]"]);
     check(&w, m.clone()).unwrap();
     let r = Records::load(&w).unwrap();
+    let mut before = m.clone();
+    before["observation_start"] = json!("2026-10-02");
+    before["observation_end"] = json!("2026-10-02");
+    before["measured_at"] = json!("2026-10-02T15:00:00+08:00");
+    assert!(check(&w, before.clone()).is_err());
+    before["measured_at"] = json!("2026-10-02T20:00:00+08:00");
+    check(&w, before.clone()).unwrap();
+    for key in ["measurement_evidence", "data_sources"] {
+        let mut design = before.clone();
+        design[key] = json!(["TC-1"]);
+        assert!(check(&w, design).is_err());
+    }
     let mut b = document(m.clone());
     delivery::freeze(&r, &mut b).unwrap();
     delivery::check(&r, &b).unwrap();
@@ -1679,32 +1691,7 @@ fn freeze_first_run(w: &Workspace, run: &str) {
 #[test]
 fn new_done_requires_the_attached_global_winner() {
     let (_d, w) = scoped_fixture_with_blocks(false, false, true);
-    for (name, body) in [
-        (
-            "Iterations",
-            "| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 1 | 2026-10-01 | 2026-10-12 | Test |",
-        ),
-        (
-            "People",
-            "| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Fixture owner | Backend | 1 | PROJECT-TEST | 1 | 10 | 0 | 0.8 | 0.1 |",
-        ),
-    ] {
-        workspace::atomic_write(
-            &w.path(&format!("06_Delivery/{name}.md")).unwrap(),
-            workspace::note(
-                json!({"type":"Reference","title":name,"language":"en"}),
-                body,
-            )
-            .unwrap()
-            .as_bytes(),
-        )
-        .unwrap();
-    }
-    put(
-        &w,
-        "06_Delivery/Planning.md",
-        json!({"id":"PLAN-CONFIG","type":"planning_config","title":"Planning","language":"en","as_of":"2026-10-02"}),
-    );
+    planning_fixture(&w);
     let p = "05_Backlog/PBI-1.md";
     let t = "08_Verification/TC-1.md";
     let run = "08_Verification/TR-1.md";
@@ -2114,8 +2101,239 @@ fn scheduling_preserves_reviewed_scope_but_a_changed_acceptance_basis_does_not()
     item["sprint"] = json!(3);
     put(&w, path, item.clone());
     check(&w, release()).unwrap();
+    let trace = traceability::trace(&Records::load(&w).unwrap(), "UAT-1").unwrap();
+    assert_eq!(trace["status"], "structural_only", "{trace}");
     assert_eq!(old, w.read("08_Verification/UAT/UAT-1.md").unwrap());
     item["title"] = json!("Different acceptance target");
     put(&w, path, item);
+    assert!(check(&w, release()).is_err());
+}
+
+#[test]
+fn reviewed_completion_and_outcome_proofs_are_role_specific() {
+    let (_dir, w) = fixture();
+    let path = "05_Backlog/PBI-1.md";
+    let proof = "07_Decisions/DOD.md";
+    let mut p = records::read(&w, path).unwrap().metadata;
+    let log = json!({"id":"DOD","type":"reference","title":"Completed checks","language":"en"});
+    put(&w, proof, log.clone());
+    p["dod_evidence"] = json!(["DOD"]);
+    put(&w, path, p);
+    let mut invalid = uat();
+    invalid["decision_evidence"] = json!(["TC-1"]);
+    assert!(check(&w, invalid).is_err());
+    record(&w, uat());
+    for field in ["release_evidence", "decision_evidence"] {
+        let mut invalid = release();
+        invalid[field] = json!(["TC-1"]);
+        assert!(check(&w, invalid).is_err());
+    }
+    put(
+        &w,
+        "07_Decisions/OTHER.md",
+        json!({"type":"reference","id":"OTHER","title":"Independent"}),
+    );
+    check(&w, release()).unwrap();
+    for (field, value) in [
+        ("title", json!("Replaced")),
+        ("simulation", json!(true)),
+        ("type", json!("testcase")),
+    ] {
+        let mut changed = log.clone();
+        changed[field] = value;
+        put(&w, proof, changed);
+        assert!(check(&w, release()).is_err(), "{field}");
+        assert!(
+            Snapshot::load(&w)
+                .entries
+                .iter()
+                .all(|e| e.problem.is_none())
+        );
+    }
+    std::fs::remove_file(w.path(proof).unwrap()).unwrap();
+    assert!(check(&w, release()).is_err());
+}
+
+#[test]
+fn reviewed_identity_and_frozen_trace_agree() {
+    let (_dir, w) = fixture();
+    for build in ["unknown", "TBD", "N/A", "?", "web@unknown", "<build>"] {
+        let mut u = uat();
+        u["candidate_build"] = json!(build);
+        let mut m = records::read(&w, "08_Verification/TR-1.md")
+            .unwrap()
+            .metadata;
+        m["build"] = json!(build);
+        put(&w, "08_Verification/TR-1.md", m);
+        assert!(check(&w, u).is_err(), "{build}");
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .args([
+                "pm",
+                "execution-scope",
+                "--case",
+                "TC-1",
+                "--build",
+                build,
+                "--evidence",
+                "00_Governance/Project.md",
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{build}");
+    }
+    let (_dir, w) = fixture();
+    let path = "08_Verification/TC-1.md";
+    let mut case = records::read(&w, path).unwrap().metadata;
+    case["version"] = json!(1);
+    put(&w, path, case);
+    freeze_first_run(&w, "08_Verification/TR-1.md");
+    record(&w, uat());
+    record(&w, release());
+    let r = Records::load(&w).unwrap();
+    for id in ["TR-1", "UAT-1", "REL-1"] {
+        let t = traceability::trace(&r, id).unwrap();
+        assert_eq!(t["status"], "structural_only", "{t}");
+    }
+    let hit = baselines::impact(&r, "TR-1").unwrap();
+    assert!(
+        hit["affected"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("PBI-1")),
+        "{hit}"
+    );
+}
+
+fn save_outcome(w: &Workspace, m: Value) -> anyhow::Result<()> {
+    let mut edit = draft(w, m["type"].as_str().unwrap(), m["id"].as_str().unwrap());
+    for (k, v) in m.as_object().unwrap() {
+        if !matches!(
+            k.as_str(),
+            "workflow_schema" | "type" | "title" | "id" | "language"
+        ) {
+            set(&mut edit, k, v.as_str().or_else(|| v[0].as_str()).unwrap());
+        }
+    }
+    let p = edit.preview(w)?;
+    edit.save(w, &p)?;
+    Ok(())
+}
+
+#[test]
+fn candidate_ranking_requires_proven_artifact_separation() {
+    for (build, result, damaged, eligible) in [
+        ("Y", "passed", false, true),
+        ("Y", "failed", false, true),
+        ("synthetic-sha", "failed", false, false),
+        ("synthetic-sha", "failed", true, false),
+    ] {
+        let (_d, w) = scoped_fixture_with_blocks(false, false, true);
+        let tc = "08_Verification/TC-1.md";
+        let mut t = records::read(&w, tc).unwrap().metadata;
+        t["version"] = json!(1);
+        put(&w, tc, t);
+        freeze_first_run(&w, "08_Verification/TR-1.md");
+        let mut second = records::read(&w, "08_Verification/TR-1.md")
+            .unwrap()
+            .metadata;
+        second["id"] = json!("TR-2");
+        second["executed_at"] = json!("2026-10-02T08:30:00Z");
+        second["build"] = json!(if damaged { "Y" } else { build });
+        second["execution_scope"]["build"] = json!(build);
+        second["result"] = json!(result);
+        put(&w, "08_Verification/TR-2.md", second);
+        let saved = save_outcome(&w, uat());
+        assert_eq!(
+            saved.is_ok(),
+            eligible,
+            "{build} {result} {damaged} {saved:?}"
+        );
+        if eligible {
+            save_outcome(&w, release()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn after_review_only_a_proven_other_candidate_is_disjoint() {
+    for (frozen, outer, eligible) in [
+        ("Y", "Y", true),
+        ("synthetic-sha", "synthetic-sha", false),
+        ("synthetic-sha", "Y", false),
+    ] {
+        let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+        let tc = "08_Verification/TC-1.md";
+        let mut case = records::read(&w, tc).unwrap().metadata;
+        case["version"] = json!(1);
+        put(&w, tc, case);
+        freeze_first_run(&w, "08_Verification/TR-1.md");
+        save_outcome(&w, uat()).unwrap();
+        let old = w.read("08_Verification/UAT/UAT-1.md").unwrap();
+        let mut m = records::read(&w, "08_Verification/TR-1.md")
+            .unwrap()
+            .metadata;
+        m["id"] = json!("TR-2");
+        m["executed_at"] = json!("2026-10-02T09:30:00Z");
+        m["result"] = json!("failed");
+        m["build"] = json!(outer);
+        m["execution_scope"]["build"] = json!(frozen);
+        put(&w, "08_Verification/TR-2.md", m);
+        let saved = save_outcome(&w, release());
+        assert_eq!(saved.is_ok(), eligible, "{frozen} {outer} {saved:?}");
+        assert_eq!(old, w.read("08_Verification/UAT/UAT-1.md").unwrap());
+    }
+}
+
+fn planning_fixture(w: &Workspace) {
+    for (name, body) in [
+        (
+            "Iterations",
+            "| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 1 | 2026-10-01 | 2026-10-12 | Test |",
+        ),
+        (
+            "People",
+            "| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Fixture owner | Backend | 1 | PROJECT-TEST | 1 | 10 | 0 | 0.8 | 0.1 |",
+        ),
+    ] {
+        workspace::atomic_write(
+            &w.path(&format!("06_Delivery/{name}.md")).unwrap(),
+            workspace::note(
+                json!({"type":"Reference","title":name,"language":"en"}),
+                body,
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+    }
+    put(
+        w,
+        "06_Delivery/Planning.md",
+        json!({"id":"PLAN-CONFIG","type":"planning_config","title":"Planning","language":"en","as_of":"2026-10-02"}),
+    );
+}
+#[test]
+fn upstream_revision_invalidates_ready_without_blocking_publication() {
+    let (_d, w) = scoped_fixture_with_blocks(false, false, true);
+    planning_fixture(&w);
+    record(&w, uat());
+    let mut rel = release();
+    rel["workflow_status"] = json!("ready");
+    for key in ["released_by", "released_at", "release_evidence"] {
+        rel.as_object_mut().unwrap().remove(key);
+    }
+    record(&w, rel);
+    let mut e = Edit::load(&w, "05_Backlog/PBI-1.md").unwrap();
+    set(&mut e, "title", "Revised scope");
+    let p = e.preview(&w).unwrap();
+    e.save(&w, &p).unwrap();
+    assert!(
+        pm_agent::validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "DELIVERY_REVIEW_REQUIRED")
+    );
     assert!(check(&w, release()).is_err());
 }

@@ -133,8 +133,12 @@ async fn chain_checks_actual_linked_files_citations_and_unperformed_semantic_rev
         if kind == "glossary" {
             meta["context"] = json!("Access");
         }
-        if kind == "requirement" {
-            meta["evidence"] = json!(["EVD-EVAL"]);
+        if matches!(kind, "prd" | "requirement") {
+            meta["evidence"] = json!([if kind == "prd" {
+                "EVD-PRODUCT"
+            } else {
+                "EVD-EVAL"
+            }]);
         }
         if kind == "pbi" {
             meta["satisfies"] = json!(["REQ-EVAL"]);
@@ -232,8 +236,12 @@ fn staged_script(w: &Workspace) -> Vec<String> {
         if kind == "glossary" {
             meta["context"] = json!("Access");
         }
-        if kind == "requirement" {
-            meta["evidence"] = json!(["EVD-EVAL"]);
+        if matches!(kind, "prd" | "requirement") {
+            meta["evidence"] = json!([if kind == "prd" {
+                "EVD-PRODUCT"
+            } else {
+                "EVD-EVAL"
+            }]);
         }
         if kind == "pbi" {
             meta["satisfies"] = json!(["REQ-EVAL"]);
@@ -889,7 +897,12 @@ fn scripted_write(
     let mut checked = vec![interview["path"].as_str().unwrap().to_owned()];
     checked.extend(predecessors.iter().cloned());
     // Use the registered copy of the interview as the original behind the EVD.
-    if id == "REQ-EVAL" {
+    if matches!(id, "PRD-EVAL" | "REQ-EVAL") {
+        let claim = if id == "PRD-EVAL" {
+            "EVD-PRODUCT"
+        } else {
+            "EVD-EVAL"
+        };
         let records = pm_agent::records::Records::load(w).unwrap();
         let source = records
             .active
@@ -899,7 +912,7 @@ fn scripted_write(
         let mut capture = call(
             "claim",
             "pm",
-            json!({"command":"evidence","args":["--id","EVD-EVAL","--source",source.id,"--locator","line 1","--claim","Access requests last 1 through 7 days."]}),
+            json!({"command":"evidence","args":["--id",claim,"--source",source.id,"--locator","line 1","--claim","Access requests last 1 through 7 days."]}),
         );
         capture["index"] = json!(1);
         let read = call(
@@ -908,16 +921,19 @@ fn scripted_write(
             json!({"path":predecessors.last().unwrap()}),
         );
         *script.last_mut().unwrap() = message(vec![read, capture]);
+        let evd_path = format!("01_Sources/Evidence/{claim}.md");
         for (path, sha) in [
-            ("01_Sources/Evidence/EVD-EVAL.md", json!("EVD_HASH")),
+            (evd_path.as_str(), json!("EVD_HASH")),
             (
                 source.metadata["asset"].as_str().unwrap(),
                 interview["sha256"].clone(),
             ),
         ] {
             citations.push(json!({"path":path,"sha256":sha}));
-            checked.push(path.into());
-            predecessors.push(path.into());
+            if !checked.iter().any(|p| p == path) {
+                checked.push(path.into());
+                predecessors.push(path.into());
+            }
         }
     }
     script.push(message(vec![call(
