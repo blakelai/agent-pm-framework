@@ -424,7 +424,7 @@ impl Workspace {
             if expected_hash.is_some() {
                 atomic_write_with(&target, output.as_bytes(), |file| {
                     check(file)?;
-                    crate::traceability::retired::observe(self, relative)
+                    crate::draft_lifecycle::before_replace(self, relative)
                 })?;
             } else {
                 atomic_create_with(&target, output.as_bytes(), check)?;
@@ -584,6 +584,7 @@ impl Workspace {
                 meta["type"] == m["type"],
                 "Preserve the existing document type"
             );
+            crate::draft_lifecycle::check_decision(&meta)?;
             if crate::draft_lifecycle::managed(&meta) {
                 ensure!(
                     crate::draft_lifecycle::editable(&meta),

@@ -537,7 +537,7 @@ impl Selection {
                     let access = crate::vault::preserve_replacement_access(&path, staged);
                     check(staged)?;
                     access?;
-                    crate::traceability::retired::observe(&rt.workspace, &self.target)
+                    crate::draft_lifecycle::before_replace(&rt.workspace, &self.target)
                 })?
             }
         }

@@ -48,6 +48,21 @@ pub(crate) fn accepts(path: &str, kind: &str, existing: Option<&Value>) -> bool 
         || existing.is_some_and(|m| managed(m) && crate::grounding::discussion_pair(m, path))
 }
 
+// A recorded outcome takes precedence over a lingering doc_status: draft.
+// This does not make decisions versioned or enable new revision routes.
+pub(crate) fn check_decision(meta: &Value) -> Result<()> {
+    ensure!(
+        meta["type"] != "decision" || crate::workspace::draft_workflow(meta),
+        "Recorded decisions are historical. Create a new decision linked to the previous record"
+    );
+    Ok(())
+}
+
+pub(crate) fn before_replace(w: &Workspace, path: &str) -> Result<()> {
+    check_decision(&parse_note(&w.read(path)?)?.0)?;
+    crate::traceability::retired::observe(w, path)
+}
+
 pub(crate) fn editable(meta: &Value) -> bool {
     managed(meta)
         && meta["id"] != "REPORT-PLAN"

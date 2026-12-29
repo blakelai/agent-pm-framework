@@ -2797,3 +2797,110 @@ fn direct_release_requires_current_decision_even_when_uat_is_independent() {
             .all(|e| e.problem.is_none())
     );
 }
+
+#[test]
+fn terminal_decision_survives_pending_and_fresh_draft_requests() {
+    for status in ["accepted", "rejected", "rescinded"] {
+        for target in ["PBI-1", "PBI-1#^first"] {
+            let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+            let pbi = "05_Backlog/PBI-1.md";
+            let text = format!("{}\nPrint ^first\n", w.read(pbi).unwrap());
+            workspace::atomic_write(&w.path(pbi).unwrap(), text.as_bytes()).unwrap();
+            let path = "07_Decisions/DEC-HISTORY.md";
+            let original=workspace::note(json!({"id":"DEC-HISTORY","type":"decision","title":"Scope","language":"en","workflow_status":"draft","doc_status":"draft","affected_records":[target]}),"# Proposal").unwrap();
+            let pins = [json!({"path":pbi,"sha256":workspace::hash(text.as_bytes())})];
+            let first = w.save_draft(path, &original, None, &pins).unwrap();
+            let pending = w
+                .save_draft(
+                    path,
+                    &original.replace("Proposal", "Revised"),
+                    Some(&first),
+                    &pins,
+                )
+                .unwrap();
+            let prepare = |sha: &str| {
+                pm_agent::grounding::Packet::prepare(
+                    &w,
+                    &json!({"path":path,"content":original,"expected_hash":sha,"citations":pins}),
+                )
+            };
+            let preview = prepare(&pending).unwrap();
+            let mut edit = Edit::load(&w, path).unwrap();
+            for (k, v) in [
+                ("workflow_status", status),
+                ("decided_by", "Operator"),
+                ("decided_at", "2026-10-01T08:00:00Z"),
+                ("decision_evidence", "00_Governance/Project.md"),
+            ] {
+                set(&mut edit, k, v);
+            }
+            edit.save(&w, &edit.preview(&w).unwrap()).unwrap();
+            let recorded = w.read(path).unwrap();
+            assert!(Edit::load(&w, path).is_err());
+            for hash in [pending, workspace::hash(recorded.as_bytes())] {
+                assert!(preview.ensure_current(&w, &json!({"path":path,"content":original,"expected_hash":hash,"citations":pins})).is_err());
+                let prepared = prepare(&hash);
+                let saved = w.save_draft(path, &original, Some(&hash), &pins);
+                assert_eq!(w.read(path).unwrap(), recorded, "{status} {target}");
+                assert!(prepared.is_err() && saved.is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_uat_adoption_only_records_the_approved_draft() {
+    for subject in ["UAT-1", "UAT-1#^first", "PBI-1"] {
+        let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+        let mut u = uat();
+        u["workflow_status"] = json!("draft");
+        u.as_object_mut().unwrap().remove("decision_evidence");
+        save_outcome(&w, u).unwrap();
+        let path = "08_Verification/UAT/UAT-1.md";
+        if subject.contains('#') {
+            let mut edit = Edit::load(&w, path).unwrap();
+            edit.apply(&Target::Body, "# UAT\n\nPrint ^first").unwrap();
+            edit.save(&w, &edit.preview(&w).unwrap()).unwrap();
+        }
+        approve_scope(&w, "DEC-ONE", subject, "00_Governance/Project.md").unwrap();
+        let accept = || {
+            let mut e = Edit::load(&w, path).unwrap();
+            set(&mut e, "workflow_status", "accepted");
+            set(&mut e, "decision_evidence", "DEC-ONE");
+            e
+        };
+        if subject.contains('#') {
+            assert!(accept().preview(&w).is_err());
+            continue;
+        }
+        if subject == "UAT-1" {
+            let mut proposal = records::read(&w, path).unwrap();
+            proposal.metadata["workflow_status"] = json!("accepted");
+            proposal.metadata["decision_evidence"] = json!(["DEC-ONE"]);
+            proposal.metadata["reviewed_by"] = json!("Another actor");
+            assert!(delivery::freeze(&Records::load(&w).unwrap(), &mut proposal).is_err());
+            let mut changed = accept();
+            set(&mut changed, "reviewed_by", "Another actor");
+            assert!(changed.preview(&w).is_err());
+        }
+        let e = accept();
+        let p = e.preview(&w).unwrap();
+        if subject == "UAT-1" {
+            let approved = w.read(path).unwrap();
+            workspace::atomic_write(
+                &w.path(path).unwrap(),
+                approved.replace("Only supplied", "Other").as_bytes(),
+            )
+            .unwrap();
+            assert!(e.save(&w, &p).is_err());
+            workspace::atomic_write(&w.path(path).unwrap(), approved.as_bytes()).unwrap();
+        }
+        e.save(&w, &p).unwrap();
+        let r = Records::load(&w).unwrap();
+        assert_eq!(
+            traceability::trace(&r, "UAT-1").unwrap()["status"],
+            "structural_only"
+        );
+        save_outcome(&w, release()).unwrap();
+    }
+}

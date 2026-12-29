@@ -1,3 +1,4 @@
+pub(crate) mod adoption;
 pub(crate) mod execution;
 mod resolver;
 pub(crate) mod retired;
@@ -539,7 +540,7 @@ pub(crate) fn scope_links<'a>(
                 && matches!(relation, Relation::Affected | Relation::DecisionEvidence)
             {
                 anyhow::ensure!(
-                    resolver::pin(d, target)? == Pin::Current,
+                    adoption::input_pin(r, d, relation, target)? == Pin::Current,
                     "Reassess {}. Missing or changed decision input at {}",
                     d.path,
                     target.path
@@ -1062,7 +1063,13 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
         };
         pending |= edge.pin != Pin::Current || edge.claim_verified == Some(false);
         let t = edge.target;
-        let row = json!({"retired":edge.retired,"consumer":edge.consumer.id,"relation":edge.relation.field(),"id":t.id,"type":t.kind,"path":t.path,"locator":edge.locator,"version":t.metadata["version"],"current_sha256":t.hash,"pin":state,"recorded":if let Pin::Stale(h)=edge.pin{Some(h)}else{None},"claim_verified":edge.claim_verified});
+        let mut row = json!({"retired":edge.retired,"consumer":edge.consumer.id,"relation":edge.relation.field(),"id":t.id,"type":t.kind,"path":t.path,"locator":edge.locator,"version":t.metadata["version"],"current_sha256":t.hash,"pin":state,"recorded":if let Pin::Stale(h)=edge.pin{Some(h)}else{None},"claim_verified":edge.claim_verified});
+        if edge.relation == Relation::Affected
+            && edge.pin == Pin::Current
+            && let Pin::Stale(approved) = resolver::pin(edge.consumer, t)?
+        {
+            row["approved_predecessor_sha256"] = json!(approved);
+        }
         if edge.derived {
             derived.push(row)
         } else {
@@ -1244,6 +1251,13 @@ pub(crate) fn check_draft(
         .map_err(|err| anyhow::anyhow!("Recheck the original sources for {}: {err:#}", d.path))?
     {
         let t = step.target;
+        if step.derived
+            && step.relation == Affected
+            && t.path == d.path
+            && adoption::adopted(r, step.consumer, t)
+        {
+            continue;
+        }
         anyhow::ensure!(
             t.path != d.path && !matches!(step.pin, Pin::Stale(_)),
             "Source hash mismatch. Recheck the original sources for {}.{} → {} at {}",

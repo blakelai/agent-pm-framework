@@ -1985,3 +1985,65 @@ fn reused_label_does_not_transfer_decision_authority() {
     let renewed = approve("DEC-RENEWED", "BRD-1", "OBS");
     scoped_plan("PLAN-RENEWED", &renewed.path, "BRD-1", true);
 }
+
+#[test]
+fn direct_plan_adoption_preserves_approved_content_and_sources() {
+    let (_dir, w) = fixture();
+    let brd = "04_Requirements/BRD-1.md";
+    let proof = "00_Governance/Project.md";
+    put(
+        &w,
+        brd,
+        json!({"id":"BRD-1","type":"brd","title":"Scope","language":"en","doc_status":"draft","version":1}),
+        "# Scope",
+    );
+    let path = "09_Operations/PLAN-DIRECT.md";
+    let meta = json!({"id":"PLAN-DIRECT","type":"plan","language":"en","doc_status":"draft","title":"Plan","parents":["BRD-1"]});
+    let orig = workspace::note(meta.clone(), "# Plan draft\n\nPrint ^first").unwrap();
+    review_save(&w, path, &orig, &[brd], true);
+    let dec = "07_Decisions/DEC-WHOLE.md";
+    let approve = |scope: &str| {
+        put(
+            &w,
+            dec,
+            json!({"id":"DEC-WHOLE","type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":[scope],"decision_evidence":[proof],"sources":confirmed_inputs(&w,path,proof)}),
+            "# Print",
+        )
+    };
+    let mut m = meta;
+    m["basis"] = json!(["DEC-WHOLE"]);
+    let c = workspace::note(m, "# Plan draft\n\nPrint ^first").unwrap();
+    approve("PLAN-DIRECT#^first");
+    review_save(&w, path, &c, &[brd, dec], false);
+    approve("PLAN-DIRECT");
+    let old = w.read(path).unwrap();
+    review_save(&w, path, &c.replace("Print", "Reprint"), &[brd, dec], false);
+    review_save(&w, path, &c, &[brd, dec, proof], false);
+    workspace::atomic_write(
+        &w.path(path).unwrap(),
+        old.replace("Print", "Changed").as_bytes(),
+    )
+    .unwrap();
+    review_save(&w, path, &c, &[brd, dec], false);
+    workspace::atomic_write(&w.path(path).unwrap(), old.as_bytes()).unwrap();
+    review_save(&w, path, &c, &[brd, dec], true);
+    review_save(&w, path, &c, &[brd, dec], true);
+    let trace = pm_agent::traceability::trace(&Records::load(&w).unwrap(), "PLAN-DIRECT").unwrap();
+    assert_eq!(trace["status"], "structural_only");
+    assert!(
+        trace["derived"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["approved_predecessor_sha256"] == workspace::hash(old.as_bytes()))
+    );
+    let downstream=workspace::note(json!({"id":"PLAN-NEXT","type":"plan","language":"en","doc_status":"draft","title":"Next","parents":["BRD-1"]}),"# Next").unwrap();
+    review_save(
+        &w,
+        "09_Operations/PLAN-NEXT.md",
+        &downstream,
+        &[brd, path],
+        true,
+    );
+    review_save(&w, path, &c.replace("Print", "Reprint"), &[brd, dec], false);
+}

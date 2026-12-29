@@ -167,7 +167,7 @@ pub(super) fn superseded(
     {
         return Ok(false);
     }
-    match pin(d, t)? {
+    match super::adoption::input_pin(r, d, rel, t)? {
         Pin::Current => Ok(false),
         Pin::Stale(_) => Ok(true),
         Pin::Absent => {

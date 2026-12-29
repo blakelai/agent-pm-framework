@@ -544,7 +544,7 @@ fn event_pin<'a>(
                         && row["acceptance_sha256"] == crate::delivery::acceptance_digest(t)?),
         );
     }
-    pin(d, t)
+    super::adoption::input_pin(r, d, rel, t)
 }
 pub(super) fn resolved_edge<'a>(
     r: &'a Records,

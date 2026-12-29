@@ -150,7 +150,9 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
             let digest = current
                 .map(|a| a.hash.clone())
                 .or_else(|| crate::sources::citation_digest(&r.workspace, path).ok());
-            if digest.as_deref() == Some(pin) {
+            if digest.as_deref() == Some(pin)
+                || current.is_some_and(|t| crate::traceability::adoption::adopted(r, d, t))
+            {
                 continue;
             }
             issue.status = match &digest {

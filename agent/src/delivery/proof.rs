@@ -120,6 +120,15 @@ pub(crate) fn check_basis(
         refs(r, target, "affected_records", &[], true)?;
     }
     let affected = keys(target, traceability::Relation::Affected)?;
+    if !recorded
+        && target.kind == "decision"
+        && consumer.kind == "uat"
+        && consumer.metadata["workflow_status"] == "accepted"
+        && consumer.metadata.get("delivery_scope").is_none()
+        && affected.contains(&(consumer.path.clone(), None))
+    {
+        traceability::adoption::check_uat_draft(r, target, consumer)?;
+    }
     ensure!(
         !affected.is_disjoint(&scope),
         "Decision {} does not cover {}",

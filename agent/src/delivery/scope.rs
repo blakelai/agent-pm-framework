@@ -23,7 +23,7 @@ fn seal(d: &Document, scope: &Value) -> Result<String> {
         scope
     ]))?))
 }
-pub(super) fn recorded(d: &Document) -> Result<Value> {
+pub(crate) fn recorded(d: &Document) -> Result<Value> {
     let mut scope = d.metadata["delivery_scope"].clone();
     let digest = scope
         .as_object_mut()

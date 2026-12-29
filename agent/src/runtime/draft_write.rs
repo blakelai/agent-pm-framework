@@ -210,7 +210,7 @@ impl Reviewed<'_> {
         } else {
             crate::workspace::atomic_write_with(&target, packet.candidate.as_bytes(), |file| {
                 check(file)?;
-                crate::traceability::retired::observe(w, &packet.path)
+                crate::draft_lifecycle::before_replace(w, &packet.path)
             })?;
         }
         Ok(

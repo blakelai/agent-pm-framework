@@ -1158,6 +1158,32 @@ impl Packet {
                 {
                     if let (Some(p), Some(h)) = (link["resource"].as_str(), link["sha256"].as_str())
                     {
+                        // The approved draft is scope, not independent evidence.
+                        // Only terminate a verified direct adoption back-edge.
+                        // Downstream packets still inspect the adopted document.
+                        if meta["type"] == "decision"
+                            && meta["workflow_status"] == "accepted"
+                            && let Ok(r) = records.as_ref()
+                            && let Some(decision) = r
+                                .active
+                                .iter()
+                                .find(|d| d.path == source_path && d.hash == digest)
+                            && let Some(target) = r.active.iter().find(|d| d.path == p)
+                        {
+                            if p == path {
+                                let proposed = crate::records::parse_document(path, &candidate)?;
+                                if (target.hash == h || target.hash == proposed.hash)
+                                    && crate::traceability::adoption::adopted(
+                                        r, decision, &proposed,
+                                    )
+                                {
+                                    continue;
+                                }
+                            } else if crate::traceability::adoption::adopted(r, decision, target) {
+                                pending.push_back((index, p.into(), target.hash.clone()));
+                                continue;
+                            }
+                        }
                         pending.push_back((index, p.into(), h.into()));
                     }
                 }
