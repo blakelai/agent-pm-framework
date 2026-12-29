@@ -10,6 +10,9 @@ pub(super) fn eligible(
     decision: &Decision,
     policy: Interpretation,
 ) -> bool {
+    if policy == Interpretation::CompletedStageOne {
+        return false;
+    }
     let (Some(lo), Some(hi)) = (e.start_line, e.end_line) else {
         return false;
     };
@@ -259,6 +262,64 @@ mod matrix {
                     .unwrap(),
             )
             .unwrap();
+            for (prefix, statement, tail) in [
+                (
+                    "### AC-01 ",
+                    "Never perform this action: Grant production access.",
+                    "Grant production access.",
+                ),
+                ("### AC-01 ", "不得執行：授權補印。", "授權補印。"),
+                (
+                    "### AC-01: ",
+                    "Only during simulation: Enable the route.",
+                    "Enable the route.",
+                ),
+                ("- **AC-01**：", "未批准 | 允許重印。", "允許重印。"),
+                (
+                    "AC-01: ",
+                    "Unless authorized: do not print: Reprint.",
+                    "Reprint.",
+                ),
+                ("| AC-01 | ", "Never: Enable writes. |", "Enable writes."),
+            ] {
+                for (title, claim, valid) in [
+                    ("AC-01", statement, true),
+                    ("AC-01", tail, false),
+                    (tail, statement, false),
+                ] {
+                    let mut p = r.packet.clone();
+                    let owner = &mut p.sources[5];
+                    let mut lines = owner
+                        .content
+                        .lines()
+                        .map(str::to_string)
+                        .collect::<Vec<_>>();
+                    lines[18] = format!("{prefix}{statement}");
+                    owner.content = lines.join("\n");
+                    owner.sha256 = hash(owner.content.as_bytes());
+                    let (mut m, _) = parse_note(&p.candidate).unwrap();
+                    m["sources"][0]["sha256"] = json!(owner.sha256);
+                    m["title"] = json!(title);
+                    let label = if statement.is_ascii() {
+                        "Expected: "
+                    } else {
+                        "預期結果："
+                    };
+                    p.candidate =
+                        crate::workspace::note(m, &format!("# AC-01\n{label}{claim}")).unwrap();
+                    p.units = review_units(&p.candidate).unwrap();
+                    p.candidate_sha256 = hash(p.candidate.as_bytes());
+                    let mut v = args.clone();
+                    v["assessments"].as_array_mut().unwrap().truncate(2);
+                    let result = r.wire_format.decode(&p, v);
+                    assert_eq!(
+                        result.is_ok(),
+                        valid,
+                        "{prefix} {title} {claim} {:?}",
+                        result.err()
+                    );
+                }
+            }
             for (title, line, valid) in [
                 (
                     "First print",

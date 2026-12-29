@@ -621,7 +621,21 @@ fn pbi(
                     .map(|id| records.by_id(id).cloned())
                     .collect::<Result<Vec<_>>>()?;
                 let runs = records.targets(m.get("acceptance_evidence"), &["test_run"])?;
-                let latest = traceability::results_for(records, &cases, &pinned, &runs, usage)?;
+                // The attachment records which evidence was accepted. Only
+                // historical inspection may restrict selection to that list.
+                let candidates = match usage {
+                    ProofUse::Current => &records.active,
+                    ProofUse::Recorded => &runs,
+                };
+                let mut latest = traceability::results_for(
+                    records,
+                    &cases,
+                    &pinned,
+                    candidates,
+                    usage,
+                    Some(baseline),
+                )?;
+                latest.retain(|_, winner| runs.iter().any(|linked| linked.path == winner.path));
                 ensure!(
                     latest.values().all(|r| r.metadata["result"] == "passed")
                         && links
@@ -634,7 +648,7 @@ fn pbi(
                             .iter()
                             .all(|(ac, ids)| links.explicit.contains_key(ac)
                                 || ids.iter().any(|id| latest.contains_key(id))),
-                    "AC lacks an actual passing run for its execution baseline"
+                    "Latest applicable test result must pass and appear in acceptance_evidence for every required AC"
                 );
                 Ok(())
             })(),
@@ -1076,10 +1090,9 @@ fn inspect_record(
                 .targets(m.get("cases"), &["testcase"])
                 .is_ok_and(|cases| {
                     cases.iter().any(|tc| {
-                        tc.metadata["version"].is_u64()
-                            && tc.metadata["covers_ac"]
-                                .as_array()
-                                .is_some_and(|v| !v.is_empty())
+                        tc.metadata["covers_ac"]
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty())
                     })
                 })
         {

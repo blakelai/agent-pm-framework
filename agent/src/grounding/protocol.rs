@@ -346,6 +346,11 @@ impl Observation {
             && packet.preview_digest(&self.packet_sha256)?
         {
             Interpretation::CompletedPreview
+        } else if self.state == "completed"
+            && self.packet.stage_one_tc_digest(&self.packet_sha256)?
+            && packet.stage_one_tc_digest(&self.packet_sha256)?
+        {
+            Interpretation::CompletedStageOne
         } else {
             Interpretation::Current
         };

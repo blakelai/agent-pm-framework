@@ -1564,6 +1564,12 @@ impl Packet {
                     || self.digest_with(&historical::STAGE_ONE)? == digest)))
     }
 
+    fn stage_one_tc_digest(&self, digest: &str) -> Result<bool> {
+        Ok(self.reviewed_ac_lines.is_empty()
+            && parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase")
+            && self.digest_with(&historical::STAGE_ONE)? == digest)
+    }
+
     fn preview_digest(&self, digest: &str) -> Result<bool> {
         Ok(
             parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase")
@@ -2173,6 +2179,7 @@ fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<Con
 enum Interpretation {
     Current,
     CompletedPreview,
+    CompletedStageOne,
 }
 
 fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Result<Review> {

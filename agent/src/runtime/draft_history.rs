@@ -733,6 +733,8 @@ mod publication_window_tests {
     #[test]
     fn completed_preview_receipts_replay_only_as_history() {
         for bytes in [
+            include_str!("../../tests/fixtures/2a83bd7-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/2a83bd7-Responses.json"),
             include_str!("../../tests/fixtures/205bfb7-ChatCompletions.json"),
             include_str!("../../tests/fixtures/205bfb7-Responses.json"),
         ] {
@@ -743,12 +745,21 @@ mod publication_window_tests {
             assert!(valid(&r));
             assert_ne!(r.packet.fingerprint().unwrap(), r.packet_sha256);
             assert!(r.packet.review_step(&[&r], &[], 0).is_err());
-            for mutation in 0..4 {
+            for mutation in 0..6 {
                 let mut x = r.clone();
                 match mutation {
+                    0 if x.packet.reviewed_ac_lines.is_empty() => {
+                        x.packet
+                            .reviewed_ac_lines
+                            .entry("injected".into())
+                            .or_default()
+                            .insert(1);
+                    }
                     0 => x.packet.reviewed_ac_lines.clear(),
                     1 => x.packet_sha256 = "0".repeat(64),
                     2 => x.response = None,
+                    3 => x.state = "started".into(),
+                    4 => x.packet.sources[0].content.push('!'),
                     _ => x.packet.candidate.push(' '),
                 }
                 assert!(!valid(&x));

@@ -50,10 +50,27 @@ impl<'a> Criterion<'a> {
         let (m, _) = parse_note(source).ok()?;
         let owner = m["id"].as_str()?;
         let (ac, _) = crate::traceability::declarations(line).into_iter().next()?;
-        let expected = line
-            .split_once([':', '：', '|'])
-            .map_or(line, |(_, s)| s)
-            .trim();
+        // Only the delimiter immediately after the recognized declaration
+        // is syntax. A heading may have no delimiter. Keep every subsequent
+        // qualifier, colon and table cell in the expectation.
+        let (prefix, rest) = line.split_once(&ac)?;
+        let rest = if prefix.ends_with("**") {
+            rest.strip_prefix("**")?
+        } else if prefix.ends_with("__") {
+            rest.strip_prefix("__")?
+        } else {
+            rest
+        };
+        let rest = rest.trim_start();
+        let expected = if prefix.trim_start().starts_with('|') {
+            rest.strip_prefix('|')?
+        } else {
+            rest.strip_prefix([':', '：']).unwrap_or(rest)
+        }
+        .trim();
+        if expected.is_empty() {
+            return None;
+        }
         Some(Self {
             reference: format!("{owner}#{ac}"),
             ac,

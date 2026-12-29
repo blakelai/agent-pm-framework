@@ -7,14 +7,17 @@ fn case_basis(
     r: &Records,
     case: &Document,
     capture: bool,
-    baseline: Option<&BTreeMap<&str, String>>,
+    baseline: Option<&str>,
 ) -> Result<Value> {
     let token = |req: &Document| -> Result<String> {
-        if let Some(tokens) = baseline {
-            return tokens
-                .get(req.id.as_deref().context("Missing REQ id")?)
-                .cloned()
-                .context("Missing baseline requirement");
+        if let Some(id) = baseline {
+            // The selected item's REQs are only a projection. Every sibling
+            // of this shared case must come from the same approved manifest.
+            return fingerprint(&crate::baselines::pinned_document(
+                r,
+                id,
+                req.id.as_deref().context("Missing REQ id")?,
+            )?);
         }
         fingerprint(req)
     };
@@ -53,7 +56,9 @@ fn case_basis(
     }
     let mut requirements = BTreeSet::new();
     for req in scope.requirements {
-        positive_version(&req.metadata)?;
+        if baseline.is_none() {
+            positive_version(&req.metadata)?;
+        }
         requirements.insert(token(&req)?);
     }
     Ok(
@@ -109,12 +114,22 @@ pub(crate) fn capture(
     )
 }
 
+mod frozen;
+use frozen::FrozenCase;
+
 /// Compute the expected identity once per selected case. A frozen event
 /// carries its own membership. Only legacy events use the outer case list
 /// and token set for membership. Neither path examines the outcome or proof.
 pub(super) struct Identity {
-    frozen: Option<Value>,
+    frozen: Option<FrozenCase>,
     legacy: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Relevance {
+    Exact,
+    Uncertain,
+    Disjoint,
 }
 
 impl Identity {
@@ -123,8 +138,23 @@ impl Identity {
         tc: &Document,
         usage: ProofUse,
         tokens: &BTreeMap<&str, String>,
+        baseline: Option<&str>,
     ) -> Result<Self> {
         let scope = scope_for(r, &tc.metadata, usage)?;
+        if let Some(id) = baseline {
+            for (owner, _) in &scope.criteria {
+                let p = r.by_id(owner)?;
+                if matches!(
+                    p.metadata["work_type"].as_str(),
+                    Some("feature" | "migration")
+                ) {
+                    ensure!(
+                        p.metadata["baseline_id"] == id,
+                        "Shared case owner {owner} has a different execution baseline"
+                    );
+                }
+            }
+        }
         let mut required: BTreeSet<_> = scope
             .requirements
             .iter()
@@ -134,21 +164,20 @@ impl Identity {
             r,
             tc,
             false,
-            (usage == ProofUse::Recorded).then_some(tokens),
+            if usage == ProofUse::Recorded {
+                Some(baseline.context("Missing execution baseline")?)
+            } else {
+                None
+            },
         )
+        .and_then(|v| FrozenCase::parse(&v))
         .ok()
         .filter(|basis| {
             (scope.requirements.is_empty() || !required.is_empty())
-                && required.iter().all(|token| {
-                    basis["requirements"]
-                        .as_array()
-                        .is_some_and(|values| values.contains(&json!(token)))
-                })
+                && required.is_subset(&basis.requirements)
         });
         if tc.metadata.get("requirements").is_none()
-            || usage == ProofUse::Current
-                && !tc.metadata["version"].is_null()
-                && !scope.criteria.is_empty()
+            || usage == ProofUse::Current && !scope.criteria.is_empty()
         {
             required.clear();
         }
@@ -157,14 +186,25 @@ impl Identity {
             legacy: required,
         })
     }
-    pub(super) fn matches(&self, id: &str, m: &Value) -> bool {
+    pub(super) fn relevance(&self, r: &Records, tc: &Document, m: &Value) -> Relevance {
         if let Some(scope) = m.get("execution_scope") {
-            return self
-                .frozen
-                .as_ref()
-                .is_some_and(|basis| scope["cases"][id] == *basis);
-        }
-        !self.legacy.is_empty()
+            let Some(expected) = &self.frozen else {
+                return Relevance::Disjoint;
+            };
+            let id = tc.id.as_deref().unwrap();
+            if let Some(saved) = scope["cases"].get(id) {
+                return FrozenCase::parse(saved)
+                    .map_or(Relevance::Uncertain, |actual| expected.compare(&actual));
+            }
+            // A damaged inner roster cannot erase an explicit membership.
+            if m["cases"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .filter_map(Value::as_str)
+                    .any(|raw| raw == id || r.resolve_path(raw).is_ok_and(|path| path == tc.path))
+            }) {
+                return Relevance::Uncertain;
+            }
+        } else if !self.legacy.is_empty()
             && m["requirement_versions"]
                 .as_array()
                 .is_some_and(|versions| {
@@ -172,6 +212,10 @@ impl Identity {
                         .iter()
                         .all(|token| versions.contains(&json!(token)))
                 })
+        {
+            return Relevance::Exact;
+        }
+        Relevance::Disjoint
     }
 }
 
@@ -223,67 +267,11 @@ pub(crate) fn validate(m: &Value) -> Result<()> {
     );
     let mut versions = BTreeSet::new();
     for case in cases.values() {
-        positive_version(case)?;
-        ensure!(digest(case).is_some(), "Missing TC hash");
-        let criteria = case["criteria"]
-            .as_object()
-            .context("Missing criterion scope")?;
-        let mut mapped = BTreeSet::new();
-        for (key, ac) in criteria {
-            positive_version(ac)?;
-            ensure!(
-                key.split_once('#')
-                    .is_some_and(|(id, label)| records::identifier(id).is_ok()
-                        && label.strip_prefix("AC-").is_some_and(
-                            |n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
-                        ))
-                    && digest(ac).is_some()
-                    && ac["basis_sha256"]
-                        .as_str()
-                        .is_some_and(resolver::valid_digest),
-                "Invalid captured AC {key}"
-            );
-            let reqs = ac["requirements"]
-                .as_array()
-                .context("Missing AC mapping")?;
-            ensure!(
-                reqs.len() == 1 && ac["issue_sha256"].is_null()
-                    || reqs.is_empty()
-                        && ac["issue_sha256"]
-                            .as_str()
-                            .is_some_and(resolver::valid_digest),
-                "Invalid captured origin {key}"
-            );
-            for req in reqs {
-                mapped.insert(req.as_str().context("Invalid REQ token")?);
-            }
-        }
-        let reqs = case["requirements"]
-            .as_array()
-            .context("Missing requirement scope")?;
-        ensure!(
-            if criteria.is_empty() {
-                !reqs.is_empty()
-            } else {
-                json!(mapped) == case["requirements"]
-            },
-            "Captured requirements disagree with AC mappings"
-        );
-        for req in reqs {
-            let token = req.as_str().context("Invalid token")?;
-            let (id, rest) = token.split_once('@').context("Missing REQ version")?;
-            records::identifier(id)?;
-            ensure!(
-                rest.split_once(':').is_some_and(
-                    |(v, h)| v.parse::<u64>().is_ok_and(|n| n > 0) && resolver::valid_digest(h)
-                ),
-                "Invalid REQ fingerprint"
-            );
-            versions.insert(token);
-        }
+        versions.extend(FrozenCase::parse(case)?.requirements);
     }
+    let outer = frozen::unique_tokens(&m["requirement_versions"])?;
     ensure!(
-        json!(versions) == m["requirement_versions"],
+        versions == outer,
         "Requirement versions disagree with execution scope"
     );
     Ok(())

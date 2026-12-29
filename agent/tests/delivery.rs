@@ -25,9 +25,13 @@ fn fixture() -> (tempfile::TempDir, Workspace) {
     scoped_fixture(false)
 }
 fn scoped_fixture(multi: bool) -> (tempfile::TempDir, Workspace) {
-    scoped_fixture_with_blocks(multi, false)
+    scoped_fixture_with_blocks(multi, false, false)
 }
-fn scoped_fixture_with_blocks(multi: bool, anchors: bool) -> (tempfile::TempDir, Workspace) {
+fn scoped_fixture_with_blocks(
+    multi: bool,
+    anchors: bool,
+    editable: bool,
+) -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("00_Governance")).unwrap();
     std::fs::write(dir.path().join("00_Governance/Project.md"), workspace::note(json!({"id":"PROJECT-TEST","type":"project","title":"Synthetic project","language":"en"}), "# Synthetic project").unwrap()).unwrap();
@@ -75,6 +79,35 @@ fn scoped_fixture_with_blocks(multi: bool, anchors: bool) -> (tempfile::TempDir,
             json!({"type":"requirement","id":"REQ-2","version":1,"doc_status":"draft","title":"Reprint","language":"en"}),
         );
         scope.push("REQ-2".into());
+    }
+    if editable {
+        let path = "01_Sources/Assets/fixture.txt";
+        workspace::atomic_write(&w.path(path).unwrap(), b"Fixture material").unwrap();
+        let hash = workspace::hash(b"Fixture material");
+        put(
+            &w,
+            "01_Sources/Notes/SOURCE-1.md",
+            json!({"id":"SOURCE-1","type":"source","title":"Fixture material","asset":path,"sha256":hash}),
+        );
+        put(
+            &w,
+            "01_Sources/Evidence/EVD-1.md",
+            json!({"id":"EVD-1","type":"evidence","title":"Fixture evidence","source_id":"SOURCE-1","source_sha256":hash,"locator":"line 1"}),
+        );
+        put(
+            &w,
+            "04_Requirements/BRD-1.md",
+            json!({"id":"BRD-1","type":"brd","title":"Fixture BRD"}),
+        );
+        for (name, parent) in [("PRD-1", "BRD-1"), ("REQ-1", "PRD-1")] {
+            let path = format!("04_Requirements/{name}.md");
+            let mut m = records::read(&w, &path).unwrap().metadata;
+            m["owner"] = json!("Fixture actor");
+            m["contexts"] = json!(["fixture"]);
+            m["evidence"] = json!(["[[EVD-1]]"]);
+            m["parents"] = json!([format!("[[{parent}]]")]);
+            put(&w, &path, m);
+        }
     }
     if anchors {
         let path = "04_Requirements/REQ-1.md";
@@ -341,11 +374,21 @@ fn done_accepts_reverse_criteria_without_editing_item_and_rejects_disagreements(
     check(&w, uat()).unwrap(); // legacy-only
     case["covers_ac"] = json!(["PBI-1#AC-01"]);
     put(&w, t, case.clone());
-    check(&w, uat()).unwrap(); // agreeing dual format
+    assert!(
+        check(&w, uat())
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    ); // agreeing designs still need frozen proof
     item.as_object_mut().unwrap().remove("ac_coverage");
     put(&w, p, item.clone());
     let bytes = w.read(p).unwrap();
-    check(&w, uat()).unwrap();
+    assert!(
+        check(&w, uat())
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    );
     let result = traceability::report(&Records::load(&w).unwrap()).unwrap();
     assert_eq!(
         result["coverage"][0]["acceptance_criteria"]["PBI-1"]["AC-01"],
@@ -579,7 +622,7 @@ fn native_coverage_distinguishes_design_from_current_pins_and_preserves_history(
             row["acceptance_criteria"]["PBI-1"]["AC-01"],
             json!(["TC-1"])
         );
-        assert_eq!(row["passed_runs"], json!(["TR-1"]));
+        assert_eq!(row["passed_runs"], json!([]));
         assert_eq!(row["current_pinned_passed_runs"], json!([]));
         assert_eq!(
             row["design_freshness"]["TC-1"]["issues"][0]["impact"],
@@ -726,7 +769,12 @@ fn malformed_legacy_list_cannot_hide_behind_valid_current_design() {
     let mut case = records::read(&w, t).unwrap().metadata;
     case["covers_ac"] = json!(["PBI-1#AC-01"]);
     put(&w, t, case);
-    check(&w, uat()).unwrap();
+    assert!(
+        check(&w, uat())
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    );
     let mut item = records::read(&w, p).unwrap().metadata;
     item["ac_coverage"] = json!("AC-01=TC-OTHER");
     put(&w, p, item);
@@ -967,6 +1015,18 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
     );
     intact();
     assert_eq!(w.read(run).unwrap(), old);
+    let mut unversioned = tc.clone();
+    unversioned.as_object_mut().unwrap().remove("version");
+    workspace::atomic_write(
+        &w.path(t).unwrap(),
+        workspace::note(unversioned, "# Changed observation")
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert!(check(&w, uat()).is_err());
+    assert!(check(&w, release()).is_err());
+    put(&w, t, tc.clone());
     assert!(check(&w, uat()).is_err());
     assert!(check(&w, release()).is_err());
     let report = traceability::report(&Records::load(&w).unwrap()).unwrap();
@@ -979,33 +1039,7 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
     tc.as_object_mut().unwrap().remove("requirements");
     tc["sources"] = json!([pin(p)]);
     put(&w, t, tc);
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
-        .arg("--vault")
-        .arg(&w.root)
-        .args([
-            "pm",
-            "execution-scope",
-            "--case",
-            "TC-1",
-            "--build",
-            "synthetic-sha",
-            "--evidence",
-            "00_Governance/Project.md",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let scoped: Value = serde_json::from_slice(&out.stdout).unwrap();
-    let mut event = records::read(&w, run).unwrap().metadata;
-    event
-        .as_object_mut()
-        .unwrap()
-        .extend(scoped.as_object().unwrap().clone());
-    put(&w, run, event);
+    freeze_first_run(&w, run);
     check(&w, uat()).unwrap();
     check(&w, release()).unwrap();
     intact();
@@ -1039,6 +1073,73 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
         damaged[field] = value;
         put(&w, later, damaged);
         assert!(latest().is_empty(), "{field}");
+    }
+    let mut normalized = fail.clone();
+    normalized["execution_scope"]["cases"]["TC-1"]["criteria"]["PBI-1#AC-01"]
+        .as_object_mut()
+        .unwrap()
+        .remove("issue_sha256");
+    put(&w, later, normalized);
+    assert_eq!(latest()["TC-1"].metadata["result"], "failed");
+    for outcome in ["failed", "passed"] {
+        let mut damaged = fail.clone();
+        damaged["result"] = json!(outcome);
+        damaged["execution_scope"]["cases"]["TC-1"]["criteria"] = json!({});
+        put(&w, later, damaged);
+        assert!(
+            latest().is_empty(),
+            "A matching TC cannot lose its AC links"
+        );
+    }
+    for field in [
+        "version",
+        "sha256",
+        "criteria",
+        "requirements",
+        "AC/version",
+        "AC/sha256",
+        "AC/issue_sha256",
+        "AC/basis_sha256",
+        "AC/requirements",
+        "extra",
+        "AC/extra",
+    ] {
+        for mutation in [
+            None,
+            Some(Value::Null),
+            Some(json!({"bad":"data"})),
+            Some(json!([])),
+            Some(json!(0)),
+        ] {
+            let mut damaged = fail.clone();
+            let case = &mut damaged["execution_scope"]["cases"]["TC-1"];
+            let (target, key) = if let Some(key) = field.strip_prefix("AC/") {
+                (&mut case["criteria"]["PBI-1#AC-01"], key)
+            } else {
+                (case, field)
+            };
+            if let Some(value) = mutation {
+                target[key] = value;
+            } else {
+                target.as_object_mut().unwrap().remove(key);
+            }
+            put(&w, later, damaged);
+            assert!(
+                latest()
+                    .values()
+                    .all(|run| run.metadata["result"] != "passed"),
+                "{field}"
+            );
+        }
+    }
+    for key in ["cases", "build", "evidence", "schema"] {
+        let mut damaged = fail.clone();
+        damaged["execution_scope"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        put(&w, later, damaged);
+        assert!(latest().is_empty(), "{key}");
     }
     fail["execution_scope"]["cases"]["TC-1"]["version"] = json!(2);
     put(&w, later, fail);
@@ -1140,7 +1241,7 @@ fn historical_multi_scope_is_readable_without_assigning_ac_credit() {
 
 #[test]
 fn manual_selection_requires_matching_stable_locator() {
-    let (_d, w) = scoped_fixture_with_blocks(false, true);
+    let (_d, w) = scoped_fixture_with_blocks(false, true, false);
     let owner = "05_Backlog/PBI-1.md";
     let mut p = records::read(&w, owner).unwrap().metadata;
     p["satisfies"] = json!(["[[04_Requirements/REQ-1#^first]]"]);
@@ -1167,4 +1268,228 @@ fn manual_selection_requires_matching_stable_locator() {
             );
         }
     }
+}
+
+#[test]
+fn shared_case_uses_complete_approved_baseline_before_item_projection() {
+    let (_d, w) = scoped_fixture(true);
+    let pin = |path: &str| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash});
+    for i in 1..=2 {
+        let mut p = records::read(&w, "05_Backlog/PBI-1.md").unwrap().metadata;
+        p["id"] = json!(format!("PBI-{i}"));
+        p["version"] = json!(1);
+        p["satisfies"] = json!([format!("04_Requirements/REQ-{i}.md")]);
+        p["sources"] = json!([pin(&format!("04_Requirements/REQ-{i}.md"))]);
+        put(&w, &format!("05_Backlog/PBI-{i}.md"), p);
+    }
+    let tc = "08_Verification/TC-1.md";
+    let mut t = records::read(&w, tc).unwrap().metadata;
+    t.as_object_mut().unwrap().remove("requirements");
+    t["version"] = json!(1);
+    t["covers_ac"] = json!(["PBI-1#AC-01", "PBI-2#AC-01"]);
+    t["sources"] = json!([pin("05_Backlog/PBI-1.md"), pin("05_Backlog/PBI-2.md")]);
+    put(&w, tc, t);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args([
+            "pm",
+            "execution-scope",
+            "--case",
+            "TC-1",
+            "--build",
+            "synthetic-sha",
+            "--evidence",
+            "00_Governance/Project.md",
+        ])
+        .output()
+        .unwrap();
+    let captured: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{captured}");
+    let path = "08_Verification/TR-1.md";
+    let mut run = records::read(&w, path).unwrap().metadata;
+    run.as_object_mut()
+        .unwrap()
+        .extend(captured.as_object().unwrap().clone());
+    run["execution_scope"]["cases"]["TC-1"]["requirements"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    run["requirement_versions"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    put(&w, path, run);
+    let mut u = uat();
+    let mut rel = release();
+    u["items"] = json!(["05_Backlog/PBI-1.md", "05_Backlog/PBI-2.md"]);
+    rel["items"] = u["items"].clone();
+    u["requirements"] = json!(["04_Requirements/REQ-1.md", "04_Requirements/REQ-2.md"]);
+    put(&w, "08_Verification/UAT/UAT-1.md", u.clone());
+    put(&w, "06_Delivery/Releases/REL-1.md", rel.clone());
+    let intact = || {
+        for f in validation::inspect(&w).unwrap() {
+            assert!(
+                f.level != "ERROR"
+                    || !matches!(
+                        f.code,
+                        "DONE_TEST_RESULTS" | "DELIVERY_WORKFLOW" | "EXECUTION_SCOPE"
+                    ),
+                "{} {}",
+                f.file,
+                f.message
+            );
+        }
+    };
+    check(&w, u.clone()).unwrap();
+    check(&w, rel.clone()).unwrap();
+    intact();
+    for row in traceability::report(&Records::load(&w).unwrap()).unwrap()["coverage"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(row["current_pinned_passed_runs"], json!(["TR-1"]));
+    }
+    let other = "05_Backlog/PBI-2.md";
+    let saved = w.read(other).unwrap();
+    let mut item = records::read(&w, other).unwrap().metadata;
+    item["baseline_id"] = json!("BASE-2");
+    put(&w, other, item);
+    assert!(check(&w, u).is_err());
+    workspace::atomic_write(&w.path(other).unwrap(), saved.as_bytes()).unwrap();
+    let req = "04_Requirements/REQ-2.md";
+    let mut m = records::read(&w, req).unwrap().metadata;
+    m["version"] = json!(2);
+    put(&w, req, m);
+    intact();
+    assert!(check(&w, rel).is_err());
+}
+
+fn freeze_first_run(w: &Workspace, run: &str) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+        .arg("--vault")
+        .arg(&w.root)
+        .args([
+            "pm",
+            "execution-scope",
+            "--case",
+            "TC-1",
+            "--build",
+            "synthetic-sha",
+            "--evidence",
+            "00_Governance/Project.md",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let scoped: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut event = records::read(w, run).unwrap().metadata;
+    event
+        .as_object_mut()
+        .unwrap()
+        .extend(scoped.as_object().unwrap().clone());
+    put(w, run, event);
+}
+#[test]
+fn new_done_requires_the_attached_global_winner() {
+    let (_d, w) = scoped_fixture_with_blocks(false, false, true);
+    for (name, body) in [
+        (
+            "Iterations",
+            "| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 1 | 2026-10-01 | 2026-10-12 | Test |",
+        ),
+        (
+            "People",
+            "| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n| Fixture owner | Backend | 1 | PROJECT-TEST | 1 | 10 | 0 | 0.8 | 0.1 |",
+        ),
+    ] {
+        workspace::atomic_write(
+            &w.path(&format!("06_Delivery/{name}.md")).unwrap(),
+            workspace::note(
+                json!({"type":"Reference","title":name,"language":"en"}),
+                body,
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+    }
+    put(
+        &w,
+        "06_Delivery/Planning.md",
+        json!({"id":"PLAN-CONFIG","type":"planning_config","title":"Planning","language":"en","as_of":"2026-10-02"}),
+    );
+    let p = "05_Backlog/PBI-1.md";
+    let t = "08_Verification/TC-1.md";
+    let run = "08_Verification/TR-1.md";
+    let later = "08_Verification/TR-2.md";
+    let pin = |path: &str| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash});
+    let mut item = records::read(&w, p).unwrap().metadata;
+    item["delivery_status"] = json!("ready");
+    item["version"] = json!(1);
+    item["sources"] = json!([pin("04_Requirements/REQ-1.md")]);
+    put(&w, p, item);
+    let mut tc = records::read(&w, t).unwrap().metadata;
+    tc["version"] = json!(1);
+    tc["sources"] = json!([pin(p)]);
+    tc["covers_ac"] = json!(["PBI-1#AC-01"]);
+    tc.as_object_mut().unwrap().remove("requirements");
+    put(&w, t, tc);
+    freeze_first_run(&w, run);
+    let mut e = Edit::load(&w, p).unwrap();
+    set(&mut e, "delivery_status", "done");
+    e.preview(&w).unwrap();
+    let mut tr = records::read(&w, run).unwrap().metadata;
+    tr["id"] = json!("TR-2");
+    tr["executed_at"] = json!("2026-10-02T08:30:00Z");
+    tr["result"] = json!("failed");
+    put(&w, later, tr.clone());
+    assert_eq!(
+        traceability::report(&Records::load(&w).unwrap()).unwrap()["coverage"][0]["passed_runs"],
+        json!([])
+    );
+    assert!(
+        e.preview(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    );
+    let mut broken = tr.clone();
+    broken["execution_scope"]["cases"]["TC-1"]["criteria"] = json!({});
+    put(&w, later, broken);
+    assert!(
+        e.preview(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    );
+    let mut unrelated = tr.clone();
+    unrelated["execution_scope"]["cases"]["TC-1"]["version"] = json!(2);
+    put(&w, later, unrelated);
+    e.preview(&w).unwrap();
+    tr["result"] = json!("passed");
+    put(&w, later, tr.clone());
+    assert!(
+        e.preview(&w)
+            .unwrap_err()
+            .to_string()
+            .contains("DONE_TEST_RESULTS")
+    );
+    set(&mut e, "acceptance_evidence", "[[08_Verification/TR-2]]");
+    let preview = e.preview(&w).unwrap();
+    e.save(&w, &preview).unwrap();
+    tr["id"] = json!("TR-3");
+    tr["result"] = json!("failed");
+    tr["executed_at"] = json!("2026-10-02T08:45:00Z");
+    put(&w, "08_Verification/TR-3.md", tr);
+    assert!(
+        !validation::inspect(&w)
+            .unwrap()
+            .iter()
+            .any(|f| f.code == "DONE_TEST_RESULTS" && f.level == "ERROR")
+    );
 }

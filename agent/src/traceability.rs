@@ -551,7 +551,7 @@ pub fn latest_results_from(
     requirements: &[Document],
     runs: &[Document],
 ) -> Result<BTreeMap<String, Document>> {
-    results_for(records, cases, requirements, runs, ProofUse::Current)
+    results_for(records, cases, requirements, runs, ProofUse::Current, None)
 }
 
 pub(crate) fn results_for(
@@ -560,6 +560,7 @@ pub(crate) fn results_for(
     requirements: &[Document],
     runs: &[Document],
     usage: ProofUse,
+    baseline: Option<&str>,
 ) -> Result<BTreeMap<String, Document>> {
     let mut tokens = BTreeMap::new();
     for req in requirements {
@@ -570,11 +571,12 @@ pub(crate) fn results_for(
     for case in cases {
         needed.insert(
             case.id.as_deref().unwrap(),
-            execution::Identity::for_case(records, case, usage, &tokens)?,
+            execution::Identity::for_case(records, case, usage, &tokens, baseline)?,
         );
     }
     let mut undated = BTreeSet::new();
-    let mut latest: BTreeMap<String, ((DateTime<FixedOffset>, bool), Document)> = BTreeMap::new();
+    type Rank = (DateTime<FixedOffset>, bool, bool);
+    let mut latest: BTreeMap<String, (Rank, Document)> = BTreeMap::new();
     for d in runs {
         let m = &d.metadata;
         if d.kind != "test_run"
@@ -598,6 +600,20 @@ pub(crate) fn results_for(
             if when.is_none() {
                 continue;
             }
+            // An unrelated legacy event cannot veto a selected delivery
+            // gate. General reporting retains its full Vault diagnostics.
+            if baseline.is_some()
+                && !m["cases"].as_array().is_some_and(|rows| {
+                    rows.iter().filter_map(Value::as_str).any(|raw| {
+                        needed.contains_key(raw)
+                            || records
+                                .resolve_path(raw)
+                                .is_ok_and(|path| cases.iter().any(|c| c.path == path))
+                    })
+                })
+            {
+                continue;
+            }
             let versions = m["requirement_versions"]
                 .as_array()
                 .context("requirement_versions must be a list")?;
@@ -610,26 +626,29 @@ pub(crate) fn results_for(
         };
         for case in candidates {
             let id = case.id.as_deref().unwrap();
-            if !needed
-                .get(id)
-                .is_some_and(|identity| identity.matches(id, m))
-            {
+            let Some(identity) = needed.get(id) else {
                 continue;
-            }
+            };
+            let uncertain = match identity.relevance(records, case, m) {
+                execution::Relevance::Disjoint => continue,
+                execution::Relevance::Exact => false,
+                execution::Relevance::Uncertain => true,
+            };
             let Some(when) = when else {
                 if frozen {
                     undated.insert(id.to_owned());
                 }
                 continue;
             };
-            let rank = (when, m["result"] != "passed");
+            let rank = (when, uncertain, m["result"] != "passed");
             if latest.get(id).is_none_or(|(previous, _)| rank >= *previous) {
                 latest.insert(id.into(), (rank, d.clone()));
             }
         }
     }
-    latest.retain(|id, (_, run)| {
-        !undated.contains(id)
+    latest.retain(|id, ((_, uncertain, _), run)| {
+        !*uncertain
+            && !undated.contains(id)
             && ["executed_by", "environment", "build"]
                 .iter()
                 .all(|k| truth(&run.metadata[k]))

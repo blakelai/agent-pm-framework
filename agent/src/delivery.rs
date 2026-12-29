@@ -201,7 +201,7 @@ fn uat_scope(r: &Records, d: &Document, usage: ProofUse) -> Result<()> {
         "Each UAT requirement needs a selected case"
     );
     let runs = refs(r, d, "test_runs", &["test_run"], true)?;
-    let latest = traceability::results_for(r, &cases, &pinned, &r.active, usage)?;
+    let latest = traceability::results_for(r, &cases, &pinned, &r.active, usage, Some(&baseline))?;
     let run_ids = ids(&runs);
     for case in &cases {
         let run = latest

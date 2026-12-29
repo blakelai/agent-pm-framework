@@ -481,7 +481,7 @@ Finish interrupted plans before downgrading. Earlier direct plans remain readabl
 
 ## Upgrading a 0.2.10 preview
 
-The exact PR preview inventories from `2a83bd7` and `205bfb7` are recognized by their full managed digests. Back up the Vault including sessions, run `vault status`, review `vault upgrade`, and apply the reviewed plan with `vault upgrade --apply --expect PLAN_SHA256`. Keep local edits or resolve reported conflicts explicitly. The marker version stays 0.2.10. Existing project records and completed reviews stay in place. Unknown same-version markers remain blocked. Never replace the marker by hand.
+The exact PR preview inventories from `2a83bd7`, `205bfb7` and `9e2ddbe` are recognized by their full managed digests. Back up the Vault including sessions, run `vault status`, review `vault upgrade`, and apply the reviewed plan with `vault upgrade --apply --expect PLAN_SHA256`. Keep local edits or resolve reported conflicts explicitly. The marker version stays 0.2.10. Existing project records and completed reviews stay in place. Unknown same-version markers remain blocked. Never replace the marker by hand.
 
 ## Test coverage and execution
 
