@@ -2,7 +2,16 @@
 //! Suffixes include their original separators and expanded shared guidance.
 //! Never send this text to a provider. No saved observation supplies policy bytes.
 use super::PolicyText;
-/// The only reviewer policy change after 2a83bd7 is the TC branch.
+/// Completed stage-two previews shared a reviewer policy. Never used to
+/// authorize a current dispatch.
+pub(super) const STAGE_TWO: PolicyText = PolicyText {
+    testcase: r#"
+### Test design
+Check each covers_ac against its exact owning PBI declaration, mapped requirement and original evidence. For a provisional candidate, reviewed_ac_lines lists the only eligible PBI lines. A derived title, purpose, sample, action or before/after observation only operationalizes an established expectation. Quote the eligible AC directly for those units. Any new fact, choice, constraint, runtime capability, route, authorization or extra expectation needs independent direct original evidence. Challenge dependence on an open question, including in headings. A source read grants no authority. Return revise_draft with a wording finding for weak observations (equal totals can hide offsetting changes). Reserve needs_clarification for a real missing decision. Test design establishes no execution result.
+"#,
+    ..super::CURRENT
+};
+
 pub(super) const STAGE_ONE: PolicyText = PolicyText {
     testcase: "",
     ..super::CURRENT

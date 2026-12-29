@@ -698,13 +698,49 @@ fn reset_reviews_current_inventory_only_and_blocks_unknown_or_newer_markers() {
 
 #[test]
 fn preview_upgrade_recognizes_only_the_exact_managed_inventory() {
+    for known in [
+        include_str!("fixtures/framework-2a83bd7.json"),
+        include_str!("fixtures/framework-205bfb7.json"),
+        include_str!("fixtures/framework-9e2ddbe.json"),
+    ] {
+        for edited in [false, true] {
+            preview_upgrade(known.as_bytes(), edited);
+        }
+    }
+}
+fn preview_upgrade(known: &[u8], edited: bool) {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
     let vault = root.join("project");
     result(cli(root, &vault, &["vault", "init"]));
     let marker = vault.join(MARKER);
     let current = fs::read(&marker).unwrap();
-    let known = include_bytes!("fixtures/framework-2a83bd7.json");
+    let prior: Value = serde_json::from_slice(known).unwrap();
+    // Materialize actual managed bytes from each Git tree. Only store
+    // differences absent from both release history and the starter.
+    let delta: Value = serde_json::from_str(include_str!("fixtures/preview-bytes.json")).unwrap();
+    for (name, sha) in prior["managed"].as_object().unwrap() {
+        let digest = sha.as_str().unwrap();
+        let target = vault.join(name);
+        let bytes = if let Some(raw) = delta[digest].as_str() {
+            raw.as_bytes().to_vec()
+        } else {
+            fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("framework/history/blobs")
+                    .join(digest),
+            )
+            .unwrap_or_else(|_| fs::read(&target).unwrap())
+        };
+        assert_eq!(pm_agent::workspace::hash(&bytes), digest, "{name}");
+        fs::write(target, bytes).unwrap();
+    }
+    let template = "80_Templates/TestCase.md";
+    let installed: Value = serde_json::from_slice(&current).unwrap();
+    assert_ne!(prior["managed"][template], installed["managed"][template]);
+    let ledger = vault.join(".pm-agent/preview-receipt.json");
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    fs::write(&ledger, b"synthetic receipt").unwrap();
     let mut altered: Value = serde_json::from_slice(known).unwrap();
     altered["managed"]["AGENTS.md"] = Value::String("0".repeat(64));
     fs::write(&marker, serde_json::to_vec(&altered).unwrap()).unwrap();
@@ -722,18 +758,23 @@ fn preview_upgrade_recognizes_only_the_exact_managed_inventory() {
         result(cli(root, &vault, &["vault", "status"]))["status"],
         "upgrade_available"
     );
-    let plan = result(cli(root, &vault, &["vault", "upgrade"]));
-    result(cli(
-        root,
-        &vault,
-        &[
-            "vault",
-            "upgrade",
-            "--apply",
-            "--expect",
-            plan["plan_sha256"].as_str().unwrap(),
-        ],
-    ));
+    let mut args = vec!["vault", "upgrade"];
+    if edited {
+        fs::write(vault.join(template), "local edit").unwrap();
+        args.extend(["--keep", template]);
+    }
+    let plan = result(cli(root, &vault, &args));
+    args.extend(["--apply", "--expect", plan["plan_sha256"].as_str().unwrap()]);
+    result(cli(root, &vault, &args));
+    if edited {
+        assert_eq!(fs::read(vault.join(template)).unwrap(), b"local edit");
+    } else {
+        assert_eq!(
+            pm_agent::workspace::hash(&fs::read(vault.join(template)).unwrap()),
+            installed["managed"][template]
+        );
+    }
+    assert_eq!(fs::read(&ledger).unwrap(), b"synthetic receipt");
     assert_eq!(fs::read(&marker).unwrap(), current);
     assert_eq!(fs::read(&original).unwrap(), b"Legacy project work");
 }

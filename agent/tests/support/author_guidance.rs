@@ -341,14 +341,14 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
 }
 
 // Complete serialized request and terminal context digests, in historical matrix order.
-pub(super) const REQUESTS: &str = "ChatCompletions en full 26c1f9c1e3c991f2850567090d027fae3e67361ba898dfe1af84c58bbb264707 7e8d803eb78f25a35c916916be0008e673b95ed66f8630c61acb0b3e9e627ed3
-ChatCompletions en delivery-focused 3ebfcf4e03919d30d15ee2c39c72f4d90d18e363434f0b8c98defa6b728c7dc0 28c60eed3a41d61864025bce93a608cc25653f6a1136c281bdafe3d01dd6a7e8
-ChatCompletions zh-TW full cde8cfea7685e78057466a78dfef6105e6a0e1db47113474eab644c94543f41f c8df9009137ceb21a8288bda26adfc56437f9ff1403fadf7465532d48b863d73
-ChatCompletions zh-TW delivery-focused 1b0c878b08e30416338cb43f25336182053bbc21933b68d8747a1f5eb980c502 a2c265b0a774c4b3c6bac229cf6aa23a8992f271fbd9fb17d56e3c418039ef01
-Responses en full fd47911381e5cd3d8b0b8371b3d0b029e1c0febd14572d166770aebc2f7a8e58 78333a1a7c4417d43621257f1a2ae7fd3ae26b1f65a636837565a15e4100d534
-Responses en delivery-focused 8dcb11ccfeb3963b7c5d934f5d7ca0c6a2ef266cc66a7d2c3867805bac2c3a64 344d9d37e0365c7b4a70dd909eeaddedc5b5a786f394d78d90f7d252f8f174d2
-Responses zh-TW full a15065831c7645321ced292f510b1e02f85ae376b8092f6246bec7fe35acedd9 8f291d3770c52adf42583f0e0033b08e20070dc0b0bdd2883e31a654cbf74695
-Responses zh-TW delivery-focused 7bfc68ef8bcdbe1c917a5c3b50a4ed45021fe5fa42ef810d57044118940871f3 faa04e50c9e7e661dde8752fc73c2b99e6bb751db0fd0900f08082470025ef9a
+pub(super) const REQUESTS: &str = "ChatCompletions en full b94c9d56d62a38b14fa7a0f60a7074382666207b8d4fdf6c68451cc8f73169fb 7e8d803eb78f25a35c916916be0008e673b95ed66f8630c61acb0b3e9e627ed3
+ChatCompletions en delivery-focused 17536323f75ac6328fac8bc6c01a72c4b727e9cfb8e7a7b2ce32446fc3045b46 28c60eed3a41d61864025bce93a608cc25653f6a1136c281bdafe3d01dd6a7e8
+ChatCompletions zh-TW full 2a41def9a7a6bf3405939d1f3177a897109d0d29ce31bcc4e769916fa2dd45c2 c8df9009137ceb21a8288bda26adfc56437f9ff1403fadf7465532d48b863d73
+ChatCompletions zh-TW delivery-focused bab3e2618eb22d87cb4b6930f31fe1aff433a3fe2439feb1e8e3a00a10b2a870 a2c265b0a774c4b3c6bac229cf6aa23a8992f271fbd9fb17d56e3c418039ef01
+Responses en full f2990d60aed5ff0f3aa8f76ffd0cd9178663ae974c5aa4d03decc3048ab93d81 78333a1a7c4417d43621257f1a2ae7fd3ae26b1f65a636837565a15e4100d534
+Responses en delivery-focused 4df2f94642d787bd4df77c181f83ae1d38e988e23be837bdfc83444ecade0f9f 344d9d37e0365c7b4a70dd909eeaddedc5b5a786f394d78d90f7d252f8f174d2
+Responses zh-TW full 7a70d59520a0d4f48d6ad4aa5c170d7b2192dd6e64476d405a851324b99b2f55 8f291d3770c52adf42583f0e0033b08e20070dc0b0bdd2883e31a654cbf74695
+Responses zh-TW delivery-focused a582e4992c68d109101f763f82d1695e0172fca5eb7df7f92a9dbe6d0fa487a5 faa04e50c9e7e661dde8752fc73c2b99e6bb751db0fd0900f08082470025ef9a
 ";
 
 // Run against actual selected PRD saves from this CLI and optional older CLIs.
@@ -920,7 +920,7 @@ async fn deliver_under_hold(
             (req,json!({"type":"requirement","id":"REQ-BOOK-PRINT-VALUE","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),facts.into()),
             (unchanged,json!({"type":"requirement","id":"REQ-BOOK-PRINT-UNCHANGED","parents":[prd],"requirement_kind":"FR","evidence":["EVD-REG"]}),"Reprint creates no new booking.".into()),
             (pbi,json!({"type":"pbi","id":"PBI-BOOK-PRINT-DEV","parents":[prd],"work_type":"feature","delivery_status":"proposed","satisfies":["REQ-BOOK-PRINT-VALUE"]}),"AC-01: Print BK-0138 with room A and 14:00.".into()),
-            (tc,json!({"type":"testcase","id":"TC-BOOK-PRINT","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-BOOK-PRINT-DEV#AC-01"]}),"Print BK-0138 and verify BK-0138, room A and 14:00 remain unchanged.".into())]);
+            (tc,json!({"type":"testcase","id":"TC-BOOK-PRINT","workflow_status":"draft","requirements":[req],"covers_ac":["PBI-BOOK-PRINT-DEV#AC-01"]}),"[verify PBI-BOOK-PRINT-DEV#AC-01]".into())]);
     }
     for (path, mut meta, body) in drafts {
         meta["doc_status"] = json!("draft");
@@ -930,7 +930,14 @@ async fn deliver_under_hold(
         if path == req {
             paths.push(evd);
         }
-        let content = note(meta.clone(), &format!("# Scope\n\n{body}")).unwrap();
+        if path == tc {
+            meta["title"] = json!("Test case");
+        }
+        let content = note(
+            meta.clone(),
+            &format!("# {}\n\n{body}", meta["title"].as_str().unwrap()),
+        )
+        .unwrap();
         let mut checked = paths.clone();
         if path == unchanged {
             checked.retain(|p| *p != req);
@@ -940,6 +947,10 @@ async fn deliver_under_hold(
             json!({"path":path,"content":content,"expected_hash":null,"citations":citations});
         checked.push(asset);
         let mut units = assessment_values(&content, &source, facts);
+        if path == tc {
+            units[1]["evidence"] =
+                json!([{"path":pbi,"line":fixture_line(&w.read(pbi).unwrap(),"AC-01:")}]);
+        }
         let applies = path == brd || path == plan;
         if applies {
             units[1]["evidence"] = json!([{"path":asset,"line":line}]);

@@ -69,7 +69,7 @@ pub(super) fn diagnose(
     if view.get("decision_impact").is_some() {
         return None;
     }
-    let diagnostic = check_review(packet, view).ok()?;
+    let diagnostic = check_review(packet, view, Interpretation::Current).ok()?;
     if diagnostic
         .assessments
         .iter()
@@ -121,6 +121,8 @@ impl Packet {
     ) -> Result<()> {
         let policy = if self.fingerprint()? == digest {
             &CURRENT
+        } else if self.preview_digest(digest)? {
+            &historical::STAGE_TWO
         } else if self.reviewed_ac_lines.is_empty()
             && self.digest_with(&historical::STAGE_ONE)? == digest
         {
@@ -339,11 +341,20 @@ impl Observation {
             "Invalid review terminal. Discard the pending draft and re-plan."
         );
         let review = self.review.as_ref().context("Missing completed review")?;
-        let replay = parse_calls(packet, &self.saved_calls()?, self.wire_format).map_err(|_| {
-            anyhow::anyhow!(
-                "Saved review response is invalid; discard the pending draft and re-plan"
-            )
-        })?;
+        let policy = if self.state == "completed"
+            && self.packet.preview_digest(&self.packet_sha256)?
+            && packet.preview_digest(&self.packet_sha256)?
+        {
+            Interpretation::CompletedPreview
+        } else {
+            Interpretation::Current
+        };
+        let replay =
+            parse_for(packet, &self.saved_calls()?, self.wire_format, policy).map_err(|_| {
+                anyhow::anyhow!(
+                    "Saved review response is invalid; discard the pending draft and re-plan"
+                )
+            })?;
         ensure!(
             self.outcome == Some(replay.outcome())
                 && serde_json::to_value(&replay)? == serde_json::to_value(review)?,

@@ -25,6 +25,9 @@ fn fixture() -> (tempfile::TempDir, Workspace) {
     scoped_fixture(false)
 }
 fn scoped_fixture(multi: bool) -> (tempfile::TempDir, Workspace) {
+    scoped_fixture_with_blocks(multi, false)
+}
+fn scoped_fixture_with_blocks(multi: bool, anchors: bool) -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("00_Governance")).unwrap();
     std::fs::write(dir.path().join("00_Governance/Project.md"), workspace::note(json!({"id":"PROJECT-TEST","type":"project","title":"Synthetic project","language":"en"}), "# Synthetic project").unwrap()).unwrap();
@@ -72,6 +75,15 @@ fn scoped_fixture(multi: bool) -> (tempfile::TempDir, Workspace) {
             json!({"type":"requirement","id":"REQ-2","version":1,"doc_status":"draft","title":"Reprint","language":"en"}),
         );
         scope.push("REQ-2".into());
+    }
+    if anchors {
+        let path = "04_Requirements/REQ-1.md";
+        let raw = w.read(path).unwrap();
+        workspace::atomic_write(
+            &w.path(path).unwrap(),
+            format!("{raw}\n\nPrint ^first\n\nReprint ^again\n").as_bytes(),
+        )
+        .unwrap();
     }
     baselines::capture(&Records::load(&w).unwrap(), "BASE-1", &scope).unwrap();
     let (_, hash) = baselines::load(&w, "BASE-1").unwrap();
@@ -1001,6 +1013,43 @@ fn recorded_legacy_acceptance_stays_readable_but_new_acceptance_requires_scope()
         traceability::report(&Records::load(&w).unwrap()).unwrap()["coverage"][0]["current_pinned_passed_runs"],
         json!(["TR-1"])
     );
+    let later = "08_Verification/TR-2.md";
+    let mut fail = records::read(&w, run).unwrap().metadata;
+    fail["id"] = json!("TR-2");
+    fail["executed_at"] = json!("2026-10-02T08:30:00Z");
+    fail["result"] = json!("failed");
+    let latest = || {
+        let r = Records::load(&w).unwrap();
+        traceability::latest_results(
+            &r,
+            &[r.by_id("TC-1").unwrap().clone()],
+            &[r.by_id("REQ-1").unwrap().clone()],
+        )
+        .unwrap()
+    };
+    for (field, value) in [
+        ("requirement_versions", json!([])),
+        ("cases", json!([])),
+        ("build", json!("other")),
+        ("evidence", json!(null)),
+        ("requirement_versions", json!("bad")),
+        ("executed_at", json!("undated")),
+    ] {
+        let mut damaged = fail.clone();
+        damaged[field] = value;
+        put(&w, later, damaged);
+        assert!(latest().is_empty(), "{field}");
+    }
+    fail["execution_scope"]["cases"]["TC-1"]["version"] = json!(2);
+    put(&w, later, fail);
+    assert_eq!(latest()["TC-1"].id.as_deref(), Some("TR-1"));
+    let path = "04_Requirements/REQ-1.md";
+    let mut req = records::read(&w, path).unwrap().metadata;
+    req["version"] = json!(2);
+    put(&w, path, req);
+    intact();
+    assert!(latest().is_empty());
+    assert!(check(&w, release()).is_err());
 }
 
 #[test]
@@ -1028,4 +1077,94 @@ fn manual_case_cannot_complete_ambiguous_multi_requirement_item() {
         "{}",
         serde_json::to_string(&validation::inspect(&w).unwrap()).unwrap()
     );
+}
+
+#[test]
+fn historical_multi_scope_is_readable_without_assigning_ac_credit() {
+    let (_dir, w) = scoped_fixture(true);
+    let mut u = uat();
+    let mut rel = release();
+    let mut p = records::read(&w, "05_Backlog/PBI-1.md").unwrap().metadata;
+    p["satisfies"] = json!(["04_Requirements/REQ-1.md", "04_Requirements/REQ-2.md"]);
+    p["ac_coverage"] = json!(["AC-01=TC-1", "AC-02=TC-2"]);
+    p["acceptance_evidence"] = json!(["08_Verification/TR-1.md", "08_Verification/TR-2.md"]);
+    workspace::atomic_write(
+        &w.path("05_Backlog/PBI-1.md").unwrap(),
+        workspace::note(p, "# Item\nAC-01: One.\nAC-02: Two.")
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    for i in 1..=2 {
+        let mut tc = records::read(&w, "08_Verification/TC-1.md")
+            .unwrap()
+            .metadata;
+        tc["id"] = json!(format!("TC-{i}"));
+        tc["requirements"] = json!([format!("04_Requirements/REQ-{i}.md")]);
+        tc["covers_ac"] = json!([format!("PBI-1#AC-0{i}")]);
+        tc["version"] = json!(1);
+        put(&w, &format!("08_Verification/TC-{i}.md"), tc);
+    }
+    let mut tr = records::read(&w, "08_Verification/TR-1.md")
+        .unwrap()
+        .metadata;
+    tr["cases"] = json!(["08_Verification/TC-2.md"]);
+    tr["id"] = json!("TR-2");
+    tr["requirement_versions"] =
+        json!([
+            records::fingerprint(&records::read(&w, "04_Requirements/REQ-2.md").unwrap()).unwrap()
+        ]);
+    put(&w, "08_Verification/TR-2.md", tr);
+    u["requirements"] = json!(["04_Requirements/REQ-1.md", "04_Requirements/REQ-2.md"]);
+    u["cases"] = json!(["08_Verification/TC-1.md", "08_Verification/TC-2.md"]);
+    u["test_runs"] = json!(["08_Verification/TR-1.md", "08_Verification/TR-2.md"]);
+    rel["test_runs"] = u["test_runs"].clone();
+    put(&w, "08_Verification/UAT/UAT-1.md", u.clone());
+    put(&w, "06_Delivery/Releases/REL-1.md", rel.clone());
+    let fs = validation::inspect(&w).unwrap();
+    for f in fs {
+        assert!(
+            f.level != "ERROR"
+                || !matches!(
+                    f.code,
+                    "AC_COVERAGE" | "DONE_TEST_RESULTS" | "DELIVERY_WORKFLOW" | "TEST_TRACE"
+                ),
+            "{} {}",
+            f.file,
+            f.message
+        );
+    }
+    assert!(check(&w, u).is_err());
+    assert!(check(&w, rel).is_err());
+}
+
+#[test]
+fn manual_selection_requires_matching_stable_locator() {
+    let (_d, w) = scoped_fixture_with_blocks(false, true);
+    let owner = "05_Backlog/PBI-1.md";
+    let mut p = records::read(&w, owner).unwrap().metadata;
+    p["satisfies"] = json!(["[[04_Requirements/REQ-1#^first]]"]);
+    put(&w, owner, p);
+    let case = "08_Verification/TC-1.md";
+    let mut t = records::read(&w, case).unwrap().metadata;
+    for (anchor, valid) in [("first", true), ("again", false), ("missing", false)] {
+        t["requirements"] = json!([format!("[[04_Requirements/REQ-1#^{anchor}|Alias]]")]);
+        put(&w, case, t.clone());
+        let result = check(&w, uat());
+        assert_eq!(result.is_ok(), valid, "{anchor} {result:?}");
+        if anchor == "again" {
+            put(&w, "08_Verification/UAT/UAT-1.md", uat());
+            let findings = validation::inspect(&w).unwrap();
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.code == "AC_SCOPE" && f.level == "WARN")
+            );
+            assert!(
+                !findings
+                    .iter()
+                    .any(|f| f.code == "DELIVERY_WORKFLOW" && f.level == "ERROR")
+            );
+        }
+    }
 }

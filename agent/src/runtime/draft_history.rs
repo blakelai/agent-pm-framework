@@ -731,6 +731,31 @@ impl Session {
 mod publication_window_tests {
     use super::*;
     #[test]
+    fn completed_preview_receipts_replay_only_as_history() {
+        for bytes in [
+            include_str!("../../tests/fixtures/205bfb7-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/205bfb7-Responses.json"),
+        ] {
+            let r: grounding::Observation = serde_json::from_str(bytes).unwrap();
+            let valid = |x: &grounding::Observation| {
+                supported_response(x, &r.packet.path, &r.candidate_sha256).unwrap_or(false)
+            };
+            assert!(valid(&r));
+            assert_ne!(r.packet.fingerprint().unwrap(), r.packet_sha256);
+            assert!(r.packet.review_step(&[&r], &[], 0).is_err());
+            for mutation in 0..4 {
+                let mut x = r.clone();
+                match mutation {
+                    0 => x.packet.reviewed_ac_lines.clear(),
+                    1 => x.packet_sha256 = "0".repeat(64),
+                    2 => x.response = None,
+                    _ => x.packet.candidate.push(' '),
+                }
+                assert!(!valid(&x));
+            }
+        }
+    }
+    #[test]
     fn recorded_support_does_not_authorize_a_new_dispatch() {
         let data: Value =
             serde_json::from_str(include_str!("../../tests/fixtures/source-journal-022.json"))

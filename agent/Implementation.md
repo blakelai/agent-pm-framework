@@ -204,6 +204,12 @@ For provisional work, a supported AC can justify instructions for observing the 
 
 `pm execution-scope` captures case, owner, criterion, mapped requirement or issue, build and evidence identities. Keep the returned fields with the observed outcome, actor, environment and time. Structural validation reads the saved envelope. Current pass matching compares that envelope with the current design and proof. A later remap cannot move a run to another requirement. Legacy results remain readable without acquiring frozen proof. Upgrading managed guidance does not rewrite cases, runs or confirmed journals.
 
+### Interpreting earlier evidence
+
+A provisional case uses a closed set of observations in `grounding/test_design/intent.rs`. Each instruction binds to one reviewed physical declaration. Require a substantive instruction for every selected AC. New assertions need an applicable resolved Question pinned to this case, an exact decision body and a verified application on that unit. Original mentions and reviewer classifications alone cannot authorize them. The historical stage-two policy digest selects its saved interpretation only for replay. Pending dispatch always checks the current digest.
+
+`execution::Identity` compares frozen case membership and scoped fingerprints independently of the outer run fields. Rank first, then validate the winner. An undated matching frozen run prevents verification until its chronology is known. Recorded validation substitutes approved baseline REQ fingerprints and keeps old explicit case evidence separate from precise current mapping. A historical warning never adds current proof.
+
 ### Stage 3 regression boundary
 
 Historical UAT and release evaluation still need separate work. In `delivery.rs`, `uat_scope` follows current PBI and case links while only the requirements are frozen. Choosing the latest result before applying the review cutoff can hide a prior pass. The baseline inventory in `baselines.rs` excludes PBI and TC snapshots.

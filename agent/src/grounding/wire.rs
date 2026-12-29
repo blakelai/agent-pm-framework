@@ -64,7 +64,16 @@ impl WireFormat {
         tool
     }
 
-    pub(super) fn decode(self, packet: &Packet, mut value: Value) -> Result<Review> {
+    #[cfg(test)]
+    pub(super) fn decode(self, packet: &Packet, value: Value) -> Result<Review> {
+        self.decode_for(packet, value, Interpretation::Current)
+    }
+    pub(super) fn decode_for(
+        self,
+        packet: &Packet,
+        mut value: Value,
+        policy: Interpretation,
+    ) -> Result<Review> {
         let schema = self.spec(packet).parameters;
         let validator = tools::argument_validator(&schema)?;
         if let Err(error) = validator.validate(&value) {
@@ -82,7 +91,7 @@ impl WireFormat {
         }
         self.canonicalize(packet, &mut value)
             .context(ReviewFailure::Schema)?;
-        check_review(packet, value)
+        check_review(packet, value, policy)
     }
 
     pub(super) fn canonicalize(self, packet: &Packet, value: &mut Value) -> Result<()> {

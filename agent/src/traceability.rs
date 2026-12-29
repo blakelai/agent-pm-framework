@@ -140,6 +140,10 @@ pub(crate) struct CaseScope {
     pub requirements: Vec<Document>,
 }
 pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
+    scope_for(r, m, ProofUse::Current)
+}
+
+pub(crate) fn scope_for(r: &Records, m: &Value, usage: ProofUse) -> Result<CaseScope> {
     let mut criteria = BTreeSet::new();
     let explicit = r.targets(m.get("requirements"), &["requirement"])?;
     let mut provided = BTreeSet::new();
@@ -153,6 +157,7 @@ pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
         provided.insert((target.path.clone(), locator));
     }
     let mut selected = BTreeMap::new();
+    let mut historical = BTreeSet::new();
     if let Some(raw) = m.get("covers_ac") {
         for entry in raw.as_array().context("covers_ac must be a list")? {
             let (p, ac) = resolver::criterion(r, entry.as_str(), true)?;
@@ -160,6 +165,25 @@ pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
                 criteria.insert((p.id.clone().unwrap(), ac.into())),
                 "Duplicate covers_ac {entry}"
             );
+            // Before criterion mappings existed, accepted cases recorded two
+            // independent facts: the label tested and the explicit REQ list.
+            // Never attribute a particular REQ to that label.
+            if usage == ProofUse::Recorded
+                && p.metadata["delivery_status"] == "done"
+                && p.metadata.get("ac_requirements").is_none()
+                && p.metadata["satisfies"]
+                    .as_array()
+                    .is_some_and(|v| v.len() > 1)
+                && !explicit.is_empty()
+            {
+                let satisfied = scoped_refs(r, p, Relation::Satisfies)?;
+                anyhow::ensure!(
+                    satisfied.iter().any(|key| provided.contains(key)),
+                    "Legacy test scope outside owner"
+                );
+                historical.extend(satisfied);
+                continue;
+            }
             for req in criterion_requirements(r, p, ac)? {
                 for raw in p.metadata["satisfies"].as_array().into_iter().flatten() {
                     let (target, locator) = resolver::resolve(
@@ -177,6 +201,20 @@ pub(crate) fn case_scope(r: &Records, m: &Value) -> Result<CaseScope> {
         }
     }
     if criteria.is_empty() {
+        return Ok(CaseScope {
+            criteria,
+            requirements: explicit,
+        });
+    }
+    if !historical.is_empty() {
+        anyhow::ensure!(
+            provided.len() == explicit.len()
+                && required.is_subset(&provided)
+                && provided
+                    .iter()
+                    .all(|k| historical.contains(k) || required.contains(k)),
+            "Inconsistent historical explicit test scope"
+        );
         return Ok(CaseScope {
             criteria,
             requirements: explicit,
@@ -284,7 +322,7 @@ impl AcceptanceFacts {
 
     // A malformed sibling invalidates the case for completion, but its valid
     // links remain visible in coverage. Unrelated cases cannot block an item.
-    fn collect(records: &Records, target: Option<&Document>) -> Self {
+    fn collect(records: &Records, target: Option<&Document>, usage: ProofUse) -> Self {
         let mut facts = Self::default();
         for case in records.active.iter().filter(|d| supports_case_mapping(d)) {
             let Some(raw) = case.metadata.get(Relation::CoversAc.field()) else {
@@ -307,12 +345,11 @@ impl AcceptanceFacts {
                     entries
                         .retain(|entry| resolver::criterion(records, entry.as_str(), true).is_ok());
                 }
-                let scope = case_scope(records, &visible);
+                let scope = scope_for(records, &visible, usage);
                 let id = case.id.as_ref().context("Missing TC ID")?;
                 records.by_id(id)?;
                 for entry in raw.as_array().context("covers_ac must be a list")? {
                     match resolver::criterion(records, entry.as_str(), true).and_then(|(p, ac)| {
-                        criterion_requirements(records, p, ac)?;
                         if let Err(e) = &scope {
                             anyhow::bail!("{e}");
                         }
@@ -383,7 +420,7 @@ impl AcceptanceFacts {
                     );
                     continue;
                 }
-                match check_legacy_case(records, pbi, ac, tc) {
+                match check_legacy_case(records, pbi, ac, tc, usage) {
                     Ok(()) => {
                         facts
                             .designs
@@ -418,8 +455,11 @@ pub(crate) fn acceptance(records: &Records, pbi: &Document) -> Result<Designs> {
 }
 
 pub(crate) fn item_facts(records: &Records, pbi: &Document) -> Result<Acceptance> {
+    facts_for(records, pbi, ProofUse::Current)
+}
+pub(crate) fn facts_for(records: &Records, pbi: &Document, usage: ProofUse) -> Result<Acceptance> {
     let id = pbi.id.as_ref().context("Missing PBI ID")?;
-    let mut facts = AcceptanceFacts::collect(records, Some(pbi));
+    let mut facts = AcceptanceFacts::collect(records, Some(pbi), usage);
 
     Ok(Acceptance {
         errors: facts.diagnostics.into_iter().map(|e| e.message).collect(),
@@ -428,17 +468,43 @@ pub(crate) fn item_facts(records: &Records, pbi: &Document) -> Result<Acceptance
     })
 }
 
-fn check_legacy_case(records: &Records, pbi: &Document, ac: &str, tc: &str) -> Result<()> {
+fn scoped_refs<'a>(
+    r: &'a Records,
+    d: &'a Document,
+    relation: Relation,
+) -> Result<BTreeSet<(String, Option<&'a str>)>> {
+    d.metadata[relation.field()]
+        .as_array()
+        .context("Missing references")?
+        .iter()
+        .map(|v| {
+            let (target, anchor) =
+                resolver::resolve(r, d, relation, v.as_str().context("Invalid reference")?)?;
+            Ok((target.path.clone(), anchor))
+        })
+        .collect()
+}
+fn check_legacy_case(
+    records: &Records,
+    pbi: &Document,
+    ac: &str,
+    tc: &str,
+    usage: ProofUse,
+) -> Result<()> {
     let case = records.by_id(tc)?;
     anyhow::ensure!(case.kind == "testcase", "AC must map to a test case");
     if case.metadata.get(Relation::CoversAc.field()).is_some() {
         anyhow::ensure!(
-            case_criteria(records, case)?
+            scope_for(records, &case.metadata, usage)?
+                .criteria
                 .contains(&(pbi.id.clone().context("Missing PBI ID")?, ac.to_owned())),
             "Legacy mapping conflicts with TC covers_ac"
         );
     }
-    if !case_criteria(records, case)?.is_empty() {
+    if !scope_for(records, &case.metadata, usage)?
+        .criteria
+        .is_empty()
+    {
         return Ok(());
     }
     let reqs = if pbi.metadata.get("ac_requirements").is_some() {
@@ -446,6 +512,16 @@ fn check_legacy_case(records: &Records, pbi: &Document, ac: &str, tc: &str) -> R
     } else {
         Relation::Satisfies.targets(records, pbi)?
     };
+    if !reqs.is_empty() && usage == ProofUse::Current {
+        let tested = scoped_refs(records, case, Relation::Requirements)?;
+        anyhow::ensure!(
+            scoped_refs(records, pbi, Relation::Satisfies)?
+                .intersection(&tested)
+                .any(|(path, _)| reqs.iter().any(|r| r.path == *path)),
+            "Legacy case tests a different requirement or anchor"
+        );
+        return Ok(());
+    }
     let tested = Relation::Requirements.targets(records, case)?;
     anyhow::ensure!(
         reqs.is_empty() || reqs.iter().any(|r| tested.iter().any(|t| t.path == r.path)),
@@ -492,15 +568,12 @@ pub(crate) fn results_for(
     }
     let mut needed = BTreeMap::new();
     for case in cases {
-        let covered = Relation::Requirements.targets(records, case)?;
         needed.insert(
             case.id.as_deref().unwrap(),
-            covered
-                .iter()
-                .filter_map(|d| tokens.get(d.id.as_deref().unwrap()).cloned())
-                .collect::<BTreeSet<_>>(),
+            execution::Identity::for_case(records, case, usage, &tokens)?,
         );
     }
+    let mut undated = BTreeSet::new();
     let mut latest: BTreeMap<String, ((DateTime<FixedOffset>, bool), Document)> = BTreeMap::new();
     for d in runs {
         let m = &d.metadata;
@@ -510,52 +583,56 @@ pub(crate) fn results_for(
         {
             continue;
         }
-        let Some(when) = m["executed_at"].as_str().and_then(|s| {
+        let when = m["executed_at"].as_str().and_then(|s| {
             DateTime::parse_from_rfc3339(s)
                 .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f%:z"))
                 .ok()
-        }) else {
-            continue;
+        });
+        let frozen = m.get("execution_scope").is_some();
+        let legacy;
+        let candidates = if frozen {
+            cases
+        } else {
+            // Legacy events have no inner identity. Keep their original
+            // validation errors rather than silently skipping malformed tokens.
+            if when.is_none() {
+                continue;
+            }
+            let versions = m["requirement_versions"]
+                .as_array()
+                .context("requirement_versions must be a list")?;
+            anyhow::ensure!(
+                versions.iter().all(Value::is_string),
+                "Requirement version token must be a string"
+            );
+            legacy = Relation::Cases.targets(records, d)?;
+            &legacy
         };
-        let versions: BTreeSet<_> = m["requirement_versions"]
-            .as_array()
-            .context("requirement_versions must be a list")?
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .context("Requirement version token must be a string")
-            })
-            .collect::<Result<_>>()?;
-        for case in Relation::Cases.targets(records, d)? {
+        for case in candidates {
             let id = case.id.as_deref().unwrap();
-            let Some(required) = needed.get(id) else {
+            if !needed
+                .get(id)
+                .is_some_and(|identity| identity.matches(id, m))
+            {
+                continue;
+            }
+            let Some(when) = when else {
+                if frozen {
+                    undated.insert(id.to_owned());
+                }
                 continue;
             };
-            if required.is_empty()
-                && (m.get("execution_scope").is_none()
-                    || !case_scope(records, &case.metadata)?.requirements.is_empty())
-            {
-                continue;
-            }
-            if !required
-                .iter()
-                .all(|token| versions.contains(token.as_str()))
-            {
-                continue;
-            }
-            if !execution::matches(records, d, &case, usage) {
-                continue;
-            }
             let rank = (when, m["result"] != "passed");
             if latest.get(id).is_none_or(|(previous, _)| rank >= *previous) {
                 latest.insert(id.into(), (rank, d.clone()));
             }
         }
     }
-    latest.retain(|_, (_, run)| {
-        ["executed_by", "environment", "build"]
-            .iter()
-            .all(|k| truth(&run.metadata[k]))
+    latest.retain(|id, (_, run)| {
+        !undated.contains(id)
+            && ["executed_by", "environment", "build"]
+                .iter()
+                .all(|k| truth(&run.metadata[k]))
             && execution::valid_proof(records, run)
     });
     Ok(latest.into_iter().map(|(id, (_, d))| (id, d)).collect())
@@ -647,7 +724,7 @@ pub fn report(records: &Records) -> Result<Value> {
         mut designs,
         mut diagnostics,
         ..
-    } = AcceptanceFacts::collect(records, None);
+    } = AcceptanceFacts::collect(records, None, ProofUse::Current);
     let mut policy = BTreeMap::new();
     for pbi in records.active.iter().filter(|d| d.kind == "pbi") {
         let Some(id) = &pbi.id else { continue };

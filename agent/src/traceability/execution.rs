@@ -3,7 +3,21 @@
 use super::*;
 use anyhow::ensure;
 
-fn case_basis(r: &Records, case: &Document, capture: bool) -> Result<Value> {
+fn case_basis(
+    r: &Records,
+    case: &Document,
+    capture: bool,
+    baseline: Option<&BTreeMap<&str, String>>,
+) -> Result<Value> {
+    let token = |req: &Document| -> Result<String> {
+        if let Some(tokens) = baseline {
+            return tokens
+                .get(req.id.as_deref().context("Missing REQ id")?)
+                .cloned()
+                .context("Missing baseline requirement");
+        }
+        fingerprint(req)
+    };
     positive_version(&case.metadata)?;
     let scope = case_scope(r, &case.metadata)?;
     ensure!(
@@ -19,17 +33,16 @@ fn case_basis(r: &Records, case: &Document, capture: bool) -> Result<Value> {
             pin == Pin::Current || (!capture && matches!(pin, Pin::Stale(_))),
             "Review the owning PBI pin for {id}#{ac}"
         );
-        verify_basis(r, p, &ac)?;
+        if baseline.is_none() {
+            verify_basis(r, p, &ac)?;
+        }
         let requirements = criterion_requirements(r, p, &ac)?;
         let origin = if requirements.is_empty() {
             Some(Relation::Origins.targets(r, p)?[0].hash.clone())
         } else {
             None
         };
-        let mapped = requirements
-            .iter()
-            .map(fingerprint)
-            .collect::<Result<Vec<_>>>()?;
+        let mapped = requirements.iter().map(token).collect::<Result<Vec<_>>>()?;
         let basis = records::content_hash(&crate::freshness::basis(p), &p.body)?;
         let raw = if let Pin::Stale(sha) = pin {
             sha
@@ -41,7 +54,7 @@ fn case_basis(r: &Records, case: &Document, capture: bool) -> Result<Value> {
     let mut requirements = BTreeSet::new();
     for req in scope.requirements {
         positive_version(&req.metadata)?;
-        requirements.insert(fingerprint(&req)?);
+        requirements.insert(token(&req)?);
     }
     Ok(
         json!({"version":case.metadata["version"],"sha256":case.hash,"criteria":criteria,"requirements":requirements}),
@@ -83,7 +96,7 @@ pub(crate) fn capture(
             "Review {id} and its upstream pins"
         );
         lineage(r, id)?;
-        let basis = case_basis(r, tc, true)?;
+        let basis = case_basis(r, tc, true, None)?;
         for req in basis["requirements"].as_array().unwrap() {
             versions.insert(req.as_str().unwrap().to_owned());
         }
@@ -96,22 +109,70 @@ pub(crate) fn capture(
     )
 }
 
-/// Rank matching outcomes before checking the selected proof. An invalid
-/// more recent observation cannot make a superseded pass current again.
-pub(super) fn matches(r: &Records, run: &Document, tc: &Document, usage: ProofUse) -> bool {
-    let m = &run.metadata;
-    let Some(scope) = m.get("execution_scope") else {
-        // Preserve the old explicit-REQ mode only. Never infer AC execution
-        // from a legacy run after migration to a versioned AC design.
-        return tc.metadata.get("requirements").is_some()
-            && (usage == ProofUse::Recorded
-                || tc.metadata["version"].is_null()
-                || tc.metadata["covers_ac"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty));
-    };
-    let id = tc.id.as_deref().unwrap();
-    case_basis(r, tc, false).is_ok_and(|basis| scope["cases"][id] == basis)
+/// Compute the expected identity once per selected case. A frozen event
+/// carries its own membership. Only legacy events use the outer case list
+/// and token set for membership. Neither path examines the outcome or proof.
+pub(super) struct Identity {
+    frozen: Option<Value>,
+    legacy: BTreeSet<String>,
+}
+
+impl Identity {
+    pub(super) fn for_case(
+        r: &Records,
+        tc: &Document,
+        usage: ProofUse,
+        tokens: &BTreeMap<&str, String>,
+    ) -> Result<Self> {
+        let scope = scope_for(r, &tc.metadata, usage)?;
+        let mut required: BTreeSet<_> = scope
+            .requirements
+            .iter()
+            .filter_map(|req| tokens.get(req.id.as_deref()?).cloned())
+            .collect();
+        let frozen = case_basis(
+            r,
+            tc,
+            false,
+            (usage == ProofUse::Recorded).then_some(tokens),
+        )
+        .ok()
+        .filter(|basis| {
+            (scope.requirements.is_empty() || !required.is_empty())
+                && required.iter().all(|token| {
+                    basis["requirements"]
+                        .as_array()
+                        .is_some_and(|values| values.contains(&json!(token)))
+                })
+        });
+        if tc.metadata.get("requirements").is_none()
+            || usage == ProofUse::Current
+                && !tc.metadata["version"].is_null()
+                && !scope.criteria.is_empty()
+        {
+            required.clear();
+        }
+        Ok(Self {
+            frozen,
+            legacy: required,
+        })
+    }
+    pub(super) fn matches(&self, id: &str, m: &Value) -> bool {
+        if let Some(scope) = m.get("execution_scope") {
+            return self
+                .frozen
+                .as_ref()
+                .is_some_and(|basis| scope["cases"][id] == *basis);
+        }
+        !self.legacy.is_empty()
+            && m["requirement_versions"]
+                .as_array()
+                .is_some_and(|versions| {
+                    self.legacy
+                        .iter()
+                        .all(|token| versions.contains(&json!(token)))
+                })
+    }
 }
 
 pub(super) fn valid_proof(r: &Records, run: &Document) -> bool {

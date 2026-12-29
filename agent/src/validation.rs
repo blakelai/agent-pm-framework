@@ -559,10 +559,23 @@ fn pbi(
     if !traceability::requires_case(work) {
         return;
     }
-    let Some(links) = findings.check("AC_COVERAGE", &d.path, traceability::item_facts(records, d))
-    else {
+    let Some(links) = findings.check(
+        "AC_COVERAGE",
+        &d.path,
+        traceability::facts_for(records, d, usage),
+    ) else {
         return;
     };
+    if usage == ProofUse::Recorded
+        && links.errors.is_empty()
+        && let Err(e) = traceability::acceptance(records, d)
+    {
+        findings.warn(
+            "AC_SCOPE",
+            &d.path,
+            format!("Recorded evidence only. Review before reuse. {e}"),
+        );
+    }
     for error in links.errors {
         findings.error("AC_COVERAGE", &d.path, error);
     }
@@ -1028,13 +1041,13 @@ fn inspect_record(
             findings.check(
                 "AC_COVERAGE",
                 &d.path,
-                traceability::case_criteria(records, d),
+                traceability::scope_for(records, m, usage),
             );
         }
         findings.check(
             "TEST_TRACE",
             &d.path,
-            traceability::case_scope(records, m).and_then(|scope| {
+            traceability::scope_for(records, m, usage).and_then(|scope| {
                 ensure!(
                     !scope.criteria.is_empty() || !scope.requirements.is_empty(),
                     "Test case must link to requirements or exact criteria"

@@ -58,7 +58,7 @@ Benefit values are displayed as supplied; the tool does not infer causality, tar
 
 ## Agent access, validation and compatibility
 
-The Agent can call pm with command delivery and an empty args list, or a user can run pm-agent --vault PATH pm delivery. The result includes recorded state, current structural problems and next-gate information. It is read-only, needs no approval, and creates no output artifact. An available report can contain problems; inspect its problem and per-record problem fields. The same checks run during form preview/save and pm validate, including records edited in Obsidian. Invalid delivery-v1 releases cannot satisfy coverage.
+The Agent can call pm with command delivery and an empty args list, or a user can run pm-agent --vault PATH pm delivery. The result includes recorded state, current structural problems and next-gate information. It is read-only, needs no approval, and creates no output artifact. An available report can contain problems; inspect its problem and per-record problem fields. Form preview and save require current scope and proof for a new outcome. When inspecting existing completed items and recorded acceptances, pm validate checks the recorded evidence against the approved baseline. An unresolved legacy criterion mapping or a newer requirement draft prompts review. Neither grants current verification. Recheck the precise AC, requirement locator and execution proof before a new acceptance or release. Invalid delivery-v1 releases cannot satisfy coverage.
 
 The Agent's write_draft capability remains draft-only and cannot invoke the human editor's save path. A structurally complete next gate is not an actual decision; request the missing event or evidence instead of setting an outcome automatically.
 

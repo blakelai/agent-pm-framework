@@ -7633,16 +7633,21 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             "08_Verification/Cases/TC-PURCHASE.md",
             json!({"type":"testcase","id":"TC-PURCHASE","covers_ac":["PBI-PURCHASE#AC-01"],"requirements":["REQ-PURCHASE"],"workflow_status":"draft"}),
             req_path,
-            "Given a request, capture it and verify that its original ID is retained.",
+            "[verify PBI-PURCHASE#AC-01]",
             false,
         ),
     ] {
         let mut properties = fields;
-        properties["title"] = json!("Intake");
+        let title = if target.ends_with("TC-PURCHASE.md") {
+            "Test case"
+        } else {
+            "Intake"
+        };
+        properties["title"] = json!(title);
         properties["language"] = json!(w.language().unwrap());
         properties["doc_status"] = json!("draft");
         properties["version"] = json!(1);
-        let content = note(properties, &format!("# Intake\n\n{quote}")).unwrap();
+        let content = note(properties, &format!("# {title}\n\n{quote}")).unwrap();
         let mut paths = vec![source, path, prd_path, q.as_str(), evd];
         if direct == req_path {
             paths.push(req_path);
@@ -7673,6 +7678,8 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         }
         if target.ends_with("TC-PURCHASE.md") {
             let original = w.read(pbi_path).unwrap();
+            result["assessments"][1]["evidence"] =
+                json!([{"path":pbi_path,"line":fixture_line(&original,"AC-01:")}]);
             let mut stale = args.clone();
             stale["citations"]
                 .as_array_mut()
@@ -24565,7 +24572,7 @@ async fn first_print_revision_keeps_unrelated_reprint_open() {
             (
                 tc,
                 json!({"covers_ac":["PBI-FIRST#AC-01"]}),
-                "Verify first print under AC-01.\nRecord booking number and case identifiers before printing.\nPrint and compare the booking number and complete identifier set.\nVerify unchanged IDs and no case creation in the audit interval.",
+                "Verify first print under AC-01.\n[before PBI-FIRST#AC-01]\n[act PBI-FIRST#AC-01]\nCompare the booking number before and after first print.\n[audit PBI-FIRST#AC-01]",
             ),
             (
                 unsupported,

@@ -1,63 +1,23 @@
-//! A review can reject any proposal. For a save, derive the admissible
-//! instructions from the reviewed declaration, never from a model label.
+//! A revision may discuss an imperfect proposal. A save needs a closed
+//! observation intent bound to the exact reviewed physical declaration.
 use super::*;
+mod intent;
+use intent::Criterion;
 
-fn renders(claim: &str, ac: &str, expectation: &str) -> bool {
-    if claim == expectation
-        || [
-            format!("# {ac}"),
-            format!("Verify {ac}."),
-            format!("Record the initial state for {ac}."),
-            format!("Perform the action specified in {ac}."),
-            format!("Compare the observed result with {ac}."),
-            format!("Expected: {expectation}"),
-            format!("驗證 {ac}。"),
-            format!("記錄 {ac} 的初始狀態。"),
-            format!("執行 {ac} 指定的操作。"),
-            format!("比對實際結果與 {ac}。"),
-        ]
-        .iter()
-        .any(|line| line == claim)
-    {
-        return true;
-    }
-    // A preservation rule supplies the subject and the exact field to
-    // compare. A no-creation clause also supplies the population to check.
-    let Some((action, rest)) = expectation
-        .trim_end_matches('.')
-        .split_once(" preserves the ")
-    else {
-        return false;
-    };
-    if claim == format!("# {action}")
-        || claim == format!("Verify {} under {ac}.", action.to_lowercase())
-    {
-        return true;
-    }
-    let Some((field, entity)) = rest.split_once(" and creates no new ") else {
-        return false;
-    };
-    let Some((_, verb)) = action.rsplit_once(' ') else {
-        return false;
-    };
-    let mut chars = verb.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    let step = format!("{}{}", first.to_uppercase(), chars.as_str());
-    claim == format!("Record {field} and {entity} identifiers before {verb}ing.")
-        || claim == format!("{step} and compare the {field} and complete identifier set.")
-        || claim == format!("Verify unchanged IDs and no {entity} creation in the audit interval.")
-}
-
-pub(super) fn supports(packet: &Packet, a: &Assessment, e: &Support, decision: &Decision) -> bool {
+pub(super) fn eligible(
+    packet: &Packet,
+    e: &Support,
+    decision: &Decision,
+    policy: Interpretation,
+) -> bool {
     let (Some(lo), Some(hi)) = (e.start_line, e.end_line) else {
         return false;
     };
     let Some(lines) = packet.reviewed_ac_lines.get(&e.path) else {
         // A mapped requirement passage may explain a wording revision.
         // This is feedback only. It cannot authorize even one saved unit.
-        return matches!(decision, Decision::ReviseDraft)
+        return policy == Interpretation::Current
+            && matches!(decision, Decision::ReviseDraft)
             && packet.sources.iter().any(|s| {
                 s.path == e.path
                     && parse_note(&s.content).is_ok_and(|(m, _)| m["type"] == "requirement")
@@ -73,183 +33,329 @@ pub(super) fn supports(packet: &Packet, a: &Assessment, e: &Support, decision: &
                     })
             });
     };
-    if !((lo..=hi).all(|n| lines.contains(&n))) {
-        return false;
-    }
-    if matches!(decision, Decision::ReviseDraft) {
-        return true;
-    }
-    if lo != hi {
-        return false;
-    }
-    let Some(unit) = packet.units.iter().find(|u| u.id == a.unit_id) else {
-        return false;
-    };
-    let Some((ac, text)) = crate::traceability::declarations(&e.quote)
-        .into_iter()
-        .next()
-    else {
-        return false;
-    };
-    let Some((_, body)) = text.split_once([':', '：']) else {
-        return false;
-    };
-    renders(unit.text.trim(), &ac, body.trim())
+    (lo..=hi).all(|n| lines.contains(&n))
 }
 
-fn layout(text: &str) -> bool {
-    matches!(
-        text.trim(),
-        "# Scope"
-            | "# Intake"
-            | "# Test case"
-            | "# Test design"
-            | "# 測試案例"
-            | "## Purpose"
-            | "## Preconditions"
-            | "## Steps"
-            | "## Expected result"
-            | "## Observations"
-            | "## 目的"
-            | "## 步驟"
-            | "## 預期結果"
-    )
+fn binding<'a>(packet: &'a Packet, e: &'a Support) -> Option<Criterion<'a>> {
+    if e.start_line != e.end_line
+        || !eligible(packet, e, &Decision::Supported, Interpretation::Current)
+    {
+        return None;
+    }
+    let source = packet
+        .sources
+        .iter()
+        .find(|s| s.path == e.path && Some(&s.sha256) == e.sha256.as_ref())?;
+    let line = source.content.lines().nth(e.start_line?.checked_sub(1)?)?;
+    if line != e.quote {
+        return None;
+    }
+    Criterion::new(&source.content, line)
 }
 
-// Direct source support is independent of the AC route. Match an entire
-// statement or bind observation slots to intact source phrases. A vocabulary
-// overlap cannot distinguish "authorized" from "not authorized".
-fn original_supports(claim: &str, quote: &str) -> bool {
-    if quote.lines().any(|line| line.trim() == claim) {
-        return true;
-    }
-    let Some(sentence) = claim.strip_suffix('.') else {
-        return false;
-    };
-    let phrase = |s: &str| !s.is_empty() && !s.contains(['.', ';', '\n', '!', '?']);
-    let field = |s: &str| {
-        phrase(s)
-            && quote
-                .split(['.', ',', ';', '\n'])
-                .any(|part| part.trim().ends_with(s))
-    };
-    if let Some(subject) = sentence
-        .strip_prefix("Record ")
-        .and_then(|s| s.strip_suffix(" before and after"))
-    {
-        return field(subject);
-    }
-    // Bind the operation, object and retained field to one affirmative
-    // source clause. No extra assertion can follow the observation.
-    if let Some((object, step)) = sentence
-        .strip_prefix("Given a ")
-        .and_then(|s| s.split_once(", "))
-        && let Some((op, attr)) = step.split_once(" it and verify that its original ")
-        && let Some(attr) = attr.strip_suffix(" is retained")
-    {
-        let clause = format!("{op} the {object} {attr}");
-        return phrase(object)
-            && phrase(attr)
-            && op.chars().all(char::is_alphabetic)
-            && quote
-                .split(['.', ',', ';', '\n'])
-                .any(|s| s.trim().eq_ignore_ascii_case(&clause));
-    }
-    if let Some((action, result)) = sentence.split_once(" and verify ")
-        && let Some((op, key)) = action.split_once(' ')
-        && let Some(values) = result.strip_suffix(" remain unchanged")
-        && let Some((same, fields)) = values.split_once(", ")
-    {
-        return key == same
-            && !key.contains(' ')
-            && phrase(key)
-            && phrase(fields)
-            && op.chars().all(char::is_alphabetic)
-            && quote.split(['.', ';', '\n']).any(|s| {
-                s.split_whitespace().any(|w| w.eq_ignore_ascii_case(op))
-                    && s.trim_end().ends_with(&format!("{key} keep {fields}"))
-            });
-    }
-    false
-}
-
-// A distinct original must be a direct, byte-bound citation. A read of an
-// unrelated original in the review packet does not license novel prose.
-pub(super) fn check_save(packet: &Packet, meta: &Value, a: &Assessment) -> Result<()> {
-    let claim = packet.units[a.unit_id - 1].text.trim();
-    let direct = |e: &Support| {
-        (e.path.starts_with("01_Sources/Assets/") || e.path.starts_with("03_Systems/Snapshots/"))
-            && packet.independent_quote(e, false)
-            && meta["sources"].as_array().is_some_and(|pins| {
-                pins.iter().any(|pin| {
-                    pin["resource"] == e.path
-                        && pin["sha256"]
-                            .as_str()
-                            .is_some_and(|sha| Some(sha) == e.sha256.as_deref())
+// Never infer an action from a raw mention, even a verbatim sentence.
+// Preserve all qualifications by requiring the entire adjudicated body.
+fn decision(packet: &Packet, meta: &Value, a: &Assessment, e: &Support, claim: &str) -> bool {
+    claim == e.quote.trim()
+        && packet.independent_quote(e, false)
+        && packet.decision_bodies().iter().any(|b| {
+            a.applies_decisions.contains(&b.question_id)
+                && packet.sources[b.source_id - 1].path == e.path
+                && e.start_line == Some(b.start_line)
+                && e.end_line == Some(b.end_line)
+                && packet.resolved_answers.iter().any(|(path, answer)| {
+                    answer.question_id == b.question_id
+                        && packet.sources.iter().any(|q| {
+                            q.path == *path
+                                && parse_note(&q.content).is_ok_and(|(m, _)| {
+                                    m["affected_paths"]
+                                        .as_array()
+                                        .is_some_and(|paths| paths.contains(&json!(packet.path)))
+                                })
+                        })
+                        && answer.answer_path == e.path
+                        && meta["sources"].as_array().is_some_and(|pins| {
+                            pins.iter().any(|pin| {
+                                pin["resource"] == *path && pin["sha256"] == answer.question_sha256
+                            })
+                        })
                 })
+        })
+}
+
+pub(super) fn check_save(packet: &Packet, meta: &Value, assessments: &[Assessment]) -> Result<()> {
+    let title = meta["title"]
+        .as_str()
+        .context("Use title Test case or the exact AC label")?;
+    let allowed = |text: &str| {
+        intent::neutral(text)
+            || packet.reviewed_ac_lines.iter().any(|(path, lines)| {
+                packet
+                    .sources
+                    .iter()
+                    .find(|s| s.path == *path)
+                    .is_some_and(|s| {
+                        lines.iter().any(|n| {
+                            n.checked_sub(1)
+                                .and_then(|i| s.content.lines().nth(i))
+                                .and_then(|line| Criterion::new(&s.content, line))
+                                .is_some_and(|c| c.label(text))
+                        })
+                    })
             })
-            && original_supports(claim, &e.quote)
     };
     ensure!(
-        match a.classification {
-            Classification::Structural => layout(claim),
-            Classification::Supported =>
-                a.evidence
-                    .iter()
-                    .any(|e| supports(packet, a, e, &Decision::Supported) || direct(e)),
+        allowed(title),
+        "Use a neutral Test case title or the exact AC label. Put assertions in reviewed steps."
+    );
+    for (key, v) in meta.as_object().context("Missing TC metadata")? {
+        if !matches!(
+            key.as_str(),
+            "id" | "type"
+                | "version"
+                | "title"
+                | "doc_status"
+                | "language"
+                | "sources"
+                | "evidence_paths"
+                | "pending_decisions"
+                | "workflow_status"
+                | "requirements"
+                | "covers_ac"
+        ) {
+            ensure!(
+                v.is_null() || v.as_array().is_some_and(Vec::is_empty),
+                "Leave {key} unset. Put assertions in reviewed steps."
+            );
+        }
+    }
+    ensure!(
+        meta.get("workflow_status")
+            .is_none_or(|v| v.is_null() || v == "draft"),
+        "Use draft workflow status"
+    );
+    ensure!(
+        meta["doc_status"] == "draft" && meta["language"] == packet.document_language,
+        "Use the current draft status and document language"
+    );
+    ensure!(
+        meta["requirements"].as_array().is_none_or(|refs| refs
+            .iter()
+            .all(|v| v.as_str().is_some_and(|s| !s.contains('|')))),
+        "Use unaliased requirement references or omit derived requirements"
+    );
+    let mut covered = BTreeSet::new();
+    for a in assessments {
+        let claim = packet.units[a.unit_id - 1].text.trim();
+        let layout = intent::layout(claim) || claim.strip_prefix("# ").is_some_and(allowed);
+        let supported = match a.classification {
+            Classification::Structural => layout,
+            Classification::Supported => a.evidence.iter().any(|e| {
+                if let Some(c) = binding(packet, e) {
+                    if intent::layout(claim) {
+                        return true;
+                    }
+                    if let Some(step) = c.intent(claim) {
+                        if !matches!(step, intent::Intent::Label) {
+                            covered.insert(c.reference);
+                        }
+                        return true;
+                    }
+                }
+                decision(packet, meta, a, e, claim)
+            }),
             _ => false,
-        },
-        "Test design unit {} requires a reviewed AC observation or a directly pinned original source and authority",
-        a.unit_id
+        };
+        ensure!(
+            supported,
+            "Test design unit {} needs a reviewed AC line. Use [verify PBI-ID#AC-01] or a bound observation. For new assertions publish the applicable decision and quote its complete body.",
+            a.unit_id
+        );
+    }
+    ensure!(
+        meta["covers_ac"]
+            .as_array()
+            .is_some_and(|refs| !refs.is_empty()
+                && refs
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|id| covered.contains(id)))),
+        "Bind a test instruction to every selected reviewed AC"
     );
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+mod matrix {
     use super::*;
     #[test]
-    fn derived_steps_have_no_free_text_slots() {
-        let source = "Capture the request ID.";
-        assert!(original_supports(
-            "Record the request ID before and after.",
-            source
-        ));
-        assert!(!original_supports(
-            "Record the request ID and approve portal access.",
-            source
-        ));
-        assert!(!original_supports("The reprint is authorized.", source));
-        assert!(!original_supports(
-            "Portal use is authorized.",
-            "Portal use is not authorized."
-        ));
-        let ac = "AC-03";
-        let rule = "Keep the address unchanged.";
-        for text in [
-            "# AC-03",
-            "Verify AC-03.",
-            "Record the initial state for AC-03.",
-            "Perform the action specified in AC-03.",
-            "Compare the observed result with AC-03.",
-            "Expected: Keep the address unchanged.",
-            "記錄 AC-03 的初始狀態。",
-        ] {
-            assert!(renders(text, ac, rule));
-            assert!(!renders(
-                &format!("{text} Manager approval is implicit."),
-                ac,
-                rule
-            ));
+    fn verified_decision_requires_full_body_exact_scope_and_authority() {
+        let r: Observation =
+            serde_json::from_str(include_str!("../../tests/fixtures/205bfb7-Responses.json"))
+                .unwrap();
+        let mut p = r.packet;
+        let id = "QUESTION-TEST";
+        let q = "07_Decisions/QUESTION-TEST.md";
+        let path = "01_Sources/Assets/CLARIFICATION-TEST.md";
+        let claim = "Use the isolated simulation only.";
+        let answer = format!("<!-- decision:{id} -->\n{claim}\n<!-- end:{id} -->");
+        let digest = hash(answer.as_bytes());
+        p.sources.push(Source {
+            path: path.into(),
+            sha256: digest.clone(),
+            content: answer,
+        });
+        let mut a = r.review.unwrap().assessments[1].clone();
+        a.applies_decisions = vec![id.into()];
+        let e = Support {
+            path: path.into(),
+            quote: claim.into(),
+            sha256: Some(digest.clone()),
+            start_line: Some(2),
+            end_line: Some(2),
+        };
+        for target in [p.path.clone(), "other.md".into()] {
+            let question = crate::workspace::note(
+                json!({"type":"question","id":id,"affected_paths":[target]}),
+                "# Scope",
+            )
+            .unwrap();
+            let sha = hash(question.as_bytes());
+            p.sources.push(Source {
+                path: q.into(),
+                sha256: sha.clone(),
+                content: question,
+            });
+            let meta = json!({"sources":[{"resource":q,"sha256":sha}]});
+            assert!(!decision(&p, &meta, &a, &e, claim));
+            p.resolved_answers.insert(
+                q.into(),
+                ResolvedAnswer {
+                    question_sha256: sha,
+                    answer_path: path.into(),
+                    answer_sha256: digest.clone(),
+                    question_id: id.into(),
+                    locator: format!("{path}#{id}"),
+                    advisory_basis: false,
+                    discussion_basis: false,
+                },
+            );
+            assert_eq!(decision(&p, &meta, &a, &e, claim), target == p.path);
+            assert!(!decision(&p, &meta, &a, &e, "Use the isolated simulation."));
+            assert!(!decision(&p, &json!({}), &a, &e, claim));
+            p.resolved_answers.clear();
+            p.sources.pop();
         }
-        for text in [
-            "Verify AC-04.",
-            "# Approved production portal",
-            "## Steps: reissue the account.",
-            "Record a newly authorized address before printing.",
-            "Verify AC-03.\nGrant access.",
+    }
+    #[test]
+    fn both_transports_bind_the_whole_design() {
+        for bytes in [
+            include_str!("../../tests/fixtures/205bfb7-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/205bfb7-Responses.json"),
         ] {
-            assert!(!renders(text, ac, rule) && !layout(text));
+            let r: Observation = serde_json::from_str(bytes).unwrap();
+            let args: Value = serde_json::from_str(
+                r.response.as_ref().unwrap()["calls"][0]["arguments"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            for (title, line, valid) in [
+                (
+                    "First print",
+                    "Compare the booking number before and after first print.",
+                    true,
+                ),
+                ("Test case", "## Given, when and then", true),
+                ("測試案例", "比對初次列印前後的預約編號。", true),
+                (
+                    "AC-01",
+                    "預期結果：First print preserves the booking number and creates no new case.",
+                    true,
+                ),
+                ("AC-01", "[compare PBI-FIRST#AC-01]", true),
+                ("AC-01", "[compare PBI-FIRST#AC-02]", false),
+                ("AC-01", "[compare PBI-OTHER#AC-01]", false),
+                ("Production reprint is authorized", "Verify AC-01.", false),
+                ("已授權補印", "驗證 AC-01。", false),
+                ("AC-01", "Verify AC-01. Approve production access.", false),
+                ("AC-01", "## Steps: allocate another number", false),
+                ("AC-01", "比對初次列印前後的密碼。", false),
+                ("AC-01", "補印可使用正式系統。", false),
+                (
+                    "AC-01",
+                    "Compare the booking number before and after reprint.",
+                    false,
+                ),
+            ] {
+                let mut p = r.packet.clone();
+                for (i, step) in ["before", "act", "audit"].iter().enumerate() {
+                    p.candidate = p
+                        .candidate
+                        .replace(&p.units[2 + i].text, &format!("[{step} PBI-FIRST#AC-01]"));
+                }
+                p.candidate = p
+                    .candidate
+                    .replace("title: \"First print\"", &format!("title: \"{title}\""))
+                    .replace(&p.units[1].text, line);
+                p.units = review_units(&p.candidate).unwrap();
+                p.candidate_sha256 = hash(p.candidate.as_bytes());
+                if valid && title == "Test case" {
+                    for field in [
+                        "owner",
+                        "contexts",
+                        "workflow_status",
+                        "environment",
+                        "evidence",
+                    ] {
+                        let mut bad = p.clone();
+                        let (mut m, body) = parse_note(&bad.candidate).unwrap();
+                        m[field] = json!("Production use authorized");
+                        bad.candidate = crate::workspace::note(m, &body).unwrap();
+                        bad.candidate_sha256 = hash(bad.candidate.as_bytes());
+                        assert!(r.wire_format.decode(&bad, args.clone()).is_err(), "{field}");
+                    }
+                }
+                let result = r.wire_format.decode(&p, args.clone());
+                assert_eq!(result.is_ok(), valid, "{title} {line} {:?}", result.err());
+            }
+            for (source, claim) in [
+                (
+                    "Never record the password.",
+                    "Record the password before and after.",
+                ),
+                ("Do not log the password.", "Log the password."),
+                ("不得記錄密碼。", "記錄密碼。"),
+                (
+                    "Portal access is not approved.",
+                    "Portal access is approved.",
+                ),
+                (
+                    "Production access is approved.",
+                    "Production access is approved.",
+                ),
+            ] {
+                let mut p = r.packet.clone();
+                for (i, step) in ["before", "act", "audit"].iter().enumerate() {
+                    p.candidate = p
+                        .candidate
+                        .replace(&p.units[2 + i].text, &format!("[{step} PBI-FIRST#AC-01]"));
+                }
+                let mut v = args.clone();
+                let (mut meta, body) = parse_note(&p.candidate).unwrap();
+                p.sources[0].content = source.into();
+                p.sources[0].sha256 = hash(source.as_bytes());
+                meta["sources"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"resource":p.sources[0].path,"sha256":p.sources[0].sha256}));
+                p.candidate =
+                    crate::workspace::note(meta, &body.replace(&p.units[1].text, claim)).unwrap();
+                p.units = review_units(&p.candidate).unwrap();
+                p.candidate_sha256 = hash(p.candidate.as_bytes());
+                v["assessments"][1]["evidence"] =
+                    json!([{"source_id":1,"start_line":1,"end_line":1}]);
+                assert!(r.wire_format.decode(&p, v).is_err(), "{source}");
+            }
         }
     }
 }

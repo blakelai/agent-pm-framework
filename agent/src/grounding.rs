@@ -1558,9 +1558,17 @@ impl Packet {
     }
 
     pub(crate) fn matches_previous_digest(&self, digest: &str) -> Result<bool> {
-        Ok(self.reviewed_ac_lines.is_empty()
-            && (self.digest_with(&historical::V029)? == digest
-                || self.digest_with(&historical::STAGE_ONE)? == digest))
+        Ok(self.preview_digest(digest)?
+            || (self.reviewed_ac_lines.is_empty()
+                && (self.digest_with(&historical::V029)? == digest
+                    || self.digest_with(&historical::STAGE_ONE)? == digest)))
+    }
+
+    fn preview_digest(&self, digest: &str) -> Result<bool> {
+        Ok(
+            parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase")
+                && self.digest_with(&historical::STAGE_TWO)? == digest,
+        )
     }
 
     fn digest_with(&self, text: &PolicyText) -> Result<String> {
@@ -1907,12 +1915,20 @@ fn parse_calls(
     calls: &[crate::provider::Call],
     format: WireFormat,
 ) -> Result<Review> {
+    parse_for(packet, calls, format, Interpretation::Current)
+}
+fn parse_for(
+    packet: &Packet,
+    calls: &[crate::provider::Call],
+    format: WireFormat,
+    policy: Interpretation,
+) -> Result<Review> {
     ensure!(
         calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
     let value: Value = serde_json::from_str(&calls[0].arguments).context(ReviewFailure::Json)?;
-    format.decode(packet, value)
+    format.decode_for(packet, value, policy)
 }
 
 // This is a write invariant. Historical review replay still checks the
@@ -2153,7 +2169,13 @@ fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<Con
     Ok(partial)
 }
 
-fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interpretation {
+    Current,
+    CompletedPreview,
+}
+
+fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Result<Review> {
     ensure!(
         packet
             .sources
@@ -2199,6 +2221,13 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
     let partial_overlap = normalize_evidence(packet, &mut review)?;
     let (metadata, body) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
+    if provisional
+        && metadata["type"] == "testcase"
+        && policy == Interpretation::Current
+        && matches!(review.decision, Decision::Supported)
+    {
+        test_design::check_save(packet, &metadata, &review.assessments)?;
+    }
     let mut short_span = None;
     if let Some(path) = metadata["capacity_source"].as_str()
         && matches!(review.decision, Decision::Supported)
@@ -2476,13 +2505,6 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                 );
             }
         }
-        if provisional
-            && metadata["type"] == "testcase"
-            && !packet.reviewed_ac_lines.is_empty()
-            && matches!(review.decision, Decision::Supported)
-        {
-            test_design::check_save(packet, &metadata, assessment)?;
-        }
         match assessment.classification {
             Classification::Supported => {
                 if assessment.evidence.is_empty() {
@@ -2515,11 +2537,11 @@ fn check_review(packet: &Packet, mut value: Value) -> Result<Review> {
                                 .any(|e| package_quote(packet, p, k, e))
                         })
                     })) && (marker_only
-                        || assessment.evidence.iter().any(|e| (test_design::supports(
+                        || assessment.evidence.iter().any(|e| (test_design::eligible(
                             packet,
-                            assessment,
                             e,
-                            &review.decision
+                            &review.decision,
+                            policy
                         ) || !provisional
                             || !first
                                 && !standalone
