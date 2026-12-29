@@ -36,7 +36,7 @@ fn draft_path() -> Value {
     });
     json!({"type":"string","description":contract.to_string()})
 }
-fn clarification_spec() -> ToolSpec {
+pub(crate) fn clarification_spec() -> ToolSpec {
     let fields = json!({
         "existing_question":{"type":"string","description":tool_text!(clarification.existing_question)},
         "decision_timing":{"type":"string","enum":["current","later_gate"],"description":tool_text!(clarification.decision_timing)},

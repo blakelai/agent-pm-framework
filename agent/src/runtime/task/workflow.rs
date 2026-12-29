@@ -44,6 +44,55 @@ fn requested(objective: &str) -> Option<Vec<&'static str>> {
 }
 
 impl Session {
+    pub(in crate::runtime) fn scheduled_revision(&self) -> bool {
+        self.operation
+            .as_ref()
+            .is_some_and(|op| op.scheduled && op.selection.is_some())
+    }
+
+    // A continuation can narrow the next requested deliverable to a reviewed
+    // predecessor. Never select a new file or reorder the remaining workflow.
+    pub(super) fn schedule_workflow_revision(&mut self, w: &Workspace) -> Result<()> {
+        let Some(start) = self.chat_objective else {
+            return Ok(());
+        };
+        if self.questions.is_empty()
+            || self.pending_round_answer.is_some()
+            || self.pending_withdrawal.is_some()
+        {
+            return Ok(());
+        }
+        let Some(Task {
+            kind: Kind::Chat,
+            workflow: Some(progress),
+            state,
+            ..
+        }) = self.task_status(w)?
+        else {
+            return Ok(());
+        };
+        // A verified sibling of the same kind does not settle another
+        // target. Search in requested order only through the first gap.
+        let end = progress
+            .next
+            .and_then(|next| progress.requested.iter().position(|k| *k == next))
+            .map_or(progress.requested.len(), |index| index + 1);
+        if matches!(state, State::Blocked) {
+            return Ok(());
+        }
+        if let Some(selection) = self.next_revision(w, start, &progress.requested[..end])? {
+            let op = self
+                .operation
+                .as_mut()
+                .context("Missing workflow operation")?;
+            op.pause = Some(selection.discovery(w));
+            op.selection = Some(selection);
+            op.scheduled = true;
+            self.last_output.clear();
+        }
+        Ok(())
+    }
+
     pub(super) fn project_workflow(
         &self,
         w: &Workspace,

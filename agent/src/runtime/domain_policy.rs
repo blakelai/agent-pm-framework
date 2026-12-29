@@ -358,3 +358,58 @@ impl Session {
         let _ = events.send(Event::Notice(self.last_output.clone()));
     }
 }
+
+impl Runtime {
+    // A scheduled revision cannot create Questions. Check an unsolicited
+    // sibling against the same dependency closure as a proposed draft before
+    // dropping it. Never execute it or infer independence from prose.
+    pub(super) fn parallel_question(
+        &self,
+        s: &Session,
+        args: &Value,
+        write: &Call,
+    ) -> Result<Option<Readiness>> {
+        tools::validate_arguments(&tools::clarification_spec().parameters, args)?;
+        ensure!(
+            write.arguments.len() <= 64 * 1024,
+            "Oversized parallel draft"
+        );
+        let w = &self.workspace;
+        let mut draft: Value = serde_json::from_str(&write.arguments)?;
+        s.resolve_pins(w, &mut draft)?;
+        let selection = s.selection().context("Missing selected revision")?;
+        selection.check_write(w, s, &draft)?;
+        let mut records = Records::for_edit(w)?;
+        let scope = clarification::candidate_scope(
+            &records,
+            &selection.target,
+            Some(tools::string(&draft, "content")?),
+            draft["citations"].as_array().context("Missing citations")?,
+        )?;
+        let plan = self.plan_questions(s, args)?;
+        ensure!(
+            plan.questions.len() + plan.already_open.len()
+                == 1 + args["related"].as_array().map_or(0, Vec::len),
+            "Ambiguous parallel question scope"
+        );
+        let mut questions = Vec::new();
+        for item in plan.questions {
+            let q = records::parse_document(&item.path, &item.document)?;
+            records.overlay(&q);
+            questions.push(q);
+        }
+        for path in plan.already_open {
+            questions.push(records::read(w, &path)?);
+        }
+        for q in questions {
+            let impact = clarification::affected_for_work(&records, &q, &scope)?;
+            if impact.contains_key("*") || scope.iter().any(|path| impact.contains_key(path)) {
+                return Ok(Some(Readiness::NeedsDecision {
+                    question: q.title,
+                    next: include_str!("../../resources/prompts/task/parallel-question.md").into(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+}

@@ -17531,7 +17531,31 @@ async fn workflow_preview_follows_the_parent_across_a_selected_decision() {
     }
 }
 
+#[tokio::test]
+async fn workflow_prioritizes_published_revision_before_independent_work() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        workflow_replay(protocol, WorkflowCase::Scheduled).await;
+    }
+}
+
+#[tokio::test]
+async fn workflow_continue_recovers_one_text_reply_and_rechecks_the_preview() {
+    workflow_replay(Protocol::Responses, WorkflowCase::Continue).await;
+}
+
+#[tokio::test]
+async fn workflow_checks_parallel_question_scope_before_reviewing_a_revision() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for overlaps in [false, true] {
+            workflow_replay(protocol.clone(), WorkflowCase::Mixed(overlaps)).await;
+        }
+    }
+}
+
 enum WorkflowCase {
+    Mixed(bool),
+    Continue,
+    Scheduled,
     Preview,
     LatePreview,
     Typo,
@@ -17593,7 +17617,17 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     let src = format!("01_Sources/Assets/{}.md", hash(fact.as_bytes()));
     let src = src.as_str();
     atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
-    let first = json!({"question":"B-Q1: How should legacy receipts print?", "body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});
+    let scheduled = matches!(case, WorkflowCase::Scheduled);
+    let mut first = json!({"question":"B-Q1: How should legacy receipts print?", "body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[brd],"draft_context":[brd]});
+    if scheduled {
+        if protocol == Protocol::Responses {
+            first.as_object_mut().unwrap().remove("draft_context");
+        }
+        first["related"] = json!([
+          {"question":"Which login?","body":"Login is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-LOGIN.md"]},
+          {"question":"Which region?","body":"Region is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-REGION.md"]}
+        ]);
+    }
     let (url, queue, observed, server) = server(vec![reply(
         "",
         vec![call(0, "both", "ask_clarification", first)],
@@ -17669,6 +17703,9 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             json!({"path":decided,"disposition":"decision","resolution":decision}),
         )],
     )]);
+    if scheduled {
+        queue.lock().unwrap().push_back(reply("Staged.", vec![]));
+    }
     run(vec!["--session", &id, "--answer", decided, decision]).await;
     let preview = run(vec!["--session", &id, "--finish-grilling"]).await;
     assert!(preview.contains(decision));
@@ -17727,6 +17764,135 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
     };
     decision_dependencies(&w, &mut args, &mut review).await;
     add_docx(&mut args, &mut review);
+    if let WorkflowCase::Mixed(overlaps) = case {
+        let prior = pin(brd);
+        let before = observed.lock().unwrap().len();
+        let mut question = json!({"question":"Which region?","body":"Region is unresolved.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-REGION.md"]});
+        if overlaps {
+            question["related"] = json!([{"question":"Who prints?","body":"Owner unknown.","blocking_scope":"records","decision_impact":"decision","affected_ids":["BRD-PRINT"]}]);
+        }
+        queue.lock().unwrap().push_back(reply(
+            "",
+            vec![
+                call(0, "revise", "write_draft", args),
+                call(1, "outside", "ask_clarification", question),
+            ],
+        ));
+        if !overlaps {
+            queue.lock().unwrap().push_back(reply(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ));
+        }
+        let result = fixture.chat(&[], true).await;
+        assert_eq!(result["task"]["parent_id"], task["id"]);
+        assert_eq!(pin(brd), prior);
+        assert_eq!(store.load::<Session>(&id).unwrap().questions.len(), 1);
+        if overlaps {
+            assert_eq!(observed.lock().unwrap().len(), before + 1);
+            assert_eq!(result["task"]["readiness"]["state"], "needs_decision");
+            assert!(result["pending"]["preview_id"].is_null());
+        } else {
+            let token = result["pending"]["preview_id"].as_str().unwrap();
+            let saved = fixture.chat(&["--apply-draft", token], true).await;
+            assert_eq!(saved["continuation"]["decision_draft"]["state"], "adopted");
+            assert_eq!(saved["task"]["artifacts"][0]["sha256"], pin(brd)["sha256"]);
+            assert_eq!(observed.lock().unwrap().len(), before + 2);
+            queue.lock().unwrap().push_back(reply("Continue.", vec![]));
+            let resumed = fixture.chat(&[], true).await;
+            assert_eq!(resumed["task"]["id"], task["id"]);
+            assert_eq!(resumed["task"]["workflow"]["next"], "prd");
+        }
+        server.abort();
+        return;
+    }
+    if matches!(case, WorkflowCase::Continue) {
+        let before = observed.lock().unwrap().len();
+        queue.lock().unwrap().extend([
+            reply("This decision has not been published.", vec![]),
+            reply("", vec![call(0, "revise", "write_draft", args)]),
+            reply(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ),
+        ]);
+        let preview = fixture.chat(&[], true).await;
+        assert_eq!(preview["task"]["parent_id"], task["id"], "{preview}");
+        let token = preview["pending"]["preview_id"].as_str().unwrap();
+        let prior = pin(brd);
+        atomic_write(&w.path(src).unwrap(), b"New evidence").unwrap();
+        fixture.chat(&["--apply-draft", token], false).await;
+        assert_eq!(pin(brd), prior);
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let applied = fixture.chat(&["--apply-draft", token], true).await;
+        assert_eq!(
+            applied["continuation"]["decision_draft"]["state"],
+            "adopted"
+        );
+        fixture.chat(&["--apply-draft", token], false).await;
+        assert_eq!(observed.lock().unwrap().len(), before + 3);
+        queue.lock().unwrap().push_back(reply("Continue.", vec![]));
+        let resumed = fixture.chat(&[], true).await;
+        assert_eq!(resumed["task"]["id"], task["id"]);
+        assert_eq!(resumed["task"]["workflow"]["next"], "prd");
+        server.abort();
+        return;
+    }
+    if scheduled {
+        let before = observed.lock().unwrap().len();
+        queue.lock().unwrap().extend([
+            reply("Not published.", vec![]),
+            reply("Publish again.", vec![]),
+        ]);
+        let pause = fixture.chat(&["--independent"], true).await;
+        assert_eq!(pause["task"]["parent_id"], task["id"], "{pause}");
+        assert_eq!(pause["turn_result"], "paused");
+        assert_eq!(pause["continuation"]["decision_draft"]["state"], "pending");
+        assert_eq!(pause["task"]["state"], "blocked");
+        assert_eq!(pause["task"]["artifacts"][0]["path"], brd);
+        assert_eq!(observed.lock().unwrap().len(), before + 2);
+        for req in &observed.lock().unwrap()[before..] {
+            assert!(projected_context(req).contains(decision));
+            assert!(projected_context(req).contains(pin(brd)["sha256"].as_str().unwrap()));
+            assert!(!req["tools"].to_string().contains("resolve_clarification"));
+        }
+        queue.lock().unwrap().extend([
+            reply("", vec![call(0, "revision", "write_draft", args)]),
+            reply(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ),
+        ]);
+        let preview = fixture.chat(&["--independent"], true).await;
+        assert_eq!(preview["task"]["id"], pause["task"]["id"]);
+        let token = preview["pending"]["preview_id"].as_str().unwrap();
+        assert_eq!(
+            workspace::parse_note(&w.read(brd).unwrap()).unwrap().0["version"],
+            1
+        );
+        let saved = fixture.chat(&["--apply-draft", token], true).await;
+        assert_eq!(saved["continuation"]["decision_draft"]["state"], "adopted");
+        assert_eq!(observed.lock().unwrap().len(), before + 4);
+        queue
+            .lock()
+            .unwrap()
+            .push_back(reply("Continue independent work.", vec![]));
+        let resumed = fixture.chat(&["--independent"], true).await;
+        assert_eq!(resumed["task"]["id"], task["id"]);
+        assert_eq!(resumed["task"]["workflow"]["next"], "prd");
+        assert_eq!(
+            resumed["clarification_receipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["state"] == "unresolved")
+                .count(),
+            2
+        );
+        assert_eq!(w.read(&asset).unwrap().matches("<!-- decision:").count(), 1);
+        server.abort();
+        return;
+    }
     let mut compact = store.load::<Session>(&id).unwrap();
     if !matches!(case, WorkflowCase::Recent) {
         compact_fixture_exchange(
@@ -23854,7 +24020,9 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
             )]
             .into_iter()
             .chain(
-                (question.path != questions.last().unwrap().path)
+                // v0.2.3 also requests a final author reply after staging
+                // the last answer. The native phase handoff came later.
+                (old.is_some() || question.path != questions.last().unwrap().path)
                     .then(|| fixture_reply(&protocol, "Staged.", vec![])),
             ),
         );

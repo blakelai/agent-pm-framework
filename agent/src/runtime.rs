@@ -204,6 +204,8 @@ pub struct Session {
     // Dispatch permission is consumed once and never survives a restart.
     #[serde(skip)]
     decision_dispatch: bool,
+    #[serde(skip)]
+    workflow_continue: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     past_decision_drafts: Vec<continuation::ArchivedSelection>,
     /// The model's call IDs are scoped to one response. Keep the local IDs outside wire history.
@@ -565,6 +567,7 @@ impl Session {
             preview_drafts: false,
             operation: None,
             decision_dispatch: false,
+            workflow_continue: false,
             past_decision_drafts: vec![],
             tool_executions: Default::default(),
             reasoning_summaries: Default::default(),
@@ -1330,6 +1333,11 @@ impl Runtime {
         );
         self.check_provider(s)?;
         self.refresh_questions(s)?;
+        if s.scheduled_revision() && s.operation.as_ref().is_some_and(|op| op.pause.is_some()) {
+            s.decision_dispatch = true;
+            s.status = Status::Ready;
+            return self.save(s);
+        }
         let paths = s
             .questions
             .iter()
@@ -1363,6 +1371,7 @@ impl Runtime {
                 scopes = serde_json::to_string(&scopes)?
             )
         };
+        s.workflow_continue = self.interactive_chat;
         s.history.push(json!({"role":"user","content":format!(include_str!("../resources/prompts/task/continue.md"), instruction = instruction, sizing = sizing)}));
         s.status = Status::Ready;
         self.save(s)
@@ -1465,6 +1474,17 @@ impl Runtime {
                 &d,
                 crate::chat_images::message(content, &images),
             )?;
+            // An answer takes precedence over an idle workflow proposal.
+            // No save exists to archive. Recompute scope after publication.
+            if s.scheduled_revision()
+                && s.pending.is_empty()
+                && s.draft_preview.is_none()
+                && s.operation.as_ref().is_some_and(|op| op.pause.is_some())
+                && s.draft_saves(&self.workspace, s.operation.as_ref().unwrap().start, &[])?
+                    .is_empty()
+            {
+                s.operation = None;
+            }
             s.status = Status::Ready;
             s.error = None;
             return self.save(s);
@@ -1746,6 +1766,7 @@ impl Runtime {
         if s.status == Status::WaitingDraftReview {
             return self.save(s);
         }
+        s.workflow_continue &= self.interactive_chat;
         s.start_task_turn(&self.workspace)?;
         s.status = Status::Running;
         s.error = None;
@@ -2028,6 +2049,26 @@ impl Runtime {
                 );
                 let mut args: Value = serde_json::from_str(&call.arguments)
                     .context("Tool arguments are invalid JSON")?;
+                if s.scheduled_revision()
+                    && call.name == "ask_clarification"
+                    && let [_, write] = s.pending.as_slice()
+                    && write.name == "write_draft"
+                {
+                    let blocker = self.parallel_question(s, &args, write)?;
+                    record_tool(
+                        &mut s.history,
+                        &call,
+                        r#"{"status":"outside_selected_operation","question_created":false}"#,
+                    );
+                    s.pending.remove(0);
+                    if let Some(stop) = blocker {
+                        let draft = s.pending[0].clone();
+                        s.pause_decision(&draft, record_tool, stop, events);
+                        return Ok(());
+                    }
+                    self.save(s)?;
+                    continue;
+                }
                 if s.selection().is_some() && !attempted_decision_write {
                     reads.push((call.name.clone(), args.clone()));
                 }
@@ -3056,7 +3097,9 @@ impl Runtime {
             );
             requests.last_mut().unwrap().terminal = Some(terminal);
             match self.accept_author(s, result?, events)? {
-                execution::AuthorStep::Tools => self.save(s)?,
+                execution::AuthorStep::Tools | execution::AuthorStep::RetryRevision => {
+                    self.save(s)?
+                }
                 execution::AuthorStep::EndTurn => return Ok(()),
             }
         }

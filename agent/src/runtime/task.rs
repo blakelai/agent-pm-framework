@@ -188,8 +188,10 @@ impl Session {
                 ArtifactState::Saved => State::Suspended,
                 ArtifactState::Pending if selection.verify(w, self).is_err() => State::Blocked,
                 ArtifactState::Pending
-                    if self.status == Status::Completed
-                        && self.operation.as_ref()?.pause.is_some() =>
+                    if matches!(
+                        self.status,
+                        Status::Completed | Status::WaitingClarification
+                    ) && self.operation.as_ref()?.pause.is_some() =>
                 {
                     State::Blocked
                 }
@@ -276,6 +278,9 @@ impl Session {
     /// Prepare an explicit continuation of the current conversation. Pending
     /// decisions and uncertain tool outcomes require their own runtime actions.
     pub fn request_continue(&mut self) {
+        self.workflow_continue = self.pending.is_empty()
+            && self.draft_preview.is_none()
+            && self.status != Status::Running;
         // During a limit pause the queue is intact and may contain an
         // unreviewed proposal, repair or saved review. A crash with pending
         // tools still requires recovery before any selected operation.
@@ -359,6 +364,7 @@ impl Session {
     }
 
     pub(super) fn start_task_turn(&mut self, w: &Workspace) -> Result<()> {
+        let continuing = std::mem::take(&mut self.workflow_continue);
         if std::mem::take(&mut self.decision_dispatch) {
             if let Some(op) = &mut self.operation {
                 op.stop = None;
@@ -384,6 +390,9 @@ impl Session {
                 self.status = Status::Ready;
             }
             self.begin_operation();
+            if continuing && self.pending.is_empty() && self.draft_preview.is_none() {
+                self.schedule_workflow_revision(w)?;
+            }
         }
 
         Ok(())

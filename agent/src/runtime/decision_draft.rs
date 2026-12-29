@@ -73,6 +73,53 @@ pub struct DraftOptions {
 }
 
 impl Session {
+    pub(super) fn next_revision(
+        &self,
+        w: &Workspace,
+        start: usize,
+        order: &[&str],
+    ) -> Result<Option<Selection>> {
+        let receipts = self.clarification_receipts(w)?;
+        if order.is_empty() || !receipts.iter().any(ClarificationReceipt::has_pending_draft) {
+            return Ok(None);
+        }
+        let records = Records::load(w)?;
+        let mut best = None;
+        let mut rank = order.len();
+        // Session Question order, then canonical path order. A receipt on
+        // another workflow or an unverified predecessor conveys no scope.
+        for receipt in &receipts {
+            let ClarificationReceipt::Published {
+                question_id,
+                question,
+                ..
+            } = receipt
+            else {
+                continue;
+            };
+            if self.question_excluded(question) {
+                continue;
+            }
+            for (path, row) in receipt.draft_targets() {
+                if row["state"] != "pending" {
+                    continue;
+                }
+                if let Ok(choice) =
+                    Selection::from_receipts(w, self, question_id, path, &records, &receipts)
+                    && let Some(index) = order[..rank].iter().position(|kind| *kind == choice.kind)
+                    && choice.workflow_revision(w, self, start)?
+                {
+                    best = Some(choice);
+                    if index == 0 {
+                        return Ok(best);
+                    }
+                    rank = index;
+                }
+            }
+        }
+        Ok(best)
+    }
+
     fn require_draft_idle(&self) -> Result<()> {
         self.require_withdrawal_recovery()?;
         ensure!(
@@ -438,7 +485,34 @@ impl Selection {
         })
     }
 
+    fn workflow_revision(&self, w: &Workspace, s: &Session, start: usize) -> Result<bool> {
+        let Some(at) = s
+            .phase
+            .publication_boundary(&self.answer_path, &self.answer_sha256)
+        else {
+            return Ok(false);
+        };
+        Ok(self.action == Action::Revise
+            && !s.question_excluded(&self.question)
+            && self.belongs_to(s, w, start)?
+            && self.owns_question(s, w, start, at)?
+            && s.reviewed_save(w, &self.target).is_some_and(|r| {
+                // Publication itself resolves the open Question cited in
+                // the predecessor. Selection::resolve pins its new bytes.
+                // All other original evidence must still be current.
+                r.packet.pins().all(|(path, sha)| {
+                    path == &self.question || grilling::adoption::current_pin(w, path, sha)
+                })
+            }))
+    }
+
     pub(super) fn verify(&self, w: &Workspace, s: &Session) -> Result<()> {
+        if s.scheduled_revision() {
+            ensure!(
+                self.workflow_revision(w, s, s.chat_objective.context("Missing workflow")?)?,
+                "Workflow revision evidence changed"
+            );
+        }
         s.check_revision_pins(w)?;
         self.verify_selection(w, s)
     }
@@ -456,6 +530,11 @@ impl Selection {
         let published=s.read_decision(w,&json!({"path":self.answer_path,"expected_sha256":self.answer_sha256,"section":self.section}))?;
         Ok(format!(
             include_str!("../../resources/prompts/task/decision-draft.md"),
+            origin = if s.scheduled_revision() {
+                "Workflow"
+            } else {
+                "Operator"
+            },
             selection = serde_json::to_string(self)?,
             published = published["content"]
         ))
