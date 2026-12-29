@@ -404,7 +404,7 @@ impl Runtime {
         )?;
         let mut questions = Vec::new();
         for args in asks {
-            let plan = self.plan_questions(s, &args)?;
+            let plan = self.prepare_questions(s, &args, QuestionPurpose::CheckScope)?;
             ensure!(
                 plan.questions.len() + plan.already_open.len()
                     == 1 + args["related"].as_array().map_or(0, Vec::len),
@@ -420,7 +420,13 @@ impl Runtime {
             }
         }
         for q in questions {
-            let impact = clarification::affected_for_work(&records, &q, &scope)?;
+            // Even optional management context must have a demonstrably
+            // disjoint declared scope before dropping a sibling call.
+            let impact = if q.metadata["decision_impact"] == "incidental_management" {
+                clarification::affected(&records, &q)?
+            } else {
+                clarification::affected_for_work(&records, &q, &scope)?
+            };
             if impact.contains_key("*") || scope.iter().any(|path| impact.contains_key(path)) {
                 return Ok(Some(Readiness::NeedsDecision {
                     question: q.title,

@@ -650,7 +650,7 @@ fn work_impact(
     Ok((effective_affected(records, d)?, None))
 }
 
-fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
+pub(crate) fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     if d.metadata["workflow_status"] == "withdrawn" {
         ensure!(
             withdrawn(d),

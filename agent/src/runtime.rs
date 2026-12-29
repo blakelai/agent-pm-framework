@@ -885,6 +885,11 @@ struct PlannedQuestion {
     sha256: String,
     notice: String,
 }
+enum QuestionPurpose {
+    Publish,
+    CheckScope,
+}
+
 #[derive(Serialize, Deserialize)]
 struct QuestionIntent {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3478,6 +3483,18 @@ impl Runtime {
         Ok(true)
     }
     fn plan_questions(&self, s: &Session, args: &Value) -> Result<QuestionIntent> {
+        self.prepare_questions(s, args, QuestionPurpose::Publish)
+    }
+
+    fn prepare_questions(
+        &self,
+        s: &Session,
+        args: &Value,
+        purpose: QuestionPurpose,
+    ) -> Result<QuestionIntent> {
+        // Filtering a question out of a publication round says nothing about
+        // its scope. A parallel check must account for every proposed item.
+        let publish = matches!(purpose, QuestionPurpose::Publish);
         let focused = self.workspace.delivery_focused()?;
         let mut prepared = Vec::new();
         let mut already_open = Vec::new();
@@ -3494,8 +3511,8 @@ impl Runtime {
                     }
                 }
                 match item["decision_impact"].as_str() {
-                    Some("incidental_management") => continue,
-                    Some("decision" | "operator_requested") if item["blocking_scope"].is_string() => {}
+                    Some("incidental_management") if publish => continue,
+                    Some("decision" | "operator_requested" | "incidental_management") if item["blocking_scope"].is_string() => {}
                     _ => return Err(anyhow::anyhow!("Delivery-focused questions need decision_impact, explicit scope and an explanation of what depends on the answer").context(clarification::InvalidQuestionScope)),
                 }
             }
@@ -3523,12 +3540,16 @@ impl Runtime {
                     .all(|key| existing.metadata[*key] == meta[*key])
                 {
                     if s.held_reply(&existing).is_some() {
-                        continue 'items;
-                    }
-                    if prior.question.trim() != question.trim() {
+                        // An exact held reply can also match a remainder or
+                        // explicit existing_question. Check the stored record.
+                        if publish {
+                            continue 'items;
+                        }
+                    } else if prior.question.trim() != question.trim() {
                         continue;
-                    }
-                    if s.excluded_questions.get(&prior.path) == Some(&existing.hash) {
+                    } else if publish
+                        && s.excluded_questions.get(&prior.path) == Some(&existing.hash)
+                    {
                         continue 'items;
                     }
                     if !already_open.contains(&prior.path) {
