@@ -1882,9 +1882,10 @@ fn reused_label_does_not_transfer_decision_authority() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _guard = runtime.enter();
     repo_fixture(&w);
+    let glossary = "02_Domain/test/CONTEXT.md";
     put(
         &w,
-        "02_Domain/test/CONTEXT.md",
+        glossary,
         json!({"id":"LANG-test","type":"glossary","context":"test","title":"Test","language":"en"}),
         "# Test",
     );
@@ -1918,8 +1919,20 @@ fn reused_label_does_not_transfer_decision_authority() {
     plan("PLAN-LEGACY", dec, false);
     workspace::atomic_write(&w.path(dec).unwrap(), before.as_bytes()).unwrap();
     plan("PLAN-1", dec, true);
-    review_save(&w, brd, &v1.replace("^first", "^changed"), &[evd], true);
-    review_save(&w, brd, &v1.replace("Print", "Reprint"), &[evd], true);
+    review_save(
+        &w,
+        brd,
+        &v1.replace("^first", "^changed"),
+        &[evd, glossary],
+        true,
+    );
+    review_save(
+        &w,
+        brd,
+        &v1.replace("Print", "Reprint"),
+        &[evd, glossary],
+        true,
+    );
     plan("PLAN-2", dec, false);
     assert_eq!(w.read(dec).unwrap(), before);
     let r = Records::load(&w).unwrap();
@@ -1979,7 +1992,13 @@ fn reused_label_does_not_transfer_decision_authority() {
     );
 
     workspace::atomic_write(&w.path(obs).unwrap(), evidence.as_bytes()).unwrap();
-    review_save(&w, brd, &v1.replace("Print", "Export"), &[evd], true);
+    review_save(
+        &w,
+        brd,
+        &v1.replace("Print", "Export"),
+        &[evd, glossary],
+        true,
+    );
     plan("PLAN-4", &saved.path, false);
     scoped_plan("PLAN-REVISED", &whole.path, "BRD-1", false);
     let renewed = approve("DEC-RENEWED", "BRD-1", "OBS");

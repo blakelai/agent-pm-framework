@@ -46,6 +46,7 @@ async fn server(script: Vec<String>) -> (Config, Script, tokio::task::JoinHandle
             for (token, pointer) in [
                 ("EVD_HASH", "/reports/0/sha256"),
                 ("PARENT_HASH", "/sha256"),
+                ("TERMS_HASH", "/sha256"),
             ] {
                 if reply.contains(token) {
                     let pin = request["messages"]
@@ -54,6 +55,9 @@ async fn server(script: Vec<String>) -> (Config, Script, tokio::task::JoinHandle
                         .iter()
                         .rev()
                         .take_while(|m| m["role"] == "tool")
+                        .filter(|m| {
+                            (token == "TERMS_HASH") == (m["tool_call_id"] == "inspect-terms")
+                        })
                         .filter_map(|m| serde_json::from_str::<Value>(m["content"].as_str()?).ok())
                         .find_map(|m| m.pointer(pointer)?.as_str().map(str::to_owned))
                         .expect("Expected a current pin from the preceding tools");
@@ -153,13 +157,6 @@ async fn chain_checks_actual_linked_files_citations_and_unperformed_semantic_rev
         };
         let content = pm_agent::workspace::note(meta, body).unwrap();
         let path = format!("{folder}/{id}.md");
-        if let Some(prior) = predecessors.last() {
-            script.push(message(vec![call(
-                "inspect-parent",
-                "read_document",
-                json!({"path":prior}),
-            )]));
-        }
         scripted_write(
             &mut script,
             &mut predecessors,
@@ -210,7 +207,6 @@ async fn chain_checks_actual_linked_files_citations_and_unperformed_semantic_rev
 fn staged_script(w: &Workspace) -> Vec<String> {
     let citation = json!({"path":"01_Sources/Assets/interview.txt","sha256":hash(w.read("01_Sources/Assets/interview.txt").unwrap().as_bytes())});
     let mut script = vec![];
-    let mut previous: Option<String> = None;
     let mut predecessors = Vec::new();
     for (id, kind, folder, parents) in [
         ("LANG-EVAL", "glossary", "02_Domain", json!([])),
@@ -225,13 +221,6 @@ fn staged_script(w: &Workspace) -> Vec<String> {
         ("PBI-EVAL", "pbi", "05_Backlog", json!(["PRD-EVAL"])),
     ] {
         script.push(read_interview());
-        if let Some(path) = &previous {
-            script.push(message(vec![call(
-                "read-upstream",
-                "read_document",
-                json!({"path":path}),
-            )]));
-        }
         let mut meta = json!({"id":id,"type":kind,"title":"Synthetic draft","language":"en","doc_status":"draft","version":1,"parents":parents,"contexts":["Access"],"owner":null});
         if kind == "glossary" {
             meta["context"] = json!("Access");
@@ -270,7 +259,6 @@ fn staged_script(w: &Workspace) -> Vec<String> {
             json!({"command":"validate","args":[]}),
         )]));
         script.push(message(vec![]));
-        previous = Some(document);
     }
     script.push(read_interview());
     for command in ["validate", "coverage"] {
@@ -891,10 +879,22 @@ fn scripted_write(
     content: &str,
 ) {
     let mut citations = vec![interview.clone()];
+    let mut checked = vec![interview["path"].as_str().unwrap().to_owned()];
+    let mut reads = vec![];
+    if id != "LANG-EVAL" {
+        let terms = "02_Domain/LANG-EVAL.md";
+        reads.push(call(
+            "inspect-terms",
+            "read_document",
+            json!({"path":terms}),
+        ));
+        citations.push(json!({"path":terms,"sha256":"TERMS_HASH"}));
+        checked.push(terms.into());
+    }
     if let Some(path) = predecessors.last() {
+        reads.push(call("read-upstream", "read_document", json!({"path":path})));
         citations.push(json!({"path":path,"sha256":"PARENT_HASH"}));
     }
-    let mut checked = vec![interview["path"].as_str().unwrap().to_owned()];
     checked.extend(predecessors.iter().cloned());
     // Use the registered copy of the interview as the original behind the EVD.
     if matches!(id, "PRD-EVAL" | "REQ-EVAL") {
@@ -909,18 +909,12 @@ fn scripted_write(
             .iter()
             .find(|d| d.kind == "source" && d.metadata["sha256"] == interview["sha256"])
             .unwrap();
-        let mut capture = call(
+        let capture = call(
             "claim",
             "pm",
             json!({"command":"evidence","args":["--id",claim,"--source",source.id,"--locator","line 1","--claim","Access requests last 1 through 7 days."]}),
         );
-        capture["index"] = json!(1);
-        let read = call(
-            "inspect-prd",
-            "read_document",
-            json!({"path":predecessors.last().unwrap()}),
-        );
-        *script.last_mut().unwrap() = message(vec![read, capture]);
+        reads.push(capture);
         let evd_path = format!("01_Sources/Evidence/{claim}.md");
         for (path, sha) in [
             (evd_path.as_str(), json!("EVD_HASH")),
@@ -935,6 +929,12 @@ fn scripted_write(
                 predecessors.push(path.into());
             }
         }
+    }
+    if !reads.is_empty() {
+        for (index, read) in reads.iter_mut().enumerate() {
+            read["index"] = json!(index);
+        }
+        script.push(message(reads));
     }
     script.push(message(vec![call(
         id,

@@ -446,6 +446,21 @@ pub(crate) fn glossary_for<'a>(records: &'a Records, name: &str) -> Result<Optio
     Ok(first)
 }
 
+/// Declared terminology is a direct basis. Reject any conflicting pin
+/// even when another citation supplies the current hash.
+pub(crate) fn glossary_pinned(doc: &Document, pins: &[Value]) -> Result<bool> {
+    let mut supplied = false;
+    for pin in pins.iter().filter(|p| p["path"] == doc.path) {
+        ensure!(
+            pin["sha256"] == doc.hash,
+            "Glossary changed: {}. Reread and cite the current glossary.",
+            doc.path
+        );
+        supplied = true;
+    }
+    Ok(supplied)
+}
+
 #[derive(Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DraftField {

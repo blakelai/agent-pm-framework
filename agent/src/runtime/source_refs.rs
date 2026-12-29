@@ -181,9 +181,14 @@ pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Resu
     }
     for name in d.metadata["contexts"].as_array().into_iter().flatten() {
         let name = name.as_str().context("Invalid contexts entry")?;
-        if crate::validation::glossary_for(&records, name)?.is_none() {
+        let Some(doc) = crate::validation::glossary_for(&records, name)? else {
             return Ok(Some(
                 json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"CONTEXT","instruction":format!("Unknown context {name}. Read CONTEXT-MAP.md and use an existing glossary context ID or leave contexts empty for partial work.")}),
+            ));
+        };
+        if !crate::validation::glossary_pinned(doc, citations)? {
+            return Ok(Some(
+                json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"GLOSSARY_PIN_REQUIRED","context":name,"missing_citation":{"path":doc.path,"sha256":doc.hash},"instruction":"Read the applicable glossary and include its exact current pin in write_draft citations."}),
             ));
         }
     }
@@ -403,4 +408,17 @@ pub(super) fn archive_context<'a>(
         include_str!("../../resources/prompts/task/archive.md"),
         archives = serde_json::to_string(&archives)?
     ))
+}
+
+pub(super) fn report_readiness(w: &Workspace, packet: &grounding::Packet, value: &mut Value) {
+    if let Ok(d) = crate::records::parse_document(&packet.path, &packet.candidate)
+        && matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
+        && let Ok(records) = crate::records::Records::for_edit(w)
+    {
+        let gaps = crate::validation::draft_gaps(&records, &d);
+        if !gaps.is_empty() {
+            value["readiness"] =
+                json!({"stage":"downstream","status":"partial","path":packet.path,"gaps":gaps});
+        }
+    }
 }

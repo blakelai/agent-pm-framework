@@ -2146,6 +2146,7 @@ impl Runtime {
                     }
                 }
                 let mut gate = None;
+                let mut revision_feedback = None;
                 let mut provisional_identity = None;
                 ensure!(
                     !attempted_decision_write || !estimate_command(&args),
@@ -2269,10 +2270,16 @@ impl Runtime {
                             source_refs::metadata_feedback(&self.workspace, &args, text)
                                 .unwrap_or_else(|error| Some(json!({"error":error.to_string()})))
                     {
-                        record_tool(&mut s.history, &call, &feedback.to_string());
-                        s.pending.remove(0);
-                        self.save(s)?;
-                        continue;
+                        // Existing candidates must first pass the normal predecessor,
+                        // effective-byte and review receipt checks below.
+                        if args["expected_hash"].is_string() {
+                            revision_feedback = Some(feedback);
+                        } else {
+                            record_tool(&mut s.history, &call, &feedback.to_string());
+                            s.pending.remove(0);
+                            self.save(s)?;
+                            continue;
+                        }
                     }
                     if !blocked.is_empty() {
                         let first_discussion = self.interactive_chat
@@ -2496,7 +2503,22 @@ impl Runtime {
                         } else {
                             "draft_revalidation_required"
                         };
-                        record_tool(&mut s.history,&call,&json!({"status":status,"path":packet.path,"sha256":packet.candidate_sha256,"instruction":include_str!("../resources/prompts/task/unchanged.md")}).to_string());
+                        let mut result = json!({"status":status,"path":packet.path,"sha256":packet.candidate_sha256,"instruction":include_str!("../resources/prompts/task/unchanged.md")});
+                        source_refs::report_readiness(&self.workspace, &packet, &mut result);
+                        if let Some(feedback) = revision_feedback {
+                            for key in ["possible_evidence", "missing_citation"] {
+                                if let Some(hint) = feedback.get(key) {
+                                    result["readiness"][key] = hint.clone();
+                                }
+                            }
+                        }
+                        record_tool(&mut s.history, &call, &result.to_string());
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
+                    }
+                    if let Some(feedback) = revision_feedback {
+                        record_tool(&mut s.history, &call, &feedback.to_string());
                         s.pending.remove(0);
                         self.save(s)?;
                         continue;
@@ -3007,16 +3029,8 @@ impl Runtime {
                     {
                         value["sizing_check"] = check;
                     }
-                    if let Some(packet) = &reviewed_write
-                        && let Ok(d) =
-                            crate::records::parse_document(&packet.path, &packet.candidate)
-                        && matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
-                        && let Ok(records) = crate::records::Records::for_edit(&self.workspace)
-                    {
-                        let gaps = crate::validation::draft_gaps(&records, &d);
-                        if !gaps.is_empty() {
-                            value["readiness"] = json!({"stage":"downstream","status":"partial","path":packet.path,"gaps":gaps});
-                        }
+                    if let Some(packet) = &reviewed_write {
+                        source_refs::report_readiness(&self.workspace, packet, &mut value);
                     }
                     value["native_revision"] = json!(true);
                     value["arguments_sha256"] = json!(hash(&serde_json::to_vec(&args)?));

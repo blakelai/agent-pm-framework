@@ -9880,12 +9880,20 @@ async fn mixed_conditional_plan_exhausts_review_then_separate_unknown_saves_once
 #[tokio::test]
 async fn held_scope_preflight_then_one_targeted_repair() {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
-        review_discussion(Discussion::Held(protocol), false, false, false).await;
+        for evidence_only in [false, true] {
+            review_discussion(
+                Discussion::Held(protocol.clone(), evidence_only),
+                false,
+                false,
+                false,
+            )
+            .await;
+        }
     }
 }
 
 enum Discussion {
-    Held(Protocol),
+    Held(Protocol, bool),
     Mixed,
     Automatic,
     UnrelatedUnknown(bool),
@@ -9896,13 +9904,13 @@ enum Discussion {
 }
 
 async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, narrative: bool) {
-    let replay = matches!(mode, Discussion::Held(_));
+    let replay = matches!(mode, Discussion::Held(..));
     let protocol = match &mode {
-        Discussion::Held(p) => p.clone(),
+        Discussion::Held(p, _) => p.clone(),
         _ => Protocol::ChatCompletions,
     };
     let chat = |text: &str, calls| fixture_reply(&protocol, text, calls);
-    let new = matches!(mode, Discussion::Standalone | Discussion::Held(_));
+    let new = matches!(mode, Discussion::Standalone | Discussion::Held(..));
     let first_pair = matches!(
         mode,
         Discussion::Automatic
@@ -10584,9 +10592,31 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 review["assessments"][i]["applies_decisions"] = Value::Null;
             }
         }
+        let mut duplicate = args.clone();
+        duplicate["content"] = json!(format!(
+            "{candidate}\nDelivery order? APPROVED, deploy enrollment first. [[{held}]]\n"
+        ));
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "duplicate", "write_draft", duplicate)]),
+            chat("Revise.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let s = load();
+        let feedback = evidence_result(&s, "duplicate");
+        assert_eq!(feedback["status"], "revision_required", "{feedback}");
+        assert_eq!(feedback["holds"][0]["linked_scope_units"], json!([3, 4]));
+        assert!(
+            s.draft_reviews.is_empty()
+                && s.draft_preview.is_none()
+                && !w.path(plan).unwrap().exists()
+        );
         let mut conflated = review.clone();
-        conflated["assessments"][2] = review["assessments"][1].clone();
-        conflated["assessments"][2]["unit_id"] = json!(3);
+        if matches!(mode, Discussion::Held(_, true)) {
+            conflated["assessments"][2]["evidence"] = review["assessments"][1]["evidence"].clone();
+        } else {
+            conflated["assessments"][2] = review["assessments"][1].clone();
+            conflated["assessments"][2]["unit_id"] = json!(3);
+        }
         queue.lock().unwrap().extend([
             chat("", vec![call(0, "exact", "write_draft", args)]),
             chat(
@@ -16710,6 +16740,46 @@ impl DecisionFixture<'_> {
         } else {
             decision_dependencies(self.w, &mut args, &mut review).await;
         }
+        // A selected create or revision must show the same glossary to Review
+        // as an ordinary write. Continue with the original task after repair.
+        let glossary = "02_Domain/test/CONTEXT.md";
+        for (tag, stale) in [("missing-glossary", false), ("stale-glossary", true)] {
+            let mut bad = args.clone();
+            let citations = bad["citations"].as_array_mut().unwrap();
+            let index = citations
+                .iter()
+                .position(|c| c["path"] == glossary)
+                .unwrap();
+            if stale {
+                citations[index]["sha256"] = json!("0".repeat(64));
+            } else {
+                citations.remove(index);
+            }
+            let count = self.observed.lock().unwrap().len();
+            self.queue.lock().unwrap().push_back(fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, tag, "write_draft", bad)],
+            ));
+            let blocked = self.chat(&[], true).await;
+            assert_eq!(self.observed.lock().unwrap().len(), count + 1);
+            assert_eq!(blocked["task"]["id"], paused["task"]["id"]);
+            let readiness = &blocked["task"]["readiness"];
+            if stale {
+                assert_eq!(readiness["state"], "unsupported", "{readiness}");
+                assert!(
+                    readiness["next"].as_str().unwrap().contains(glossary),
+                    "{readiness}"
+                );
+            } else {
+                assert_eq!(readiness["state"], "needs_preparation", "{readiness}");
+                assert_eq!(
+                    readiness["gaps"],
+                    json!([format!("glossary citation {glossary}")])
+                );
+            }
+            assert_eq!(self.w.read(path).ok(), before);
+        }
         if before.is_none() {
             let unrelated = "04_Requirements/BRD-UNRELATED.md";
             let gap=note(json!({"id":"BRD-UNRELATED","type":"brd","title":"Separate work","language":"en","version":1,"contexts":["absent"],"doc_status":"draft"}),"# Separate work").unwrap();
@@ -19651,6 +19721,121 @@ fn evidence_result(s: &Session, id: &str) -> Value {
 }
 
 #[tokio::test]
+async fn unchanged_partial_brd_keeps_review_credit_when_a_claim_becomes_available() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let src = "01_Sources/Assets/brief.md";
+        let fact = "Show the existing code.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        register_fixture_source(&w, src);
+        let path = "04_Requirements/BRD-ENTRY.md";
+        let content=note(json!({"id":"BRD-ENTRY","type":"brd","language":"en","title":"Registration","doc_status":"draft","evidence":[]}),&format!("# Registration\n\n{fact}")).unwrap();
+        let mut review = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+        }
+        let submit = |id, expected: Value, text: &str| {
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(
+                    0,
+                    id,
+                    "write_draft",
+                    json!({"path":path,"expected_hash":expected,"content":text,"citations":[{"path":src,"sha256":hash(fact.as_bytes())}]}),
+                )],
+            )
+        };
+        let done = || fixture_reply(&protocol, "Checked.", vec![]);
+        let (url, queue, _, server) = server(vec![
+            submit("initial", Value::Null, &content),
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ),
+            done(),
+        ])
+        .await;
+        atomic_write(
+            &w.path(".pm-agent/config.toml").unwrap(),
+            toml::to_string(&config(url, protocol.clone()))
+                .unwrap()
+                .as_bytes(),
+        )
+        .unwrap();
+        let out = chat_json_output(
+            json_chat(&w)
+                .arg("Draft registration.")
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "completed",
+        );
+        let sid = out.last().unwrap()["session_id"].as_str().unwrap();
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let load = || store.load::<Session>(sid).unwrap();
+        assert_eq!(evidence_result(&load(), "initial")["status"], "draft_saved");
+        let previous = w.read(path).unwrap();
+        let sha = json!(hash(previous.as_bytes()));
+        let evd = fixture_evidence(&w, src, fact).await;
+        queue.lock().unwrap().extend([
+            submit("same", sha.clone(), &content),
+            submit("stale", json!("0".repeat(64)), &content),
+            submit(
+                "edited",
+                sha.clone(),
+                &content.replace("# Registration", "# Enrollment"),
+            ),
+            done(),
+        ]);
+        chat_json_output(
+            json_chat(&w)
+                .args(["--session", sid, "Check draft."])
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "completed",
+        );
+        let s = load();
+        let same = evidence_result(&s, "same");
+        assert_eq!(same["status"], "draft_unchanged", "{same}");
+        assert_eq!(same["readiness"]["status"], "partial");
+        assert_eq!(same["readiness"]["possible_evidence"][0]["path"], evd);
+        let stale = evidence_result(&s, "stale");
+        assert!(stale["error"].is_string(), "{stale}");
+        assert_eq!(evidence_result(&s, "edited")["status"], "revision_required");
+        assert_eq!(s.draft_reviews.len(), 1);
+        queue
+            .lock()
+            .unwrap()
+            .extend([submit("unverified", sha, &content), done()]);
+        let out = chat_json_output(
+            json_chat(&w)
+                .arg("Check separately.")
+                .output()
+                .await
+                .unwrap(),
+            0,
+            "completed",
+        );
+        let fresh = store
+            .load::<Session>(out.last().unwrap()["session_id"].as_str().unwrap())
+            .unwrap();
+        assert!(fresh.draft_reviews.is_empty());
+        assert_eq!(
+            evidence_result(&fresh, "unverified")["status"],
+            "draft_revalidation_required"
+        );
+        assert_eq!(w.read(path).unwrap(), previous);
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
         let (_dir, w) = fixture();
@@ -21020,19 +21205,19 @@ async fn reviewed_product_chain_requires_explicit_links_for_draft_claims() {
             (
                 prd,
                 json!({"id":"PRD-REG","type":"prd","parents":["BRD-REG"],"evidence":["EVD-REG"]}),
-                vec![brd, evd, src],
+                vec![brd, evd, src, glossary],
                 vec![brd, src, evd, glossary],
             ),
             (
                 req,
                 json!({"id":"REQ-REG","type":"requirement","requirement_kind":"FR","parents":["PRD-REG"],"evidence":["EVD-REG"]}),
-                vec![prd, evd, src],
+                vec![prd, evd, src, glossary],
                 vec![prd, brd, src, evd, glossary],
             ),
             (
                 pbi,
                 json!({"id":"PBI-REG","type":"pbi","work_type":"feature","delivery_status":"proposed","satisfies":["REQ-REG"]}),
-                vec![req],
+                vec![req, glossary],
                 vec![req, prd, brd, src, evd, glossary],
             ),
             (
@@ -21060,8 +21245,11 @@ async fn reviewed_product_chain_requires_explicit_links_for_draft_claims() {
                 let text = note(incomplete, &format!("# Enrollment\n\n{body}")).unwrap();
                 let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
                 for (call_id, pins) in [
-                    ("parent-only", json!([pin(brd)])),
-                    ("extra-citation", json!([pin(brd), pin(evd), pin(src)])),
+                    ("parent-only", json!([pin(brd), pin(glossary)])),
+                    (
+                        "extra-citation",
+                        json!([pin(brd), pin(evd), pin(src), pin(glossary)]),
+                    ),
                 ] {
                     queue.lock().unwrap().push_back(reply("",vec![call(0,call_id,"write_draft",json!({"path":prd,"expected_hash":null,"content":text,"citations":pins}))]));
                 }
@@ -21095,6 +21283,36 @@ async fn reviewed_product_chain_requires_explicit_links_for_draft_claims() {
                 .iter()
                 .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
                 .collect();
+            if path == brd {
+                let mut stale = pins.clone();
+                stale[2]["sha256"] = json!("0".repeat(64));
+                for (tag, refs) in [
+                    ("missing-terms", pins[..2].to_vec()),
+                    ("stale-terms", stale),
+                ] {
+                    queue.lock().unwrap().push_back(reply("",vec![call(0,tag,"write_draft",json!({"path":path,"expected_hash":null,"content":content,"citations":refs}))]));
+                }
+                queue
+                    .lock()
+                    .unwrap()
+                    .push_back(reply("Read glossary.", vec![]));
+                let out = chat_json_output(
+                    json_chat(&w).arg("Draft BRD.").output().await.unwrap(),
+                    0,
+                    "completed",
+                );
+                let sid = out.last().unwrap()["session_id"].as_str().unwrap();
+                let store =
+                    store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+                let s = store.load::<Session>(sid).unwrap();
+                assert!(s.draft_reviews.is_empty() && !w.path(path).unwrap().exists());
+                let missing = evidence_result(&s, "missing-terms");
+                assert_eq!(missing["code"], "GLOSSARY_PIN_REQUIRED", "{missing}");
+                assert_eq!(missing["missing_citation"], pins[2]);
+                let stale = evidence_result(&s, "stale-terms");
+                assert!(stale.to_string().contains(glossary), "{stale}");
+                session = Some(sid.to_owned());
+            }
             let mut review = json!({"decision":"supported","checked_sources":checked,"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
             if protocol == Protocol::Responses {
                 review["decision_impact"] = Value::Null;

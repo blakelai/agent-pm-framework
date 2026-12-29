@@ -103,6 +103,10 @@ pub struct PlanHold {
     scope: String,
     linked_scope_units: Vec<usize>,
     required_classification: Classification,
+    // The historical contract required one witness per Question. Keep
+    // those packets byte-identical for completed receipt replay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    require_empty_evidence_per_unit: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -639,6 +643,26 @@ impl Packet {
             .chain(&self.archive_pins)
     }
 
+    fn require_context_pins(
+        records: &crate::records::Records,
+        meta: &Value,
+        citations: &[Value],
+    ) -> Result<()> {
+        for name in meta["contexts"].as_array().into_iter().flatten() {
+            let doc = crate::validation::glossary_for(
+                records,
+                name.as_str().context("Invalid glossary context")?,
+            )?
+            .context("Unrecognized glossary context")?;
+            ensure!(
+                crate::validation::glossary_pinned(doc, citations)?,
+                "Pin the applicable glossary record {}",
+                doc.path
+            );
+        }
+        Ok(())
+    }
+
     pub fn prepare(w: &Workspace, args: &Value) -> Result<Self> {
         let (meta, _) = parse_note(tools::string(args, "content")?)?;
         ensure!(
@@ -653,6 +677,20 @@ impl Packet {
             args["expected_hash"].as_str(),
             args["citations"].as_array().context("Missing citations")?,
         )?;
+        // Also recheck when applying previews created before this contract.
+        // A byte-identical retry cannot commit and keeps its recorded basis.
+        if matches!(
+            meta["type"].as_str(),
+            Some("brd" | "prd" | "requirement" | "pbi")
+        ) && meta["contexts"].as_array().is_some_and(|a| !a.is_empty())
+            && args["expected_hash"] != hash(candidate.as_bytes())
+        {
+            Self::require_context_pins(
+                &crate::records::Records::for_edit(w)?,
+                &meta,
+                args["citations"].as_array().context("Missing citations")?,
+            )?;
+        }
         Self::from_candidate(w, args, candidate)
     }
 
@@ -917,18 +955,7 @@ impl Packet {
                 doc.path
             );
         }
-        for name in meta["contexts"].as_array().into_iter().flatten() {
-            let doc = crate::validation::glossary_for(
-                &records,
-                name.as_str().context("Invalid glossary context")?,
-            )?
-            .context("Unrecognized glossary context")?;
-            ensure!(
-                pinned(&doc.path),
-                "Pin the applicable glossary record {}",
-                doc.path
-            );
-        }
+        Self::require_context_pins(&records, &meta, citations)?;
         for (key, value) in meta.as_object().context("Invalid metadata")? {
             if (standalone
                 && matches!(
@@ -2064,21 +2091,34 @@ impl std::fmt::Display for MissingScopes {
 impl std::error::Error for MissingScopes {}
 impl MissingScopes {
     pub(crate) fn feedback(&self, path: &str) -> Value {
-        json!({"status":"revision_required","code":"PLAN_HOLD_SCOPE","path":path,"stage":"before_review","field":"body","holds":self.0,"instruction":"Resubmit write_draft. For each missing hold put the exact scope outside a visible [[path]] link on a separate unresolved line. Keep independent supported claims separate."})
+        json!({"status":"revision_required","code":"PLAN_HOLD_SCOPE","path":path,"stage":"before_review","field":"body","holds":self.0,"instruction":"Resubmit write_draft. For each listed hold use exactly one unresolved line containing the exact scope outside a visible [[path]] link. Remove duplicate or conflicting assertions. Keep independent supported claims on separate lines."})
     }
 }
 
 fn missing_unknown(holds: &[PlanHold], review: &Review) -> Vec<usize> {
-    holds
-        .iter()
-        .filter(|hold| {
-            !review.assessments.iter().any(|a| {
+    let mut missing = vec![];
+    for hold in holds {
+        if !hold.require_empty_evidence_per_unit {
+            if !review.assessments.iter().any(|a| {
                 a.classification == Classification::Unknown
                     && hold.linked_scope_units.contains(&a.unit_id)
-            })
-        })
-        .flat_map(|h| h.linked_scope_units.iter().copied())
-        .collect()
+            }) {
+                missing.extend_from_slice(&hold.linked_scope_units);
+            }
+            continue;
+        }
+        for &id in &hold.linked_scope_units {
+            if !review.assessments.iter().any(|a| {
+                a.unit_id == id
+                    && a.classification == Classification::Unknown
+                    && a.evidence.is_empty()
+                    && a.applies_decisions.is_empty()
+            }) {
+                missing.push(id);
+            }
+        }
+    }
+    missing
 }
 
 pub(crate) fn check_plan_holds(
@@ -2253,6 +2293,7 @@ fn deferred_units(
                 scope,
                 linked_scope_units,
                 required_classification: Classification::Unknown,
+                require_empty_evidence_per_unit: true,
             });
         } else if let Some(units) = linked.get(&source.path) {
             if units.is_disjoint(&unknown) {
@@ -2272,7 +2313,10 @@ fn deferred_units(
     }
     let missing: Vec<_> = holds
         .iter()
-        .filter(|h| h.linked_scope_units.is_empty())
+        // A second rendering may be an assertion about the very same
+        // decision. Require the author to separate the claims instead of
+        // asking the reviewer to relabel conflicting prose as unknown.
+        .filter(|h| h.linked_scope_units.len() != 1)
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -3003,7 +3047,14 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
     if let Some(error) = partial_overlap {
         return Err(error.into());
     }
-    if standalone && !packet.plan_holds.is_empty() {
+    // A validated author-revision finding on a mixed line must reach the
+    // author. It grants no support and must not trigger relabelling.
+    let author_revision = matches!(review.decision, Decision::ReviseDraft)
+        && packet
+            .plan_holds
+            .iter()
+            .all(|h| h.require_empty_evidence_per_unit);
+    if standalone && !packet.plan_holds.is_empty() && !author_revision {
         let missing = missing_unknown(&packet.plan_holds, &review);
         if !missing.is_empty() {
             return Err(ContractConflict::HeldPlan(missing).into());
@@ -3281,7 +3332,41 @@ mod first_discussion_replay {
                 }
                 input["assessments"][i] = row;
             }
-            let accepted = format.decode(&packet, input).unwrap();
+            let accepted = format.decode(&packet, input.clone()).unwrap();
+            let mut mixed = input.clone();
+            mixed["decision"] = json!("revise_draft");
+            mixed["assessments"][8]["classification"] = json!("needs_clarification");
+            mixed["findings"] = json!([{"unit_id":9,"reason":"Separate the unsupported assertion.","decision_impact":"wording"}]);
+            if !format.legacy() {
+                for key in ["question", "suggestion", "deferred_until"] {
+                    mixed["findings"][0][key] = Value::Null;
+                }
+            }
+            assert!(matches!(
+                format.decode(&packet, mixed).unwrap().decision,
+                Decision::ReviseDraft
+            ));
+            let mut double = packet.plan_holds.clone();
+            double[0].linked_scope_units.push(2);
+            assert_eq!(missing_unknown(&double, &accepted), vec![2]);
+            input["assessments"][8]["evidence"] = input["assessments"][1]["evidence"].clone();
+            let error = format.decode(&packet, input.clone()).unwrap_err();
+            assert!(
+                matches!(error.downcast_ref::<ContractConflict>(), Some(ContractConflict::HeldPlan(ids)) if ids == &[9]),
+                "{error}"
+            );
+            let mut historical = packet.clone();
+            for hold in &mut historical.plan_holds {
+                hold.require_empty_evidence_per_unit = false;
+            }
+            let bytes = serde_json::to_string(&historical).unwrap();
+            assert!(!bytes.contains("require_empty_evidence_per_unit"));
+            let restored: Packet = serde_json::from_str(&bytes).unwrap();
+            assert_eq!(
+                restored.fingerprint().unwrap(),
+                historical.fingerprint().unwrap()
+            );
+            format.decode(&restored, input).unwrap();
             check_plan_holds(&packet, &accepted, |_| None).unwrap();
             assert_eq!(accepted.assessments[1].applies_decisions.len(), 1);
         }

@@ -221,13 +221,7 @@ impl decision_draft::Selection {
                 gaps.push(format!("context {name}"));
                 continue;
             };
-            let mut supplied = pins.iter().filter(|p| p["path"] == doc.path).peekable();
-            ensure!(
-                !supplied.clone().any(|p| p["sha256"] != doc.hash),
-                "Glossary changed: {}",
-                doc.path
-            );
-            if supplied.peek().is_none() {
+            if !validation::glossary_pinned(doc, pins)? {
                 gaps.push(format!("glossary citation {}", doc.path));
             }
         }
