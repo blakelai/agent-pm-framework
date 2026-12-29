@@ -473,16 +473,7 @@ pub(crate) fn facts_for(records: &Records, pbi: &Document, usage: ProofUse) -> R
 /// Bind a newly accepted scoped decision to the version the operator saw.
 /// Existing draft pins must still match. Never refresh them implicitly.
 pub(crate) fn freeze_decision(r: &Records, d: &mut Document) -> Result<bool> {
-    if d.metadata["workflow_status"] != "accepted"
-        || !d.metadata["affected_records"]
-            .as_array()
-            .is_some_and(|links| {
-                links
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|s| resolver::locator(s).is_some())
-            })
-    {
+    if d.metadata["workflow_status"] != "accepted" {
         return Ok(false);
     }
     let mut pins = BTreeMap::new();
@@ -541,6 +532,19 @@ pub(crate) fn scope_links<'a>(
         .map(|v| {
             let raw = v.as_str().context("Invalid reference")?;
             let (target, anchor, _) = resolver::resolved_edge(r, d, relation, raw, recorded)?;
+            // Historical navigation can describe an unverified decision. Only
+            // an exact acceptance-time match can support a new action.
+            if !recorded
+                && d.kind == "decision"
+                && matches!(relation, Relation::Affected | Relation::DecisionEvidence)
+            {
+                anyhow::ensure!(
+                    resolver::pin(d, target)? == Pin::Current,
+                    "Reassess {}. Missing or changed decision input at {}",
+                    d.path,
+                    target.path
+                );
+            }
             if relation == Relation::Affected {
                 anyhow::ensure!(
                     target.id != d.id

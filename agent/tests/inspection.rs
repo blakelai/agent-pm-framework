@@ -16,6 +16,9 @@ fn put(w: &Workspace, path: &str, meta: Value, body: &str) {
     )
     .unwrap();
 }
+fn confirmed_inputs(w: &Workspace, scope: &str, proof: &str) -> Value {
+    Value::Array([scope,proof].into_iter().map(|path|json!({"resource":path,"sha256":workspace::hash(w.read(path).unwrap().as_bytes())})).collect())
+}
 fn fixture() -> (tempfile::TempDir, Workspace) {
     let dir = tempfile::tempdir().unwrap();
     workspace::atomic_write(
@@ -1359,7 +1362,7 @@ fn reviewed_draft_contract_matches_review_and_save() {
         put(
             &w,
             path,
-            json!({"type":"decision","id":id,"workflow_status":"accepted","decision_evidence":["00_Governance/Project.md"],"decided_by":"Operator","decided_at":"2026-10-02T09:00:00Z","affected_records":[affected]}),
+            json!({"type":"decision","id":id,"workflow_status":"accepted","decision_evidence":["00_Governance/Project.md"],"decided_by":"Operator","decided_at":"2026-10-02T09:00:00Z","affected_records":[affected],"sources":confirmed_inputs(&w,affected,"00_Governance/Project.md")}),
             "# Confirmed",
         );
     }
@@ -1586,7 +1589,7 @@ fn scoped_decision_and_upstream_block_replacement() {
         put(
             &w,
             &dec,
-            json!({"id":format!("DEC-{key}"),"type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":[scope],"decision_evidence":[src]}),
+            json!({"id":format!("DEC-{key}"),"type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":[scope],"decision_evidence":[src],"sources":confirmed_inputs(&w,brd,src)}),
             "# Decision",
         );
         let draft=workspace::note(json!({"id":format!("PLAN-{key}"),"type":"plan","language":"en","doc_status":"draft","title":"Plan","parents":["BRD-1#^first"],"basis":[dec]}),"# Plan").unwrap();
@@ -1837,6 +1840,14 @@ fn decision_draft_checks_supplied_scope_before_review_and_save() {
         let content=workspace::note(json!({"id":"DEC-ONE","type":"decision","language":"en","title":"Scope","workflow_status":"draft","doc_status":"draft","affected_records":scope}),"# Draft").unwrap();
         review_save(&w, path, &content, &[brd], valid);
     }
+    let forbidden=workspace::note(json!({"id":"DEC-AUTO","type":"decision","language":"en","title":"Scope","workflow_status":"accepted","doc_status":"draft","affected_records":["BRD-1"],"decision_evidence":["00_Governance/Project.md"],"decided_by":"Operator","decided_at":"2026-10-03T09:00:00Z"}),"# Cannot approve by draft").unwrap();
+    review_save(
+        &w,
+        "07_Decisions/DEC-AUTO.md",
+        &forbidden,
+        &[brd, "00_Governance/Project.md"],
+        false,
+    );
     let mut d = records::read(&w, path).unwrap();
     d.metadata["affected_records"] =
         json!(["BRD-1#^first", "[[04_Requirements/BRD-1#^first|same]]"]);
@@ -1886,12 +1897,12 @@ fn reused_label_does_not_transfer_decision_authority() {
     put(
         &w,
         dec,
-        json!({"id":"DEC-1","type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":["[[BRD-1#^first|print]]"],"decision_evidence":[src]}),
+        json!({"id":"DEC-1","type":"decision","workflow_status":"accepted","decided_by":"Pat","decided_at":"2026-10-02T09:00:00Z","affected_records":["[[BRD-1#^first|print]]"],"decision_evidence":[src],"sources":confirmed_inputs(&w,brd,src)}),
         "# Print",
     );
     let before = w.read(dec).unwrap();
-    let plan = |id: &str, basis: &str, ok: bool| {
-        let body=workspace::note(json!({"id":id,"type":"plan","language":"en","doc_status":"draft","title":"Plan","parents":["BRD-1#^first"],"basis":[basis]}),"# Plan").unwrap();
+    let scoped_plan = |id: &str, basis: &str, scope: &str, ok: bool| {
+        let body=workspace::note(json!({"id":id,"type":"plan","language":"en","doc_status":"draft","title":"Plan","parents":[scope],"basis":[basis]}),"# Plan").unwrap();
         review_save(
             &w,
             &format!("09_Operations/{id}.md"),
@@ -1900,6 +1911,12 @@ fn reused_label_does_not_transfer_decision_authority() {
             ok,
         );
     };
+    let plan = |id: &str, basis: &str, ok| scoped_plan(id, basis, "BRD-1#^first", ok);
+    let mut legacy = records::read(&w, dec).unwrap().metadata;
+    legacy.as_object_mut().unwrap().remove("sources");
+    put(&w, dec, legacy, "# Print");
+    plan("PLAN-LEGACY", dec, false);
+    workspace::atomic_write(&w.path(dec).unwrap(), before.as_bytes()).unwrap();
     plan("PLAN-1", dec, true);
     review_save(&w, brd, &v1.replace("^first", "^changed"), &[evd], true);
     review_save(&w, brd, &v1.replace("Print", "Reprint"), &[evd], true);
@@ -1909,22 +1926,42 @@ fn reused_label_does_not_transfer_decision_authority() {
     let old = pm_agent::traceability::trace(&r, "DEC-1").unwrap();
     assert_eq!(old["status"], "review_required");
     assert_eq!(old["direct"][0]["retired"], true);
-    let mut edit = pm_agent::editing::Edit::create(&w, "decision").unwrap();
-    for (k, v) in [
-        ("id", "DEC-3"),
-        ("title", "Reprint"),
-        ("workflow_status", "accepted"),
-        ("decided_by", "Pat"),
-        ("decided_at", "2026-10-03T09:00:00Z"),
-        ("decision_evidence", src),
-        ("affected_records", "BRD-1#^first"),
-    ] {
-        edit.apply(&pm_agent::editing::Target::Property(k.into()), v)
+    let approve = |id: &str, scope: &str, evidence: &str| {
+        let mut edit = pm_agent::editing::Edit::create(&w, "decision").unwrap();
+        for (k, v) in [
+            ("id", id),
+            ("title", "Reprint"),
+            ("workflow_status", "accepted"),
+            ("decided_by", "Pat"),
+            ("decided_at", "2026-10-03T09:00:00Z"),
+            ("decision_evidence", evidence),
+            ("affected_records", scope),
+        ] {
+            edit.apply(&pm_agent::editing::Target::Property(k.into()), v)
+                .unwrap();
+        }
+        edit.apply(&pm_agent::editing::Target::Body, "# Reprint")
             .unwrap();
-    }
-    edit.apply(&pm_agent::editing::Target::Body, "# Reprint")
-        .unwrap();
-    let saved = edit.save(&w, &edit.preview(&w).unwrap()).unwrap();
+        edit.save(&w, &edit.preview(&w).unwrap()).unwrap()
+    };
+    let obs = "07_Decisions/OBS.md";
+    put(
+        &w,
+        obs,
+        json!({"id":"OBS","type":"reference","title":"Approval","language":"en"}),
+        "Approved ^e",
+    );
+    let whole = approve("DEC-WHOLE", "BRD-1", "OBS#^e");
+    scoped_plan("PLAN-WHOLE", &whole.path, "BRD-1", true);
+    plan("PLAN-NARROW", &whole.path, false);
+    let evidence = w.read(obs).unwrap();
+    workspace::atomic_write(
+        &w.path(obs).unwrap(),
+        evidence.replace("Approved", "Rescinded").as_bytes(),
+    )
+    .unwrap();
+    scoped_plan("PLAN-STALE", &whole.path, "BRD-1", false);
+    let saved = approve("DEC-3", "BRD-1#^first", src);
     plan("PLAN-3", &saved.path, true);
     let original = w.read(src).unwrap();
     workspace::atomic_write(
@@ -1941,6 +1978,10 @@ fn reused_label_does_not_transfer_decision_authority() {
             .any(|f| f.file == dec && f.code == "SOURCE_BLOCK_STALE")
     );
 
+    workspace::atomic_write(&w.path(obs).unwrap(), evidence.as_bytes()).unwrap();
     review_save(&w, brd, &v1.replace("Print", "Export"), &[evd], true);
     plan("PLAN-4", &saved.path, false);
+    scoped_plan("PLAN-REVISED", &whole.path, "BRD-1", false);
+    let renewed = approve("DEC-RENEWED", "BRD-1", "OBS");
+    scoped_plan("PLAN-RENEWED", &renewed.path, "BRD-1", true);
 }

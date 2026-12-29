@@ -2384,7 +2384,7 @@ fn authority_requires_exact_scope_time_and_frozen_observation() {
         put(
             &w,
             "07_Decisions/DEC-OK.md",
-            json!({"id":"DEC-OK","type":"decision","title":"Scope","language":"en","workflow_status":"accepted","decided_by":"Operator","decided_at":stamp,"decision_evidence":["OBS"],"affected_records":[affected]}),
+            json!({"id":"DEC-OK","type":"decision","title":"Scope","language":"en","workflow_status":"accepted","decided_by":"Operator","decided_at":stamp,"decision_evidence":["OBS"],"affected_records":[affected],"sources":[{"resource":obs,"sha256":records::read(&w,obs).unwrap().hash},{"resource":"05_Backlog/PBI-1.md","sha256":records::read(&w,"05_Backlog/PBI-1.md").unwrap().hash}]}),
         );
         let mut u = uat();
         u["decision_evidence"] = json!(["DEC-OK"]);
@@ -2656,4 +2656,144 @@ fn operator_decision_rejects_duplicate_canonical_scopes_before_publication() {
             assert_eq!(result.is_ok(), valid, "{state} {scope} {:?}", result.err());
         }
     }
+}
+
+fn approve_scope(w: &Workspace, id: &str, scope: &str, proof: &str) -> anyhow::Result<String> {
+    let mut e = draft(w, "decision", id);
+    for (key, value) in [
+        ("workflow_status", "accepted"),
+        ("decided_by", "Operator"),
+        ("decided_at", "2026-10-02T08:30:00Z"),
+        ("decision_evidence", proof),
+        ("affected_records", scope),
+    ] {
+        set(&mut e, key, value);
+    }
+    let preview = e.preview(w)?;
+    Ok(e.save(w, &preview)?.path)
+}
+
+#[test]
+fn accepted_decision_binds_each_target_and_observation_before_delivery() {
+    for anchored in [false, true] {
+        for evidence in ["OBS", "[[07_Decisions/OBS#^e|approval]]"] {
+            let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+            let pbi = "05_Backlog/PBI-1.md";
+            let obs = "07_Decisions/OBS.md";
+            let initial = format!("{}\n\nPrint ^first\n", w.read(pbi).unwrap());
+            workspace::atomic_write(&w.path(pbi).unwrap(), initial.as_bytes()).unwrap();
+            let approved = workspace::note(
+                json!({"id":"OBS","type":"reference","title":"Approval","language":"en"}),
+                "# Approval\n\nApproved ^e",
+            )
+            .unwrap();
+            workspace::atomic_write(&w.path(obs).unwrap(), approved.as_bytes()).unwrap();
+            let scope = if anchored { "PBI-1#^first" } else { "PBI-1" };
+            let path = approve_scope(&w, "DEC-GO", scope, evidence).unwrap();
+            let saved = w.read(&path).unwrap();
+            let mut u = uat();
+            u["items"] = json!([scope]);
+            u["decision_evidence"] = json!(["DEC-GO"]);
+            let mut rel = release();
+            rel["items"] = json!([scope]);
+            // No single pin (or pending outcome) can substitute for the full decision.
+            for missing in [pbi, obs, "pending"] {
+                let mut partial = records::read(&w, &path).unwrap().metadata;
+                if missing == "pending" {
+                    partial["workflow_status"] = json!("draft");
+                } else {
+                    partial["sources"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|row| row["resource"] != missing);
+                }
+                put(&w, &path, partial);
+                assert!(save_outcome(&w, u.clone()).is_err());
+                workspace::atomic_write(&w.path(&path).unwrap(), saved.as_bytes()).unwrap();
+            }
+            let mut legacy = records::read(&w, &path).unwrap().metadata;
+            legacy.as_object_mut().unwrap().remove("sources");
+            put(&w, &path, legacy);
+            assert!(
+                save_outcome(&w, u.clone()).is_err(),
+                "unverified {scope} {evidence}"
+            );
+            assert_eq!(
+                traceability::trace(&Records::load(&w).unwrap(), "DEC-GO").unwrap()["status"],
+                "review_required"
+            );
+            workspace::atomic_write(&w.path(&path).unwrap(), saved.as_bytes()).unwrap();
+            let pins = records::read(&w, &path).unwrap().metadata["sources"].clone();
+            for target in [pbi, obs] {
+                assert!(
+                    pins.as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|p| p["resource"] == target
+                            && p["sha256"] == workspace::hash(w.read(target).unwrap().as_bytes()))
+                );
+            }
+            for (file, changed) in [
+                (obs, approved.replace("Approved", "Approval rescinded")),
+                (obs, approved.replace("^e", "^renamed")),
+                (obs, approved.replacen("---", "---\nsimulation: true", 1)),
+                (pbi, initial.replace("Print ^first", "Reprint ^first")),
+            ] {
+                let before = w.read(file).unwrap();
+                workspace::atomic_write(&w.path(file).unwrap(), changed.as_bytes()).unwrap();
+                assert!(
+                    save_outcome(&w, u.clone()).is_err(),
+                    "{scope} {evidence} {file}"
+                );
+                workspace::atomic_write(&w.path(file).unwrap(), before.as_bytes()).unwrap();
+            }
+            std::fs::remove_file(w.path(obs).unwrap()).unwrap();
+            assert!(save_outcome(&w, u.clone()).is_err());
+            workspace::atomic_write(&w.path(obs).unwrap(), approved.as_bytes()).unwrap();
+            put(
+                &w,
+                "07_Decisions/OTHER.md",
+                json!({"id":"OTHER","type":"reference","title":"Independent","language":"en"}),
+            );
+            save_outcome(&w, u).unwrap();
+            let history = w.read("08_Verification/UAT/UAT-1.md").unwrap();
+            workspace::atomic_write(
+                &w.path(obs).unwrap(),
+                approved.replace("Approved", "Withdrawn").as_bytes(),
+            )
+            .unwrap();
+            assert!(save_outcome(&w, rel.clone()).is_err());
+            assert_eq!(w.read("08_Verification/UAT/UAT-1.md").unwrap(), history);
+            assert_eq!(w.read(&path).unwrap(), saved);
+            workspace::atomic_write(&w.path(obs).unwrap(), approved.as_bytes()).unwrap();
+            save_outcome(&w, rel).unwrap();
+        }
+    }
+}
+
+#[test]
+fn direct_release_requires_current_decision_even_when_uat_is_independent() {
+    let (_dir, w) = scoped_fixture_with_blocks(false, false, true);
+    save_outcome(&w, uat()).unwrap();
+    let path = "07_Decisions/OBS.md";
+    let meta = json!({"type":"reference","id":"OBS","title":"Approval","language":"en"});
+    put(&w, path, meta.clone());
+    let evidence = w.read(path).unwrap();
+    approve_scope(&w, "DEC-GO", "PBI-1", "OBS").unwrap();
+    let mut rel = release();
+    rel["decision_evidence"] = json!(["DEC-GO"]);
+    let changed = workspace::note(meta, "# Approval withdrawn").unwrap();
+    workspace::atomic_write(&w.path(path).unwrap(), changed.as_bytes()).unwrap();
+    assert!(save_outcome(&w, rel.clone()).is_err());
+    workspace::atomic_write(&w.path(path).unwrap(), evidence.as_bytes()).unwrap();
+    save_outcome(&w, rel).unwrap();
+    let before = w.read("06_Delivery/Releases/REL-1.md").unwrap();
+    workspace::atomic_write(&w.path(path).unwrap(), changed.as_bytes()).unwrap();
+    assert_eq!(w.read("06_Delivery/Releases/REL-1.md").unwrap(), before);
+    assert!(
+        Snapshot::load(&w)
+            .entries
+            .iter()
+            .all(|e| e.problem.is_none())
+    );
 }
