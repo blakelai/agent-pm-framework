@@ -296,7 +296,8 @@ impl AuthorContext {
         s: &mut Session,
         events: &UnboundedSender<Event>,
     ) -> Result<ContextSnapshot> {
-        let guidance = self.guidance(runtime, s, events)?;
+        let mut guidance = self.guidance(runtime, s, events)?;
+        guidance.tools.retain(|t| s.available_during_task(&t.name));
         let active = runtime.config.active()?;
         let protocol = &active.protocol;
         let changed = runtime.provider_changed(s)?;

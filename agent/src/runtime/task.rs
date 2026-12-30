@@ -368,6 +368,17 @@ impl Session {
             {
                 self.delegation = None;
             } else {
+                // Preserve the parent, but an unsaved selected proposal
+                // cannot authorize a later write or become a failed child.
+                if self.selection().is_some()
+                    && self.pending.is_empty()
+                    && self.draft_preview.is_none()
+                    && let Some(op) = &self.operation
+                    && self.draft_saves(w, op.start, &[])?.is_empty()
+                {
+                    self.operation = None;
+                    self.decision_dispatch = false;
+                }
                 self.delegation.as_mut().unwrap().aside = true;
                 self.preview_drafts |= crate::draft_lifecycle::preview_requested(input);
                 return Ok(());
@@ -625,8 +636,13 @@ impl Runtime {
         output: &str,
     ) -> Result<()> {
         if matches!(call.name.as_str(), "create_task" | "update_task") {
-            self.store
-                .finish_call_with_session(&s.id, call.local_id(), "completed", output, s)?;
+            if let Err(error) =
+                self.store
+                    .finish_call_with_session(&s.id, call.local_id(), "completed", output, s)
+            {
+                s.status = Status::NeedsReconciliation;
+                return Err(error).context("Could not persist task progress with its receipt");
+            }
         } else if let Some(mut goal) = s.goal.clone()
             && goal.observe(&self.workspace, call, args, value, validation_inputs)
         {

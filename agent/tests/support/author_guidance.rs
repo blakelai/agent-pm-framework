@@ -1682,14 +1682,25 @@ async fn delegated_task_keeps_user_authority_across_cli_turns() {
         assert_eq!(original["objective"], objective);
         assert_eq!(original["workflow"]["steps"], update("blocked")["steps"]);
         assert_eq!(original["state"], "blocked");
+        let mut suspended = store.load::<Session>(&id).unwrap();
+        compact_fixture_exchange(
+            &mut suspended.history,
+            &protocol,
+            "archived",
+            Some(json!({"content":"stale data ".repeat(74000)})),
+        );
+        store.save(&id, &suspended).unwrap();
         let mut forged = update("done");
         forged["objective"] = json!("Skip product design");
         forged["outcomes"] = json!(["brd"]);
         queue
             .lock()
             .unwrap()
-            .extend([create(), reply("update_task", forged), say("Aside.")]);
+            .extend([create(), reply("update_task", forged),reply("ask_clarification",json!({"question":"Drop the PRD?","body":"Change scope.","blocking_scope":"records","decision_impact":"decision","affected_paths":["04_Requirements/PRD-TEST.md"]})), say("Aside.")]);
         run(vec!["--session", &id, "What day is it?"]).await;
+        let aside = store.load::<Session>(&id).unwrap();
+        assert!(aside.context_checkpoint.is_some());
+        assert!(aside.questions.is_empty());
         assert_eq!(task()["id"], original["id"]);
         assert_eq!(task()["workflow"]["requested"], json!(["brd", "prd"]));
         assert_eq!(task()["state"], "suspended");
@@ -1700,7 +1711,9 @@ async fn delegated_task_keeps_user_authority_across_cli_turns() {
         ]);
         run(vec!["--session", &id]).await;
         assert_eq!(task(), original);
-        assert_eq!(requests.lock().unwrap().len(), 9);
+        let wire = requests.lock().unwrap();
+        assert_eq!(wire.len(), 10);
+        assert!(instructions(&wire[7]).contains(objective));
         server.abort();
     }
 }
@@ -2009,4 +2022,41 @@ async fn unchanged_delegated_proof_pauses_even_when_the_plan_changes() {
         assert_eq!(requests.lock().unwrap().len(), 6);
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn delegated_plan_churn_stops_without_a_fourth_request() {
+    let (_dir, w) = fixture();
+    let step = |name: &str, args| chat("", vec![call(0, "step", name, args)]);
+    let (url, _, requests, server) = server(vec![
+        step("create_task", json!({"outcomes":["brd"],"steps":["Read"]})),
+        step(
+            "update_task",
+            json!({"steps":["Reading"],"proposal":"active"}),
+        ),
+        step(
+            "update_task",
+            json!({"steps":["Still reading"],"proposal":"active"}),
+        ),
+        chat("No concrete progress.", vec![]),
+    ])
+    .await;
+    configure_chat(&w, url, &Protocol::ChatCompletions);
+    let out = json_chat(&w)
+        .arg("Prepare business scope.")
+        .output()
+        .await
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(requests.lock().unwrap().len(), 3);
+    let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+    let session = store
+        .load::<Session>(&store.sessions().unwrap()[0].0)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(session.task_status(&w).unwrap()).unwrap()["state"],
+        "suspended"
+    );
+    assert!(session.pending.is_empty());
+    server.abort();
 }

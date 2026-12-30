@@ -309,31 +309,9 @@ impl Session {
         {
             return Ok(false);
         }
-        let pins = artifacts
-            .iter()
-            .map(|a| (&a.path, &a.sha256, &a.state))
-            .collect::<Vec<_>>();
-        let key = hash(&serde_json::to_vec(&(
-            id,
-            &selection,
-            flow.next,
-            flow.verified,
-            flow.uncovered,
-            pins,
-        ))?);
+        let key = flow.proof_key(&id, &artifacts, selection.as_ref())?;
         if self.idle_attempt.as_ref() == Some(&key) {
-            if let Some(plan) = &mut self.delegation {
-                plan.stalled = true;
-            }
-            let previous_bytes = self.last_output.len();
-            self.last_output = format!(
-                "Task paused with unchanged proof. Next: {}. Review the current evidence before continuing.",
-                flow.next.unwrap_or("verify outstanding outcomes")
-            );
-            let _ = events.send(Event::ReplaceText {
-                previous_bytes,
-                text: self.last_output.clone(),
-            });
+            self.pause_unchanged(&flow, events);
             return Ok(false);
         }
         self.idle_attempt = Some(key);
@@ -351,6 +329,22 @@ impl Session {
         }
         self.status = Status::Running;
         Ok(true)
+    }
+
+    pub(super) fn pause_unchanged(&mut self, flow: &Progress, events: &UnboundedSender<Event>) {
+        self.status = Status::Completed;
+        if let Some(plan) = &mut self.delegation {
+            plan.stalled = true;
+        }
+        let previous_bytes = self.last_output.len();
+        self.last_output = format!(
+            "Task paused with unchanged proof. Next: {}. Review the current evidence before continuing.",
+            flow.next.unwrap_or("verify outstanding outcomes")
+        );
+        let _ = events.send(Event::ReplaceText {
+            previous_bytes,
+            text: self.last_output.clone(),
+        });
     }
 
     fn select_workflow(
@@ -371,6 +365,25 @@ impl Session {
 }
 
 impl Progress {
+    pub(super) fn proof_key(
+        &self,
+        id: &str,
+        artifacts: &[Artifact],
+        selection: Option<&decision_draft::Selection>,
+    ) -> Result<String> {
+        let pins = artifacts
+            .iter()
+            .map(|a| (&a.path, &a.sha256, &a.state))
+            .collect::<Vec<_>>();
+        Ok(hash(&serde_json::to_vec(&(
+            id,
+            &selection,
+            self.next,
+            &self.verified,
+            &self.uncovered,
+            pins,
+        ))?))
+    }
     fn eligible(&self) -> &[&'static str] {
         let end = self
             .next

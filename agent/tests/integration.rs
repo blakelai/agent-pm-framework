@@ -23144,6 +23144,8 @@ async fn task_skills_follow_explicit_scope_across_cli_reopen() {
                     "write_draft",
                     "ask_clarification",
                     "pm",
+                    "create_task",
+                    "update_task",
                     "resolve_clarification"
                 ]
             );

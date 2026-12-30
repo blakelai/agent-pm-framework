@@ -1485,6 +1485,7 @@ impl Runtime {
                 &d,
                 crate::chat_images::message(content, &images),
             )?;
+            s.resume_delegation();
             // An answer takes precedence over an idle workflow proposal.
             // No save exists to archive. Recompute scope after publication.
             if s.scheduled_revision()
@@ -2023,6 +2024,7 @@ impl Runtime {
         }
         let mut context = step_context::AuthorContext::default();
         let mut discovery = std::collections::BTreeSet::new();
+        let mut plan_attempts = std::collections::BTreeSet::new();
         'author: loop {
             if cancel.is_cancelled() {
                 bail!("Cancelled");
@@ -2038,6 +2040,9 @@ impl Runtime {
             } else {
                 Some(context.guidance(self, s, events)?)
             };
+            let plan_only = s.delegation.as_ref().is_some_and(|p| !p.aside)
+                && !s.pending.is_empty()
+                && s.pending.iter().all(|c| c.name == "update_task");
             let batch_start = s.history.len();
             let mut reads = Vec::new();
             let mut attempted_decision_write = false;
@@ -2142,6 +2147,14 @@ impl Runtime {
                         call.name
                     )));
                     return Ok(());
+                }
+                // Check the execution ledger first. An aside may read context,
+                // but a provider cannot use it to advance or replace the task.
+                if !s.available_during_task(&call.name) {
+                    record_tool(&mut s.history, &call, r#"{"status":"task_suspended"}"#);
+                    s.pending.remove(0);
+                    self.save(s)?;
+                    continue;
                 }
                 if call.name == "write_draft"
                     && s.draft_preview.is_none()
@@ -3114,6 +3127,9 @@ impl Runtime {
                     )
                 };
                 let _ = events.send(Event::Text(s.last_output.clone()));
+                return Ok(());
+            }
+            if plan_only && s.repeated_plan(&self.workspace, &mut plan_attempts, events)? {
                 return Ok(());
             }
             if attempted_decision_write {

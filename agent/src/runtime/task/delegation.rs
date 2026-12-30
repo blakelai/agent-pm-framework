@@ -55,6 +55,20 @@ impl Delegation {
 }
 
 impl Session {
+    pub(in crate::runtime) fn available_during_task(&self, name: &str) -> bool {
+        !self.delegation.as_ref().is_some_and(|p| p.aside)
+            || matches!(
+                name,
+                "read_document"
+                    | "query_documents_v2"
+                    | "query_context"
+                    | "system_context"
+                    | "list_source_files"
+                    | "list_documents"
+                    | "search_documents"
+            )
+    }
+
     pub(in crate::runtime) fn task_control(&mut self, name: &str, args: &Value) -> Result<Value> {
         let index = self.chat_objective.context("No accepted Chat objective")?;
         ensure!(
@@ -111,5 +125,33 @@ impl Session {
             plan.stalled = false;
             plan.proposal = Proposal::Active;
         }
+    }
+}
+
+impl Session {
+    // A plan-only response still consumes a request. Rewording the steps
+    // cannot keep buying another turn without changing native evidence.
+    pub(in crate::runtime) fn repeated_plan(
+        &mut self,
+        w: &Workspace,
+        seen: &mut std::collections::BTreeSet<String>,
+        events: &UnboundedSender<Event>,
+    ) -> Result<bool> {
+        let Some(Task {
+            kind: Kind::Chat,
+            id,
+            workflow: Some(progress),
+            artifacts,
+            ..
+        }) = self.task_status(w)?
+        else {
+            return Ok(false);
+        };
+        let key = progress.proof_key(&id, &artifacts, None)?;
+        if seen.insert(key) {
+            return Ok(false);
+        }
+        self.pause_unchanged(&progress, events);
+        Ok(true)
     }
 }
