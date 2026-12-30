@@ -55,7 +55,17 @@ pub(super) fn legacy_control(input: &str) -> bool {
     matches!(
         input.split_whitespace().next(),
         Some(
-            "/stage"
+            "/recover-questions"
+                | "/answer"
+                | "/questionnaire"
+                | "/approve"
+                | "/deny"
+                | "/confirm-answer"
+                | "/cancel-answer"
+                | "/discard-pending"
+                | "/reconcile"
+                | "/force-withdraw-question"
+                | "/stage"
                 | "/goal"
                 | "/continue-independent"
                 | "/decision-draft"
@@ -64,6 +74,23 @@ pub(super) fn legacy_control(input: &str) -> bool {
                 | "/exclude-question"
         )
     )
+}
+pub(super) fn visible(input: &str) -> bool {
+    !legacy_control(input) && !matches!(input, "/session" | "/quit")
+}
+pub(super) fn ordinary_help() -> String {
+    COMMANDS
+        .iter()
+        .filter(|(name, _)| visible(name))
+        .map(|(name, description)| format!("{name}  {description}"))
+        .chain(
+            SPECS
+                .iter()
+                .filter(|s| visible(s.name))
+                .map(|s| format!("{}  {}", s.usage(), s.description)),
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 pub const COMMANDS: &[(&str, &str)] = &[
     (
@@ -115,8 +142,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/probe last",
         msg!(completion.read_the_last_saved_provider_observation),
     ),
-    ("/session", msg!(completion.list_saved_sessions)),
-    ("/sessions", msg!(completion.alias_for_session)),
+    ("/session", msg!(completion.alias_for_session)),
+    ("/sessions", msg!(completion.list_saved_sessions)),
     (
         "/delete-session",
         msg!(completion.review_deletion_of_a_saved_session),
@@ -582,7 +609,10 @@ mod command_specs {
     #[test]
     fn help_dispatch_and_picker_share_command_names() {
         for spec in SPECS {
-            assert!(super::super::view::help().contains(&spec.usage()));
+            assert_eq!(
+                super::super::view::help().contains(&spec.usage()),
+                visible(spec.name)
+            );
             assert_eq!(
                 known(&format!("{}　example", spec.name)).unwrap().1,
                 "example"

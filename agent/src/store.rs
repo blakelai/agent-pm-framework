@@ -81,6 +81,12 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?)
     }
+    pub fn latest_receipt(&self, session: &str) -> Result<Option<CallRecord>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT call_id,name,arguments,status,result FROM ledger WHERE session=?1 AND status!='started' ORDER BY id DESC LIMIT 1",
+            [session],call_record).optional()?)
+    }
     /// Local audit evidence. Never interprets, resolves or replays a tool call.
     pub fn calls(&self, session: &str) -> Result<Vec<CallRecord>> {
         const AUDIT_LIMIT: u32 = 10_000;

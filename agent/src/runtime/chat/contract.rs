@@ -10,10 +10,28 @@ fn list(item: Value) -> Value {
 fn text() -> Value {
     json!({"type":"string","minLength":1})
 }
+// One capability boundary for the author schema and dispatch. Adding an
+// operator command to the CLI does not grant it to model callers.
+const AUTHOR_OPERATIONS: &[&str] = &[
+    "intake",
+    "evidence",
+    "validate",
+    "coverage",
+    "plan",
+    "trace",
+    "impact",
+    "status",
+    "delivery",
+    "questions",
+    "materials",
+    "inspect",
+    "fingerprint",
+];
 fn operations() -> Vec<(String, Vec<clap::Arg>)> {
     let cli = pm_command::Cli::command();
     pm_command::OPERATIONS
         .iter()
+        .filter(|op| AUTHOR_OPERATIONS.contains(&op.name))
         .map(|op| {
             (
                 op.name.into(),
@@ -28,7 +46,7 @@ fn pm() -> ToolSpec {
     let mut spec = tools::spec(
         "pm",
         tool_text!(chat.pm),
-        json!({"command":text(),"args":{"type":"object"}}),
+        json!({"command":{"type":"string","enum":AUTHOR_OPERATIONS},"args":{"type":"object"}}),
         &["command", "args"],
     );
     let variants = operations()

@@ -77,12 +77,16 @@ enum Line<'a> {
         turn_result: Option<pm_agent::runtime::TurnResult>,
         status: Status,
         run: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        interaction: Option<&'a pm_agent::runtime::Interaction>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt: Option<&'a Value>,
         pending: Option<Pending<'a>>,
         artifacts: &'a [Artifact],
         diagnostic: Option<&'a str>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         clarification_receipts: Vec<pm_agent::runtime::ClarificationReceipt>,
-        goal: Option<goals::Report<'a>>,
+        goal: Option<Box<goals::Report<'a>>>,
     },
 }
 
@@ -335,6 +339,15 @@ impl Stream {
             task,
             receipts: clarification_receipts,
         } = session.progress(w)?;
+        let receipt = if session.is_chat() {
+            let store = pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3")?)?;
+            store.latest_receipt(&session.id)?.map(|r| {
+                let result=r.result.and_then(|v|serde_json::from_str::<Value>(&v).ok());
+                serde_json::json!({"operation_id":r.call_id,"tool":r.name,"status":r.status,"result":result})
+            })
+        } else {
+            None
+        };
         self.emit(Line::Finished {
             terminal: session
                 .request_ledger
@@ -346,11 +359,13 @@ impl Stream {
             continuation: continuation.as_ref(),
             status: session.status,
             run,
+            interaction: session.interaction().as_ref(),
+            receipt: receipt.as_ref(),
             pending,
             artifacts: &artifacts,
             diagnostic: session.error.as_deref(),
             clarification_receipts,
-            goal: session.goal.as_ref().map(|goal| goal.report(w)),
+            goal: session.goal.as_ref().map(|goal| Box::new(goal.report(w))),
         })
     }
 
@@ -367,6 +382,8 @@ impl Stream {
             status: Status::Failed,
             run: None,
             pending: None,
+            interaction: None,
+            receipt: None,
             artifacts: &artifacts,
             diagnostic: Some(&diagnostics::format_error(error)),
             clarification_receipts: vec![],

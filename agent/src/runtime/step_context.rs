@@ -239,7 +239,7 @@ impl Runtime {
             .is_some_and(|last| last.skills != g.stamps);
         ensure!(
             s.pending.is_empty() || !changed,
-            "Skills changed while a tool is pending; restore the recorded versions or use /discard-pending (CLI --discard-pending) before continuing"
+            "Skills changed while a tool is pending; restore the recorded versions or review the queue before continuing"
         );
         if let Some(op) = s.operation.as_ref().filter(|op| op.selection.is_some()) {
             let digest = hash(g.review_basis().as_bytes());

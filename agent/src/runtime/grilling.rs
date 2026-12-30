@@ -1190,6 +1190,7 @@ impl Session {
         let mut pins = BTreeMap::new();
         let calls = store.calls(&self.id)?;
         let mut decisions = String::new();
+        let mut summaries = BTreeMap::new();
         let mut unresolved = String::new();
         let mut refresh = BTreeSet::new();
         let mut excluded = BTreeSet::new();
@@ -1334,9 +1335,20 @@ impl Session {
                         !decision.contains("<!-- decision:") && !decision.contains("<!-- end:"),
                         "Invalid decision section marker"
                     );
+                    // Each Question still owns a verified locator. Shared text appears
+                    // once and every locator resolves to those same physical lines.
+                    let body = if self.is_chat() && reply.expected_target.is_none() {
+                        if let Some(first) = summaries.get(decision) {
+                            format!("<!-- consolidated:{first} -->")
+                        } else {
+                            summaries.insert(decision, id.clone());
+                            decision.clone()
+                        }
+                    } else {
+                        decision.clone()
+                    };
                     decisions += &section;
-                    decisions +=
-                        &format!("<!-- decision:{id} -->\n{decision}\n<!-- end:{id} -->\n\n");
+                    decisions += &format!("<!-- decision:{id} -->\n{body}\n<!-- end:{id} -->\n\n");
                     notes.push((q.path.clone(), d.hash.clone(), decision.clone()));
                 } else {
                     unresolved += "**Not assessed / 尚未判定**\n\n";

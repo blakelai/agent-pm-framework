@@ -106,7 +106,7 @@
   "pending_tools_cleared_use_continue_to": "Pending tools cleared. Use /continue to plan again.",
   "outcome_recorded_and_pending_tools_discarded": "Outcome recorded and pending tools discarded. Use /continue to plan again.",
   "no_session_awaiting_approval": "No session awaiting approval",
-  "task_selection_cleared_the_stage_supplies": "Task selection cleared. The stage supplies the default.",
+  "task_selection_cleared_the_stage_supplies": "Skill selection cleared.",
   "use_new_before_selecting_a_response": "Use /new before selecting a response language",
   "response_language_for_new_sessions_use": "Response language: {}. For new sessions use /language TAG or /language auto after /new. This TUI selection lasts until exit; set response_language in config.toml for a persistent default.",
   "auto_user_preference": "auto (user preference)",

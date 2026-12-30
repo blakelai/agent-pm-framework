@@ -17,6 +17,8 @@ Run `pm-agent --vault PATH vault upgrade` for a read-only preview. In a terminal
 
 To continue interactive editing, choose `e` again after saving a partial resolution. The same run retains your edits in memory until you finish, keep the local file, or quit. For an exact-plan upgrade, use `vault upgrade --apply --expect PLAN_SHA256` with the SHA-256 from the preview. This mode never prompts. Repeat `--keep PATH` in both commands for conflicts whose local state you want to preserve. If the plan changes, review a fresh preview. After an interrupted upgrade, run `vault recover` with the executable that began it.
 
+In ordinary Chat, discover documents, history and permitted repository sources with search. Use read with a returned locator and exact lines. The named legacy lookup and delegation tools below apply only in hosts that expose them. Use the direct CLI for standalone requests.
+
 ## Agent source discovery
 
 For registered materials, inspect the actual content before deriving claims. For current-system questions, start with [document-first research](#document-first-system-research).
@@ -122,7 +124,7 @@ Use the charter to identify the scheduling or allocation decision-maker. Once a 
 
 ## Native PM commands
 
-Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `args: ["--help"]` or the CLI subcommand's `--help` to read one command's arguments without executing it. In native Chat, read a procedure on demand with `read_document`, its guide path and the exact heading as `section`. Section reads support this manual, [material reviews](../agent/Material-Reviews.md), [delivery workflows](../agent/Delivery-Workflows.md), [baselines](../00_Governance/Baselines-and-Changes.md) and [discovery](../00_Governance/Discovery-and-Prioritization.md). The returned SHA-256 covers the whole file.
+Ordinary Chat uses an operation name and typed arguments. For example, {"command":"materials","args":{}} lists materials and {"command":"materials","args":{"id":"SRC-ID"}} inspects one. Use search and read for guidance. The author allowlist is narrower than the operator commands below. In the CLI use the subcommand help to inspect arguments.
 
 ```sh
 pm-agent --vault . pm settings

@@ -705,6 +705,7 @@ fn preview_upgrade_recognizes_only_the_exact_managed_inventory() {
         include_str!("fixtures/framework-c7964de.json"),
         include_str!("fixtures/framework-62a863d.json"),
         include_str!("fixtures/framework-e91b853.json"),
+        include_str!("fixtures/framework-00d5aed.json"),
     ] {
         for edited in [false, true] {
             preview_upgrade(known.as_bytes(), edited);
@@ -741,6 +742,7 @@ fn preview_upgrade(known: &[u8], edited: bool) {
     let installed: Value = serde_json::from_slice(&current).unwrap();
     let template = [
         "80_Templates/TestCase.md",
+        "80_Templates/Question.md",
         "80_Templates/PBI.md",
         "00_Governance/Schema.md",
     ]

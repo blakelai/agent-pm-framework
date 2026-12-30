@@ -31,12 +31,14 @@ const DRAFT_OPTIONS: [(Decision, &str); 2] = [
 ];
 #[derive(Debug, PartialEq)]
 pub struct Selection {
+    pub interaction_id: Option<String>,
     pub session_id: String,
     pub call: Call,
     pub decision: Decision,
     pub preview_id: Option<String>,
 }
 pub(super) struct Prompt {
+    pub interaction_id: Option<String>,
     pub session_id: String,
     pub call: Call,
     pub preview_id: Option<String>,
@@ -49,6 +51,7 @@ pub(super) struct Prompt {
 impl Prompt {
     pub fn new(session_id: String, call: Call, preview_id: Option<String>) -> Self {
         Self {
+            interaction_id: None,
             session_id,
             call,
             preview_id,

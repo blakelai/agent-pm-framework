@@ -106,6 +106,7 @@ fn known_preview(release: &Release) -> bool {
             Some(
                 "6f667b4a48792d0027621dd06f4e93c65fad8f20a52e6851559549dd18e99cd8"
                     | "a339749168da0f4662ed57c0adb8612e5068f4bf5e10cff3f78f8dcf5f78ea60"
+                    | "6fec40d1d82b9f20eb36beca2d1119cd416075bd707bc068a202d6430d998d70"
                     | "608fc5a1df0d13248aaeb7fd241b7cea6624c075189a0d4aa657bd1e004f162a"
                     | "309a18c5a82a7b34ff015faf9664b4c3751e7fb275f571e78472b035e49b775b"
                     | "970dee06d25e157eec05abb7e73333032c6848d3f96c4fd3518e137521463640"

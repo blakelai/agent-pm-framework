@@ -8,6 +8,16 @@ language: "en"
 
 Missing information stays unknown. The application records which work a question blocks so that supported independent work can continue. This enforces recorded relationships; it cannot determine whether an answer is semantically sufficient.
 
+## Ordinary Chat
+
+Use F12 to review pending questions in the originating conversation. F8 cycles choices and free text. Ctrl+D defers and Ctrl+U marks withdrawal. Ctrl+S submits. F5 exports a Markdown questionnaire and F6 imports answers for review. F7 opens Chat actions including batch withdrawal, corrections and recovery. Check the previous answer and affected drafts before confirming a replacement. Use the interaction ID from the saved Chat JSON event in a terminal script.
+
+The author may consolidate actual answers in one scoped summary. Review the exact proposal alongside its evidence and open remainder. Denial leaves the questions open. Correct the interpretation using the original replies. Publish only an interpretation you authorize. Treat estimates as limited to their exact question, PBI revision and exclusions. Publication and downstream edits are separate.
+
+## Compatibility with older sessions
+
+The older controls and staged workflows below apply only to saved legacy sessions. Browse, clarification records, questionnaire file format and evidence checks still apply across sessions.
+
 ## Ask and pause
 
 `ask_clarification` persists a project-language question and displays its requested information. It always pauses the run and discards later calls in the same model response, including parallel writes. The user sees the question before any continuation.

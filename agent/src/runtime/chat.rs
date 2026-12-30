@@ -5,6 +5,7 @@ pub(super) mod contract;
 mod discovery;
 mod draft;
 mod interaction;
+pub(super) mod requests;
 use std::collections::BTreeMap;
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

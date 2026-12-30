@@ -1,9 +1,9 @@
 {
-  "pm": "Run one registered PM operation. A completed audit may have validation errors. Plans are forecasts.",
+  "pm": "Run one allowed PM operation using its typed arguments. Use intake for Inbox materials and evidence to capture sources. A completed audit may have validation errors. Plans are forecasts.",
   "search": "Find current documents, history, runs, source files or repository passages. Use filters.source_id to page a source. Read exact results before citing.",
   "read": "Read a returned path, exact ID or pinned locator. Physical line numbers are inclusive. Continue at next_line.",
   "write_draft": "Supply complete Markdown with domain properties. Omit version, approval and legacy workflow_status on controlled documents. Use null for creation or an exact target read for revision. Cite independent read ranges. Read templates under 80_Templates when needed.",
   "ask_clarification": "Send alone. Wait for user input. Prefer one material question with two or three choices, recommended first. Omit options for free text. Include exact affected paths. For expected effort ask for /expected-days NUMBER on one PBI.",
-  "propose_decision": "Send alone. Use captured answer_refs and their exact affected paths. Use the exact answered question for scope and verbatim answer or selected description for conclusion. List unresolved scopes separately. For estimate use the pinned PBI ID, confirmed expected_days and the verbatim answer. Effort is limited to the exact work asked about.",
+  "propose_decision": "Send alone. Summarize related captured answers in one scoped conclusion for human review. Cite all answer_refs and exactly their combined affected paths. Never extend agreed scope. List unresolved scopes separately. For estimate use the pinned PBI ID, confirmed expected_days and the verbatim answer. Effort is limited to the exact work asked about.",
   "update_plan": "Replace the optional advisory checklist within user scope. Steps confer no authority."
 }

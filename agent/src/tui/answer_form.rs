@@ -171,6 +171,7 @@ pub(super) struct AnswerForm {
     body_view: BodyView,
     answer_area: Rect,
     answer_offset: usize,
+    pub interaction_id: Option<String>,
     session: String,
     items: Vec<Item>,
     index: usize,
@@ -188,11 +189,14 @@ impl AnswerForm {
         let chinese = questionnaire::uses_chinese(w, session.response_language.as_deref())?;
         let mut form = old
             .take()
-            .filter(|f| f.session == session.id)
+            .filter(|f| {
+                f.session == session.id && f.interaction_id == session.interaction().map(|i| i.id)
+            })
             .unwrap_or_else(|| Self {
                 body_view: BodyView::default(),
                 answer_area: Rect::default(),
                 answer_offset: 0,
+                interaction_id: session.interaction().map(|i| i.id),
                 session: session.id.clone(),
                 items: vec![],
                 index: 0,
@@ -364,6 +368,18 @@ impl AnswerForm {
         Ok(())
     }
 
+    pub(super) fn manage(&mut self, action: &'static str) {
+        self.visible = true;
+        match action {
+            "export" | "import" => self.file_prompt = Some((action, Editor::default())),
+            "withdraw" => {
+                for item in &mut self.items {
+                    item.disposition = Disposition::Withdraw;
+                }
+            }
+            _ => {}
+        }
+    }
     pub fn event(&mut self, event: Event) -> Command {
         if matches!(event, Event::Key(_) | Event::Paste(_)) {
             self.message.clear();
@@ -466,6 +482,10 @@ impl AnswerForm {
                             Disposition::Selection(_) => Disposition::Answer,
                             _ => Disposition::Selection(0),
                         };
+                    }
+                    (KeyCode::F(7), _) if self.interaction_id.is_some() => {
+                        self.visible = false;
+                        return Command::ManageChat;
                     }
                     (KeyCode::F(7), _) => {
                         self.scroll = 0;

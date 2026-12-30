@@ -343,16 +343,47 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
 }
 
 pub(crate) fn conclusion_section<'a>(text: &'a str, id: &str) -> Result<&'a str> {
+    Ok(resolved_block(text, id)?.0)
+}
+
+fn resolved_block<'a>(text: &'a str, id: &str) -> Result<(&'a str, usize)> {
+    let (section, line) = decision_block(text, id)?;
+    if let Some(target) = section
+        .strip_prefix("<!-- consolidated:")
+        .and_then(|s| s.strip_suffix(" -->"))
+    {
+        ensure!(
+            target.starts_with("QUESTION-")
+                && target
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-'),
+            "Invalid consolidated locator"
+        );
+        let (body, start) = decision_block(text, target)?;
+        ensure!(!body.contains("<!--"), "Invalid consolidated decision");
+        return Ok((body, start));
+    }
+    Ok((section, line))
+}
+pub(crate) fn conclusion_lines(text: &str, id: &str) -> Result<std::ops::Range<usize>> {
+    let (body, line) = resolved_block(text, id)?;
+    Ok(line..line + body.lines().count())
+}
+fn decision_block<'a>(text: &'a str, id: &str) -> Result<(&'a str, usize)> {
     let start = format!("<!-- decision:{id} -->\n");
     let end = format!("\n<!-- end:{id} -->");
     ensure!(
         text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
         "Ambiguous or missing conclusion section"
     );
-    let (_, tail) = text.split_once(&start).context("Missing decision start")?;
+    let (before, tail) = text.split_once(&start).context("Missing decision start")?;
+    ensure!(
+        before.is_empty() || before.ends_with('\n'),
+        "Invalid decision locator"
+    );
     let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
     ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
-    Ok(decision)
+    Ok((decision, before.lines().count() + 2))
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
     let d = records::read(w, path)?;

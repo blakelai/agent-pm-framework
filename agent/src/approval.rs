@@ -185,6 +185,7 @@ pub(crate) fn discard_idle_session(
     id: &str,
 ) -> Result<crate::runtime::Session> {
     let mut saved: crate::runtime::Session = store.load(id)?;
+    saved.inspect_interruption(store)?;
     let interrupted = saved.interrupted_decision_draft();
     discard_queue(workspace, store, &mut saved, interrupted)?;
     Ok(saved)

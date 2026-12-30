@@ -69,11 +69,11 @@ Cancellation shows a pending state until the runtime records an outcome. A tool 
 
 Type `/steer TEXT` in the composer and press Enter while Chat is working. Ordinary text stays in the composer while a turn runs. Corrections are text-only and leave pending attachments in the composer. Chat shows when the correction is queued, applied or saved pending reconciliation. If the turn ends before accepting the correction, its text remains available in Chat.
 
-A correction can supersede incomplete model output, undispatched tool calls and a draft proposal before it is written. When preview was requested, a revised draft goes through source review and receives a fresh preview. If the correction interrupts an already dispatched tool with an unknown outcome, record the actual result with `/reconcile` before work continues. Once the approval or draft picker is visible, it follows the normal confirm or discard controls. [CLI correction frames](README.md#correct-a-running-chat-turn)
+A correction can supersede incomplete output, undispatched calls and pending drafts. Inspect an unknown outcome through F7 before continuing.
 
 ## Image attachments
 
-Enter `/attach PATH` in Chat to load a local PNG or JPEG into the composer. Use a path relative to the Vault root or an absolute path. In the composer, enter spaces in a filename as written, without shell quotes. After the attachment appears, type your question and press Enter to send both. In headless Chat, supply `--image PATH` once per file and quote paths with spaces according to your shell. The prompt is optional, including when answering with `--session ID --answer QUESTION-ID --image PATH`.
+Enter `/attach PATH` in Chat to load a local PNG or JPEG into the composer. Use a path relative to the Vault root or an absolute path. In the composer, enter spaces in a filename as written, without shell quotes. After the attachment appears, type your question and press Enter to send both. In headless Chat, supply `--image PATH` once per file and quote paths with spaces according to your shell. The prompt is optional. Send attachments with normal messages. Respond to a pending question with a typed text, selection, deferral or decline.
 
 Local image files are read by format signature, limited to 8 MiB, and converted to PNG with the recorded orientation applied. The model receives pixels through the existing image input channel.
 
@@ -85,7 +85,7 @@ Ctrl+V in the composer reads the system clipboard once on a background worker. A
 
 Click an attachment chip to remove it, or use Ctrl+X to remove the last pending image. Ctrl+C clears text and images and discards delayed attachment and paste results. Press Enter after a pending read finishes to send the text and images together. You can also send images by themselves. Up to four images may be attached to one message. Each normalized PNG is limited to 8 MiB and 32 megapixels. The total raw PNG payload in a request is limited to 20 MiB. Very narrow terminals may hide chips. Ctrl+X and Ctrl+C remain available.
 
-Local commands retain pending attachments; `/answer QUESTION-ID` can send an image without additional text. Chat displays the submitted message and removes its attachments from the composer after the runtime accepts it. Newer images pasted while it starts remain pending for the next message. An input rejection preserves attachments and restores its text when the composer is empty. If a provider later rejects the request, the accepted input and images remain in the session; `/continue` retains them. There is no automatic retry that silently omits images.
+Local commands retain pending attachments. Submit images with a normal user message. The question editor accepts text or a selected choice.
 
 Submitted PNGs use ordinary `01_Sources/Assets` storage and source notes, so the existing Vault backup and Materials workflows include them. File attachments record the selected basename, and Materials displays it alongside the Vault asset and its SHA-256. Selections with identical normalized bytes share one PNG and can have multiple recorded names. Sessions save local references, dimensions and SHA-256 hashes, not base64. Every request rechecks the asset before constructing the protocol payload. Missing, changed or out-of-scope images block sending; no image is silently dropped. Session replay displays attachment labels, not pixels. Unsent attachments are held in memory and are not restored after exit.
 
@@ -97,11 +97,11 @@ Native clipboard access uses [arboard](https://docs.rs/arboard/latest/arboard/):
 
 ## Tool approval composer
 
-A durable WaitingApproval session replaces the text/image composer with a decision picker. It summarizes the actual pending action, why permission is needed, its arguments and the scope of reusable choices. The choices are Allow once, Allow for this conversation, Always allow (global settings), and Deny and stop. Up/Down or 1–4 selects a row; Enter or a mouse click confirms. Esc immediately denies and stops the response. Paste and text-editing keys do not alter the preserved draft while the picker is open. Page Up/Down and Ctrl+T can inspect the conversation; F2 preserves the pending request while browsing.
+Ordinary Chat replaces the composer with an exact confirmation picker. Review the published summary or draft preview and the evidence in the transcript. Use the arrows and Enter or click to allow this operation once or deny. Esc denies. Denial stops the response and retains unsent text and attachments.
 
 A selection binds the saved conversation and exact pending call. A changed pending call requires review again. A server configuration or schema change while waiting also requires another review before permission is saved. Successful permission decisions resume the Agent automatically; denials use only local saved state, cancel all remaining calls from that response and send no model request. The normal composer returns with its text, cursor and attachments intact. Errors in saving global settings restore the pending picker. Loading a waiting session restores the picker as well.
 
-Conversation permissions are persisted with that session. Global permissions live in the separate user settings file described in [application setup](README.md#tool-approval-choices). Both apply to the current tool with different future arguments; PM permissions distinguish subcommands and MCP permissions bind server configuration and parameter schema. All existing execution and clarification checks still apply.
+Only legacy sessions offer conversation and global grants. See [approval choices](README.md#tool-approval-choices).
 
 ## Draft review
 
@@ -111,15 +111,14 @@ Before applying, the runtime checks the original document, source packet and app
 
 ## Persistent task goals
 
-Delegate work in ordinary Chat. The author can keep a [task plan](README.md#inspect-the-current-task) and continue unfinished work within the session budget. A separate message suspends the plan for your input. Use `/continue` to resume it. The original assignment stays in force across checklist edits and answers.
+Ordinary Chat uses an optional advisory checklist. Inspect it with `/status`. Saved outputs and receipts establish effects. Only the user can change scope.
 
-`/goal` also shows the current task ID and state. A reply can leave work active. Esc stops the running turn. Review any pending call before continuing. Use `/continue-independent` for supported work while a Question stays open, and explicitly select the affected draft again after a completed save without adoption. At a [readiness pause](README.md#prepare-a-selected-draft), review the next action, handle separate edits under their own authorization and use `/continue` to resume the same pinned selection. [Task status and evidence](README.md#inspect-the-current-task)
+Explicit CLI Goals and older constrained sessions retain their separate authority and recovery. Use [Goal commands](README.md#save-a-task-goal) for those sessions.
 
-Use `/goal set 04_Requirements/PRD-APPROVAL.md --validate | Document the supported approval workflow` to save a single-draft goal in Chat. The `--validate` check is optional. `/goal` shows saved progress and receipts. `/continue` resumes the goal when the session is ready, and the normal question and review controls handle pauses. `/goal clear` releases the scope after pending tool decisions are handled. The CLI also supports goals with multiple draft targets. [Goal setup and completion](README.md#save-a-task-goal)
 
 ## Command and Skill suggestions
 
-Type `/` at the start of the composer to open command suggestions; continued typing filters them. `/stage ` offers workflow stages and `/pm ` offers the native command catalog. Type `$` as a leading activation token to filter valid project Skills by name. Multiple leading Skills are supported. A `$` inside ordinary prose does not activate a Skill or open its picker.
+Type `/` at the start of the composer for commands, `$` for Skills and `@` for file selection. `/pm` offers the direct operator catalog. Ordinary model calls use a [limited subset](Architecture-Decisions/Chat-Tool-Contract.md#pm).
 
 Use Up/Down or the wheel to select, then Tab, Enter or a left-click to insert the candidate. Press Enter again to submit the inserted command. Exact `/exit`, `/quit`, `/session`, `/sessions`, `/resume` and `/rewind` commands submit with one Enter. Esc dismisses suggestions without cancelling the Agent. Empty results do not execute partial text. The popup adapts to the available height; on terminals with fewer than three available transcript rows, enlarge the window to see it or dismiss it with Esc.
 
@@ -127,7 +126,7 @@ Skill discovery refreshes when entering a new `$` completion context. Invalid en
 
 ## Saved Chat sessions
 
-If changed guidance blocks a saved tool queue, enter `/discard-pending` while Chat is idle. Saved outcomes remain in Chat history. When an interrupted tool needs reconciliation, `/reconcile ACTUAL_OUTCOME` records the outcome and closes the remaining calls locally, even after a restart. Chat waits for `/continue` before planning again.
+F7 opens Chat actions. Inspect the original operation before recording an observed outcome. Discard only undispatched calls. Recorded outcomes remain available after restart.
 
 Use `/session` or `/sessions` to see full IDs and UTC update times in the transcript. Long lists open at the heading with the newest sessions visible first. `/resume` opens the same sessions in a picker that shows the ID first in each row. Use Up/Down or the wheel to move, Enter or a click to load, and Esc to return to the current conversation. `/resume ID` loads a session directly. Both load paths restore the saved conversation and its pending state locally. Use `/continue` or the relevant review or answer action to proceed.
 
@@ -177,11 +176,11 @@ The line directly below input shows the configured model, runtime state, short s
 
 Usage is parsed from the completed Responses response or Chat Completions usage chunk. Missing values remain "not provided"; zero appears only when reported as zero. No tokenizer, local estimate, model capacity assumption, accumulated-session approximation or inferred percentage is used. A new request clears the previous display; a response without usage does not reuse an earlier request's values.
 
-When the current answers are assessed and the tool queue is clear, preview the phase with `/finish-grilling` (CLI `chat --session ID --finish-grilling`). Review the text and repeat with its exact digest to publish one conclusion. To defer, leave it staged or use `/continue-independent` (CLI `--independent`). Only published decisions can support affected claims. Confirmation does not approve or rewrite drafts. Recover or explicitly discard a pending proposal before previewing. Reconcile uncertain writes first.
+F12 opens current questions. F7 opens questionnaire, correction and withdrawal actions. Review the proposed conclusion and its captured sources together before authorizing publication. The model may summarize related answers. Deny and request a revision if the proposed interpretation goes beyond the evidence.
 
 On both APIs the isolated grounding reviewer sends one tool with `tool_choice = "required"` and `parallel_tool_calls = false`. Set `require_review_tool = false` in the provider profile to omit tool choice on incompatible gateways. Doctor reports configuration without a live compatibility probe. Author and research requests use their existing selection policy.
 
-A failed review keeps the candidate pending and unwritten. Inspect the diagnostic before `/continue` (CLI `chat --session ID`). One more request may incur charges. A verified automatic contract repair consumes that same allowance, even across restarts. Refusal, HTTP rejection, missing calls and interrupted streams never trigger automatic retry or paid fallback. Once exhausted, leave the candidate pending for inspection or use `/discard-pending` (CLI `--discard-pending`) to abandon the queue and replan. A substantive revision requires a changed proposal and fresh grounding. Feedback identifies changed sources and retained claims for the author to recheck.
+After a failed semantic review, inspect the diagnostic. The model can revise the candidate or ask a material question. A new model request can incur charges.
 
 Responses profiles use [strict function calling](https://developers.openai.com/api/docs/guides/structured-outputs) for the isolated `submit_grounding_review` tool. For gateways that reject this schema, set `strict_grounding_review = false` in the provider profile. The agent never retries a rejected request in a different format. Saved review responses keep their original format for replay. Local evidence, clarification and approval checks apply in both modes.
 

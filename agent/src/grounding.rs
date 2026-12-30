@@ -1488,12 +1488,10 @@ impl Packet {
                     .iter()
                     .enumerate()
                     .find(|(_, s)| s.path == a.answer_path && s.sha256 == a.answer_sha256)?;
-                let body =
-                    crate::clarification::conclusion_section(&source.content, &a.question_id)
-                        .ok()?;
-                let marker = format!("<!-- decision:{} -->", a.question_id);
-                let start_line = source.content.lines().position(|s| s == marker)? + 2;
-                let end_line = start_line + body.lines().count() - 1;
+                let lines =
+                    crate::clarification::conclusion_lines(&source.content, &a.question_id).ok()?;
+                let start_line = lines.start;
+                let end_line = lines.end - 1;
                 Some(DecisionBody {
                     source_id: i + 1,
                     question_id: a.question_id.clone(),
@@ -1573,17 +1571,12 @@ impl Packet {
                         &answer.question_id,
                     )
                     .is_ok_and(|decision| {
-                        let marker = format!("<!-- decision:{} -->", answer.question_id);
-                        let first = asset
-                            .content
-                            .lines()
-                            .position(|l| l == marker)
-                            .map(|i| i + 2);
-                        first.is_some_and(|n| {
-                            e.start_line.is_some_and(|lo| lo >= n)
-                                && e.end_line
-                                    .is_some_and(|hi| hi < n + decision.lines().count())
-                        }) && decision.contains(quote)
+                        crate::clarification::conclusion_lines(&asset.content, &answer.question_id)
+                            .is_ok_and(|lines| {
+                                e.start_line.is_some_and(|n| lines.contains(&n))
+                                    && e.end_line.is_some_and(|n| lines.contains(&n))
+                            })
+                            && decision.contains(quote)
                     }))
                     || (path == question_path
                         && self

@@ -48,7 +48,11 @@ Prefer one material question with two or three exclusive choices, recommended fi
 
 `{"title":"Printing","decisions":[{"kind":"decision","scope":"reprint","conclusion":"Block missing numbers","answer_refs":["A-001"],"affected":["BRD-1"]}],"unresolved":[{"question_id":"initial","scope":"first print"}]}` →
 `{"status":"published","document":{"id":"D-1","version":1},"affected_documents":["BRD-1"],"unresolved_questions":["initial"]}`.
-Show original answers, precise scope, conclusion and open remainder together for mandatory confirmation. Reject expansion from reprint to first print. Denial leaves scope open. Allow a revised proposal using captured answers without re-asking. Publish once and let the model choose subsequent reads and edits. Preserve partial, ambiguous and deferred authority. For estimates bind an exact PBI and only confirmed fields such as expected effort. Never infer bounds, QA or other targets. Forecasts remain forecasts.
+A conclusion can interpret several actual replies together. For example, two answers about numbering and audit can support `{"kind":"decision","scope":"Reprints","conclusion":"Require a number and audit each reprint","answer_refs":["A-1","A-2"],"affected":["04_Requirements/PRD-PRINT.md"]}`. Use exactly the union of the captured paths. Validate current Question, session, reply, target versions and unresolved scope before publication. A header grants no authority. Keep first print open unless answered separately. Never guess semantic equivalence from text.
+
+The operator sees the proposed interpretation, original replies, paths, remaining gaps and exact publication. Approving this immutable preview authorizes that interpretation only. Deny an unsupported expansion and request a revised summary using the same evidence. Keep the captured text and answer IDs in private provenance. Separate Question locators can reference a single confirmed paragraph. Grounding resolves those locators to its actual lines. Corrections supersede the previous reference after impact review. Denied, deferred, stale and foreign answers confer no authority. Only subsequent separately reviewed edits adopt a publication.
+
+Estimates retain their narrower contract. Bind one PBI revision, the question with exclusions and the actual expected effort. A documentation estimate cannot become whole-package effort. Never infer bounds, QA or sibling estimates.
 
 ### update_plan
 
@@ -59,6 +63,8 @@ Show original answers, precise scope, conclusion and open remainder together for
 
 `{"command":"validate","args":{}}` →
 `{"status":"completed","result":{"valid":false,"errors":1,"warnings":0,"findings":[...]}}`.
+Expose only `intake` for Inbox processing, `evidence` for source capture, `validate`, `coverage`, `plan`, `trace`, `impact`, `status`, `delivery`, `questions`, `materials`, `inspect` and `fingerprint` for checks, reports and forecasts. The same positive list controls schema and dispatch. New commands default to operator-only. Keep repository registration and sync, external imports, settings, exports, preparation, execution and baseline authority with the operator. Configured MCP tools cannot replace built-ins.
+
 A completed audit can fail validation. Derive operation-specific argument and permission checks from the native registry. Preserve separate rights for reports, imports, settings and export. Never accept shell commands. Keep direct /pm and distinguish computed plan from commitment.
 
 ## Interaction and recovery
@@ -67,7 +73,13 @@ A confirmation request is an intermediate UI event. Show the exact diff or propo
 
 Before dispatch cancellation leaves no write. After replacement and before receipt, recover by exact proof or pause with `{"status":"failed","outcome":"unknown","operation_id":"op1"}` and reconcile the original operation. Known non-application uses outcome not_applied. After receipt replay the receipt alone. Never replay uncertain effects.
 
-Retain /new, /resume, /sessions, /delete-session, /rewind, /status, /budget, /language, /probe, /skills, skill and file mentions, /attach, /pm, /search, /answer, /questionnaire, withdrawal, /continue, /steer, /exit, approval, discard and reconciliation. Rewind forks conversation only. Drop future calls and previews, preserve Vault history and avoid unrelated question gates. Keep Browse and direct CLI. Isolate legacy session recovery including constrained Goal paths, validation requirements and historical receipts. Never silently widen rights, migrate uncertain operations or erase evidence. Ordinary Chat has no /goal, /stage, /continue-independent, /decision-draft or /finish-grilling control.
+Use the ordinary command catalog for /new, /sessions, /resume [ID], /delete-session ID, /rewind, /exit, /continue, /steer TEXT during a turn, /status, /budget, /language, /probe, /probe last, /help, /skills, /skills clear, /attach PATH, /pm and /search. Keep $ for Skills and @ for file selection. /session and /quit are hidden aliases. Status reports the saved conversation, pending interaction and advisory plan.
+
+F12 restores input. F7 opens local actions including export/import, corrections and withdrawal. The confirmation picker covers exact permission, publication and draft previews. Recovery displays the original operation. Only undispatched work can be discarded. Retain completed receipts and require an observation for an uncertain dispatch. No bare approval or recovery slash command in ordinary Chat.
+
+Under the workspace writer lock, bind each version 1 request to the saved session, operation, wire call, queue and exact presentation including Question hashes or draft preview. Both adapters verify the current request ID before acting. A partial reply rotates the ID. Reject stale or duplicate input without another model call. Use `chat --json --session ID --inspect` locally. The schema 2 final event includes the current `interaction` and latest ledger `receipt` when available. See [CLI examples](../README.md#stream-chat-execution-events). Request kinds are `request_input`, `request_confirmation` and `recovery`. A response to one kind cannot apply to another.
+
+Rewind forks conversation only. Drop future calls and previews, preserve Vault history and avoid unrelated question gates. Keep Browse and direct CLI. Isolate legacy session recovery including constrained Goal paths, validation requirements and historical receipts. Never silently widen rights, migrate uncertain operations or erase evidence. Ordinary Chat has no /goal, /stage, /continue-independent, /decision-draft or /finish-grilling control.
 
 ## Design references and verification
 

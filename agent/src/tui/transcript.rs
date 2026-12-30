@@ -462,6 +462,15 @@ impl Transcript {
                 None,
             );
         }
+        if session.status == crate::runtime::Status::WaitingApproval
+            && let Some(text) = session.confirmation_text()
+        {
+            self.push(
+                Kind::DraftPreview,
+                msg!(approval_prompt.tool_approval),
+                text,
+            );
+        }
         if session.status == crate::runtime::Status::WaitingDraftReview
             && let Some(preview) = &session.draft_preview
         {

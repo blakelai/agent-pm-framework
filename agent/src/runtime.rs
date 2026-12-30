@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod ask_interruption;
 mod chat;
+pub use chat::requests::{Action, Interaction, InteractionKind, Response};
 mod continuation;
 mod decision_draft;
 mod domain_policy;
@@ -659,7 +660,7 @@ impl Session {
                 "The session has a running turn. Wait for it to finish, or inspect /status if it was interrupted."
             }
             Status::WaitingClarification => {
-                "Chat is waiting for clarification. Inspect /work-scope and use F12 for the current round."
+                "Chat is waiting for clarification. Use F12 for the current round."
             }
             Status::WaitingApproval => {
                 "A tool needs a decision. Review the approval picker and allow or deny the call."
@@ -667,9 +668,13 @@ impl Session {
             Status::WaitingDraftReview => {
                 "A draft preview needs a decision. Review the preview in Chat, then confirm it or press Esc to discard."
             }
+            Status::NeedsReconciliation if self.is_chat() => {
+                "Inspect the actual operation with F7 before reconciling."
+            }
             Status::NeedsReconciliation => {
                 "A dispatched tool has an unknown outcome. Inspect the saved diagnostic. Use /recover-questions for a planned round or /reconcile ACTUAL_OUTCOME for an unknown external outcome."
             }
+            _ if self.is_chat() && !self.pending.is_empty() => "Open F7 to inspect queued work.",
             _ if !self.pending.is_empty() => {
                 "Use /continue to handle the queued work, or review /discard-pending if it should be abandoned."
             }

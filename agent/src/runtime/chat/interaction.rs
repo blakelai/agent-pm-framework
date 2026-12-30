@@ -51,7 +51,23 @@ impl Execution<'_> {
                         .map(|d| d.hash),
                     _ => None,
                 };
-                items.push(json!({"id":key,"target_hash":target_hash,"path":path,"document":doc,"sha":hash(doc.as_bytes()),"input":q}));
+                let pins = affected
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|p| *p != path)
+                    .map(|p| {
+                        Ok((
+                            p.to_owned(),
+                            self.rt
+                                .workspace
+                                .path(p)?
+                                .try_exists()?
+                                .then(|| self.rt.workspace.read(p).map(|s| hash(s.as_bytes())))
+                                .transpose()?,
+                        ))
+                    })
+                    .collect::<Result<BTreeMap<_, _>>>()?;
+                items.push(json!({"id":key,"pins":pins,"target_hash":target_hash,"path":path,"document":doc,"sha":hash(doc.as_bytes()),"input":q}));
             }
             self.s.state().waiting = Some(json!({"operation":self.call.local_id(),"items":items}));
             self.rt.save(self.s)?;
@@ -83,9 +99,7 @@ impl Execution<'_> {
                     withdrawn: false,
                 });
             }
-            let _ = self
-                .events
-                .send(Event::Notice(format!("{doc}\n/answer {path} TEXT")));
+            let _ = self.events.send(Event::Notice(doc.into()));
         }
         self.s.status = Status::WaitingClarification;
         Ok(None)
@@ -118,6 +132,8 @@ impl Execution<'_> {
             );
             let keys = decision["answer_refs"].as_array().unwrap();
             ensure!(!keys.is_empty(), "Missing answer_refs");
+            let mut captured = std::collections::BTreeSet::new();
+            let targets = decision["affected"].as_array().unwrap();
             for key in keys {
                 let key = key.as_str().unwrap();
                 let answer = candidate
@@ -133,19 +149,28 @@ impl Execution<'_> {
                 let path = tools::string(&answer, "path")?;
                 let d = records::read(w, path)?;
                 ensure!(
-                    answer["sha"] == d.hash
+                    answer["kind"] != "deferred"
+                        && answer["superseded_by"].is_null()
+                        && answer["sha"] == d.hash
                         && answer["question"] == d.metadata["title"]
                         && d.metadata["session_id"] == candidate.id
                         && candidate.current_reply(&d),
                     "Answer no longer current"
                 );
-                let targets = decision["affected"].as_array().unwrap();
-                ensure!(
-                    decision["affected"] == answer["affected"],
-                    "Affected paths must match the captured answer"
-                );
-                for t in targets {
-                    affected.insert(t.as_str().unwrap());
+                for t in answer["affected"]
+                    .as_array()
+                    .context("Missing captured targets")?
+                {
+                    let p = t.as_str().context("Invalid affected path")?;
+                    captured.insert(p.to_owned());
+                    if let Some(pin) = answer["pins"].get(p) {
+                        let current = w
+                            .path(p)?
+                            .try_exists()?
+                            .then(|| w.read(p).map(|s| hash(s.as_bytes())))
+                            .transpose()?;
+                        ensure!(pin == &json!(current), "Affected target changed: {p}");
+                    }
                 }
                 if decision["kind"] == "estimate" {
                     ensure!(
@@ -159,16 +184,8 @@ impl Execution<'_> {
                     decision.get("expected_days").is_none(),
                     "Expected effort requires kind estimate"
                 );
-                ensure!(
-                    answer["question"] == scope,
-                    "Use the exact answered question as scope. Ask separately for additional scope."
-                );
-                ensure!(
-                    answer["answer"] == conclusion || answer["selection"] == conclusion,
-                    "Use the captured answer verbatim or its selected description. Ask again for a different conclusion."
-                );
                 if !self.authorized {
-                    let text = format!("{scope} — {}", tools::string(&answer, "answer")?);
+                    let text = format!("{scope} — {conclusion}");
                     if let Some(open) = a["unresolved"]
                         .as_array()
                         .unwrap()
@@ -184,11 +201,39 @@ impl Execution<'_> {
                     }
                 }
             }
+            ensure!(
+                targets.len() == captured.len()
+                    && targets
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .eq(captured.iter().map(String::as_str)),
+                "Affected paths must match exactly the union of the cited answers"
+            );
+            affected.extend(captured);
         }
         ensure!(!refs.is_empty(), "Empty proposal");
+        let mut unresolved_ids = std::collections::BTreeSet::new();
+        for item in a["unresolved"].as_array().unwrap() {
+            let id = tools::string(item, "question_id")?;
+            ensure!(
+                unresolved_ids.insert(id)
+                    && candidate
+                        .state()
+                        .answers
+                        .values()
+                        .any(|v| v["question_id"] == id
+                            && v["superseded_by"].is_null()
+                            && v["path"].as_str().is_some_and(|p| records::read(w, p)
+                                .is_ok_and(|d| d.hash == v["sha"]
+                                    && d.metadata["workflow_status"] == "open"))),
+                "Unknown, repeated or stale unresolved question"
+            );
+        }
         let (document, token) = candidate.decision_preview(w, &self.rt.store)?;
         let display = format!(
-            "Model proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
+            "Review this interpretation. Approve only the supported scope. Deny to revise.\nModel proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
             serde_json::to_string_pretty(a)?,
             serde_json::to_string_pretty(&refs)?
         );
@@ -217,7 +262,7 @@ impl Execution<'_> {
         let file = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
 
         Ok(Some(
-            json!({"status":"published","document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":a["unresolved"]}),
+            json!({"status":"published","answer_refs":refs.keys().collect::<Vec<_>>(),"document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":a["unresolved"]}),
         ))
     }
 }
@@ -235,6 +280,44 @@ fn choice_text(option: &Value) -> String {
 }
 
 impl Session {
+    pub(crate) fn private_answer(&self, d: &crate::workspace::Document) -> Option<(&str, &Value)> {
+        self.chat
+            .as_ref()?
+            .answers
+            .iter()
+            .find(|(_, a)| {
+                a["path"] == d.path && a["sha"] == d.hash && a["superseded_by"].is_null()
+            })
+            .map(|(k, v)| (k.as_str(), v))
+    }
+    pub(crate) fn correct_capture(
+        &mut self,
+        w: &Workspace,
+        d: &crate::workspace::Document,
+        text: &str,
+    ) -> Result<()> {
+        let (key, record) = self.private_answer(d).context("Answer changed")?;
+        let (key, mut replacement) = (key.to_owned(), record.clone());
+        let new_key = format!("A-{}", uuid::Uuid::new_v4());
+        replacement["answer"] = json!(text);
+        replacement["kind"] = json!("text");
+        replacement["selection"] = Value::Null;
+        replacement["replaces"] = json!(key);
+        self.remember_reply(
+            w,
+            d,
+            crate::chat_images::message(
+                format!(
+                    "Updated reply for {} ({new_key}, replaces {key})\n{text}",
+                    d.path
+                ),
+                &[],
+            ),
+        )?;
+        self.state().answers.get_mut(&key).unwrap()["superseded_by"] = json!(new_key);
+        self.state().answers.insert(new_key, replacement);
+        Ok(())
+    }
     pub fn confirmation_text(&self) -> Option<&str> {
         self.chat.as_ref()?.display.as_deref()
     }
@@ -317,13 +400,18 @@ impl Session {
                 let question = &item["input"]["question"];
                 self.state().answers.insert(key.clone(),json!({
                     "path":path,"kind":kind,"selection":selection,
-                    "target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],
+                    "pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],
                     "question":question,"answer":answer,
                     "affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
                 }));
                 json!({"answer":answer,"answer_ref":key,"scope":question,"kind":kind})
             }
         };
+        if item["reply"]["status"] == "deferred" {
+            self.state().answers.insert(format!("deferred-{}",uuid::Uuid::new_v4()),json!({
+                "path":path,"kind":"deferred","pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],"question":item["input"]["question"],"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
+            }));
+        }
         self.clarification_round.retain(|p| p != &path);
         if items.iter().any(|i| i["reply"].is_null()) {
             self.state().waiting = Some(waiting);

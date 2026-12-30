@@ -1,5 +1,20 @@
 use super::author_guidance::{configure_chat, instructions};
 use super::*;
+fn respond(w: &Workspace, id: &str, response: Value) -> tokio::process::Command {
+    let session: Session = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
+        .unwrap()
+        .load(id)
+        .unwrap();
+    let mut cmd = json_chat(w);
+    cmd.args([
+        "--session",
+        id,
+        "--respond",
+        &json!({"id":session.interaction().map(|i|i.id).unwrap_or_default(),"response":response})
+            .to_string(),
+    ]);
+    cmd
+}
 #[tokio::test]
 async fn ordinary_chat_contract_survives_reopen() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
@@ -229,10 +244,9 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
             assert!(out.status.success(), "{mode} {:?} {out:?}", receipts());
             if mode == "repair" {
                 let s: Session = store.load(&id).unwrap();
-                let preview = s.draft_preview.expect("Explicit repair preview");
+                s.draft_preview.expect("Explicit repair preview");
                 assert!(w.read(path).unwrap().contains("workflow_status"));
-                let apply = json_chat(&w)
-                    .args(["--session", &id, "--apply-draft", &preview.id])
+                let apply = respond(&w, &id, json!({"action":"approve"}))
                     .output()
                     .await
                     .unwrap();
@@ -246,8 +260,7 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                 assert!(!w.path(path).unwrap().exists());
                 if mode == "deny" {
                     assert!(
-                        json_chat(&w)
-                            .args(["--session", &id, "--deny"])
+                        respond(&w, &id, json!({"action":"deny"}))
                             .output()
                             .await
                             .unwrap()
@@ -273,11 +286,7 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                 assert_eq!(restored.status, Status::WaitingDraftReview);
                 assert!(json!(restored.draft_preview)["confirmed_at"].is_null());
                 assert!(!w.path(path).unwrap().exists());
-                let apply = || {
-                    let mut cmd = json_chat(&w);
-                    cmd.args(["--session", &id, "--apply-draft", &preview.id]);
-                    cmd
-                };
+                let apply = || respond(&w, &id, json!({"action":"approve"}));
                 let out = apply().output().await.unwrap();
                 assert!(out.status.success(), "{out:?}");
                 assert!(!apply().output().await.unwrap().status.success());
@@ -342,8 +351,9 @@ async fn ordinary_chat_capture_review_publish() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         let (_dir, w) = fixture();
         let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
-        let ask = json!({"questions":[{"id":"print","question":"Allow missing numbers on reprint?","header":"Reprint and first print","options":[{"label":"No","description":"Require number"},{"label":"Yes","description":"Allow gaps"}],"affected":["04_Requirements/PRD-GROUND.md"]}]});
-        let (url, q, _, server) = server(vec![reply("ask_clarification", ask)]).await;
+        let mut ask = json!({"questions":[{"id":"print","question":"Allow missing numbers on reprint?","header":"Reprint and first print","options":[{"label":"No","description":"Require number"},{"label":"Yes","description":"Allow gaps"}],"affected":["04_Requirements/PRD-GROUND.md"]}]});
+        ask["questions"].as_array_mut().unwrap().push(json!({"id":"log","header":"Audit","question":"Record reprint events?","affected":["04_Requirements/PRD-GROUND.md"]}));
+        let (url, q, requests, server) = server(vec![reply("ask_clarification", ask)]).await;
         configure_chat(&w, url, &protocol);
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let out = json_chat(&w)
@@ -357,43 +367,55 @@ async fn ordinary_chat_capture_review_publish() {
         let s = load();
         assert_eq!(s.status, Status::WaitingClarification, "{:?}", s.history);
         let question = s.questions[0].path.clone();
+        let stale = respond(
+            &w,
+            &id,
+            json!({"action":"text","question":question,"text":"wrong"}),
+        );
+        assert!(respond(&w,&id,json!({"action":"text","question":s.questions[1].path,"text":"Yes, keep audit entries"})).output().await.unwrap().status.success());
+        assert!(!{
+            let mut stale = stale;
+            stale.output().await.unwrap().status.success()
+        });
+        assert_eq!(requests.lock().unwrap().len(), 1);
         q.lock()
             .unwrap()
             .push_back(fixture_reply(&protocol, "Captured", vec![]));
-        let out = json_chat(&w)
-            .args([
-                "--session",
-                &id,
-                "--answer",
-                &question,
-                "No, only for reprint",
-            ])
-            .output()
-            .await
-            .unwrap();
+        let out = respond(
+            &w,
+            &id,
+            json!({"action":"text","question":&question,"text":"No, only for reprint"}),
+        )
+        .output()
+        .await
+        .unwrap();
         assert!(out.status.success(), "{out:?}");
         let answers = chat_receipts(&load());
         let answer = &answers[0]["answers"]["print"];
         assert_eq!(answer["answer"], "No, only for reprint");
         assert_eq!(answer["scope"], "Allow missing numbers on reprint?");
-        for (scope, conclusion) in [
-            ("Reprint and first print", "No, only for reprint"),
+        for (refs, targets) in [
+            (json!(["unknown"]), json!(["04_Requirements/PRD-GROUND.md"])),
             (
-                "Allow missing numbers on reprint?",
-                "Require numbers for first print",
+                json!([answer["answer_ref"]]),
+                json!(["04_Requirements/PRD-OTHER.md"]),
             ),
         ] {
-            q.lock().unwrap().extend([reply("propose_decision",json!({"title":"Printing","decisions":[{"kind":"decision","scope":scope,"conclusion":conclusion,"answer_refs":[answer["answer_ref"]],"affected":["04_Requirements/PRD-GROUND.md"]}],"unresolved":[]})),fixture_reply(&protocol,"Revise",vec![])]);
+            let proposal = json!({"title":"Printing","decisions":[{"kind":"decision","scope":"Reprint","conclusion":"Log reprints","answer_refs":refs,"affected":targets}],"unresolved":[]});
+            q.lock().unwrap().extend([
+                reply("propose_decision", proposal),
+                fixture_reply(&protocol, "Revise", vec![]),
+            ]);
             let _ = json_chat(&w)
                 .args(["--session", &id, "Review"])
                 .output()
                 .await
                 .unwrap();
-            assert_eq!(load().status, Status::Completed);
             assert_eq!(chat_receipts(&load()).last().unwrap()["status"], "rejected");
         }
+        let mut stale = None;
         for deny in [true, false] {
-            let proposal = json!({"title":"Printing","decisions":[{"kind":"decision","scope":"Allow missing numbers on reprint?","conclusion":"No, only for reprint","answer_refs":[answer["answer_ref"]],"affected":["04_Requirements/PRD-GROUND.md"]}],"unresolved":[]});
+            let proposal = json!({"title":"Printing","decisions":[{"kind":"decision","scope":"Print controls","conclusion":if deny{"Expand to first print"}else{"Require a number and audit each reprint"},"answer_refs":[answer["answer_ref"],answers[0]["answers"]["log"]["answer_ref"]],"affected":["04_Requirements/PRD-GROUND.md"]}],"unresolved":[]});
             q.lock()
                 .unwrap()
                 .push_back(reply("propose_decision", proposal));
@@ -408,13 +430,74 @@ async fn ordinary_chat_capture_review_publish() {
                 "{out:?} {:?}",
                 chat_receipts(&load())
             );
-            if !deny {
+            let inspected = json_chat(&w)
+                .args(["--session", &id])
+                .output()
+                .await
+                .unwrap();
+            let last: Value = serde_json::from_str(
+                std::str::from_utf8(&inspected.stdout)
+                    .unwrap()
+                    .lines()
+                    .last()
+                    .unwrap(),
+            )
+            .unwrap();
+            let request = &last["interaction"];
+            assert_eq!(request["id"], load().interaction().unwrap().id);
+            assert!(request.to_string().contains("Yes, keep audit entries"));
+            let count = requests.lock().unwrap().len();
+            let mut foreign = load();
+            foreign.id = uuid::Uuid::new_v4().to_string();
+            store.save(&foreign.id, &foreign).unwrap();
+            for (session, token) in [(&id, json!("forged")), (&foreign.id, request["id"].clone())] {
+                assert!(
+                    !json_chat(&w)
+                        .args([
+                            "--session",
+                            session,
+                            "--respond",
+                            &json!({"id":token,"response":{"action":"approve"}}).to_string()
+                        ])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            assert_eq!(requests.lock().unwrap().len(), count);
+            for flag in ["--approve", "--deny", "--discard-pending"] {
+                assert!(
+                    !json_chat(&w)
+                        .args(["--session", &id, flag])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            if deny {
+                stale = Some(respond(&w, &id, json!({"action":"approve"})));
+            } else {
+                assert!(
+                    !stale
+                        .take()
+                        .unwrap()
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert_eq!(requests.lock().unwrap().len(), count);
+                assert_eq!(load().interaction().unwrap().id, request["id"]);
                 q.lock()
                     .unwrap()
                     .push_back(fixture_reply(&protocol, "Published", vec![]));
             }
-            let out = json_chat(&w)
-                .args(["--session", &id, if deny { "--deny" } else { "--approve" }])
+            let out = respond(&w, &id, json!({"action":if deny{"deny"}else{"approve"}}))
                 .output()
                 .await
                 .unwrap();
@@ -432,6 +515,39 @@ async fn ordinary_chat_capture_review_publish() {
             chat_receipts(&load()).last().unwrap()["status"],
             "published"
         );
+        let r = chat_receipts(&load()).pop().unwrap();
+        let asset = w.read(r["document"]["path"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            asset
+                .matches("Require a number and audit each reprint")
+                .count(),
+            1
+        );
+        assert!(!asset.contains("Yes, keep audit entries"));
+        let count = requests.lock().unwrap().len();
+        let inspect = json_chat(&w)
+            .args(["--session", &id, "--inspect"])
+            .output()
+            .await
+            .unwrap();
+        let reopened: Value = serde_json::from_str(
+            std::str::from_utf8(&inspect.stdout)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reopened["receipt"]["result"]["status"], "published");
+        assert_eq!(requests.lock().unwrap().len(), count);
+        for q in &load().questions {
+            assert_eq!(
+                pm_agent::clarification::answer(&w, &pm_agent::records::read(&w, &q.path).unwrap())
+                    .unwrap(),
+                "Print controls — Require a number and audit each reprint"
+            );
+        }
+        assert_eq!(r["answer_refs"].as_array().unwrap().len(), 2);
         server.abort();
     }
 }
@@ -441,7 +557,7 @@ async fn ordinary_chat_audit_search_and_typed_settings() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         let (_dir, w) = fixture();
         let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "reused", name, args)]);
-        let (url, q, requests, server) = server(vec![
+        let (url, _, requests, server) = server(vec![
             reply("search", json!({"scope":"current","query":"absent987654"})),
             reply("pm", json!({"command":"validate","args":{"strict":true}})),
             reply(
@@ -452,6 +568,7 @@ async fn ordinary_chat_audit_search_and_typed_settings() {
                 "pm",
                 json!({"command":"settings","args":{"document_language":"zh-TW"}}),
             ),
+            fixture_reply(&protocol, "Stopped", vec![]),
         ])
         .await;
         configure_chat(&w, url, &protocol);
@@ -474,43 +591,26 @@ async fn ordinary_chat_audit_search_and_typed_settings() {
         let id = store.sessions().unwrap()[0].0.clone();
         let s: Session = store.load(&id).unwrap();
         let results = chat_receipts(&s);
-        assert_eq!(
-            s.status,
-            Status::WaitingApproval,
-            "{:?} {results:?}",
-            out.status
-        );
+        assert_eq!(s.status, Status::Completed, "{:?} {results:?}", out.status);
         assert_eq!(results[0]["items"], json!([]), "{:?}", results[0]);
         assert_eq!(results[1]["status"], "completed");
         assert_eq!(results[1]["result"]["valid"], false, "{:?}", results[1]);
         assert_eq!(results[2]["status"], "rejected");
-        let previous = w.language().unwrap();
-        let denied = json_chat(&w)
-            .args(["--session", &id, "--deny"])
-            .output()
-            .await
-            .unwrap();
-        assert!(denied.status.success());
-        assert_eq!(w.language().unwrap(), previous);
-        assert_eq!(requests.lock().unwrap().len(), 4);
-        q.lock()
-            .unwrap()
-            .push_back(fixture_reply(&protocol, "Stopped", vec![]));
-        assert!(
-            json_chat(&w)
-                .args(["--session", &id])
-                .output()
-                .await
-                .unwrap()
-                .status
-                .success()
-        );
-        assert_eq!(
-            chat_receipts(&store.load::<Session>(&id).unwrap())
-                .last()
-                .unwrap()["status"],
-            "denied"
-        );
+        assert_eq!(results[3]["status"], "rejected");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        let tools = requests[0]["tools"].to_string();
+        for name in [
+            "settings",
+            "prepare",
+            "repo-add",
+            "okf-export",
+            "baseline",
+            "ingest",
+        ] {
+            assert!(!tools.contains(&format!("\"const\":\"{name}\"")));
+        }
+
         server.abort();
     }
 }
@@ -578,6 +678,19 @@ async fn ordinary_chat_stops_repeated_rejections_and_uncertain_operations() {
         );
         assert_eq!(requests.lock().unwrap().len(), 3);
         assert_eq!(store.calls(&id).unwrap().len(), 4);
+        assert!(
+            !respond(&w, &id, json!({"action":"discard"}))
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        assert_eq!(
+            store.load::<Session>(&id).unwrap().status,
+            Status::NeedsReconciliation
+        );
+        assert_eq!(requests.lock().unwrap().len(), 3);
         server.abort();
     }
 }
@@ -612,9 +725,15 @@ async fn ordinary_chat_answers_only_outstanding_questions() {
         let paths = load().clarification_round;
         assert_eq!(paths.len(), 2);
         let answer = |index: usize, value: &str| {
-            let mut c = json_chat(&w);
-            c.args(["--session", &id, "--answer", &paths[index], value]);
-            c
+            respond(
+                &w,
+                &id,
+                if value == "/defer" {
+                    json!({"action":"defer","question":paths[index]})
+                } else {
+                    json!({"action":"text","question":paths[index],"text":value})
+                },
+            )
         };
         let out = answer(1, "/defer").output().await.unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -660,20 +779,22 @@ async fn ordinary_chat_binds_only_generated_question_ids() {
             let current = path();
             q.lock().unwrap().push_back(ask(key));
             assert!(
-                json_chat(&w)
-                    .args(["--session", &id, "--answer", &current, "A"])
-                    .output()
-                    .await
-                    .unwrap()
-                    .status
-                    .success()
+                respond(
+                    &w,
+                    &id,
+                    json!({"action":"text","question":&current,"text":"A"})
+                )
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
             );
             let next = path();
             assert_ne!(next, current);
             let count = requests.lock().unwrap().len();
             assert!(
-                !json_chat(&w)
-                    .args(["--session", &id, "--answer", key, "B"])
+                !respond(&w, &id, json!({"action":"text","question":key,"text":"B"}))
                     .output()
                     .await
                     .unwrap()
@@ -752,14 +873,7 @@ async fn ordinary_chat_expected_only_is_bound_to_one_pbi() {
         let id = store.sessions().unwrap()[0].0.clone();
         let load = || store.load::<Session>(&id).unwrap();
         let question = load().questions[0].path.clone();
-        let _ = json_chat(&w)
-            .args([
-                "--session",
-                &id,
-                "--answer",
-                &question,
-                "3 expected days, QA and range unknown",
-            ])
+        let _ = respond(&w,&id,json!({"action":"text","question":&question,"text":"3 expected days, QA and range unknown"}))
             .output()
             .await
             .unwrap();
@@ -792,8 +906,7 @@ async fn ordinary_chat_expected_only_is_bound_to_one_pbi() {
             );
         }
         q.lock().unwrap().push_back(done());
-        let _ = json_chat(&w)
-            .args(["--session", &id, "--approve"])
+        let _ = respond(&w, &id, json!({"action":"approve"}))
             .output()
             .await
             .unwrap();
@@ -814,8 +927,7 @@ async fn ordinary_chat_expected_only_is_bound_to_one_pbi() {
         assert!(!text.contains("whole current package"));
         assert_eq!(w.read(pbi).unwrap(), initial);
         assert!(
-            !json_chat(&w)
-                .args(["--session", &id, "--approve"])
+            !respond(&w, &id, json!({"action":"approve"}))
                 .output()
                 .await
                 .unwrap()
@@ -862,8 +974,7 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 .unwrap();
         assert_eq!(last["pending"]["questions"], json!(paths));
         for path in &paths {
-            let _ = json_chat(&w)
-                .args(["--session", &id, "--answer", path, "/defer"])
+            let _ = respond(&w, &id, json!({"action":"defer","question":path}))
                 .output()
                 .await
                 .unwrap();
@@ -912,10 +1023,9 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 .output()
                 .await
                 .unwrap();
-            if let Some(preview) = load().draft_preview {
+            if load().draft_preview.is_some() {
                 assert_eq!(mode, "conditional");
-                let _ = json_chat(&w)
-                    .args(["--session", &id, "--apply-draft", &preview.id])
+                let _ = respond(&w, &id, json!({"action":"approve"}))
                     .output()
                     .await
                     .unwrap();
@@ -979,11 +1089,14 @@ async fn ordinary_chat_mutation_receipt_and_response_boundaries() {
                 let load = || store.load::<Session>(&id).unwrap();
                 let (tool, preview) = if decision {
                     let question = load().questions[0].path.clone();
-                    let _ = json_chat(&w)
-                        .args(["--session", &id, "--answer", &question, "Require number"])
-                        .output()
-                        .await
-                        .unwrap();
+                    let _ = respond(
+                        &w,
+                        &id,
+                        json!({"action":"text","question":&question,"text":"Require number"}),
+                    )
+                    .output()
+                    .await
+                    .unwrap();
                     let key = chat_receipts(&load())[0]["answers"]["choice"]["answer_ref"].clone();
                     q.lock().unwrap().push_back(reply("propose_decision",json!({"title":"Printing","decisions":[{"kind":"decision","scope":"Missing numbers?","conclusion":"Require number","answer_refs":[key],"affected":[path]}],"unresolved":[]})));
                     let _ = json_chat(&w)
@@ -1083,11 +1196,17 @@ async fn ordinary_chat_mutation_receipt_and_response_boundaries() {
                             .unwrap();
                         assert_eq!(requests.lock().unwrap().len(), count);
                     }
-                    let mut cmd = json_chat(&w);
-                    cmd.args(["--session", &id]);
-                    if fault == "receipt" {
-                        cmd.args(["--reconcile", "Observed saved file"]);
-                    }
+                    let mut cmd = if fault == "receipt" {
+                        respond(
+                            &w,
+                            &id,
+                            json!({"action":"reconcile","outcome":"Observed saved file"}),
+                        )
+                    } else {
+                        let mut c = json_chat(&w);
+                        c.args(["--session", &id]);
+                        c
+                    };
                     let out = cmd.output().await.unwrap();
                     assert!(out.status.success(), "{decision} {fault} {out:?}");
                     assert_eq!(files(), actual);
@@ -1107,5 +1226,64 @@ async fn ordinary_chat_mutation_receipt_and_response_boundaries() {
                 server.abort();
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_discard_only_before_dispatch() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let (url, _, requests, server) =
+            server(vec![fixture_reply(&protocol, "idle", vec![])]).await;
+        configure_chat(&w, url, &protocol);
+        assert!(
+            json_chat(&w)
+                .arg("hello")
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let mut s = store.load::<Session>(&id).unwrap();
+        s.status = Status::Running;
+        s.pending.push(Call {
+            id: "wire".into(),
+            execution_id: Some("queued".into()),
+            name: "pm".into(),
+            arguments: json!({"command":"intake","args":{}}).to_string(),
+        });
+        store.save(&id, &s).unwrap();
+        let inspect = json_chat(&w)
+            .args(["--session", &id, "--inspect"])
+            .output()
+            .await
+            .unwrap();
+        let last: Value = serde_json::from_str(
+            std::str::from_utf8(&inspect.stdout)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(last["interaction"]["kind"], "recovery");
+        let reply =
+            json!({"id":last["interaction"]["id"],"response":{"action":"discard"}}).to_string();
+        for once in [true, false] {
+            let out = json_chat(&w)
+                .args(["--session", &id, "--respond", &reply])
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(out.status.success(), once, "{out:?}");
+            let saved = store.load::<Session>(&id).unwrap();
+            assert!(saved.pending.is_empty());
+            assert!(store.calls(&id).unwrap().is_empty());
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        }
+        server.abort();
     }
 }

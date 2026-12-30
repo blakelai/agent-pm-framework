@@ -1,5 +1,6 @@
 mod answer_form;
 mod approval_prompt;
+mod chat_actions;
 mod completion;
 mod delivery;
 mod editor;
@@ -525,6 +526,16 @@ pub async fn run(workspace: Workspace, config_path: PathBuf, lock: WorkspaceLock
                             },
                         }
                     },
+                    Command::ManageChat=>{
+                        if let Err(e)=chat_actions::menu(&workspace,&mut app){app.notice(&format!("{e:#}"));}
+                    },
+                    Command::ChatAction(action)=>{
+                        let result=chat_actions::apply(&workspace,&store,&mut app,action).and_then(|action|match action{
+                            Some(action)=>dispatch_inference(&workspace,Config::load(&config_path)?,&mut app,action,String::new(),&tx,&done_tx),
+                            None=>Ok(None)
+                        });
+                        if let Some(token)=handle_submission(&mut app,"",result){cancellation=token;}
+                    },
                     Command::OpenRound=>{
                         if let Err(e)=open_round(&workspace,&store,&mut app){app.notice(&format!("{e:#}"));}
                     },
@@ -711,6 +722,13 @@ fn open_round(workspace: &Workspace, store: &Store, app: &mut App) -> Result<()>
             return Ok(());
         }
     }
+    if app
+        .session
+        .as_ref()
+        .is_some_and(|s| s.is_chat() && s.status != Status::WaitingClarification)
+    {
+        return chat_actions::menu(workspace, app);
+    }
     open_round_answers(workspace, app)
 }
 
@@ -895,6 +913,16 @@ fn accept_round(
 ) -> Result<()> {
     let session = app.session.as_mut().context(msg!(tui.no_active_session))?;
     let chinese = questionnaire::uses_chinese(workspace, session.response_language.as_deref())?;
+    if session.is_chat() {
+        let id = app
+            .answer_form
+            .as_ref()
+            .and_then(|f| f.interaction_id.as_deref())
+            .context("Missing input request")?;
+        let saved: Session = store.load(&session.id)?;
+        saved.verify_interaction(id, crate::runtime::InteractionKind::RequestInput)?;
+        session.verify_interaction(id, crate::runtime::InteractionKind::RequestInput)?;
+    }
     session.submit_round(workspace, store, replies)?;
     let summary = replies
         .iter()
@@ -1014,6 +1042,7 @@ fn finish_chat_outcome(
     {
         app.notice(&format!(msg!(fmt tui.answer_form_unavailable), e = e));
     }
+    chat_actions::restore(app);
     show_continuation(workspace, app);
     if let Some(error) = error {
         app.notice(&format!(
@@ -1039,6 +1068,16 @@ fn decide_tool(
         msg!(tui.approval_belongs_to_a_different_conversation)
     );
     let mut session: Session = store.load(&selection.session_id)?;
+    session.inspect_interruption(store)?;
+    if session.is_chat() || selection.interaction_id.is_some() {
+        session.verify_interaction(
+            selection
+                .interaction_id
+                .as_deref()
+                .context("Missing confirmation")?,
+            crate::runtime::InteractionKind::RequestConfirmation,
+        )?;
+    }
     anyhow::ensure!(
         matches!(
             session.status,
@@ -1174,7 +1213,7 @@ fn dispatch(
         input
     };
     if completion::legacy_control(&input) && app.session.as_ref().is_none_or(Session::is_chat) {
-        bail!("Legacy control unavailable. Use Skills or create a separate Goal from the CLI.")
+        bail!("Unavailable in ordinary Chat. Use F12 for questions, F7 for actions or /help.")
     }
     let known = completion::known(&input);
     if let Some((spec, "")) = known
@@ -1411,6 +1450,7 @@ fn dispatch(
             crate::approval::Decision::Deny
         };
         let selection = approval_prompt::Selection {
+            interaction_id: None,
             session_id: id,
             call,
             decision,
@@ -1884,6 +1924,7 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     let mut session: Session = store
         .load(id)
         .with_context(|| format!(msg!(fmt tui.could_not_load_session), id = id))?;
+    session.inspect_interruption(store)?;
     let question_error = session.refresh_questions(workspace).err();
     app.status = if let Some(error) = question_error {
         format!(
@@ -1903,16 +1944,18 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     app.answer_correction = None;
     app.resume_chat(&session);
     let hint = app.status.clone();
-    if let Some(text) = session.confirmation_text() {
-        app.notice(text);
-    }
     if !session.is_chat() {
         for notice in session.clarification_notices(workspace) {
             app.notice(&notice);
         }
     }
     app.status = hint;
+    let restore = session.is_chat() && session.status == Status::WaitingClarification;
     app.session = Some(session);
+    if restore {
+        open_round(workspace, store, app)?;
+    }
+    chat_actions::restore(app);
     show_continuation(workspace, app);
     Ok(())
 }
@@ -3268,6 +3311,37 @@ mod tests {
         );
         assert!(rt.store.calls(&session.id).unwrap().is_empty());
         open_round(&w, &rt.store, &mut reopened).unwrap();
+        assert!(reopened.answer_form.as_ref().unwrap().visible);
+        for name in [
+            "/goal",
+            "/stage",
+            "/decision-draft",
+            "/continue-independent",
+            "/exclude-question",
+            "/finish-grilling",
+            "/work-scope",
+            "/recover-questions",
+            "/answer",
+            "/questionnaire",
+            "/approve",
+            "/deny",
+            "/discard-pending",
+            "/reconcile",
+            "/force-withdraw-question",
+            "/cancel-answer",
+            "/confirm-answer",
+        ] {
+            assert!(!view::help().contains(name), "{name}");
+            assert!(
+                dispatch(&w, &path, &mut reopened, &rt.store, name.into(), &tx, &done).is_err(),
+                "{name}"
+            );
+        }
+        assert!(
+            reopened
+                .status_details()
+                .contains(&session.interaction().unwrap().id)
+        );
         let form = reopened.answer_form.as_mut().unwrap();
         assert!(
             form.documents()
@@ -3277,6 +3351,28 @@ mod tests {
                 .contains("Require number")
         );
         use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers};
+        let mut imported = App::new(vec![]);
+        resume_session(&w, &mut imported, &rt.store, &session.id).unwrap();
+        questionnaire_command(&w, &mut imported, "export round.md").unwrap();
+        let file = w.path("round.md").unwrap();
+        let form_text = std::fs::read_to_string(&file).unwrap().replacen(
+            "### Answer\n",
+            "### Answer\n\n3\n",
+            1,
+        );
+        std::fs::write(file, form_text).unwrap();
+        questionnaire_command(&w, &mut imported, "import round.md").unwrap();
+        let Command::SendRound(staged) = questionnaire_key(&mut imported, 's') else {
+            panic!("No imported answer")
+        };
+        assert_eq!(staged[0].answer.as_deref(), Some("3"));
+        assert_eq!(staged[0].selection, None);
+        imported.answer_form.as_mut().unwrap().manage("withdraw");
+        let Command::SendRound(batch) = questionnaire_key(&mut imported, 's') else {
+            panic!("No staged withdrawal")
+        };
+        assert!(batch.iter().all(|r| r.withdraw && r.answer.is_none()));
+        assert!(rt.store.calls(&session.id).unwrap().is_empty());
         for text in ["1", "/defer", "/decline"] {
             let mut literal = App::new(vec![]);
             resume_session(&w, &mut literal, &rt.store, &session.id).unwrap();
@@ -3311,6 +3407,38 @@ mod tests {
         assert_eq!(answer["answers"]["print"]["kind"], "selection");
         assert_eq!(answer["answers"]["print"]["answer"], "Yes — Require number");
         assert!(accept_round(&w, &rt.store, &mut reopened, &replies).is_err());
+        let path = saved.questions[0].path.clone();
+        reopened.answer_form = None;
+        let key = |code| TerminalEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        reopened.event(key(KeyCode::F(2)));
+        assert_eq!(reopened.event(key(KeyCode::F(7))), Command::ManageChat);
+        chat_actions::menu(&w, &mut reopened).unwrap();
+        let Command::ChatAction(edit) = reopened.event(key(KeyCode::Enter)) else {
+            panic!("Missing correction")
+        };
+        chat_actions::apply(&w, &rt.store, &mut reopened, edit).unwrap();
+        reopened.event(TerminalEvent::Paste("Reprints require audit".into()));
+        let Command::ChatAction(review) = questionnaire_key(&mut reopened, 's') else {
+            panic!("No correction preview")
+        };
+        chat_actions::apply(&w, &rt.store, &mut reopened, review).unwrap();
+        assert_eq!(
+            rt.store.load::<Session>(&session.id).unwrap().history.len(),
+            saved.history.len()
+        );
+        let Command::ChatAction(save) = questionnaire_key(&mut reopened, 's') else {
+            panic!("No confirmation")
+        };
+        chat_actions::apply(&w, &rt.store, &mut reopened, save.clone()).unwrap();
+        assert!(chat_actions::apply(&w, &rt.store, &mut reopened, save).is_err());
+        let updated: Session = rt.store.load(&session.id).unwrap();
+        let (new_key, value) = updated
+            .private_answer(&crate::records::read(&w, &path).unwrap())
+            .unwrap();
+        assert_ne!(new_key, answer["answers"]["print"]["answer_ref"]);
+        assert_eq!(value["answer"], "Reprints require audit");
+        assert_eq!(value["replaces"], answer["answers"]["print"]["answer_ref"]);
+        assert_eq!(rt.store.calls(&session.id).unwrap().len(), 1);
         server.abort();
     }
 
@@ -4035,6 +4163,7 @@ mod tests {
         let mut app = App::new(vec![]);
         app.input.insert("Preserved draft");
         let selection = approval_prompt::Selection {
+            interaction_id: None,
             session_id: session.id.clone(),
             call: session.pending[0].clone(),
             decision: crate::approval::Decision::Deny,
