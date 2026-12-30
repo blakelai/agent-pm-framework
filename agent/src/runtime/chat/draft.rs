@@ -73,7 +73,7 @@ impl Execution<'_> {
         );
         let (packet, scoped) = match grounding::Packet::prepare(w, &args) {
             Ok(packet) => (packet, false),
-            Err(error) if identity.1 == "plan" || identity.1 == "prd" => {
+            Err(error) if grounding::provisional_target(&meta, path) => {
                 let packet = self
                     .rt
                     .scoped_packet(self.s, &args, &identity)

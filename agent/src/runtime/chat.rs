@@ -22,13 +22,26 @@ pub(super) struct State {
     pub(super) denied: Vec<String>,
 }
 impl State {
-    pub(super) fn snapshot(&self) -> Result<String> {
+    fn render(&self, steps: &[Value]) -> Result<String> {
+        ensure!(
+            serde_json::to_vec(steps)?.len() <= 65536,
+            "Shorten the advisory plan to 64 KiB"
+        );
         let text = format!(
             "\nUser instructions in order (later steering takes precedence) and advisory checklist\n{}\n",
-            json!({"instructions":self.instructions,"steps":self.plan})
+            json!({"instructions":self.instructions,"steps":steps})
         );
         ensure!(text.len() < 180000, "Instruction snapshot too large");
         Ok(text)
+    }
+    pub(super) fn snapshot(&self) -> Result<String> {
+        // Preserve oversized legacy data for inspection. Always retain the instructions.
+        self.render(&self.plan).or_else(|_| {
+            Ok(format!(
+                "{}\nOversized advisory plan omitted. Replace it with a shorter update_plan.",
+                self.render(&[])?
+            ))
+        })
     }
 }
 impl Session {
@@ -149,13 +162,19 @@ impl Runtime {
                         }
                     };
                     if started {
-                        self.store.finish_call_with_session(
+                        if let Err(error) = self.store.finish_call_with_session(
                             &s.id,
                             call.local_id(),
                             "completed",
                             &value.to_string(),
                             s,
-                        )?;
+                        ) {
+                            s.status = Status::NeedsReconciliation;
+                            return Err(error.context(format!(
+                                "Unconfirmed receipt for operation {}",
+                                call.local_id()
+                            )));
+                        }
                     } else {
                         self.store.record_local(s, &call, &value.to_string())?;
                     }
@@ -182,10 +201,7 @@ impl Runtime {
                     ))?);
                     rejected.insert(request, value.clone()).is_some()
                 } else {
-                    if matches!(
-                        value["status"].as_str(),
-                        Some("saved" | "published" | "completed")
-                    ) {
+                    if matches!(value["status"].as_str(), Some("saved" | "published")) {
                         rejected.clear();
                     }
                     false
@@ -286,6 +302,7 @@ impl Execution<'_> {
                     steps.iter().all(|v| ids.insert(&v["id"])),
                     "Duplicate step id"
                 );
+                self.s.state().render(steps)?;
                 self.s.state().plan = steps.clone();
                 json!({"status":"updated","steps":steps})
             }

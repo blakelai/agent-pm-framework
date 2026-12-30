@@ -808,6 +808,10 @@ fn testcase_acceptance_parent(
     Ok(Some(pbi.clone()))
 }
 
+pub(crate) fn provisional_target(meta: &Value, path: &str) -> bool {
+    matches!(meta["type"].as_str(), Some("plan" | "prd")) || standalone_discussion(meta, path)
+}
+
 pub(crate) fn standalone_discussion(meta: &Value, path: &str) -> bool {
     meta["type"] == "delivery_plan"
         && meta["advisory_only"] == true
@@ -1191,6 +1195,7 @@ impl Packet {
                     | "sources"
                     | "basis"
                     | "evidence_paths"
+                    | "evidence_ranges"
                     | "pending_decisions"
                     | "workflow_status"
             ) {

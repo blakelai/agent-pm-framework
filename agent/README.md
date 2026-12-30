@@ -74,6 +74,10 @@ Start with a normal question or describe the work. No special checklist syntax i
 
 The [Chat tool contract](Architecture-Decisions/Chat-Tool-Contract.md) defines seven built-ins and the boundary for configured MCP tools. Use F12 for pending questions. Enter a choice number or free text, defer or decline. The CLI accepts `chat --session ID --answer QUESTION-ID "TEXT"`, including `/defer` and `/decline` as text. A captured answer stays in session evidence. Review the proposed conclusion, exact answers and open remainder before approving publication. Denial leaves the question open. Ask for a revised proposal using the saved reply. Publication does not apply edits automatically.
 
+Use the generated Question ID or path shown by Chat when answering. Local form keys cannot identify a pending request. A decision must use the displayed header or full question as scope and repeat the answer or selected description verbatim. The saved conclusion retains the complete choice. Rephrase or expand only through a new clarification. For one PBI, answer with `/expected-days 3` as the answer text. The alternative form `3 expected days` accepts an optional comma followed by `QA unknown`, `range unknown` or `QA and range unknown`. The exact PBI revision is pinned. Publication records expected effort only and leaves the plan, range, QA and sibling estimates unchanged.
+
+An advisory plan has a 64 KiB serialized limit. Oversized saved checklists are omitted from model context and can be replaced without clearing instructions. Explicit draft workflow status and its omitted default are equivalent. Continue to use governed procedures for actual state transitions.
+
 Older saved sessions and explicit CLI Goals retain their original execution contract, including restrictions, receipts and recovery commands. Use a separate session for new Chat. Do not edit stored operations or copy permissions between sessions.
 
 ## Use the terminal workbench

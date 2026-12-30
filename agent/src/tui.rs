@@ -3262,6 +3262,11 @@ mod tests {
         );
         let mut reopened = App::new(vec![]);
         resume_session(&w, &mut reopened, &rt.store, &session.id).unwrap();
+        assert!(
+            rt.answer(reopened.session.as_mut().unwrap(), "print", "2")
+                .is_err()
+        );
+        assert!(rt.store.calls(&session.id).unwrap().is_empty());
         open_round(&w, &rt.store, &mut reopened).unwrap();
         let form = reopened.answer_form.as_mut().unwrap();
         assert!(

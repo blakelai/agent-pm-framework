@@ -25,6 +25,8 @@ pub(super) struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remaining: Option<estimate::Remaining>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_target: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     receipt: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<Hold>,
@@ -605,6 +607,7 @@ impl Session {
                 estimate: None,
                 ranges: None,
                 remaining: None,
+                expected_target: None,
                 receipt: None,
                 hold: Hold::from_message(&message),
             },
@@ -812,6 +815,7 @@ impl Session {
         r.ranges = None;
         r.remaining = None;
         r.estimate = None;
+        r.expected_target = None;
         r.decision = Some(decision.trim().into());
         Ok(true)
     }
@@ -1297,6 +1301,13 @@ impl Session {
                     };
                     unresolved += &section;
                 } else if let Some(decision) = &reply.decision {
+                    if let Some((target, digest)) = &reply.expected_target {
+                        ensure!(
+                            records::read(w, target)?.hash == *digest,
+                            "Expected effort target changed"
+                        );
+                        pins.insert(target.clone(), digest.clone());
+                    }
                     if let Some(remaining) = &reply.remaining {
                         let current =
                             self.remaining_estimate(w, &d, &remaining.item, remaining.days)?;
@@ -1700,6 +1711,9 @@ impl Session {
                 "Question changed during publication: {q}"
             );
             if p.notes.iter().any(|(path, _, _)| path == q) {
+                if let Some(item) = next.questions.iter_mut().find(|item| item.path == *q) {
+                    item.resolved = question.metadata["workflow_status"] == "resolved";
+                }
                 next.phase.capture_scope(&index, &question)?;
                 next.phase.capture_versions(w, &question)?;
                 if question.metadata["draft_context"].is_object() {

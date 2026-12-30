@@ -162,6 +162,7 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
             tool: &call.name,
         })
     };
+    let mut seen = BTreeSet::new();
     match session.status {
         Status::WaitingApproval => Some(Pending::Approval {
             call: call(),
@@ -194,8 +195,7 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
                 .map(|q| q.path.as_str())
                 .chain(session.blocked_questions.iter().map(String::as_str))
                 .filter(|p| !session.question_excluded(p))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
+                .filter(|p| seen.insert(*p))
                 .collect(),
         }),
         Status::NeedsReconciliation => Some(Pending::Reconciliation {

@@ -194,6 +194,74 @@ fn expected_line(w: &Workspace, id: &str, days: f64) -> Result<String> {
     })
 }
 
+// A closed answer grammar. Require a unit and consume the whole input.
+// Unstructured replies (including bare numbers) cannot assign a meaning to days.
+fn expected_answer(raw: &str) -> Option<f64> {
+    if let Some(n) = raw.strip_prefix("/expected-days ") {
+        return n.parse().ok();
+    }
+    let mut parts = raw.split(", ");
+    let value = parts.next()?.strip_suffix(" expected days")?;
+    match (parts.next(), parts.next()) {
+        (None | Some("QA unknown" | "range unknown" | "QA and range unknown"), None) => {
+            value.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+impl Session {
+    // One operator statement about a pinned package. It does not authorize
+    // editing a forecast or constructing the sibling/range estimate basis.
+    pub(in crate::runtime) fn stage_expected_only(
+        &mut self,
+        w: &Workspace,
+        question: &str,
+        answer: &Value,
+        decision: &Value,
+    ) -> Result<()> {
+        let path = answer["affected"][0].as_str().context("Missing PBI path")?;
+        let target = records::read(w, path)?;
+        let id = target.id.as_deref().context("Missing PBI ID")?;
+        ensure!(
+            target.kind == "pbi"
+                && target.hash == answer["target_hash"]
+                && path.starts_with("05_Backlog/"),
+            "Ask about one exact current PBI"
+        );
+        let scope = tools::string(decision, "scope")?;
+        ensure!(
+            [path, id, target.title.as_str()].contains(&scope),
+            "Use the exact PBI ID, path or title as estimate scope"
+        );
+        let days = decision["expected_days"]
+            .as_f64()
+            .context("Supply expected_days")?;
+        let line = expected_line(w, id, days)?;
+        // Closed input forms only. Never extract a number from unconstrained prose.
+        let raw = tools::string(answer, "answer")?;
+        ensure!(
+            expected_answer(raw) == Some(days) && answer["selection"].is_null(),
+            "Confirm only the expected person-days with /expected-days NUMBER"
+        );
+        ensure!(
+            decision["conclusion"] == format!("{days} expected days only")
+                || decision["conclusion"] == raw,
+            "Use the exact answer or 'NUMBER expected days only'"
+        );
+        ensure!(
+            self.stage_decision(w, question, &line)?,
+            "Missing estimate reply"
+        );
+        self.phase
+            .replies
+            .get_mut(question)
+            .unwrap()
+            .expected_target = Some((path.into(), target.hash));
+        Ok(())
+    }
+}
+
 // This is a second operator publication, not a rewrite of the first decision.
 // A prose-only resolution advances the question but contributes no effort.
 #[derive(Clone, Debug, Serialize, Deserialize)]

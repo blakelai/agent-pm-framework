@@ -75,7 +75,13 @@ pub(crate) fn editable(meta: &Value) -> bool {
 }
 
 fn effective(mut meta: Value) -> Value {
+    // Omitted and explicit draft denote the same workflow state. Open,
+    // approval, assignment and progress transitions remain distinct.
+    let draft = crate::workspace::draft_workflow(&meta);
     let fields = meta.as_object_mut().expect("parsed front matter");
+    if draft {
+        fields.remove("workflow_status");
+    }
     for field in [
         "version",
         "created_at",

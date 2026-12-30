@@ -43,7 +43,15 @@ impl Execution<'_> {
                     &records::Records::for_edit(&self.rt.workspace)?,
                     &records::parse_document(&path, &doc)?,
                 )?;
-                items.push(json!({"id":key,"path":path,"document":doc,"sha":hash(doc.as_bytes()),"input":q}));
+                let target_hash = match affected.as_slice() {
+                    [target] => target
+                        .as_str()
+                        .and_then(|path| records::read(&self.rt.workspace, path).ok())
+                        .filter(|d| d.kind == "pbi")
+                        .map(|d| d.hash),
+                    _ => None,
+                };
+                items.push(json!({"id":key,"target_hash":target_hash,"path":path,"document":doc,"sha":hash(doc.as_bytes()),"input":q}));
             }
             self.s.state().waiting = Some(json!({"operation":self.call.local_id(),"items":items}));
             self.rt.save(self.s)?;
@@ -118,7 +126,9 @@ impl Execution<'_> {
                 let path = tools::string(&answer, "path")?;
                 let d = records::read(w, path)?;
                 ensure!(
-                    answer["sha"] == d.hash && candidate.current_reply(&d),
+                    answer["sha"] == d.hash
+                        && d.metadata["session_id"] == candidate.id
+                        && candidate.current_reply(&d),
                     "Answer no longer current"
                 );
                 let targets = decision["affected"].as_array().unwrap();
@@ -129,12 +139,29 @@ impl Execution<'_> {
                 for t in targets {
                     affected.insert(t.as_str().unwrap());
                 }
+                if decision["kind"] == "estimate" {
+                    ensure!(
+                        targets.len() == 1 && keys.len() == 1,
+                        "Estimate requires one PBI and answer"
+                    );
+                    candidate.stage_expected_only(w, path, &answer, decision)?;
+                    continue;
+                }
+                ensure!(
+                    decision.get("expected_days").is_none(),
+                    "Expected effort requires kind estimate"
+                );
+                ensure!(
+                    answer["header"] == scope || answer["question"] == scope,
+                    "Use the exact captured header or question as scope. Ask separately for additional scope."
+                );
+                ensure!(
+                    answer["answer"] == conclusion || answer["selection"] == conclusion,
+                    "Use the captured answer verbatim or its selected description. Ask again for a different conclusion."
+                );
                 if !self.authorized {
-                    let text = format!("{scope} — {conclusion}");
-                    if decision["kind"] == "estimate" {
-                        ensure!(targets.len() == 1, "Estimate requires one PBI");
-                        candidate.stage_estimate(w,path,&json!({"pbi_path":targets[0],"expected_days":decision["expected_days"]}))?;
-                    } else if let Some(open) = a["unresolved"]
+                    let text = format!("{scope} — {}", tools::string(&answer, "answer")?);
+                    if let Some(open) = a["unresolved"]
                         .as_array()
                         .unwrap()
                         .iter()
@@ -187,9 +214,7 @@ impl Execution<'_> {
         *self.s = candidate;
         saved?;
         let file = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
-        for q in &mut self.s.questions {
-            q.resolved = records::read(w, &q.path)?.metadata["workflow_status"] == "resolved";
-        }
+
         Ok(Some(
             json!({"status":"published","document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":a["unresolved"]}),
         ))
@@ -227,7 +252,8 @@ impl Session {
         let item = items
             .iter_mut()
             .find(|i| {
-                i["id"] == id || i["path"] == id || i["path"] == format!("07_Decisions/{id}.md")
+                i["path"] == id
+                    || (id.starts_with("QUESTION-") && i["path"] == format!("07_Decisions/{id}.md"))
             })
             .context("Unknown pending question")?;
         let path = tools::string(item, "path")?.to_string();
@@ -239,11 +265,13 @@ impl Session {
             "Question changed or already answered"
         );
         let mut answer = input.trim().to_string();
+        let mut selection = None;
         if let Ok(i) = answer.parse::<usize>()
             && let Some(option) = item["input"]["options"]
                 .get(i.saturating_sub(1))
                 .filter(|_| i > 0)
         {
+            selection = Some(option["description"].clone());
             answer = format!(
                 "{} — {}",
                 tools::string(option, "label")?,
@@ -255,8 +283,8 @@ impl Session {
             "/decline" => json!({"status":"denied"}),
             _ => {
                 let key = format!("A-{}", uuid::Uuid::new_v4());
-                self.state().answers.insert(key.clone(),json!({"path":path,"sha":item["sha"],"question_id":item["id"],"question":item["input"]["question"],"answer":answer,"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))}));
-                json!({"answer":answer,"answer_ref":key})
+                self.state().answers.insert(key.clone(),json!({"path":path,"selection":selection,"header":item["input"]["header"],"target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],"question":item["input"]["question"],"answer":answer,"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))}));
+                json!({"answer":answer,"answer_ref":key,"scope":item["input"]["header"]})
             }
         };
         self.clarification_round.retain(|p| p != &path);
