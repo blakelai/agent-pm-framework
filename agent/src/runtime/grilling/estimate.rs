@@ -219,6 +219,7 @@ impl Session {
         question: &str,
         answer: &Value,
         decision: &Value,
+        remainder: Option<&str>,
     ) -> Result<()> {
         let path = answer["affected"][0].as_str().context("Missing PBI path")?;
         let target = records::read(w, path)?;
@@ -257,10 +258,14 @@ impl Session {
             "Use a plain single-line question"
         );
         let line = format!("{id} — {asked} — {raw}");
-        ensure!(
-            self.stage_decision(w, question, &line)?,
-            "Missing estimate reply"
-        );
+        if let Some(scope) = remainder {
+            self.stage_partial(w, question, &line, scope)?;
+        } else {
+            ensure!(
+                self.stage_decision(w, question, &line)?,
+                "Missing estimate reply"
+            );
+        }
         self.phase
             .replies
             .get_mut(question)

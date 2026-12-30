@@ -746,7 +746,12 @@ async fn ordinary_chat_answers_only_outstanding_questions() {
         assert_eq!(results.len(), 1);
         let answers = &results[0]["answers"];
         assert_eq!(answers["first"]["answer"], "A4");
-        assert_eq!(answers["second"], json!({"status":"deferred"}));
+        let reference = answers["second"]["question_ref"].as_str().unwrap();
+        assert!(reference.starts_with("Q-"));
+        assert_eq!(
+            answers["second"],
+            json!({"status":"deferred","question_ref":reference})
+        );
         assert_eq!(requests.lock().unwrap().len(), 2);
         server.abort();
     }
@@ -860,81 +865,109 @@ async fn ordinary_chat_bounds_plan_and_recovers_old_snapshot() {
 #[tokio::test]
 async fn ordinary_chat_expected_only_is_bound_to_one_pbi() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
-        let (_dir, w) = fixture();
-        let pbi = "05_Backlog/PBI-PRINT.md";
-        let initial=note(json!({"type":"pbi","id":"PBI-PRINT","title":"Print","doc_status":"draft","version":1,"language":w.language().unwrap(),"delivery_status":"proposed","work_type":"feature"}),"# Print\n\nAC-01: Print.").unwrap();
-        atomic_write(&w.path(pbi).unwrap(), initial.as_bytes()).unwrap();
-        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
-        let done = || fixture_reply(&protocol, "done", vec![]);
-        let (url,q,_,server)=server(vec![reply("ask_clarification",json!({"questions":[{"id":"days","header":"Effort","question":"Expected effort for documentation only, excluding implementation and QA?","affected":[pbi]}]})),done()]).await;
-        configure_chat(&w, url, &protocol);
-        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
-        let _ = json_chat(&w).arg("Estimate").output().await.unwrap();
-        let id = store.sessions().unwrap()[0].0.clone();
-        let load = || store.load::<Session>(&id).unwrap();
-        let question = load().questions[0].path.clone();
-        let _ = respond(&w,&id,json!({"action":"text","question":&question,"text":"3 expected days, QA and range unknown"}))
+        for partial in [false, true] {
+            let (_dir, w) = fixture();
+            let pbi = "05_Backlog/PBI-PRINT.md";
+            let initial=note(json!({"type":"pbi","id":"PBI-PRINT","title":"Print","doc_status":"draft","version":1,"language":w.language().unwrap(),"delivery_status":"proposed","work_type":"feature"}),"# Print\n\nAC-01: Print.").unwrap();
+            atomic_write(&w.path(pbi).unwrap(), initial.as_bytes()).unwrap();
+            let reply =
+                |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+            let done = || fixture_reply(&protocol, "done", vec![]);
+            let (url,q,_,server)=server(vec![reply("ask_clarification",json!({"questions":[{"id":"days","header":"Effort","question":"Expected effort for documentation only, excluding implementation and QA?","affected":[pbi]}]})),done()]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let _ = json_chat(&w).arg("Estimate").output().await.unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let question = load().questions[0].path.clone();
+            let _ = respond(&w,&id,json!({"action":"text","question":&question,"text":"3 expected days, QA and range unknown"}))
             .output()
             .await
             .unwrap();
-        let key = chat_receipts(&load())[0]["answers"]["days"]["answer_ref"].clone();
-        for (days, scope, text) in [
-            (5, "PBI-PRINT", "5 expected days only"),
-            (3, "another", "3 expected days only"),
-            (3, "Print", "Also QA 2 days"),
-            (3, "Print", "3 expected days only"),
-        ] {
-            let valid = days == 3 && scope == "Print" && text == "3 expected days only";
-            q.lock().unwrap().push_back(reply("propose_decision",json!({"title":"Sizing","decisions":[{"kind":"estimate","affected":[pbi],"answer_refs":[key],"scope":scope,"conclusion":text,"expected_days":days}],"unresolved":[]})));
-            if !valid {
-                q.lock().unwrap().push_back(done())
+            let key = chat_receipts(&load())[0]["answers"]["days"]["answer_ref"].clone();
+            let reference = chat_receipts(&load())[0]["answers"]["days"]["question_ref"].clone();
+            let unresolved = if partial {
+                json!([{"question_ref":reference,"scope":"QA and range unknown"}])
+            } else {
+                json!([])
+            };
+            if !partial {
+                // Before per-path pins, the exact one-PBI digest was already durable.
+                let mut legacy = store.load::<Value>(&id).unwrap();
+                let record = legacy["chat"]["answers"][key.as_str().unwrap()]
+                    .as_object_mut()
+                    .unwrap();
+                record.remove("pins");
+                record.remove("question_ref");
+                store.save(&id, &legacy).unwrap();
             }
-            let _ = json_chat(&w)
-                .args(["--session", &id, "Review estimate"])
+            for (days, scope, text) in [
+                (5, "PBI-PRINT", "5 expected days only"),
+                (3, "another", "3 expected days only"),
+                (3, "Print", "Also QA 2 days"),
+                (3, "Print", "3 expected days only"),
+            ] {
+                let valid = days == 3 && scope == "Print" && text == "3 expected days only";
+                q.lock().unwrap().push_back(reply("propose_decision",json!({"title":"Sizing","decisions":[{"kind":"estimate","affected":[pbi],"answer_refs":[key],"scope":scope,"conclusion":text,"expected_days":days}],"unresolved":unresolved})));
+                if !valid {
+                    q.lock().unwrap().push_back(done())
+                }
+                let _ = json_chat(&w)
+                    .args(["--session", &id, "Review estimate"])
+                    .output()
+                    .await
+                    .unwrap();
+                if !valid {
+                    assert_eq!(chat_receipts(&load()).last().unwrap()["status"], "rejected");
+                    continue;
+                }
+                assert_eq!(
+                    load().status,
+                    Status::WaitingApproval,
+                    "{:?}",
+                    chat_receipts(&load())
+                );
+            }
+            q.lock().unwrap().push_back(done());
+            let _ = respond(&w, &id, json!({"action":"approve"}))
                 .output()
                 .await
                 .unwrap();
-            if !valid {
-                assert_eq!(chat_receipts(&load()).last().unwrap()["status"], "rejected");
-                continue;
-            }
-            assert_eq!(
-                load().status,
-                Status::WaitingApproval,
-                "{:?}",
-                chat_receipts(&load())
+            let results = chat_receipts(&load());
+            let publication = results.last().unwrap();
+            assert_eq!(publication["status"], "published", "{publication}");
+            let text = w
+                .read(publication["document"]["path"].as_str().unwrap())
+                .unwrap();
+            assert!(
+                text.contains("PBI-PRINT")
+                    && text.contains("3 expected days, QA and range unknown")
             );
-        }
-        q.lock().unwrap().push_back(done());
-        let _ = respond(&w, &id, json!({"action":"approve"}))
-            .output()
-            .await
-            .unwrap();
-        let results = chat_receipts(&load());
-        let publication = results.last().unwrap();
-        assert_eq!(publication["status"], "published", "{publication}");
-        let text = w
-            .read(publication["document"]["path"].as_str().unwrap())
-            .unwrap();
-        assert!(
-            text.contains("PBI-PRINT") && text.contains("3 expected days, QA and range unknown")
-        );
-        assert!(
-            text.contains(
+            assert!(text.contains(
                 "Expected effort for documentation only, excluding implementation and QA?"
-            )
-        );
-        assert!(!text.contains("whole current package"));
-        assert_eq!(w.read(pbi).unwrap(), initial);
-        assert!(
-            !respond(&w, &id, json!({"action":"approve"}))
-                .output()
-                .await
+            ));
+            assert!(!text.contains("whole current package"));
+            assert_eq!(w.read(pbi).unwrap(), initial);
+            assert!(
+                !respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let status = workspace::parse_note(&w.read(&question).unwrap())
                 .unwrap()
-                .status
-                .success()
-        );
-        server.abort();
+                .0["workflow_status"]
+                .clone();
+            assert_eq!(status, if partial { "open" } else { "resolved" });
+            assert_eq!(publication["unresolved_questions"], unresolved);
+            assert_eq!(
+                text.contains("**Still open**") || text.contains("**仍待釐清**"),
+                partial
+            );
+            server.abort();
+        }
     }
 }
 
@@ -1283,6 +1316,118 @@ async fn ordinary_chat_discard_only_before_dispatch() {
             assert!(saved.pending.is_empty());
             assert!(store.calls(&id).unwrap().is_empty());
             assert_eq!(requests.lock().unwrap().len(), 1);
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_question_refs_survive_local_id_reuse() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let target = "04_Requirements/PRD-GROUND.md";
+        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+        let ask = |question: &str| {
+            reply(
+                "ask_clarification",
+                json!({"questions":[{"id":"same","header":"Tokens","question":question,"affected":[target]}]}),
+            )
+        };
+        let done = || fixture_reply(&protocol, "done", vec![]);
+        let (url, q, _, server) = server(vec![
+            ask("Literal token?"),
+            done(),
+            ask("Second token?"),
+            done(),
+        ])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let _ = json_chat(&w).arg("Tokens").output().await.unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let first = load().questions[0].path.clone();
+        let literal = if matches!(protocol, Protocol::Responses) {
+            "/defer"
+        } else {
+            "undecided"
+        };
+        let _ = respond(
+            &w,
+            &id,
+            json!({"action":"text","question":first,"text":literal}),
+        )
+        .output()
+        .await
+        .unwrap();
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Second"])
+            .output()
+            .await
+            .unwrap();
+        let second = load().questions[1].path.clone();
+        let _ = respond(&w, &id, json!({"action":"defer","question":second}))
+            .output()
+            .await
+            .unwrap();
+        let receipts = chat_receipts(&load());
+        let answer = &receipts[0]["answers"]["same"];
+        let deferred = &receipts[1]["answers"]["same"];
+        assert_ne!(answer["question_ref"], deferred["question_ref"]);
+        assert!(deferred["answer_ref"].is_null());
+        let valid = json!({"question_ref":deferred["question_ref"],"scope":"Second token?"});
+        let saved = store.load::<Value>(&id).unwrap();
+        for mode in ["local", "forged", "unpinned", "valid"] {
+            let mut snapshot = saved.clone();
+            if mode == "unpinned" {
+                snapshot["chat"]["answers"][answer["answer_ref"].as_str().unwrap()]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("pins");
+            }
+            store.save(&id, &snapshot).unwrap();
+            let open = match mode {
+                "local" => json!({"question_id":"same","scope":"Second token?"}),
+                "forged" => json!({"question_ref":"same","scope":"Second token?"}),
+                _ => valid.clone(),
+            };
+            q.lock().unwrap().push_back(reply("propose_decision",json!({"title":"Tokens","decisions":[{"kind":"decision","scope":"First token","conclusion":format!("Show {literal}"),"answer_refs":[answer["answer_ref"]],"affected":[target]}],"unresolved":[open]})));
+            q.lock().unwrap().push_back(done());
+            let _ = json_chat(&w)
+                .args(["--session", &id, mode])
+                .output()
+                .await
+                .unwrap();
+            if mode != "valid" {
+                assert_eq!(
+                    chat_receipts(&load()).last().unwrap()["status"],
+                    "rejected",
+                    "{mode}"
+                );
+                continue;
+            }
+            assert_eq!(
+                load().status,
+                Status::WaitingApproval,
+                "{:?}",
+                chat_receipts(&load()).last()
+            );
+            let _ = respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap();
+            let receipts = chat_receipts(&load());
+            let result = receipts.last().unwrap();
+            assert_eq!(result["status"], "published", "{result}");
+            assert_eq!(result["unresolved_questions"], json!([valid]));
+            assert!(
+                w.read(result["document"]["path"].as_str().unwrap())
+                    .unwrap()
+                    .contains(&format!("Show {literal}"))
+            );
+            assert_eq!(load().questions.len(), 2);
+            assert!(load().questions[0].resolved);
+            assert!(!load().questions[1].resolved);
         }
         server.abort();
     }

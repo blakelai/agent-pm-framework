@@ -119,6 +119,28 @@ impl Execution<'_> {
                 .take()
                 .context("Missing preview")?;
         }
+        let mut open = BTreeMap::new();
+        for item in a["unresolved"].as_array().unwrap() {
+            let reference = tools::string(item, "question_ref")?;
+            let mut matches = candidate
+                .state()
+                .answers
+                .values()
+                .filter(|v| v["question_ref"] == reference && v["superseded_by"].is_null());
+            let capture = matches
+                .next()
+                .context("Use the current question_ref returned by ask_clarification")?;
+            let path = tools::string(capture, "path")?.to_owned();
+            let d = records::read(w, &path)?;
+            ensure!(
+                matches.next().is_none()
+                    && d.hash == capture["sha"]
+                    && d.metadata["workflow_status"] == "open"
+                    && d.metadata["session_id"] == candidate.id
+                    && open.insert(path, tools::string(item, "scope")?).is_none(),
+                "Ambiguous, repeated or stale unresolved question"
+            );
+        }
         let mut refs = BTreeMap::new();
         let mut affected = std::collections::BTreeSet::new();
         for decision in a["decisions"].as_array().unwrap() {
@@ -163,21 +185,43 @@ impl Execution<'_> {
                 {
                     let p = t.as_str().context("Invalid affected path")?;
                     captured.insert(p.to_owned());
-                    if let Some(pin) = answer["pins"].get(p) {
-                        let current = w
-                            .path(p)?
-                            .try_exists()?
-                            .then(|| w.read(p).map(|s| hash(s.as_bytes())))
-                            .transpose()?;
-                        ensure!(pin == &json!(current), "Affected target changed: {p}");
-                    }
+                    // Older captures pinned only a single PBI. Never substitute
+                    // today's bytes for absent historical evidence.
+                    let pin = answer["pins"]
+                        .get(p)
+                        .or_else(|| {
+                            (answer["pins"].is_null()
+                                && answer["affected"] == json!([p])
+                                && answer["target_hash"].is_string()
+                                && p.starts_with("05_Backlog/"))
+                            .then_some(&answer["target_hash"])
+                        })
+                        .with_context(|| {
+                            format!(
+                                "Missing original target pin for {p}. Ask again before publication."
+                            )
+                        })?;
+                    let current = w
+                        .path(p)?
+                        .try_exists()?
+                        .then(|| w.read(p).map(|s| hash(s.as_bytes())))
+                        .transpose()?;
+                    ensure!(pin == &json!(current), "Affected target changed: {p}");
                 }
                 if decision["kind"] == "estimate" {
                     ensure!(
                         targets.len() == 1 && keys.len() == 1,
                         "Estimate requires one PBI and answer"
                     );
-                    candidate.stage_expected_only(w, path, &answer, decision)?;
+                    if !self.authorized {
+                        candidate.stage_expected_only(
+                            w,
+                            path,
+                            &answer,
+                            decision,
+                            open.get(path).copied(),
+                        )?;
+                    }
                     continue;
                 }
                 ensure!(
@@ -186,13 +230,8 @@ impl Execution<'_> {
                 );
                 if !self.authorized {
                     let text = format!("{scope} — {conclusion}");
-                    if let Some(open) = a["unresolved"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .find(|v| v["question_id"] == answer["question_id"])
-                    {
-                        candidate.stage_partial(w, path, &text, tools::string(open, "scope")?)?;
+                    if let Some(remainder) = open.get(path) {
+                        candidate.stage_partial(w, path, &text, remainder)?;
                     } else {
                         ensure!(
                             candidate.stage_decision(w, path, &text)?,
@@ -214,23 +253,6 @@ impl Execution<'_> {
             affected.extend(captured);
         }
         ensure!(!refs.is_empty(), "Empty proposal");
-        let mut unresolved_ids = std::collections::BTreeSet::new();
-        for item in a["unresolved"].as_array().unwrap() {
-            let id = tools::string(item, "question_id")?;
-            ensure!(
-                unresolved_ids.insert(id)
-                    && candidate
-                        .state()
-                        .answers
-                        .values()
-                        .any(|v| v["question_id"] == id
-                            && v["superseded_by"].is_null()
-                            && v["path"].as_str().is_some_and(|p| records::read(w, p)
-                                .is_ok_and(|d| d.hash == v["sha"]
-                                    && d.metadata["workflow_status"] == "open"))),
-                "Unknown, repeated or stale unresolved question"
-            );
-        }
         let (document, token) = candidate.decision_preview(w, &self.rt.store)?;
         let display = format!(
             "Review this interpretation. Approve only the supported scope. Deny to revise.\nModel proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
@@ -255,14 +277,37 @@ impl Execution<'_> {
             self.s.state().confirmation.as_ref() == Some(&digest),
             "Proposal changed. Review again."
         );
+        // Load current captures before dispatch. Receipt construction must not
+        // depend on another Vault read after the mutation commits.
+        let mut captures = vec![];
+        for q in candidate.questions.iter().filter(|q| q.is_pending()) {
+            let d = records::read(w, &q.path)?;
+            if d.metadata["workflow_status"] == "open"
+                && let Some((_, record)) = candidate.private_answer(&d)
+                && let Some(reference) = record["question_ref"].as_str()
+            {
+                captures.push((d.path, reference.to_owned(), d.title));
+            }
+        }
         self.begin()?;
         let saved = candidate.publish_grilling(w, &self.rt.store, Some(&token), |_| Ok(()));
         *self.s = candidate;
         saved?;
         let file = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
 
+        let unresolved: Vec<_> = captures
+            .into_iter()
+            .filter_map(|(path, reference, title)| {
+                self.s
+                    .questions
+                    .iter()
+                    .find(|q| q.path == path && q.is_pending())?;
+                let scope = self.s.held_remainder(&path).unwrap_or(title);
+                Some(json!({"question_ref":reference,"scope":scope}))
+            })
+            .collect();
         Ok(Some(
-            json!({"status":"published","answer_refs":refs.keys().collect::<Vec<_>>(),"document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":a["unresolved"]}),
+            json!({"status":"published","answer_refs":refs.keys().collect::<Vec<_>>(),"document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":unresolved}),
         ))
     }
 }
@@ -378,8 +423,17 @@ impl Session {
                         && clarification::withdrawn(&records::read(w, &path)?))),
             "Question changed or already answered"
         );
+        let reference = format!(
+            "Q-{}",
+            hash(&serde_json::to_vec(&(
+                &self.id,
+                call.local_id(),
+                &path,
+                &item["sha"]
+            ))?)
+        );
         item["reply"] = match input {
-            ChatAnswer::Defer => json!({"status":"deferred"}),
+            ChatAnswer::Defer => json!({"status":"deferred","question_ref":reference}),
             ChatAnswer::Decline => json!({"status":"denied"}),
             ChatAnswer::Text(_) | ChatAnswer::Selection(_) => {
                 let (answer, selection, kind) = match input {
@@ -400,16 +454,16 @@ impl Session {
                 let question = &item["input"]["question"];
                 self.state().answers.insert(key.clone(),json!({
                     "path":path,"kind":kind,"selection":selection,
-                    "pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],
+                    "pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_ref":reference,
                     "question":question,"answer":answer,
                     "affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
                 }));
-                json!({"answer":answer,"answer_ref":key,"scope":question,"kind":kind})
+                json!({"answer":answer,"question_ref":reference,"answer_ref":key,"scope":question,"kind":kind})
             }
         };
         if item["reply"]["status"] == "deferred" {
             self.state().answers.insert(format!("deferred-{}",uuid::Uuid::new_v4()),json!({
-                "path":path,"kind":"deferred","pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],"question":item["input"]["question"],"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
+                "path":path,"kind":"deferred","pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_ref":reference,"question":item["input"]["question"],"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
             }));
         }
         self.clarification_round.retain(|p| p != &path);

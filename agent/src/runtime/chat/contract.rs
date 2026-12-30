@@ -126,8 +126,8 @@ impl State {
             &["kind", "scope", "conclusion", "answer_refs", "affected"],
         );
         let remainder = object(
-            json!({"question_id":text(),"scope":text()}),
-            &["question_id", "scope"],
+            json!({"question_ref":text(),"scope":text()}),
+            &["question_ref", "scope"],
         );
         let step = object(
             json!({"id":text(),"description":text(),"status":{"enum":["pending","in_progress","completed"]}}),

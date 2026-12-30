@@ -41,16 +41,20 @@ Preflight type properties, lineage and AC-first TC mapping. Apply scoped policy 
 ### ask_clarification
 
 `{"questions":[{"id":"reprint","header":"Reprint","question":"Allow reprinting with missing numbers?","options":[{"label":"No","description":"Fill gaps first"},{"label":"Yes","description":"Keep gaps"}]}]}` →
-`{"status":"answered","answers":{"reprint":{"answer":"No","answer_ref":"A-001"}}}`.
-Prefer one material question with two or three exclusive choices, recommended first, or omit options for open input. UI adds free text, defer and decline. Suspend the original call until real input. Record per-question deferral explicitly, e.g. `{"status":"deferred"}`, and cancellation as denied. Resume at the unanswered item. Bind immutable answers to the session and call, never trust local IDs as proof. Keep answers in session evidence. A reply does not publish a decision. Preserve selectable text, links, multi-file browsing, keyboard and mouse. Only dependent operations check unresolved scope.
+`{"status":"answered","answers":{"reprint":{"answer":"No — Fill gaps first","answer_ref":"A-001","question_ref":"Q-001","kind":"selection","scope":"Allow reprinting with missing numbers?"}}}`.
+Prefer one material question with two or three exclusive choices, recommended first, or omit options for open input. UI adds free text, defer and decline. Suspend the original call until real input. Record per-question deferral explicitly, e.g. `{"status":"deferred","question_ref":"Q-002"}`, and cancellation as denied. Resume at the unanswered item. Bind immutable answers to the session and call, never trust local IDs as proof. Keep answers in session evidence. A reply does not publish a decision. Preserve selectable text, links, multi-file browsing, keyboard and mouse. Only dependent operations check unresolved scope.
+
+A runtime `question_ref` binds session, call, Question path and revision. A local ID only indexes the answers in that call. A deferral carries a question reference without answer authority. Typed text such as `/defer` or `undecided` remains text. Only legacy recovery interprets prose as a hold.
 
 ### propose_decision
 
-`{"title":"Printing","decisions":[{"kind":"decision","scope":"reprint","conclusion":"Block missing numbers","answer_refs":["A-001"],"affected":["BRD-1"]}],"unresolved":[{"question_id":"initial","scope":"first print"}]}` →
-`{"status":"published","document":{"id":"D-1","version":1},"affected_documents":["BRD-1"],"unresolved_questions":["initial"]}`.
+`{"title":"Printing","decisions":[{"kind":"decision","scope":"reprint","conclusion":"Block missing numbers","answer_refs":["A-001"],"affected":["BRD-1"]}],"unresolved":[{"question_ref":"Q-002","scope":"first print"}]}` →
+`{"status":"published","document":{"id":"D-1","version":1},"affected_documents":["BRD-1"],"unresolved_questions":[{"question_ref":"Q-002","scope":"first print"}]}`.
 A conclusion can interpret several actual replies together. For example, two answers about numbering and audit can support `{"kind":"decision","scope":"Reprints","conclusion":"Require a number and audit each reprint","answer_refs":["A-1","A-2"],"affected":["04_Requirements/PRD-PRINT.md"]}`. Use exactly the union of the captured paths. Validate current Question, session, reply, target versions and unresolved scope before publication. A header grants no authority. Keep first print open unless answered separately. Never guess semantic equivalence from text.
 
 The operator sees the proposed interpretation, original replies, paths, remaining gaps and exact publication. Approving this immutable preview authorizes that interpretation only. Deny an unsupported expansion and request a revised summary using the same evidence. Keep the captured text and answer IDs in private provenance. Separate Question locators can reference a single confirmed paragraph. Grounding resolves those locators to its actual lines. Corrections supersede the previous reference after impact review. Denied, deferred, stale and foreign answers confer no authority. Only subsequent separately reviewed edits adopt a publication.
+
+Require the original pin for every affected path, including captured absence. Older sessions can reuse a verifiable single-PBI digest. Ask again when evidence is missing. Reject local IDs or ambiguous, stale and foreign references in `unresolved`. Listing a cited question reference splits the confirmed decision from the original open remainder, including for expected-only effort. A distinct deferred Question stays separate. Return the open captures from the saved publication, using the persisted remainder or original question, even when the proposal omitted a deferral.
 
 Estimates retain their narrower contract. Bind one PBI revision, the question with exclusions and the actual expected effort. A documentation estimate cannot become whole-package effort. Never infer bounds, QA or sibling estimates.
 

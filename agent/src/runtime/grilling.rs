@@ -609,7 +609,11 @@ impl Session {
                 remaining: None,
                 expected_target: None,
                 receipt: None,
-                hold: Hold::from_message(&message),
+                hold: if self.is_chat() {
+                    None
+                } else {
+                    Hold::from_message(&message)
+                },
             },
         );
         self.history.push(message);
@@ -679,6 +683,13 @@ impl Session {
         let message = self.history.get(r.turn)?;
         if message["role"] != "user" || hash(message.to_string().as_bytes()) != r.text_hash {
             return None;
+        }
+        // Old Chat snapshots may contain a hold inferred from literal text.
+        // Only an explicitly staged split holds an ordinary captured reply.
+        if self.is_chat() {
+            return (r.partial.is_some()
+                || (!self.phase.has_reply(&d.path) && self.phase.split(&d.path).is_some()))
+            .then_some(Hold::Ambiguous);
         }
         Hold::from_message(message).or(r.hold)
     }
@@ -1240,6 +1251,13 @@ impl Session {
                     "Question or transcript changed: {}",
                     q.path
                 );
+                if let Some((target, digest)) = &reply.expected_target {
+                    ensure!(
+                        records::read(w, target)?.hash == *digest,
+                        "Expected effort target changed"
+                    );
+                    pins.insert(target.clone(), digest.clone());
+                }
                 if let Some(e) = &reply.estimate {
                     e.check(w, &d)?;
                     pins.extend(e.pins.clone());
@@ -1302,13 +1320,6 @@ impl Session {
                     };
                     unresolved += &section;
                 } else if let Some(decision) = &reply.decision {
-                    if let Some((target, digest)) = &reply.expected_target {
-                        ensure!(
-                            records::read(w, target)?.hash == *digest,
-                            "Expected effort target changed"
-                        );
-                        pins.insert(target.clone(), digest.clone());
-                    }
                     if let Some(remaining) = &reply.remaining {
                         let current =
                             self.remaining_estimate(w, &d, &remaining.item, remaining.days)?;
