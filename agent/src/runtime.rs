@@ -2260,6 +2260,20 @@ impl Runtime {
                     // Scope and source_ref expansion precede repair hints. Reopening an
                     // existing preview only revalidates its original packet below.
                     let parsed = parse_note(content);
+                    if let Ok((meta, _)) = &parsed
+                        && s.delegation
+                            .as_ref()
+                            .is_some_and(|p| p.protects_pbi(path, meta))
+                    {
+                        record_tool(
+                            &mut s.history,
+                            &call,
+                            r#"{"error":"Coverage inputs are read-only. Keep the task scope."}"#,
+                        );
+                        s.pending.remove(0);
+                        self.save(s)?;
+                        continue;
+                    }
                     if s.selection().is_none()
                         && s.draft_preview.is_none()
                         && let Ok((meta, _)) = &parsed
@@ -2993,7 +3007,7 @@ impl Runtime {
                     }
                     begin()?;
                     let result = if matches!(call.name.as_str(), "create_task" | "update_task") {
-                        s.task_control(&call.name, &args)
+                        s.task_control(&self.workspace, &call.name, &args)
                     } else if let Some(packet) = &reviewed_write {
                         draft_write::Reviewed {
                             packet,

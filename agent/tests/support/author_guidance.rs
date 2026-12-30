@@ -1720,7 +1720,20 @@ async fn delegated_task_keeps_user_authority_across_cli_turns() {
 
 #[tokio::test]
 async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
-    for (existing, complete) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (mode, complete) in [
+        ("new", false),
+        ("new", true),
+        ("existing", false),
+        ("existing", true),
+        ("missing", true),
+        ("both", true),
+        ("partial", true),
+        ("omitted", true),
+    ] {
+        let existing = mode != "new";
+        let multi = matches!(mode, "missing" | "both" | "partial" | "omitted");
+        let second = "05_Backlog/PBI-REPRINT.md";
+        let other = "05_Backlog/PBI-OTHER.md";
         let (_dir, w) = fixture();
         let src = "01_Sources/Assets/print.md";
         let fact = "Print booking receipts.";
@@ -1791,28 +1804,61 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
             let mut original = String::new();
             if only {
                 original = w.read(pbi).unwrap();
-                atomic_write(
-                    &w.path("05_Backlog/PBI-OTHER.md").unwrap(),
-                    original.replace("PBI-PRINT", "PBI-OTHER").as_bytes(),
-                )
-                .unwrap();
-                queue.lock().unwrap().push_back(chat(
-                    "",
-                    vec![call(
-                        0,
-                        "start",
-                        "create_task",
-                        json!({"outcomes":["testcase"],"steps":["Cover both criteria"]}),
-                    )],
-                ));
+                for (path, id) in [(second, "PBI-REPRINT"), (other, "PBI-OTHER")] {
+                    atomic_write(
+                        &w.path(path).unwrap(),
+                        original.replace("PBI-PRINT", id).as_bytes(),
+                    )
+                    .unwrap();
+                }
+                let mut create = json!({"outcomes":["testcase"],"steps":["Cover all criteria"]});
+                if mode != "omitted" {
+                    create["coverage_pbis"] = if matches!(mode, "missing" | "both") {
+                        json!(["PBI-PRINT", "PBI-REPRINT"])
+                    } else {
+                        json!(["PBI-PRINT"])
+                    };
+                }
+                queue
+                    .lock()
+                    .unwrap()
+                    .push_back(chat("", vec![call(0, "start", "create_task", create)]));
+                if multi {
+                    for p in [pbi, second] {
+                        queue.lock().unwrap().push_back(chat(
+                            "",
+                            vec![call(0, p, "read_document", json!({"path":p}))],
+                        ));
+                    }
+                }
+                if mode == "missing" {
+                    let rewrite = json!({"path":second,"content":w.read(second).unwrap(),"expected_hash":pin(second)["sha256"],"citations":[pin(src)]});
+                    queue.lock().unwrap().extend([
+                        chat("",vec![call(0,"edit","write_draft",rewrite)]),
+                        chat("",vec![call(0,"shrink","update_task",json!({"steps":["Just print"],"proposal":"done","coverage_pbis":["PBI-PRINT"]}))]),
+                    ]);
+                }
             }
-            queue.lock().unwrap().extend([
-                chat("", vec![call(0, "design", "write_draft", args)]),
-                chat(
-                    "",
-                    vec![call(0, "review", "submit_grounding_review", review)],
-                ),
-            ]);
+            let enqueue = |args, review| {
+                queue.lock().unwrap().extend([
+                    chat("", vec![call(0, "design", "write_draft", args)]),
+                    chat(
+                        "",
+                        vec![call(0, "review", "submit_grounding_review", review)],
+                    ),
+                ]);
+            };
+            enqueue(args, review);
+            if only && mode == "both" {
+                let content = content
+                    .replace("PBI-PRINT", "PBI-REPRINT")
+                    .replace("TC-PRINT", "TC-REPRINT");
+                let paths = [src, req, prd, second];
+                let mut args = json!({"path":"08_Verification/Cases/TC-REPRINT.md","expected_hash":null,"content":content,"citations":paths.iter().map(|p|pin(p)).collect::<Vec<_>>()});
+                let mut review = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+                decision_dependencies(&w, &mut args, &mut review).await;
+                enqueue(args, review);
+            }
             if only {
                 queue.lock().unwrap().extend([
                     chat(
@@ -1828,10 +1874,18 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
                     chat("Check coverage.", vec![]),
                 ]);
                 run(vec![
-                    "Write all acceptance tests for existing PBI-PRINT. Do not edit the PBI.",
+                    if multi {"Write all acceptance tests for PBI-PRINT and PBI-REPRINT. Do not edit the PBIs. Leave PBI-OTHER untouched."}else{"Write all acceptance tests for existing PBI-PRINT. Do not edit the PBI."},
                 ])
                 .await;
                 assert_eq!(w.read(pbi).unwrap(), original);
+                assert_eq!(
+                    w.read(second).unwrap(),
+                    original.replace("PBI-PRINT", "PBI-REPRINT")
+                );
+                assert_eq!(
+                    w.read(other).unwrap(),
+                    original.replace("PBI-PRINT", "PBI-OTHER")
+                );
                 id = store
                     .sessions()
                     .unwrap()
@@ -1848,7 +1902,7 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
         let task = serde_json::to_value(session.task_status(&w).unwrap()).unwrap();
         assert_eq!(
             task["artifacts"].as_array().unwrap().len(),
-            if existing { 1 } else { 2 },
+            if existing && mode != "both" { 1 } else { 2 },
             "{:?}",
             session.history
         );
@@ -1857,19 +1911,77 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
                 .as_array()
                 .unwrap()
                 .contains(&json!("testcase")),
-            complete,
+            complete && !matches!(mode, "missing" | "omitted"),
             "{task}"
         );
         assert_eq!(
             task["workflow"]["uncovered"],
-            if complete {
+            if mode == "missing" {
+                json!(["PBI-REPRINT#AC-01", "PBI-REPRINT#AC-02"])
+            } else if complete {
                 json!([])
             } else {
                 json!(["PBI-PRINT#AC-02"])
             },
             "{task}"
         );
-        assert_eq!(task["state"] == "done", complete, "{task}");
+        assert_eq!(
+            task["state"] == "done",
+            !existing && complete,
+            "{mode} {task}"
+        );
+        if existing && complete && !matches!(mode, "missing" | "omitted") {
+            assert_eq!(task["state"], "model_assessed", "{mode} {task}");
+        }
+        if mode == "omitted" {
+            assert_eq!(task["workflow"]["unbound_pbis"], json!(["PBI-PRINT"]));
+            let legacy = serde_json::to_value(&session).unwrap();
+            assert!(legacy["delegation"].get("coverage_pbis").is_none());
+            let restored: Session = serde_json::from_value(legacy).unwrap();
+            assert_eq!(
+                serde_json::to_value(restored.task_status(&w).unwrap()).unwrap(),
+                task
+            );
+        }
+        if mode == "missing" {
+            assert!(
+                session
+                    .history
+                    .iter()
+                    .any(|m| m.to_string().contains("Coverage inputs are read-only"))
+            );
+            assert_eq!(
+                task["workflow"]["coverage_pbis"][1]["sha256"],
+                pin(second)["sha256"]
+            );
+            let mut compact = session.clone();
+            compact_fixture_exchange(
+                &mut compact.history,
+                &Protocol::ChatCompletions,
+                "older",
+                Some(json!({"content":"old ".repeat(190000)})),
+            );
+            store.save(&id, &compact).unwrap();
+            queue.lock().unwrap().clear();
+            queue.lock().unwrap().extend([chat("",vec![call(0,"replace","create_task",json!({"steps":["Replace"],"outcomes":["testcase"],"coverage_pbis":["PBI-PRINT"]}))]),chat("No change.",vec![])]);
+            run(vec!["--session", &id]).await;
+            let resumed = store.load::<Session>(&id).unwrap();
+            assert!(resumed.context_checkpoint.is_some());
+            let after = serde_json::to_value(resumed.task_status(&w).unwrap()).unwrap();
+            assert_eq!(after["id"], task["id"]);
+            assert_eq!(
+                after["workflow"]["coverage_pbis"],
+                task["workflow"]["coverage_pbis"]
+            );
+            assert_eq!(
+                after["workflow"]["uncovered"],
+                task["workflow"]["uncovered"]
+            );
+            let changed = format!("{}\n", w.read(second).unwrap());
+            atomic_write(&w.path(second).unwrap(), changed.as_bytes()).unwrap();
+            let stale = serde_json::to_value(resumed.task_status(&w).unwrap()).unwrap();
+            assert_eq!(stale["workflow"]["stale_pbis"], json!(["PBI-REPRINT"]));
+        }
         if !existing {
             assert!(session.questions[0].answer.is_none());
         }

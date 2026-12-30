@@ -12,6 +12,8 @@ pub(super) enum Proposal {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(in crate::runtime) struct Delegation {
     pub(super) outcomes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) coverage_pbis: Vec<crate::traceability::CoverageTarget>,
     pub(super) steps: Vec<String>,
     pub(super) proposal: Proposal,
     pub(in crate::runtime) aside: bool,
@@ -35,7 +37,7 @@ pub(in crate::runtime) fn specs() -> [ToolSpec; 2] {
         ToolSpec {
             name: "create_task".into(),
             description: tool_text!(author.create_task).into(),
-            parameters: json!({"type":"object","properties":{"outcomes":{"type":"array","items":{"type":"string","enum":KINDS},"maxItems":6,"uniqueItems":true},"steps":steps},"required":["outcomes","steps"],"additionalProperties":false}),
+            parameters: json!({"type":"object","properties":{"coverage_pbis":{"type":"array","items":{"type":"string","minLength":1,"maxLength":120},"maxItems":64,"uniqueItems":true},"outcomes":{"type":"array","items":{"type":"string","enum":KINDS},"maxItems":6,"uniqueItems":true},"steps":steps},"required":["outcomes","steps"],"additionalProperties":false}),
         },
         ToolSpec {
             name: "update_task".into(),
@@ -46,6 +48,15 @@ pub(in crate::runtime) fn specs() -> [ToolSpec; 2] {
 }
 
 impl Delegation {
+    pub(in crate::runtime) fn protects_pbi(&self, path: &str, meta: &Value) -> bool {
+        self.coverage_pbis
+            .iter()
+            .any(|p| p.path == path || meta["id"] == p.id)
+            || (meta["type"] == "pbi"
+                && self.outcomes.iter().any(|k| k == "testcase")
+                && !self.outcomes.iter().any(|k| k == "pbi"))
+    }
+
     pub(super) fn order(&self) -> Vec<&'static str> {
         self.outcomes
             .iter()
@@ -72,7 +83,12 @@ impl Session {
         )
     }
 
-    pub(in crate::runtime) fn task_control(&mut self, name: &str, args: &Value) -> Result<Value> {
+    pub(in crate::runtime) fn task_control(
+        &mut self,
+        w: &Workspace,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value> {
         let index = self.chat_objective.context("No accepted Chat objective")?;
         ensure!(
             self.selection().is_none() && !self.goal.as_ref().is_some_and(Goal::is_active),
@@ -101,8 +117,23 @@ impl Session {
                         .any(|m| m["role"] == "user"),
                 "Only the initial user request can establish a task. Keep existing outcomes."
             );
+            let outcomes: Vec<String> = serde_json::from_value(args["outcomes"].clone())?;
+            let ids = serde_json::from_value::<Option<Vec<String>>>(args["coverage_pbis"].clone())?
+                .unwrap_or_default();
+            let mut coverage_pbis = vec![];
+            if !ids.is_empty() {
+                ensure!(
+                    outcomes.iter().any(|k| k == "testcase"),
+                    "Coverage targets require testcase work"
+                );
+                let records = crate::records::Records::for_edit(w)?;
+                for id in ids {
+                    coverage_pbis.push(crate::traceability::CoverageTarget::bind(&records, id)?);
+                }
+            }
             self.delegation = Some(Delegation {
-                outcomes: serde_json::from_value(args["outcomes"].clone())?,
+                outcomes,
+                coverage_pbis,
                 steps,
                 proposal: Proposal::Active,
                 aside: false,

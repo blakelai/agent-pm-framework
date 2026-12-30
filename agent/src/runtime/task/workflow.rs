@@ -15,7 +15,8 @@ pub struct Progress {
     pub(super) proposal: Option<delegation::Proposal>,
     requested: Vec<&'static str>,
     verified: Vec<String>,
-    uncovered: Vec<String>,
+    #[serde(flatten)]
+    coverage: crate::traceability::CaseCoverage,
     next: Option<&'static str>,
     // Ephemeral proof for this projection, never persisted or accepted as input.
     #[serde(skip)]
@@ -185,12 +186,16 @@ impl Session {
         // the same verified selections for completion and idle dispatch.
         let targets = self.workflow_targets(w, start, &requested, &records, &receipts)?;
         verified.retain(|kind| !targets.iter().any(|t| &t.kind == kind));
-        let uncovered = if requested.contains(&"testcase") {
-            crate::traceability::uncovered_design(&records, &scope)
+        let coverage = if requested.contains(&"testcase") {
+            crate::traceability::case_coverage(
+                &records,
+                &scope,
+                plan.map_or(&[], |p| &p.coverage_pbis),
+            )
         } else {
-            vec![]
+            Default::default()
         };
-        if !uncovered.is_empty() {
+        if coverage.incomplete() {
             verified.retain(|kind| kind != "testcase");
         }
         let next = requested
@@ -226,7 +231,11 @@ impl Session {
             && self.pending.is_empty()
             && self.draft_preview.is_none()
         {
-            task.state = if requested.is_empty() {
+            // We can verify a declared set, but cannot prove a model's
+            // selection exhausted the natural-language assignment.
+            let external_cases = requested.contains(&"testcase")
+                && (!requested.contains(&"pbi") || !coverage.coverage_pbis.is_empty());
+            task.state = if requested.is_empty() || external_cases {
                 State::ModelAssessed
             } else {
                 State::Done
@@ -243,7 +252,7 @@ impl Session {
             skills: self.task_skills()?,
             requested,
             verified,
-            uncovered,
+            coverage,
             next,
             handoff,
             targets,
@@ -391,7 +400,7 @@ impl Progress {
             &selection,
             self.next,
             &self.verified,
-            &self.uncovered,
+            &self.coverage,
             pins,
         ))?))
     }

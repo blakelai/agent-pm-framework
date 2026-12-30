@@ -1326,30 +1326,123 @@ pub(crate) fn declares_scope(d: &Document) -> bool {
     relations(&d.kind, View::Lineage).any(|rel| d.metadata.get(rel.field()).is_some())
 }
 
-// A case requested alongside backlog work must cover each applicable AC on
-// those items. An existing case elsewhere in the Vault is not a task receipt.
-pub(crate) fn uncovered_design(records: &Records, scope: &[&Document]) -> Vec<String> {
+/// Read-only input to case design. The runtime derives both pins from the
+/// current unique ID, never from a model-supplied hash or a test case.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CoverageTarget {
+    pub id: String,
+    pub path: String,
+    sha256: String,
+}
+
+impl CoverageTarget {
+    pub(crate) fn bind(records: &Records, id: String) -> Result<Self> {
+        let d = records.by_id(&id)?;
+        anyhow::ensure!(d.kind == "pbi", "Expected a PBI coverage target: {id}");
+        let work = d.metadata["work_type"].as_str().unwrap_or("");
+        anyhow::ensure!(
+            matches!(work, "enabler" | "spike")
+                || (requires_case(work) && !declared_criteria(&d.body).is_empty()),
+            "Cannot establish acceptance criteria for {id}"
+        );
+        Ok(Self {
+            id,
+            path: d.path.clone(),
+            sha256: d.hash.clone(),
+        })
+    }
+
+    fn current(&self, records: &Records) -> bool {
+        records
+            .by_id(&self.id)
+            .is_ok_and(|d| d.kind == "pbi" && d.path == self.path && d.hash == self.sha256)
+    }
+}
+
+#[derive(Default, serde::Serialize)]
+pub(crate) struct CaseCoverage {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub coverage_pbis: Vec<CoverageTarget>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stale_pbis: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unbound_pbis: Vec<String>,
+    pub uncovered: Vec<String>,
+}
+
+impl CaseCoverage {
+    pub fn incomplete(&self) -> bool {
+        !self.uncovered.is_empty() || !self.stale_pbis.is_empty() || !self.unbound_pbis.is_empty()
+    }
+}
+
+// Only current task cases supply coverage. Count a pinned PBI even when
+// it has no cases. Keep diagnostics for older sessions without pins.
+pub(crate) fn case_coverage(
+    records: &Records,
+    scope: &[&Document],
+    targets: &[CoverageTarget],
+) -> CaseCoverage {
     let covered = scope
         .iter()
         .filter(|d| d.kind == "testcase")
         .filter_map(|case| case_criteria(records, case).ok())
         .flatten()
         .collect::<BTreeSet<_>>();
-    // A verified case binds the existing owner of its ACs. This expands
-    // coverage checks without granting permission to edit that owner.
-    let owners = covered.iter().map(|(id, _)| id).collect::<BTreeSet<_>>();
-    records
-        .active
+    let mut owners = scope
         .iter()
-        .filter(|d| {
-            d.kind == "pbi"
-                && (d.id.as_ref().is_some_and(|id| owners.contains(id))
-                    || scope.iter().any(|item| item.path == d.path))
-                && requires_case(d.metadata["work_type"].as_str().unwrap_or(""))
-        })
-        .filter_map(|d| Some((d.id.as_ref()?, declared_criteria(&d.body))))
-        .flat_map(|(id, criteria)| criteria.into_iter().map(move |ac| (id.clone(), ac)))
-        .filter(|key| !covered.contains(key))
-        .map(|(id, ac)| format!("{id}#{ac}"))
-        .collect()
+        .filter(|d| d.kind == "pbi")
+        .filter_map(|d| d.id.as_ref())
+        .collect::<BTreeSet<_>>();
+    let mut result = CaseCoverage {
+        coverage_pbis: targets.to_vec(),
+        ..Default::default()
+    };
+    for target in targets {
+        if !target.current(records) {
+            result.stale_pbis.push(target.id.clone());
+        }
+        owners.insert(&target.id);
+    }
+    for (id, _) in &covered {
+        if owners.insert(id) {
+            result.unbound_pbis.push(id.clone());
+        }
+    }
+    for id in owners {
+        if let Ok(d) = records.by_id(id)
+            && requires_case(d.metadata["work_type"].as_str().unwrap_or(""))
+        {
+            for ac in declared_criteria(&d.body) {
+                if !covered.contains(&(id.clone(), ac.clone())) {
+                    result.uncovered.push(format!("{id}#{ac}"));
+                }
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn coverage_pins_require_unique_owners_and_respect_enablers() {
+    let temp = tempfile::tempdir().unwrap();
+    let w = crate::workspace::Workspace::at(temp.path().to_owned());
+    let mut r = Records::for_edit(&w).unwrap();
+    let id = "PBI-BASE";
+    let owner = records::document(
+        "05_Backlog/PBI-BASE.md",
+        "original",
+        json!({"id":id,"type":"pbi","work_type":"enabler"}),
+        "AC-01: Infrastructure".into(),
+    );
+    r.active.push(owner.clone());
+    let pin = CoverageTarget::bind(&r, id.into()).unwrap();
+    let proof = case_coverage(&r, &[], std::slice::from_ref(&pin));
+    assert!(!proof.incomplete());
+    assert!(CoverageTarget::bind(&r, "PBI-UNKNOWN".into()).is_err());
+    let mut duplicate = owner;
+    duplicate.path = "05_Backlog/Duplicate.md".into();
+    r.active.push(duplicate);
+    assert!(CoverageTarget::bind(&r, id.into()).is_err());
+    assert_eq!(case_coverage(&r, &[], &[pin]).stale_pbis, [id]);
 }
