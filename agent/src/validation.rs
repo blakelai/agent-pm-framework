@@ -1009,8 +1009,40 @@ fn provisional_ownership_draft(d: &Document) -> bool {
 }
 // A pending reference describes an open dependency, never an answer.
 // Audit direct BRD pins separately from inherited downstream dependencies.
-fn pending_brd(records: &Records, d: &Document) -> Result<()> {
+fn pending_brd(records: &Records, d: &Document) -> Result<bool> {
     let m = &d.metadata;
+    let targets = BTreeSet::from([d.path.clone()]);
+    let mut expected = BTreeMap::new();
+    for pin in m["sources"].as_array().into_iter().flatten() {
+        let Some(path) = pin["resource"]
+            .as_str()
+            .filter(|p| p.starts_with("07_Decisions/"))
+        else {
+            continue;
+        };
+        let Some(q) = records
+            .active
+            .iter()
+            .find(|q| q.path == path && q.kind == "question")
+        else {
+            continue;
+        };
+        if q.metadata["workflow_status"] != "open"
+            || q.metadata.get("clarification_schema").is_none()
+            || !crate::clarification::affected_for_work(records, q, &targets)?.contains_key(&d.path)
+        {
+            continue;
+        }
+        let id = q.id.as_deref().context("Missing pending Question ID")?;
+        ensure!(
+            path == format!("07_Decisions/{id}.md") && pin["sha256"] == q.hash,
+            "Invalid or stale pending Question pin for {id}"
+        );
+        expected.insert(id, q);
+    }
+    if expected.is_empty() && m.get("pending_decisions").is_none() {
+        return Ok(false);
+    }
     let rows = m["pending_decisions"]
         .as_array()
         .context("Expected pending Question references")?;
@@ -1018,31 +1050,24 @@ fn pending_brd(records: &Records, d: &Document) -> Result<()> {
         !rows.is_empty() && m["doc_status"] == "draft",
         "Expected a provisional BRD"
     );
-    let targets = BTreeSet::from([d.path.clone()]);
-    let mut seen = BTreeSet::new();
     for row in rows {
         let id = records::string(row, "id")?;
-        let q = records.by_id(&id)?;
+        let q = expected
+            .remove(id.as_str())
+            .with_context(|| format!("Unexpected, repeated or unpinned pending Question {id}"))?;
         ensure!(
-            seen.insert(id.clone())
-                && q.kind == "question"
-                && q.path == format!("07_Decisions/{id}.md")
-                && row["affected_path"] == d.path
-                && m["sources"].as_array().is_some_and(|pins| pins
-                    .iter()
-                    .any(|p| p["resource"] == q.path && p["sha256"] == row["question_sha256"])),
-            "Invalid or missing pending Question pin for {id}"
-        );
-        ensure!(
-            q.hash == row["question_sha256"]
-                && q.title == row["question"]
-                && q.metadata["workflow_status"] == "open"
-                && crate::clarification::affected_for_work(records, q, &targets)?
-                    .contains_key(&d.path),
-            "Pending Question {id} changed or no longer affects this BRD. Review the current decision and revise the draft."
+            row["affected_path"] == d.path
+                && row["question_sha256"] == q.hash
+                && row["question"] == q.title,
+            "Pending Question {id} changed. Review the current decision and revise the draft."
         );
     }
-    Ok(())
+    ensure!(
+        expected.is_empty(),
+        "Missing pending Questions: {:?}",
+        expected.keys()
+    );
+    Ok(true)
 }
 
 fn inspect_record(
@@ -1056,12 +1081,12 @@ fn inspect_record(
 ) {
     let m = &d.metadata;
     let kind = d.kind.as_str();
-    if m.get("pending_decisions").is_some()
-        && (kind != "brd"
-            || findings
-                .check("PENDING_DECISIONS", &d.path, pending_brd(records, d))
-                .is_some())
-    {
+    let pending = if kind == "brd" {
+        findings.check("PENDING_DECISIONS", &d.path, pending_brd(records, d)) == Some(true)
+    } else {
+        m.get("pending_decisions").is_some()
+    };
+    if pending {
         findings.warn("PENDING_DECISIONS",&d.path,"Dependent claims remain provisional until the referenced decisions are resolved and adopted.");
     }
     if kind == crate::reviews::KIND

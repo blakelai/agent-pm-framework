@@ -1099,7 +1099,242 @@ async fn ordinary_chat_brd_requires_current_scoped_deferral() {
                     "{mode} {reason}"
                 );
             }
+            if mode == "unrelated" {
+                // A direct context citation still has to affect this BRD.
+                let (mut m, body) = workspace::parse_note(&w.read(brd).unwrap()).unwrap();
+                let path = load().questions[0].path.clone();
+                m["sources"].as_array_mut().unwrap().push(
+                    json!({"resource":path,"sha256":hash(w.read(&path).unwrap().as_bytes())}),
+                );
+                atomic_write(&w.path(brd).unwrap(), note(m, &body).unwrap().as_bytes()).unwrap();
+                assert!(
+                    !pm_agent::validation::inspect(&w)
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.file == brd && f.code == "PENDING_DECISIONS")
+                );
+            }
             server.abort()
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_publication_preserves_deferred_brd_scope() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let brd = "04_Requirements/BRD-CLASS.md";
+        for affected in [brd, "04_Requirements/BRD-OTHER.md"] {
+            let (_dir, w) = fixture();
+            let src = "01_Sources/Assets/rehearsal.md";
+            let fact = "Use synthetic data for rehearsal.";
+            atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+            let reply =
+                |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+            let done = || fixture_reply(&protocol, "done", vec![]);
+            let ask = |title: &str, target: &str| {
+                reply(
+                    "ask_clarification",
+                    json!({"questions":[{"id":"q","header":"Access","question":title,"affected":[target]}]}),
+                )
+            };
+            let (url, q, _, server) = server(vec![
+                ask("Automatic waitlist?", brd),
+                done(),
+                ask("Who may enrol?", affected),
+                done(),
+            ])
+            .await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let _ = json_chat(&w)
+                .arg("Prepare a discussion draft")
+                .output()
+                .await
+                .unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let open = load().questions[0].path.clone();
+            let _ = respond(&w, &id, json!({"action":"defer","question":open}))
+                .output()
+                .await
+                .unwrap();
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Enrolment"])
+                .output()
+                .await
+                .unwrap();
+            let answered = load().questions[1].path.clone();
+            let conclusion = "Residents only.";
+            let _ = respond(
+                &w,
+                &id,
+                json!({"action":"text","question":answered,"text":conclusion}),
+            )
+            .output()
+            .await
+            .unwrap();
+            let receipts = chat_receipts(&load());
+            let deferred = &receipts[0]["answers"]["q"]["question_ref"];
+            let decision = json!({"kind":"decision","scope":"Enrolment","conclusion":conclusion,"answer_refs":[receipts[1]["answers"]["q"]["answer_ref"]],"affected":[affected]});
+            q.lock().unwrap().extend([
+                reply(
+                    "propose_decision",
+                    json!({"title":"Eligibility","decisions":[decision],"unresolved":[]}),
+                ),
+                done(),
+            ]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Publish"])
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                load()
+                    .confirmation_text()
+                    .unwrap()
+                    .contains("Automatic waitlist?")
+            );
+            let _ = respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap();
+            let publication = chat_receipts(&load()).pop().unwrap();
+            assert_eq!(publication["status"], "published");
+            assert_eq!(
+                publication["unresolved_questions"],
+                json!([{"question_ref":deferred,"scope":"Automatic waitlist?"}])
+            );
+            let asset = publication["document"]["path"].as_str().unwrap();
+            let mut sources = vec![src, open.as_str()];
+            if affected == brd {
+                sources.extend([&answered, asset]);
+            }
+            for target in &sources {
+                q.lock()
+                    .unwrap()
+                    .push_back(reply("read", json!({"target":target})));
+            }
+            q.lock().unwrap().push_back(done());
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Read sources"])
+                .output()
+                .await
+                .unwrap();
+            let pins=chat_receipts(&load()).iter().filter(|v|v["source_ref"].is_string()).map(|v|json!({"source_ref":v["source_ref"],"start_line":1,"end_line":v["range"]["end_line"]})).collect::<Vec<_>>();
+            assert_eq!(pins.len(), sources.len());
+            let mut base = Value::Null;
+            for version in [1, 2] {
+                let mut body =
+                    format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{open}]]");
+                if version == 2 {
+                    body = body.replace("Pending.", "Still pending.");
+                }
+                if affected == brd {
+                    body.push_str(&format!("\n\n{conclusion}"));
+                }
+                let content=note(json!({"id":"BRD-CLASS","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion"}),&body).unwrap();
+                let mut units = assessment_values(&content, src, fact);
+                units[2] = json!({"unit_id":3,"classification":"unknown","rationale":"Open.","evidence":[]});
+                if affected == brd {
+                    let meta = workspace::parse_note(&w.read(&answered).unwrap())
+                        .unwrap()
+                        .0;
+                    units[3]["evidence"] = json!([{"path":asset,"line":fixture_line(&w.read(asset).unwrap(),conclusion)}]);
+                    units[3]["applies_decisions"] = json!([meta["id"]]);
+                    if protocol == Protocol::Responses {
+                        for unit in &mut units.as_array_mut().unwrap()[..3] {
+                            unit["applies_decisions"] = Value::Null;
+                        }
+                    }
+                }
+                q.lock().unwrap().extend([
+                    reply("write_draft",json!({"target":brd,"base_ref":base,"content":content,"citations":pins})),
+                    reply("submit_grounding_review",json!({"decision":"supported","checked_sources":sources,"assessments":units,"findings":[],"question":"","body":""})),done()]);
+                let _ = json_chat(&w)
+                    .args(["--session", &id, "--preview-drafts", "Save draft"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(
+                    load().draft_preview.is_some(),
+                    "{affected} {version} {:?}",
+                    chat_receipts(&load())
+                        .into_iter()
+                        .rev()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                );
+                let _ = respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap();
+                let result = chat_receipts(&load()).pop().unwrap();
+                assert_eq!(result["status"], "saved", "{result}");
+                assert_eq!(result["review"], "supported");
+                assert_eq!(result["readiness"], "partial");
+                assert_eq!(result["document"]["version"], version);
+                base = result["document"]["ref"].clone();
+                let saved = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+                let rows = saved["pending_decisions"].as_array().unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(
+                    rows[0]["question_sha256"],
+                    hash(w.read(&open).unwrap().as_bytes())
+                );
+                assert!(!load().questions[0].resolved && load().questions[1].resolved);
+            }
+            // A later publication must show the deferred scope that its
+            // receipt will still report, even after a prior confirmation.
+            q.lock().unwrap().extend([ask("Export?", affected), done()]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Export"])
+                .output()
+                .await
+                .unwrap();
+            let _ = respond(
+                &w,
+                &id,
+                json!({"action":"text","question":load().questions[2].path,"text":"CSV"}),
+            )
+            .output()
+            .await
+            .unwrap();
+            let key = chat_receipts(&load()).pop().unwrap()["answers"]["q"]["answer_ref"].clone();
+            let next = json!({"kind":"decision","scope":"Export","conclusion":"CSV","answer_refs":[key],"affected":[affected]});
+            q.lock().unwrap().extend([
+                reply(
+                    "propose_decision",
+                    json!({"title":"Export","decisions":[next],"unresolved":[]}),
+                ),
+                done(),
+            ]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Publish export decision"])
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                load()
+                    .confirmation_text()
+                    .unwrap()
+                    .contains("Automatic waitlist?")
+            );
+            let _ = respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap();
+            let receipt = chat_receipts(&load()).pop().unwrap();
+            assert_eq!(receipt["status"], "published", "{receipt}");
+            assert_eq!(
+                receipt["unresolved_questions"],
+                publication["unresolved_questions"]
+            );
+            assert!(
+                w.read(receipt["document"]["path"].as_str().unwrap())
+                    .unwrap()
+                    .contains("Automatic waitlist?")
+            );
+            server.abort();
         }
     }
 }
@@ -1329,11 +1564,41 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(audit(), vec!["WARN"]);
-        // Simulate corruption after save, leaving the original citation intact.
-        let (mut m, b) = workspace::parse_note(&w.read(brd).unwrap()).unwrap();
-        m["pending_decisions"][0]["question_sha256"] = json!("forged");
-        atomic_write(&w.path(brd).unwrap(), note(m, &b).unwrap().as_bytes()).unwrap();
-        assert_eq!(audit(), vec!["ERROR"]);
+        let (original, body) = workspace::parse_note(&w.read(brd).unwrap()).unwrap();
+        for defect in [
+            "missing",
+            "empty",
+            "incomplete",
+            "duplicate",
+            "forged",
+            "scope",
+            "stale",
+        ] {
+            let mut m = original.clone();
+            match defect {
+                "missing" => {
+                    m.as_object_mut().unwrap().remove("pending_decisions");
+                }
+                "empty" => m["pending_decisions"] = json!([]),
+                "incomplete" => {
+                    m["pending_decisions"].as_array_mut().unwrap().pop();
+                }
+                "duplicate" => m["pending_decisions"][1] = m["pending_decisions"][0].clone(),
+                "forged" => m["pending_decisions"][0]["question_sha256"] = json!("forged"),
+                "scope" => {
+                    m["pending_decisions"][0]["affected_path"] =
+                        json!("04_Requirements/BRD-OTHER.md")
+                }
+                "stale" => atomic_write(
+                    &w.path(&paths[0]).unwrap(),
+                    format!("{}\n", w.read(&paths[0]).unwrap()).as_bytes(),
+                )
+                .unwrap(),
+                _ => unreachable!(),
+            }
+            atomic_write(&w.path(brd).unwrap(), note(m, &body).unwrap().as_bytes()).unwrap();
+            assert_eq!(audit(), vec!["ERROR"], "{defect}");
+        }
         assert_eq!(
             workspace::parse_note(&w.read(plan).unwrap()).unwrap().0["pending_decisions"]
                 .as_array()

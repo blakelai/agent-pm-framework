@@ -198,6 +198,8 @@ pub(super) struct Phase {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     transitions: BTreeMap<String, estimate::Transition>,
     replies: BTreeMap<String, Reply>,
+    // Publication inventory includes open siblings. Only the Question and
+    // its verified answer establish resolution. Preserve the stored field name.
     closed: BTreeMap<String, String>,
     // Closed Question digest -> exact paths. Historical scope can prevent
     // completion, but can never supply current authorization or adoption.
@@ -636,7 +638,10 @@ impl PlanQuestions for Session {
                 .any(|q| q.path == d.path && q.is_pending() && q.answer.is_none())
             && !self.phase.has_reply(&d.path)
             && !self.phase.held.contains_key(&d.path)
-            && !self.phase.closed.contains_key(&d.path)
+            // A confirmed publication pins every participant, including
+            // unresolved siblings. Only a current typed deferral above can
+            // remain unanswered across this boundary in ordinary Chat.
+            && self.phase.closed.get(&d.path).is_none_or(|pin| self.is_chat() && pin == &d.hash)
             && self.phase.split(&d.path).is_none()
             && !self.unverified_answer_paths.contains(&d.path)
             && self.pending_round_answer.is_none()
@@ -1232,6 +1237,7 @@ impl Session {
             let d = records::read(w, &q.path)?;
             if self.phase.closed.get(&q.path) == Some(&d.hash)
                 && !self.phase.replies.contains_key(&q.path)
+                && !self.unanswered(&d)
             {
                 continue;
             }
