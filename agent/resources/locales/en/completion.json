@@ -1,5 +1,4 @@
 {
-  "choose_a_workflow_stage_for_a": "Choose a workflow stage for a new session",
   "choose_a_saved_session_or_enter": "Choose a saved session or enter its ID",
   "record_the_actual_outcome_of_an": "Record the actual outcome of an interrupted call",
   "resume_the_exact_saved_question_plan": "Resume the exact saved question plan after repairing a conflict",
@@ -38,7 +37,6 @@
   "start_a_fresh_session": "Start a fresh session",
   "exit_active_work_is_cancelled_and": "Exit; active work is cancelled and its outcome saved",
   "alias_for_exit": "Alias for /exit",
-  "workflow_stage_new_sessions_only": "Workflow stage (new sessions only)",
   "follow_user_preference": "Follow user preference",
   "english": "English",
   "traditional_chinese_taiwan": "Traditional Chinese (Taiwan)",
