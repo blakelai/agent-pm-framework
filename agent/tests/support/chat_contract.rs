@@ -1432,3 +1432,114 @@ async fn ordinary_chat_question_refs_survive_local_id_reuse() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn ordinary_chat_recovers_deferred_question_from_legacy_call() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+        let ask = |question: &str| {
+            reply(
+                "ask_clarification",
+                json!({"questions":[{"id":"same","header":"Printing","question":question}]}),
+            )
+        };
+        let done = || fixture_reply(&protocol, "done", vec![]);
+        let (url, q, _, server) =
+            server(vec![ask("Reprint?"), done(), ask("First print?"), done()]).await;
+        configure_chat(&w, url, &protocol);
+        let db = w.path(".pm-agent/runtime.sqlite3").unwrap();
+        let store = store::Store::open(&db).unwrap();
+        let _ = json_chat(&w).arg("Reprint").output().await.unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let _ = respond(
+            &w,
+            &id,
+            json!({"action":"text","question":load().questions[0].path,"text":"Require a number"}),
+        )
+        .output()
+        .await
+        .unwrap();
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Another question"])
+            .output()
+            .await
+            .unwrap();
+        let path = load().questions[1].path.clone();
+        let _ = respond(&w, &id, json!({"action":"defer","question":path}))
+            .output()
+            .await
+            .unwrap();
+        let receipts = chat_receipts(&load());
+        let key = &receipts[0]["answers"]["same"]["answer_ref"];
+        let expected = &receipts[1]["answers"]["same"]["question_ref"];
+        // Recreate the e79b849 capture and journal shape. Only the completed
+        // ledger call identifies the original execution behind each local ID.
+        let mut legacy = store.load::<Value>(&id).unwrap();
+        for a in legacy["chat"]["answers"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            a.as_object_mut().unwrap().remove("question_ref");
+            a["question_id"] = json!("same");
+        }
+        let sql = rusqlite::Connection::open(&db).unwrap();
+        assert_eq!(sql.execute("UPDATE ledger SET result=json_remove(result,'$.answers.same.question_ref') WHERE name='ask_clarification'",[]).unwrap(),2);
+        for broken in [true, false] {
+            let mut snapshot = legacy.clone();
+            if broken {
+                for a in snapshot["chat"]["answers"]
+                    .as_object_mut()
+                    .unwrap()
+                    .values_mut()
+                {
+                    if a["kind"] == "deferred" {
+                        a["question_id"] = json!("unknown");
+                    }
+                }
+            }
+            store.save(&id, &snapshot).unwrap();
+            q.lock().unwrap().extend([reply("propose_decision",json!({"title":"Print","decisions":[{"kind":"decision","scope":"Reprint","conclusion":"Require a number","answer_refs":[key],"affected":[]}],"unresolved":[]})),done()]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Summarize"])
+                .output()
+                .await
+                .unwrap();
+            if broken {
+                assert_eq!(chat_receipts(&load()).last().unwrap()["status"], "rejected");
+                continue;
+            }
+            assert!(load().confirmation_text().unwrap().contains("First print?"));
+            let _ = respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap();
+            let receipts = chat_receipts(&load());
+            let receipt = receipts.last().unwrap();
+            assert_eq!(
+                receipt["unresolved_questions"],
+                json!([{"question_ref":expected,"scope":"First print?"}])
+            );
+            assert!(
+                w.read(receipt["document"]["path"].as_str().unwrap())
+                    .unwrap()
+                    .contains("First print?")
+            );
+            assert_eq!(
+                workspace::parse_note(&w.read(&path).unwrap()).unwrap().0["workflow_status"],
+                "open"
+            );
+            let persisted = store.load::<Value>(&id).unwrap();
+            assert!(
+                persisted["chat"]["answers"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|a| a["question_ref"] == *expected)
+            );
+        }
+        server.abort();
+    }
+}

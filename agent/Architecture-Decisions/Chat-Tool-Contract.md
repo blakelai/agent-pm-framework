@@ -46,6 +46,8 @@ Prefer one material question with two or three exclusive choices, recommended fi
 
 A runtime `question_ref` binds session, call, Question path and revision. A local ID only indexes the answers in that call. A deferral carries a question reference without answer authority. Typed text such as `/defer` or `undecided` remains text. Only legacy recovery interprets prose as a hold.
 
+When resuming a partially answered call, bind the whole batch to its original pending execution. For older open captures without references, verify the saved Question revision and session, then match the original answer or deferral to one completed input in the session ledger. A correction retains the original Question identity. Missing or ambiguous evidence requires renewed clarification before preview. Never infer an execution from the current proposal or drop a deferral from the publication receipt.
+
 ### propose_decision
 
 `{"title":"Printing","decisions":[{"kind":"decision","scope":"reprint","conclusion":"Block missing numbers","answer_refs":["A-001"],"affected":["BRD-1"]}],"unresolved":[{"question_ref":"Q-002","scope":"first print"}]}` →

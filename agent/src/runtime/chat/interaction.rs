@@ -119,6 +119,7 @@ impl Execution<'_> {
                 .take()
                 .context("Missing preview")?;
         }
+        let captures = candidate.open_captures(w, &self.rt.store)?;
         let mut open = BTreeMap::new();
         for item in a["unresolved"].as_array().unwrap() {
             let reference = tools::string(item, "question_ref")?;
@@ -277,18 +278,6 @@ impl Execution<'_> {
             self.s.state().confirmation.as_ref() == Some(&digest),
             "Proposal changed. Review again."
         );
-        // Load current captures before dispatch. Receipt construction must not
-        // depend on another Vault read after the mutation commits.
-        let mut captures = vec![];
-        for q in candidate.questions.iter().filter(|q| q.is_pending()) {
-            let d = records::read(w, &q.path)?;
-            if d.metadata["workflow_status"] == "open"
-                && let Some((_, record)) = candidate.private_answer(&d)
-                && let Some(reference) = record["question_ref"].as_str()
-            {
-                captures.push((d.path, reference.to_owned(), d.title));
-            }
-        }
         self.begin()?;
         let saved = candidate.publish_grilling(w, &self.rt.store, Some(&token), |_| Ok(()));
         *self.s = candidate;
@@ -312,6 +301,63 @@ impl Execution<'_> {
     }
 }
 
+fn question_ref(session: &str, execution: &str, path: &str, sha: &str) -> Result<String> {
+    Ok(format!(
+        "Q-{}",
+        hash(&serde_json::to_vec(&(session, execution, path, sha))?)
+    ))
+}
+
+// A legacy local ID only indexes one call. Require a unique completed input
+// with the original question, target list and matching answer or deferral.
+fn original_execution<'a>(
+    calls: &'a [crate::store::CallRecord],
+    key: &str,
+    record: &Value,
+) -> Result<&'a str> {
+    let mut found = None;
+    for call in calls
+        .iter()
+        .filter(|c| c.name == "ask_clarification" && c.status == "completed")
+    {
+        let Some(raw) = call.result.as_deref() else {
+            continue;
+        };
+        let result: Value = serde_json::from_str(raw)?;
+        if result["status"] != "answered" {
+            continue;
+        }
+        let args: Value = serde_json::from_str(&call.arguments)?;
+        for q in args["questions"].as_array().into_iter().flatten() {
+            let id = tools::string(q, "id")?;
+            let reply = &result["answers"][id];
+            if !record["question_id"].is_null() && record["question_id"] != id {
+                continue;
+            }
+            let matches = if record["kind"] == "deferred" {
+                record["question_id"] == id
+                    && reply["status"] == "deferred"
+                    && reply["question_ref"].is_null()
+            } else {
+                reply["answer_ref"] == key
+                    && reply["answer"] == record["answer"]
+                    && reply["kind"] == record["kind"]
+            };
+            if matches
+                && q["question"] == record["question"]
+                && q.get("affected").unwrap_or(&json!([])) == &record["affected"]
+            {
+                ensure!(
+                    found.is_none(),
+                    "Ambiguous original input. Renew clarification"
+                );
+                found = Some(call.call_id.as_str());
+            }
+        }
+    }
+    found.context("Cannot verify original input. Renew clarification")
+}
+
 fn pending_identity(item: &Value, id: &str) -> bool {
     item["path"] == id
         || (id.starts_with("QUESTION-") && item["path"] == format!("07_Decisions/{id}.md"))
@@ -325,6 +371,66 @@ fn choice_text(option: &Value) -> String {
 }
 
 impl Session {
+    // Resolve identity before preview and again before dispatch. Build the
+    // receipt without fallible reads after the publication has committed.
+    fn open_captures(
+        &mut self,
+        w: &Workspace,
+        store: &Store,
+    ) -> Result<Vec<(String, String, String)>> {
+        let mut captures = vec![];
+        let mut calls = None;
+        let answers = &mut self.chat.as_mut().context("Missing Chat")?.answers;
+        for q in self.questions.iter().filter(|q| q.is_pending()) {
+            let d = records::read(w, &q.path)?;
+            if d.metadata["workflow_status"] != "open" {
+                continue;
+            }
+            let Some((key, record)) = answers
+                .iter()
+                .find(|(_, v)| v["path"] == q.path && v["superseded_by"].is_null())
+            else {
+                continue;
+            };
+            ensure!(
+                d.hash == record["sha"]
+                    && d.metadata["session_id"] == self.id
+                    && d.title == record["question"],
+                "Question changed. Renew clarification for {}",
+                d.path
+            );
+            let reference = if let Some(reference) = record["question_ref"].as_str() {
+                reference.to_owned()
+            } else {
+                let calls = match &calls {
+                    Some(calls) => calls,
+                    None => calls.insert(store.calls(&self.id)?),
+                };
+                let (mut original, mut entry) = (key, record);
+                while let Some(previous) = entry["replaces"].as_str() {
+                    let (k, v) = answers
+                        .get_key_value(previous)
+                        .context("Missing original capture")?;
+                    ensure!(
+                        v["superseded_by"] == *original
+                            && v["path"] == d.path
+                            && v["sha"] == d.hash,
+                        "Invalid correction chain"
+                    );
+                    (original, entry) = (k, v);
+                }
+                let execution = original_execution(calls, original, entry)?;
+                let reference = question_ref(&self.id, execution, &d.path, &d.hash)?;
+                let key = key.clone();
+                answers.get_mut(&key).context("Missing capture")?["question_ref"] =
+                    json!(reference);
+                reference
+            };
+            captures.push((d.path, reference, d.title));
+        }
+        Ok(captures)
+    }
+
     pub(crate) fn private_answer(&self, d: &crate::workspace::Document) -> Option<(&str, &Value)> {
         self.chat
             .as_ref()?
@@ -423,17 +529,8 @@ impl Session {
                         && clarification::withdrawn(&records::read(w, &path)?))),
             "Question changed or already answered"
         );
-        let reference = format!(
-            "Q-{}",
-            hash(&serde_json::to_vec(&(
-                &self.id,
-                call.local_id(),
-                &path,
-                &item["sha"]
-            ))?)
-        );
         item["reply"] = match input {
-            ChatAnswer::Defer => json!({"status":"deferred","question_ref":reference}),
+            ChatAnswer::Defer => json!({"status":"deferred"}),
             ChatAnswer::Decline => json!({"status":"denied"}),
             ChatAnswer::Text(_) | ChatAnswer::Selection(_) => {
                 let (answer, selection, kind) = match input {
@@ -452,18 +549,21 @@ impl Session {
                 };
                 let key = format!("A-{}", uuid::Uuid::new_v4());
                 let question = &item["input"]["question"];
-                self.state().answers.insert(key.clone(),json!({
-                    "path":path,"kind":kind,"selection":selection,
-                    "pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_ref":reference,
-                    "question":question,"answer":answer,
-                    "affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
-                }));
-                json!({"answer":answer,"question_ref":reference,"answer_ref":key,"scope":question,"kind":kind})
+                self.state().answers.insert(
+                    key.clone(),
+                    json!({
+                        "path":path,"kind":kind,"selection":selection,
+                        "pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],
+                        "question":question,"answer":answer,
+                        "affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
+                    }),
+                );
+                json!({"answer":answer,"answer_ref":key,"scope":question,"kind":kind})
             }
         };
         if item["reply"]["status"] == "deferred" {
             self.state().answers.insert(format!("deferred-{}",uuid::Uuid::new_v4()),json!({
-                "path":path,"kind":"deferred","pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question_ref":reference,"question":item["input"]["question"],"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
+                "path":path,"kind":"deferred","pins":item["pins"],"target_hash":item["target_hash"],"sha":item["sha"],"question":item["input"]["question"],"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
             }));
         }
         self.clarification_round.retain(|p| p != &path);
@@ -472,7 +572,22 @@ impl Session {
             return store.save(&self.id, self);
         }
         let mut answers = json!({});
-        for i in items.iter() {
+        for i in items.iter_mut() {
+            // Bind the entire batch at completion, including any responses
+            // captured before an upgrade under this same pending execution.
+            if i["reply"]["status"] != "denied" {
+                let path = tools::string(i, "path")?;
+                let sha = tools::string(i, "sha")?;
+                let reference = question_ref(&self.id, call.local_id(), path, sha)?;
+                let capture = self
+                    .state()
+                    .answers
+                    .values_mut()
+                    .find(|v| v["path"] == path && v["sha"] == sha && v["superseded_by"].is_null())
+                    .context("Missing pending capture")?;
+                capture["question_ref"] = json!(reference);
+                i["reply"]["question_ref"] = json!(reference);
+            }
             answers[tools::string(i, "id")?] = i["reply"].clone();
         }
         let result=json!({"status":if items.iter().all(|i|i["reply"]["status"]=="denied"){"denied"}else{"answered"},"answers":answers}).to_string();
