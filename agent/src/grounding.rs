@@ -888,7 +888,7 @@ impl Packet {
         args: &Value,
         identity: &(String, String),
         first: Option<&crate::runtime::FirstDiscussion>,
-        session: &crate::runtime::Session,
+        questions: &dyn crate::clarification::PlanQuestions,
     ) -> Result<Self> {
         let path = tools::string(args, "path")?;
         let citations = args["citations"].as_array().context("Missing citations")?;
@@ -1104,7 +1104,7 @@ impl Packet {
                         .map(|(b, p)| crate::clarification::Discussion::Existing(b, p))
                 })
                 .or_else(|| {
-                    standalone.then_some(crate::clarification::Discussion::Independent(session))
+                    standalone.then_some(crate::clarification::Discussion::Independent(questions))
                 }),
             &candidate,
             citations,
@@ -1229,7 +1229,7 @@ impl Packet {
                 "A verified conclusion section is required"
             );
         }
-        packet.plan_holds = plan_holds(&packet, &text, |path| session.held_remainder(path))?;
+        packet.plan_holds = plan_holds(&packet, &text, |path| questions.held_remainder(path))?;
         Ok(packet)
     }
 

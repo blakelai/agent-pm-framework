@@ -21,6 +21,7 @@ mod round;
 mod source_refs;
 mod step_context;
 pub mod task;
+use crate::clarification::PlanQuestions;
 use crate::{
     approval::{Decision, GlobalApprovals, Grant},
     clarification,

@@ -1064,8 +1064,14 @@ fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result
     Ok(paths == BTreeSet::from([brd.to_owned(), plan.to_owned()]))
 }
 
+/// Live facts for a pinned Question, rechecked on review and confirmation.
+pub(crate) trait PlanQuestions {
+    fn unanswered(&self, question: &Document) -> bool;
+    fn held_remainder(&self, path: &str) -> Option<String>;
+}
+
 pub(crate) enum Discussion<'a> {
-    Independent(&'a crate::runtime::Session),
+    Independent(&'a dyn PlanQuestions),
     Existing(&'a str, &'a str),
     First(&'a crate::runtime::FirstDiscussion),
 }

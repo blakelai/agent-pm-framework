@@ -1,5 +1,6 @@
 //! A local, extractive checkpoint for provider replay. The session history is append-only.
 use crate::{
+    clarification::PlanQuestions,
     provider::replay,
     records,
     runtime::Session,

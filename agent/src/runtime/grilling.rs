@@ -612,8 +612,10 @@ impl Session {
         self.history.push(message);
         Ok(())
     }
+}
 
-    pub(crate) fn unanswered(&self, d: &Document) -> bool {
+impl PlanQuestions for Session {
+    fn unanswered(&self, d: &Document) -> bool {
         d.metadata["session_id"] == self.id
             && d.metadata["workflow_status"] == "open"
             && d.metadata["answer_path"].is_null()
@@ -630,10 +632,12 @@ impl Session {
             && !self.phase.publishing()
     }
 
-    pub(crate) fn held_remainder(&self, path: &str) -> Option<String> {
+    fn held_remainder(&self, path: &str) -> Option<String> {
         self.phase.split(path).map(|p| p.unresolved.clone())
     }
+}
 
+impl Session {
     // Check the actual pending set again on all provisional paths, including
     // Reviewer re-entry, preview confirmation and the final write.
     pub(super) fn verify_split_dependencies(
