@@ -2041,12 +2041,15 @@ impl Runtime {
             } else {
                 Some(context.guidance(self, s, events)?)
             };
+            // Only an existing delegation enters this guard. A duplicate
+            // create is rejected by task_control and supplies no new evidence.
             let plan_batch = s.delegation.as_ref().is_some_and(|p| !p.aside)
                 && s.selection().is_none()
                 && !s.pending.is_empty()
-                && s.pending
-                    .iter()
-                    .all(|c| c.name == "update_task" || Session::task_read(&c.name));
+                && s.pending.iter().all(|c| {
+                    matches!(c.name.as_str(), "create_task" | "update_task")
+                        || Session::task_read(&c.name)
+                });
             let mut plan_reads = vec![];
             let batch_start = s.history.len();
             let mut reads = Vec::new();
@@ -2077,7 +2080,7 @@ impl Runtime {
                 );
                 let mut args: Value = serde_json::from_str(&call.arguments)
                     .context("Tool arguments are invalid JSON")?;
-                if plan_batch && call.name != "update_task" {
+                if plan_batch && Session::task_read(&call.name) {
                     plan_reads.push((s.history.len(), call.name.clone(), args.clone()));
                 }
                 let guidance = pending.as_ref().context("Missing pending author context")?;

@@ -2177,6 +2177,7 @@ async fn delegated_proposals_respect_evidence_and_terminal_text() {
             "analysis",
             "blocked",
             "mixed",
+            "duplicate",
             "alternate",
             "new_read",
         ] {
@@ -2206,9 +2207,20 @@ async fn delegated_proposals_respect_evidence_and_terminal_text() {
                 if mode == "mixed" || mode == "new_read" && i < 2 {
                     calls.push(call(1,&format!("read{i}"),"read_document",json!({"path":if mode=="new_read"&&i==1{"AGENTS.md"}else{"00_Governance/Project.md"}})));
                 }
+                if mode == "duplicate" {
+                    calls.push(call(
+                        1,
+                        &format!("repeat{i}"),
+                        "create_task",
+                        json!({"outcomes":["prd"],"steps":[format!("Replace {i}")]}),
+                    ));
+                }
                 replies.push(reply(calls));
             }
             replies.push(fixture_reply(&protocol, "Actual response.", vec![]));
+            if mode == "duplicate" {
+                replies.push(fixture_reply(&protocol, "Still no progress.", vec![]));
+            }
             let (url, _, requests, server) = server(replies).await;
             configure_chat(&w, url, &protocol);
             let objective = if mode == "analysis" {
@@ -2234,6 +2246,20 @@ async fn delegated_proposals_respect_evidence_and_terminal_text() {
             };
             assert_eq!(task["state"], state, "{mode} {task}");
             assert_eq!(requests.lock().unwrap().len(), count, "{mode}");
+            if mode == "duplicate" {
+                assert_eq!(task["id"], format!("{}:chat:0", session.id));
+                assert_eq!(task["workflow"]["requested"], json!(["brd"]));
+                assert_eq!(task["workflow"]["next"], "brd");
+                assert!(session.pending.is_empty());
+                assert_eq!(
+                    session
+                        .history
+                        .iter()
+                        .filter(|item| item.to_string().contains("Only the initial user request"))
+                        .count(),
+                    2
+                );
+            }
             if state != "suspended" {
                 assert_eq!(session.last_output, "Actual response.");
             }
