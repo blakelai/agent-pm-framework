@@ -1,3 +1,8 @@
+#[path = "support/chat_contract.rs"]
+mod chat_contract;
+#[path = "support/legacy_chat.rs"]
+mod legacy_chat;
+use legacy_chat::LegacyChat;
 #[path = "support/session_contract.rs"]
 mod session_contract;
 use axum::{Json, Router, extract::State, http::StatusCode, response::IntoResponse, routing::post};
@@ -2566,6 +2571,7 @@ async fn chat_json_correlates_tool_progress_provider_usage_and_written_reports()
     .unwrap();
     let output = json_chat(&w)
         .arg("Check the test Vault.")
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -2645,6 +2651,7 @@ async fn chat_json_surfaces_clarification_approval_and_offline_denial() {
     let question = chat_json_output(
         json_chat(&w)
             .arg("Ask about the missing owner.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap(),
@@ -2708,6 +2715,7 @@ async fn chat_json_surfaces_clarification_approval_and_offline_denial() {
     let approval = chat_json_output(
         json_chat(&w)
             .arg("Change the staged workspace language.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap(),
@@ -2779,6 +2787,7 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
     let failure = chat_json_output(
         json_chat(&w)
             .arg("Check the truncated response.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap(),
@@ -2795,6 +2804,7 @@ async fn chat_json_distinguishes_preflight_failure_provider_failure_limits_and_r
     let limited = chat_json_output(
         json_chat(&w)
             .arg("Check the configured guard.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap(),
@@ -3345,6 +3355,7 @@ async fn identical_save(glossary: bool) {
     .unwrap();
     let output = json_chat(&w)
         .args(["--stage", stage, objective])
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -3436,6 +3447,7 @@ async fn chat_cli_reopens_and_applies_only_the_named_draft_preview() {
     };
     let proposed = chat_command()
         .args(["--preview-drafts", "--stage", "prd", "Propose a PRD draft."])
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -3599,6 +3611,7 @@ async fn focused_public_chat_only_asks_requested_management_work() {
         .arg("--config")
         .arg(config_path)
         .args(["chat", request])
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -3716,7 +3729,7 @@ async fn classroom_booking(focused: bool) {
             .arg("chat");
         cmd
     };
-    let result=chat_command().arg("Use the classroom booking brief to draft the supported requirements, backlog and test design.").output().await.unwrap();
+    let result=chat_command().arg("Use the classroom booking brief to draft the supported requirements, backlog and test design.").with_legacy_session().output().await.unwrap();
     assert!(
         result.status.success(),
         "{}",
@@ -4422,7 +4435,12 @@ async fn cli_uses_current_reasoning_effort_for_new_and_resumed_sessions() {
         let path = w.path(".pm-agent/config.toml").unwrap();
         atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
         let first = chat_json_output(
-            json_chat(&w).arg("Original input").output().await.unwrap(),
+            json_chat(&w)
+                .arg("Original input")
+                .with_legacy_session()
+                .output()
+                .await
+                .unwrap(),
             0,
             "completed",
         );
@@ -6750,6 +6768,7 @@ async fn delegated_research_publishes_before_parent_resumes_and_fresh_cli_reuses
             .arg("--vault")
             .arg(&w.root)
             .args(args)
+            .with_legacy_session()
             .output()
             .unwrap();
         assert!(
@@ -6995,6 +7014,7 @@ async fn mixed_question_round(decision: &str, invalid: Option<&str>, protocol: P
         .arg("--config")
         .arg(config_path)
         .args(["chat", "Prepare a refund requirements draft."])
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -7118,6 +7138,7 @@ async fn run_intake_chat(w: &Workspace) -> String {
         .arg("--config")
         .arg(path)
         .args(["chat", "--stage", "intake", "Process my Inbox."])
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -7230,7 +7251,7 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
             .arg("chat")
             .args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         }
     };
@@ -7949,6 +7970,7 @@ async fn native_chat_pairs_provisional_write_with_later_or_immediate_gate() {
             .arg("--config")
             .arg(&cfg)
             .args(["chat", "--json", "Prepare provisional intake scope."])
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -8341,7 +8363,7 @@ async fn public_chat_repairs_only_verified_contract_conflicts_once() {
                 .arg(&cfg)
                 .arg("chat")
                 .args(args);
-            async move { cmd.output().await.unwrap() }
+            async move { cmd.with_legacy_session().output().await.unwrap() }
         };
         let out = run(vec!["Prepare a provisional BRD.".into()]).await;
         let db = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
@@ -8579,7 +8601,7 @@ async fn brownfield_receipt_test_design_round() {
             .arg(&cfg)
             .args(args);
         async move {
-            let out = cmd.output().await.unwrap();
+            let out = cmd.with_legacy_session().output().await.unwrap();
             assert!(
                 out.status.success(),
                 "{}",
@@ -8731,7 +8753,7 @@ async fn legacy_execution_scope_requires_operator_and_preserves_other_blockers()
             .arg("--config")
             .arg(&cfg)
             .args(args);
-        async move { cmd.output().await.unwrap() }
+        async move { cmd.with_legacy_session().output().await.unwrap() }
     };
     assert!(
         cli(&["chat", "Plan paper receipt QA."])
@@ -9136,7 +9158,7 @@ async fn run_scoped_pbi_review(attempt: ReviewAttempt) {
             .arg("--config")
             .arg(&cfg)
             .args(args);
-        async move { cmd.output().await.unwrap() }
+        async move { cmd.with_legacy_session().output().await.unwrap() }
     };
     assert!(
         cli(&["chat", "Design requirements, backlog acceptance criteria and tests for legacy print and reprint."])
@@ -9565,7 +9587,12 @@ async fn author_contract_rejects_malformed_pins_and_cycles_before_review() {
         )
         .unwrap();
         let result = chat_json_output(
-            json_chat(&w).arg("Edit the draft.").output().await.unwrap(),
+            json_chat(&w)
+                .arg("Edit the draft.")
+                .with_legacy_session()
+                .output()
+                .await
+                .unwrap(),
             0,
             "completed",
         );
@@ -9651,7 +9678,7 @@ async fn native_source_ref_reopens_and_rechecks_before_review() {
             .arg(&cfgpath)
             .arg("chat")
             .args(args);
-        async move { cmd.output().await.unwrap() }
+        async move { cmd.with_legacy_session().output().await.unwrap() }
     };
     assert!(run(vec!["Read the charter.".into()]).await.status.success());
     let id = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
@@ -9993,7 +10020,7 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
             .arg("chat")
             .args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8(o.stdout).unwrap()
         }
@@ -11098,7 +11125,7 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
             .arg("chat")
             .args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8(o.stdout).unwrap()
         }
@@ -11776,7 +11803,7 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                 .arg("chat")
                 .args(args);
             async move {
-                let o = cmd.output().await.unwrap();
+                let o = cmd.with_legacy_session().output().await.unwrap();
                 assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
                 String::from_utf8(o.stdout).unwrap()
             }
@@ -13313,6 +13340,7 @@ async fn estimate_rounds(case_kind: EstimateFixture) {
                 .arg("--config")
                 .arg(&cfg)
                 .args(args)
+                .with_legacy_session()
                 .output()
                 .unwrap()
         };
@@ -14311,6 +14339,7 @@ fn overflow_across_groups() {
             .arg("--config")
             .arg(&cfg)
             .args(args)
+            .with_legacy_session()
             .output()
             .unwrap()
     };
@@ -14535,6 +14564,7 @@ async fn source_review_resubmits_exact_candidates_through_native_chat() {
         ]);
         let out = json_chat(&w)
             .arg("Check the current evidence and revise the affected paper draft.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -15089,21 +15119,30 @@ async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
             .args(["chat", "Synthetic request."]);
         cmd
     };
-    let empty = run().output().await.unwrap();
+    let empty = run().with_legacy_session().output().await.unwrap();
     let diagnostic = String::from_utf8(empty.stderr).unwrap();
     assert_eq!(empty.status.code(), Some(2));
     assert!(
         diagnostic.contains("No output") && diagnostic.contains("/continue"),
         "{diagnostic}"
     );
-    let refusal = run().output().await.unwrap();
+    let refusal = run().with_legacy_session().output().await.unwrap();
     let diagnostic = String::from_utf8(refusal.stderr).unwrap();
     assert_eq!(refusal.status.code(), Some(2));
     assert!(
         diagnostic.contains("refused") && !diagnostic.contains("/continue"),
         "{diagnostic}"
     );
-    let refused = chat_json_output(run().arg("--json").output().await.unwrap(), 2, "failed");
+    let refused = chat_json_output(
+        run()
+            .arg("--json")
+            .with_legacy_session()
+            .output()
+            .await
+            .unwrap(),
+        2,
+        "failed",
+    );
     assert_eq!(refused.last().unwrap()["turn_result"], "refused");
     assert_eq!(refused.last().unwrap()["task"]["state"], "recoverable");
     assert_eq!(
@@ -15111,7 +15150,7 @@ async fn responses_cli_distinguishes_empty_refusal_and_terminal_text() {
         "refused"
     );
     for _ in 0..2 {
-        let visible = run().output().await.unwrap();
+        let visible = run().with_legacy_session().output().await.unwrap();
         assert!(visible.status.success());
         assert!(String::from_utf8_lossy(&visible.stderr).contains("no draft save verified"));
         assert_eq!(
@@ -15140,6 +15179,7 @@ async fn check_response_text(delta: Value, items: Value, visible: &str, answer: 
         .arg("--config")
         .arg(path)
         .args(["chat", "Synthetic request.", "--json"])
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -16503,6 +16543,7 @@ impl DecisionFixture<'_> {
             .arg("--vault")
             .arg(&w.root)
             .args(["chat", "--json", scope])
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -18044,7 +18085,7 @@ async fn workflow_replay(protocol: Protocol, case: WorkflowCase) {
             .arg("chat")
             .args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8(o.stdout).unwrap()
         }
@@ -19571,7 +19612,7 @@ async fn brownfield_in_mode(protocol: Protocol, selected_review: Option<bool>, f
             .arg("chat")
             .args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8(o.stdout).unwrap()
         }
@@ -19857,6 +19898,7 @@ async fn unchanged_unpinned_context_keeps_the_complete_repair() {
             let out = chat_json_output(
                 json_chat(&w)
                     .arg("Check enrollment.")
+                    .with_legacy_session()
                     .output()
                     .await
                     .unwrap(),
@@ -19940,6 +19982,7 @@ async fn unchanged_partial_brd_keeps_review_credit_when_a_claim_becomes_availabl
         let out = chat_json_output(
             json_chat(&w)
                 .arg("Draft registration.")
+                .with_legacy_session()
                 .output()
                 .await
                 .unwrap(),
@@ -19988,6 +20031,7 @@ async fn unchanged_partial_brd_keeps_review_credit_when_a_claim_becomes_availabl
         let out = chat_json_output(
             json_chat(&w)
                 .arg("Check separately.")
+                .with_legacy_session()
                 .output()
                 .await
                 .unwrap(),
@@ -20035,6 +20079,7 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
         .unwrap();
         let out = json_chat(&w)
             .arg("Plan signup.\nDeliverables: BRD -> PLAN")
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -20299,7 +20344,7 @@ async fn check_evd_preflight(provisional: bool) {
             .arg("chat")
             .args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         }
     };
@@ -20844,7 +20889,7 @@ async fn check_origin_write(
             .arg(&cfg)
             .arg("chat")
             .args(args);
-        async move { cmd.output().await.unwrap() }
+        async move { cmd.with_legacy_session().output().await.unwrap() }
     };
     let write = |id: &str, pins: &[Value]| {
         chat(
@@ -21044,6 +21089,7 @@ async fn evd_docx_feedback_requires_explicit_pins_and_rechecks_extraction_at_app
         .unwrap();
         let proposed = json_chat(&w)
             .args(["--preview-drafts", "--stage", "prd", "Propose a PRD draft."])
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -21250,6 +21296,7 @@ async fn check_research_preview(
     .unwrap();
     let proposed = json_chat(w)
         .args(["--preview-drafts", "--stage", "prd", "Propose a PRD draft."])
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -21469,7 +21516,12 @@ async fn reviewed_product_chain_requires_explicit_links_for_draft_claims() {
                     .unwrap()
                     .push_back(reply("Read glossary.", vec![]));
                 let out = chat_json_output(
-                    json_chat(&w).arg("Draft BRD.").output().await.unwrap(),
+                    json_chat(&w)
+                        .arg("Draft BRD.")
+                        .with_legacy_session()
+                        .output()
+                        .await
+                        .unwrap(),
                     0,
                     "completed",
                 );
@@ -21498,7 +21550,12 @@ async fn reviewed_product_chain_requires_explicit_links_for_draft_claims() {
             if let Some(sid) = &session {
                 cmd.args(["--session", sid]);
             }
-            let output = cmd.arg(format!("Draft {id}.")).output().await.unwrap();
+            let output = cmd
+                .arg(format!("Draft {id}."))
+                .with_legacy_session()
+                .output()
+                .await
+                .unwrap();
             assert!(
                 output.status.success(),
                 "{id}: {}",
@@ -21579,6 +21636,7 @@ async fn requirement_evidence_precedes_review_and_dependent_writes() {
             .arg("--config")
             .arg(&cfg)
             .args(["chat", "Draft registration."])
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -21963,7 +22021,7 @@ async fn check_greenfield_context(open: &str, published_source: Option<&str>, mo
             .arg("chat")
             .args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(
                 o.status.success(),
                 "{} {}",
@@ -22705,7 +22763,12 @@ async fn chat_continuation_distinguishes_a_reply_from_a_saved_plan() {
     )
     .unwrap();
     let first = chat_json_output(
-        json_chat(&w).arg("Hi").output().await.unwrap(),
+        json_chat(&w)
+            .arg("Hi")
+            .with_legacy_session()
+            .output()
+            .await
+            .unwrap(),
         0,
         "completed",
     );
@@ -22770,6 +22833,7 @@ async fn legacy_preview_apply_reports_only_the_confirmed_execution() {
     let first = chat_json_output(
         json_chat(&w)
             .arg("Record the reference.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap(),
@@ -22919,7 +22983,11 @@ async fn answer_with_objective(
         cmd.args(["--session", &session.id]);
         cmd
     };
-    let first = chat_json_output(resume().output().await.unwrap(), 0, "waiting_clarification");
+    let first = chat_json_output(
+        resume().with_legacy_session().output().await.unwrap(),
+        0,
+        "waiting_clarification",
+    );
     let paused = first.last().unwrap();
     let path = paused["pending"]["questions"][0].as_str().unwrap();
     let mut saved: Session = rt.store.load(&session.id).unwrap();
@@ -23045,6 +23113,7 @@ async fn task_skills_follow_explicit_scope_across_cli_reopen() {
         let first = chat_json_output(
             json_chat(&w)
                 .args(["--skill", "scope", "Check business scope"])
+                .with_legacy_session()
                 .output()
                 .await
                 .unwrap(),
@@ -23157,7 +23226,12 @@ async fn task_skills_follow_explicit_scope_across_cli_reopen() {
 #[tokio::test]
 async fn explicit_cli_skills_accumulate_on_continue_and_answer() {
     async fn submit(w: &Workspace, args: &[&str], status: &str) -> Value {
-        let out = json_chat(w).args(args).output().await.unwrap();
+        let out = json_chat(w)
+            .args(args)
+            .with_legacy_session()
+            .output()
+            .await
+            .unwrap();
         chat_json_output(out, 0, status).pop().unwrap()
     }
     for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
@@ -23442,6 +23516,7 @@ async fn native_contract(protocol: Protocol) {
             .arg("--config")
             .arg(&cfg)
             .args(["chat", "Document the manual waitlist."])
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -23693,6 +23768,7 @@ async fn explicit_preview_survives_goal_and_reopen_for_each_candidate() {
             }
             let out = cmd
                 .args(["--preview-drafts", "Prepare both drafts."])
+                .with_legacy_session()
                 .output()
                 .await
                 .unwrap();
@@ -23793,6 +23869,7 @@ async fn sprint_changes_require_exact_confirmation_but_same_assignment_edits_sav
         let count = requests.lock().unwrap().len();
         let out = json_chat(&w)
             .arg("Draft the work item.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -23912,7 +23989,7 @@ async fn active_goal_keeps_preview_across_ordinary_followups_until_replaced() {
         let run = |options: &[&str]| {
             let mut cmd = json_chat(&w);
             cmd.args(["--session", id]).args(options);
-            async move { cmd.output().await.unwrap() }
+            async move { cmd.with_legacy_session().output().await.unwrap() }
         };
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let load = || store.load::<Session>(id).unwrap();
@@ -24048,7 +24125,7 @@ async fn explicit_skill_and_preview_keep_the_same_author_contract() {
                 ]),
                 _ => cmd.arg(prompt),
             };
-            let output = cmd.output().await.unwrap();
+            let output = cmd.with_legacy_session().output().await.unwrap();
             let paused = mode != "plain";
             let end = chat_json_output(
                 output,
@@ -24983,7 +25060,7 @@ async fn upgrade_scope(protocol: Protocol, case: &str) {
         );
         cmd.arg("--vault").arg(&w.root).args(args);
         async move {
-            let o = cmd.output().await.unwrap();
+            let o = cmd.with_legacy_session().output().await.unwrap();
             assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
             String::from_utf8(o.stdout).unwrap()
         }
@@ -25342,7 +25419,7 @@ async fn staged_print_rule_survives_revisions_and_empty_reviewer_on_cli_resume()
                     .arg(&w.root)
                     .args(["chat", "--session", &s.id])
                     .args(args);
-                async move { cmd.output().await.unwrap() }
+                async move { cmd.with_legacy_session().output().await.unwrap() }
             };
             let answer = "No backfill. Display 未編號 on initial print and reprint.";
             queue.lock().unwrap().push_back(tool(

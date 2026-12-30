@@ -6,7 +6,6 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Known {
-    Stage,
     Resume,
     Reconcile,
 }
@@ -28,14 +27,6 @@ impl Spec {
     }
 }
 pub(super) const SPECS: &[Spec] = &[
-    Spec {
-        kind: Known::Stage,
-        name: "/stage",
-        aliases: &[],
-        argument: "STAGE",
-        optional: false,
-        description: msg!(completion.choose_a_workflow_stage_for_a),
-    },
     Spec {
         kind: Known::Resume,
         name: "/resume",
@@ -59,6 +50,20 @@ pub(super) fn known(input: &str) -> Option<(&'static Spec, &str)> {
         .iter()
         .find(|spec| spec.name == name || spec.aliases.contains(&name))
         .map(|spec| (spec, args.trim()))
+}
+pub(super) fn legacy_control(input: &str) -> bool {
+    matches!(
+        input.split_whitespace().next(),
+        Some(
+            "/stage"
+                | "/goal"
+                | "/continue-independent"
+                | "/decision-draft"
+                | "/finish-grilling"
+                | "/work-scope"
+                | "/exclude-question"
+        )
+    )
 }
 pub const COMMANDS: &[(&str, &str)] = &[
     (
@@ -333,20 +338,8 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
     {
         (start..end, token.to_string(), skills.to_vec(), true)
     } else if before.starts_with('/') && !before.contains('\n') {
-        let mut query = before.to_owned();
-        let options = if let Some((spec, argument)) = known(before)
-            && spec.kind == Known::Stage
-            && before.len() > spec.name.len()
-        {
-            query = format!("{} {argument}", spec.name);
-            crate::runtime::STAGES
-                .iter()
-                .map(|(name, _, _)| Item {
-                    value: format!("{} {name}", spec.name),
-                    description: msg!(completion.workflow_stage_new_sessions_only).into(),
-                })
-                .collect()
-        } else if before.starts_with("/language ") {
+        let query = before.to_owned();
+        let options = if before.starts_with("/language ") {
             [
                 ("auto", msg!(completion.follow_user_preference)),
                 ("en", msg!(completion.english)),
@@ -557,12 +550,12 @@ mod tests {
         e.insert("$pm-review $ri");
         assert_eq!(suggest(&e, &skills, false).unwrap().range.start, 11);
         e.clear();
-        e.insert("/sta prd");
+        e.insert("/res prd");
         e.cursor = 4;
         let mut p = suggest(&e, &skills, false).unwrap();
-        p.selected = p.items.iter().position(|i| i.value == "/stage").unwrap();
+        p.selected = p.items.iter().position(|i| i.value == "/resume").unwrap();
         p.insert(&mut e);
-        assert_eq!(e.text, "/stage prd");
+        assert_eq!(e.text, "/resume prd");
     }
     #[test]
     fn recall_restores_multiline_unicode_draft_and_cursor() {

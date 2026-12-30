@@ -1376,8 +1376,24 @@ impl Session {
         Ok(publication)
     }
 
+    pub(super) fn decision_preview(
+        &self,
+        w: &Workspace,
+        store: &Store,
+    ) -> Result<(String, String)> {
+        ensure!(
+            self.phase_idle(store)? && !self.phase.publishing(),
+            "Handle the pending operation first"
+        );
+        let proposal = self.publication(w, store)?;
+        let token = proposal.digest(self)?;
+        Ok((proposal.text, token))
+    }
     fn phase_idle(&self, store: &Store) -> Result<bool> {
-        Ok(self.pending.is_empty()
+        let publishing = self.is_chat()
+            && self.status == Status::Running
+            && matches!(self.pending.as_slice(),[call] if call.name=="propose_decision");
+        Ok((self.pending.is_empty() || publishing)
             && self.pending_approval.is_none()
             && !self.has_pending_round_answer()
             && self.draft_preview.is_none()
@@ -1395,7 +1411,9 @@ impl Session {
             && self.phase.source_preview.is_none()
             && self.phase.source_review.is_none()
             && !self.phase.applying_source()
-            && !store.calls(&self.id)?.iter().any(|r| r.status == "started"))
+            && !store.calls(&self.id)?.iter().any(|r| {
+                r.status == "started" && !(publishing && r.call_id == self.pending[0].local_id())
+            }))
     }
 
     // This affects the suggested next action only. Manual preview remains
@@ -1431,6 +1449,7 @@ impl Session {
         store: &Store,
         token: Option<&str>,
     ) -> Result<String> {
+        ensure!(!self.is_chat(), "Use propose_decision confirmation");
         self.publish_grilling(w, store, token, |_| Ok(()))
     }
 

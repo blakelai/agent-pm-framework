@@ -741,14 +741,16 @@ impl App {
             crate::runtime::Status::WaitingApproval | crate::runtime::Status::WaitingDraftReview
         ) {
             session.pending.first().map(|call| {
-                super::approval_prompt::Prompt::new(
+                let mut prompt = super::approval_prompt::Prompt::new(
                     session.id.clone(),
                     call.clone(),
                     session
                         .draft_preview
                         .as_ref()
                         .map(|preview| preview.id.clone()),
-                )
+                );
+                prompt.once_only = session.is_chat();
+                prompt
             })
         } else {
             None
@@ -1059,7 +1061,16 @@ impl App {
             {
                 completion::suggest_answer(&self.input, &self.answer_choices)
             } else if self.rewind_draft.is_none() {
-                completion::suggest(&self.input, &self.completions, self.active_turn.is_some())
+                completion::suggest(&self.input, &self.completions, self.active_turn.is_some()).map(
+                    |mut popup| {
+                        if self.session.as_ref().is_none_or(Session::is_chat) {
+                            popup
+                                .items
+                                .retain(|i| !completion::legacy_control(&i.value));
+                        }
+                        popup
+                    },
+                )
             } else {
                 None
             }
@@ -4689,7 +4700,7 @@ mod tests {
                 });
         assert!(logical.contains(&format!("{newest}  ·  2026-12-04 17:00:00 UTC\n{oldest}")));
 
-        for command in ["/session", "/sessions", "/resume", "/decision-draft"] {
+        for command in ["/session", "/sessions", "/resume"] {
             app.event(Event::Paste(command.into()));
             assert!(app.completion.is_some());
             assert_eq!(
@@ -4972,16 +4983,12 @@ mod tests {
         assert!(buffer_text(&draw(&mut a, 100, 24)).contains("Commands"));
         key(&mut a, KeyCode::Char('s'));
         key(&mut a, KeyCode::Char('t'));
-        assert_eq!(a.completion.as_ref().unwrap().items.len(), 2);
-        key(&mut a, KeyCode::Down);
+        assert_eq!(a.completion.as_ref().unwrap().items.len(), 1);
         assert_eq!(key(&mut a, KeyCode::Tab), Command::None);
-        assert_eq!(a.input.text, "/stage ");
-        key(&mut a, KeyCode::Char('p'));
-        assert_eq!(key(&mut a, KeyCode::Enter), Command::None);
-        assert_eq!(a.input.text, "/stage prd ");
+        assert_eq!(a.input.text, "/status ");
         assert_eq!(
             key(&mut a, KeyCode::Enter),
-            Command::Submit("/stage prd ".into())
+            Command::Submit("/status ".into())
         );
         a.busy = true;
         key(&mut a, KeyCode::Char('/'));

@@ -1,0 +1,160 @@
+use super::*;
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub(super) struct Pin {
+    pub path: String,
+    pub sha256: String,
+    pub first: u64,
+    pub last: u64,
+}
+pub(super) async fn search(w: &Workspace, a: &Value) -> Result<Value> {
+    let mut basis = a.clone();
+    basis.as_object_mut().unwrap().remove("cursor");
+    let key = hash(basis.to_string().as_bytes());
+    let offset = if let Some(cursor) = a["cursor"].as_str() {
+        cursor
+            .strip_prefix(&format!("{key}."))
+            .context("Changed query")?
+            .parse::<usize>()?
+    } else {
+        0
+    };
+    let mut args = a.get("filters").cloned().unwrap_or(json!({}));
+    args["offset"] = json!(offset);
+    let name = match a["scope"].as_str().unwrap() {
+        "repository" | "openwiki" => {
+            args["query"] = a["query"].clone();
+            args["include_code"] = json!(a["scope"] == "repository");
+            "query_context"
+        }
+        "source" => {
+            if !a["query"].as_str().unwrap().is_empty() {
+                args["prefix"] = a["query"].clone();
+            }
+            "list_source_files"
+        }
+        _ => {
+            args["query"] = a["query"].clone();
+            args["scope"] = a["scope"].clone();
+            if let Some(kind) = args.as_object_mut().unwrap().remove("kind") {
+                args["type"] = kind;
+            }
+            "query_documents_v2"
+        }
+    };
+    if name != "query_context" && a["limit"].is_number() {
+        args["limit"] = a["limit"].clone();
+    }
+    let data = tools::execute(w, name, &args).await?;
+    let mut items = ["documents", "sources", "files"]
+        .iter()
+        .find_map(|k| data[*k].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut next = data["next_offset"].as_u64();
+    if let Some(limit) = a["limit"].as_u64()
+        && items.len() > limit as usize
+    {
+        items.truncate(limit as usize);
+        next = Some(offset as u64 + limit);
+    }
+    for item in &mut items {
+        if name == "query_documents_v2" {
+            let text = w.read(tools::string(item, "path")?)?;
+            ensure!(
+                hash(text.as_bytes()) == item["sha256"],
+                "Document changed during search"
+            );
+            let query = a["query"].as_str().unwrap().to_lowercase();
+            let line = text.lines().find(|line| {
+                !line.is_empty() && *line != "---" && line.to_lowercase().contains(&query)
+            });
+            item["snippet"] = json!(
+                line.or_else(|| item["title"].as_str())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            );
+        } else {
+            item["snippet"] = item["excerpt"].clone();
+        }
+        if item["kind"].is_null() {
+            item["kind"] = item["type"].clone();
+        }
+        if item["sha256"].is_string() {
+            item["locator"] = json!({"path":item["path"],"sha256":item["sha256"]});
+        }
+    }
+    Ok(json!({"status":"ok","items":items,"next_cursor":next.map(|n|format!("{key}.{n}"))}))
+}
+pub(super) fn path(w: &Workspace, target: &str) -> Result<String> {
+    if target.contains('/') || target.ends_with(".md") {
+        return Ok(target.to_string());
+    }
+    let r = crate::records::Records::for_edit(w)?;
+    Ok(r.by_id(target)?.path.clone())
+}
+pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Value> {
+    let target = &a["target"];
+    let path = if let Some(id) = target.as_str() {
+        path(w, id)?
+    } else {
+        tools::execute(
+            w,
+            "query_context",
+            &json!({"query":target["path"],"expect_sha256":target["sha256"]}),
+        )
+        .await?;
+        tools::string(target, "path")?.to_string()
+    };
+    ensure!(
+        !path.starts_with("03_Systems/Snapshots/") || target.is_object(),
+        "Use a pinned repository locator"
+    );
+    let data = tools::execute(w, "read_document", &json!({"path":path})).await?;
+    if target.is_object() {
+        ensure!(data["sha256"] == target["sha256"], "Stale source locator")
+    }
+    let text = data["content"].as_str().context("Missing document")?;
+    let first = a["start_line"].as_u64().unwrap_or(1);
+    let last = a["end_line"]
+        .as_u64()
+        .unwrap_or(u64::MAX)
+        .min(first.saturating_add(399));
+    let mut content = String::new();
+    let mut end = 0;
+    for (i, line) in text
+        .lines()
+        .enumerate()
+        .skip((first - 1) as usize)
+        .take(last.checked_sub(first).context("Invalid end_line")? as usize + 1)
+    {
+        if content.len() + line.len() > 32000 {
+            break;
+        }
+        end = i as u64 + 1;
+        content.push_str(&format!("{end} {line}\n"));
+    }
+    ensure!(end >= first, "No complete lines in requested window");
+    let sha256 = tools::string(&data, "sha256")?.to_string();
+    let meta = parse_note(text).map(|v| v.0).unwrap_or_default();
+    let handle = format!(
+        "R{}",
+        &hash(
+            json!([s.id, path, sha256, first, end])
+                .to_string()
+                .as_bytes()
+        )[..20]
+    );
+    let result = json!({"status":"ok","document":{"id":meta["id"],"version":meta["version"],"path":path,"sha256":sha256,"review_state":data["review_state"]},"source_ref":handle,"range":{"start_line":first,"end_line":end},"content":content,"next_line":(end<text.lines().count() as u64).then_some(end+1)});
+    s.state().pins.insert(
+        handle,
+        Pin {
+            path,
+            sha256,
+            first,
+            last: end,
+        },
+    );
+    Ok(result)
+}

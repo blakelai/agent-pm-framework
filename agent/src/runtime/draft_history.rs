@@ -48,7 +48,7 @@ impl DraftSave {
     // The caller has already selected completed native write_draft calls.
     fn parse(call: &CallRecord, raw: &str) -> Result<Option<Self>> {
         let result: Value = serde_json::from_str(raw)?;
-        if result["status"] != "draft_saved" {
+        if !matches!(result["status"].as_str(), Some("saved" | "draft_saved")) {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -59,7 +59,11 @@ impl DraftSave {
     }
 
     fn path(&self) -> Result<&str> {
-        tools::string(&self.args, "path")
+        if self.result["status"] == "saved" {
+            tools::string(&self.result["document"], "path")
+        } else {
+            tools::string(&self.args, "path")
+        }
     }
 
     // Match the last observation first. A rejected repeat cannot borrow
@@ -340,7 +344,7 @@ impl Session {
             let Ok(result) = serde_json::from_str::<Value>(output) else {
                 continue;
             };
-            if result["status"] != "draft_saved" {
+            if !matches!(result["status"].as_str(), Some("saved" | "draft_saved")) {
                 continue;
             }
             let execution = self.tool_execution_at(index, wire);

@@ -118,14 +118,20 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT name,arguments,result FROM ledger
              WHERE session=?1 AND status='completed' AND result IS NOT NULL
-               AND name IN ('write_draft','delegate_research','pm')",
+               AND name IN ('write_draft','propose_decision','delegate_research','pm')",
         )?;
         let mut rows = statement.query([session])?;
         while let Some(row) = rows.next()? {
             let name: String = row.get(0)?;
             let result: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            let result = if name == "pm" && result["status"] == "completed" {
+                &result["result"]
+            } else {
+                &result
+            };
             let published = match name.as_str() {
-                "write_draft" => result["status"] == "draft_saved",
+                "write_draft" => matches!(result["status"].as_str(), Some("draft_saved" | "saved")),
+                "propose_decision" => result["status"] == "published",
                 "delegate_research" => result["status"] == "research_recorded",
                 "pm" if result["project_written"] == true
                     || result["imported"].as_u64().is_some_and(|n| n > 0) =>
@@ -142,7 +148,10 @@ impl Store {
                             .is_some_and(|reports| !reports.is_empty()),
                         Some("settings") => {
                             result["settings"].is_object()
-                                && args["args"].as_array().is_some_and(|args| !args.is_empty())
+                                && (args["args"].as_array().is_some_and(|args| !args.is_empty())
+                                    || args["args"]
+                                        .as_object()
+                                        .is_some_and(|args| !args.is_empty()))
                         }
                         _ => false,
                     }
@@ -176,6 +185,27 @@ impl Store {
     }
     pub fn begin_call(&self, session: &str, id: &str, name: &str, args: &str) -> Result<()> {
         self.conn.lock().unwrap().execute("INSERT INTO ledger(session,call_id,name,arguments,status) VALUES (?1,?2,?3,?4,'started')",params![session,id,name,args])?;
+        Ok(())
+    }
+    // Pure tools and captured user replies have no uncertain dispatch window.
+    pub(crate) fn record_local(
+        &self,
+        state: &crate::runtime::Session,
+        call: &crate::provider::Call,
+        result: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("INSERT INTO ledger(session,call_id,name,arguments,status,result) VALUES (?1,?2,?3,?4,'completed',?5)",params![state.id,call.local_id(),call.name,call.arguments,result])?;
+        tx.execute(
+            SAVE_SESSION,
+            params![
+                state.id,
+                chrono::Utc::now().to_rfc3339(),
+                serde_json::to_string(state)?
+            ],
+        )?;
+        tx.commit()?;
         Ok(())
     }
     pub(crate) fn begin_question_round(

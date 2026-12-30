@@ -1,0 +1,162 @@
+use super::*;
+use crate::pm_command;
+use clap::CommandFactory;
+fn object(fields: Value, required: &[&str]) -> Value {
+    json!({"type":"object","properties":fields,"required":required,"additionalProperties":false})
+}
+fn list(item: Value) -> Value {
+    json!({"type":"array","items":item,"maxItems":128})
+}
+fn text() -> Value {
+    json!({"type":"string","minLength":1})
+}
+fn operations() -> Vec<(String, Vec<clap::Arg>)> {
+    let cli = pm_command::Cli::command();
+    pm_command::OPERATIONS
+        .iter()
+        .map(|op| {
+            (
+                op.name.into(),
+                cli.find_subcommand(op.name)
+                    .map(|cmd| cmd.get_arguments().cloned().collect())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+fn pm() -> ToolSpec {
+    let mut spec = tools::spec(
+        "pm",
+        tool_text!(chat.pm),
+        json!({"command":text(),"args":{"type":"object"}}),
+        &["command", "args"],
+    );
+    let variants = operations()
+        .into_iter()
+        .map(|(name, args)| {
+            let mut fields = json!({});
+            let mut required = vec![];
+            for arg in &args {
+                let key = arg.get_id().as_str();
+                if arg.is_required_set() {
+                    required.push(key)
+                }
+                fields[key] = match arg.get_action() {
+                    clap::ArgAction::SetTrue => json!({"type":"boolean"}),
+                    clap::ArgAction::Append => list(text()),
+                    _ => text(),
+                };
+            }
+            json!({"properties":{"command":{"const":name},"args":object(fields,&required)}})
+        })
+        .collect::<Vec<_>>();
+    spec.parameters["oneOf"] = json!(variants);
+    spec
+}
+pub(in crate::runtime) fn native_args(a: &Value) -> Result<Value> {
+    let command = tools::string(a, "command")?;
+    let (_, args) = operations()
+        .into_iter()
+        .find(|(name, _)| name == command)
+        .context("Unknown operation")?;
+    let mut argv = vec![];
+    for arg in args {
+        let Some(v) = a["args"].get(arg.get_id().as_str()) else {
+            continue;
+        };
+        if v == false {
+            continue;
+        }
+        for item in v
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(v))
+        {
+            if let Some(flag) = arg.get_long() {
+                argv.push(format!("--{flag}"))
+            }
+            if item != true {
+                let raw = item.as_str().context("Expected string")?;
+                ensure!(!raw.starts_with('-'), "Unexpected option");
+                argv.push(raw.to_string());
+            }
+        }
+    }
+    if command != "plan" {
+        use clap::Parser;
+        pm_command::Cli::try_parse_from(
+            ["pm", command]
+                .into_iter()
+                .chain(argv.iter().map(String::as_str)),
+        )?;
+    }
+    Ok(json!({"command":command,"args":argv}))
+}
+impl State {
+    pub(in crate::runtime) fn specs(&self) -> Vec<ToolSpec> {
+        let line = json!({"type":"integer","minimum":1});
+        let option = object(
+            json!({"label":text(),"description":text()}),
+            &["label", "description"],
+        );
+        let question = object(
+            json!({"id":text(),"header":text(),"question":text(),"options":list(option),"affected":list(text())}),
+            &["id", "header", "question"],
+        );
+        let decision = object(
+            json!({"kind":{"enum":["decision","estimate"]},"scope":text(),"conclusion":text(),"answer_refs":list(text()),"affected":list(text()),"expected_days":{"type":"number","exclusiveMinimum":0}}),
+            &["kind", "scope", "conclusion", "answer_refs", "affected"],
+        );
+        let remainder = object(
+            json!({"question_id":text(),"scope":text()}),
+            &["question_id", "scope"],
+        );
+        let step = object(
+            json!({"id":text(),"description":text(),"status":{"enum":["pending","in_progress","completed"]}}),
+            &["id", "description", "status"],
+        );
+        let citation = object(
+            json!({"source_ref":text(),"start_line":line,"end_line":line}),
+            &["source_ref", "start_line", "end_line"],
+        );
+        vec![
+            tools::spec(
+                "search",
+                tool_text!(chat.search),
+                json!({"query":{"type":"string"},"scope":{"enum":["current","history","runs","source","repository","openwiki"]},"filters":object(json!({"kind":text(),"source_id":text(),"snapshot_id":text(),"repo":text(),"context":text()}),&[]),"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":text()}),
+                &["query", "scope"],
+            ),
+            tools::spec(
+                "read",
+                tool_text!(chat.read),
+                json!({"target":{"anyOf":[text(),object(json!({"path":text(),"sha256":text()}),&["path","sha256"])]},"start_line":line,"end_line":line}),
+                &["target"],
+            ),
+            tools::spec(
+                "write_draft",
+                tool_text!(chat.write_draft),
+                json!({"target":text(),"base_ref":{"type":["null","string"]},"content":text(),"citations":list(citation)}),
+                &["target", "base_ref", "content", "citations"],
+            ),
+            tools::spec(
+                "ask_clarification",
+                tool_text!(chat.ask_clarification),
+                json!({"questions":list(question)}),
+                &["questions"],
+            ),
+            tools::spec(
+                "propose_decision",
+                tool_text!(chat.propose_decision),
+                json!({"title":text(),"decisions":list(decision),"unresolved":list(remainder)}),
+                &["title", "decisions", "unresolved"],
+            ),
+            tools::spec(
+                "update_plan",
+                tool_text!(chat.update_plan),
+                json!({"steps":list(step)}),
+                &["steps"],
+            ),
+            pm(),
+        ]
+    }
+}

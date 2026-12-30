@@ -125,6 +125,8 @@ impl Artifact {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Pending<'a> {
     Approval {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<&'a str>,
         call: Option<PendingCall<'a>>,
     },
     DraftReview {
@@ -161,7 +163,10 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
         })
     };
     match session.status {
-        Status::WaitingApproval => Some(Pending::Approval { call: call() }),
+        Status::WaitingApproval => Some(Pending::Approval {
+            call: call(),
+            preview: session.confirmation_text(),
+        }),
         Status::WaitingDraftReview => {
             session
                 .draft_preview
@@ -182,7 +187,10 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
             questions: session
                 .questions
                 .iter()
-                .filter(|q| q.is_pending())
+                .filter(|q| {
+                    q.is_pending()
+                        && (!session.is_chat() || session.clarification_round.contains(&q.path))
+                })
                 .map(|q| q.path.as_str())
                 .chain(session.blocked_questions.iter().map(String::as_str))
                 .filter(|p| !session.question_excluded(p))
@@ -247,7 +255,7 @@ impl Stream {
             .map_or(0, |l| l.requests.len());
         self.session_id = Some(session.id.clone());
         self.emit(Line::Started {
-            stage: Some(&session.stage),
+            stage: (!session.is_chat()).then_some(&session.stage),
         })
     }
 
@@ -371,6 +379,13 @@ fn tool_artifacts(w: &Workspace, call: &Call, result: &Value) -> Vec<Artifact> {
     let mut artifacts = vec![];
     let mut add = |kind, path, hash| artifacts.extend(Artifact::available(w, kind, path, hash));
     match call.name.as_str() {
+        "write_draft" if result["status"] == "saved" => {
+            add(
+                ArtifactKind::Draft,
+                result["document"]["path"].as_str(),
+                result["document"]["sha256"].as_str(),
+            );
+        }
         "write_draft" if result["status"] == "draft_saved" => {
             let args = serde_json::from_str::<Value>(&call.arguments).unwrap_or_default();
             add(

@@ -313,8 +313,20 @@ async fn run_chat(
     let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
     let mut session = match &args.session {
         Some(id) => store.load::<Session>(id)?,
-        None => Session::new(&config, &args.stage)?,
+        None => {
+            ensure!(
+                args.stage == "workflow",
+                "Select a Skill instead of a stage"
+            );
+            Session::chat(&config)?
+        }
     };
+    if session.is_chat() {
+        ensure!(
+            args.decision_draft.is_empty() && !args.independent,
+            "Legacy session control"
+        );
+    }
     if let Some(stream) = json {
         stream.start(&session)?;
     }
@@ -391,7 +403,8 @@ async fn run_chat(
         session.request_continue();
     }
 
-    if !(args.approve && session.status == Status::WaitingApproval
+    if !(session.is_chat() && session.status == Status::WaitingClarification
+        || args.approve && session.status == Status::WaitingApproval
         || session.status == Status::WaitingDraftReview)
     {
         stream_run(

@@ -26,8 +26,7 @@ use crate::{
     config::Config,
     provider::{Call, Event},
     runtime::{
-        ProviderTransfer, RoundRecoveryAction, RoundRecoveryReview, Runtime, STAGES, Session,
-        Status,
+        ProviderTransfer, RoundRecoveryAction, RoundRecoveryReview, Runtime, Session, Status,
     },
     skills::Catalog,
     store::Store,
@@ -811,7 +810,8 @@ fn questionnaire_command(workspace: &Workspace, app: &mut App, input: &str) -> R
     anyhow::ensure!(!app.busy, msg!(tui.wait_until_finished));
     let session = app.session.as_ref().context(msg!(tui.no_active_session))?;
     anyhow::ensure!(
-        session.status == Status::WaitingClarification && session.pending.is_empty(),
+        session.status == Status::WaitingClarification
+            && (session.is_chat() || session.pending.is_empty()),
         msg!(tui.no_clarification_round_is_waiting)
     );
     session.require_withdrawal_recovery()?;
@@ -1173,6 +1173,9 @@ fn dispatch(
     } else {
         input
     };
+    if completion::legacy_control(&input) && app.session.as_ref().is_none_or(Session::is_chat) {
+        bail!("Legacy control unavailable. Use Skills or create a separate Goal from the CLI.")
+    }
     let known = completion::known(&input);
     if let Some((spec, "")) = known
         && !spec.optional
@@ -1503,15 +1506,10 @@ fn dispatch(
             Some(path) => (path.trim_end(), true),
             None => (target, false),
         };
-        let mut session = if let Some(session) = &app.session {
-            session.clone()
-        } else {
-            let mut config = Config::read(config_path)?;
-            if let Some(language) = &app.response_language {
-                config.response_language = language.clone();
-            }
-            Session::new(&config, &app.stage)?
-        };
+        let mut session = app
+            .session
+            .clone()
+            .context("Create an explicit Goal using the goal CLI")?;
         crate::goals::set(
             workspace,
             &mut session,
@@ -1547,17 +1545,6 @@ fn dispatch(
     }
     if input == "/search" {
         app.filter.clear();
-        return Ok(None);
-    }
-    if let Some(stage) = argument(Known::Stage) {
-        if app.session.is_some() {
-            bail!(msg!(tui.use_new_before_selecting_a_different));
-        }
-        if !STAGES.iter().any(|(s, _, _)| *s == stage) {
-            bail!(msg!(tui.stages_workflow_intake_system_language_brd));
-        }
-        app.stage = stage.into();
-        app.status = format!(msg!(fmt tui.stage), stage = stage);
         return Ok(None);
     }
     if matches!(input.as_str(), "/session" | "/sessions") {
@@ -1755,7 +1742,7 @@ fn dispatch_inference(
         app.session
             .clone()
             .map(Ok)
-            .unwrap_or_else(|| Session::new(&config, &app.stage))?
+            .unwrap_or_else(|| Session::chat(&config))?
     };
     session.require_withdrawal_recovery()?;
     if let Action::Message(input) = &action {
@@ -1817,6 +1804,9 @@ fn dispatch_inference(
                         .map(|image| (image.id.clone(), image.label()))
                         .collect(),
                 });
+            }
+            if session.is_chat() && session.status == Status::WaitingClarification {
+                return Ok(());
             }
             runtime
                 .run_with_turn(&mut session, None, &tx, &signal, &turn)
@@ -1913,8 +1903,13 @@ fn resume_session(workspace: &Workspace, app: &mut App, store: &Store, id: &str)
     app.answer_correction = None;
     app.resume_chat(&session);
     let hint = app.status.clone();
-    for notice in session.clarification_notices(workspace) {
-        app.notice(&notice);
+    if let Some(text) = session.confirmation_text() {
+        app.notice(text);
+    }
+    if !session.is_chat() {
+        for notice in session.clarification_notices(workspace) {
+            app.notice(&notice);
+        }
     }
     app.status = hint;
     app.session = Some(session);
@@ -3077,12 +3072,8 @@ mod tests {
         };
         let mut app = App::new(vec![]);
         app.event(TerminalEvent::Key(KeyEvent::from(KeyCode::F(2))));
-        assert_eq!(
-            submit(&mut app, "/stage").unwrap_err().to_string(),
-            "Use /stage STAGE"
-        );
-        assert!(submit(&mut app, "/stage　prd").unwrap().is_none());
-        assert_eq!(app.stage, "prd");
+        assert!(submit(&mut app, "/stage　prd").is_err());
+        assert!(submit(&mut app, "/goal set x | goal").is_err());
         app.session = Some(current.clone());
         for command in ["/session", "/sessions"] {
             assert!(submit(&mut app, command).unwrap().is_none());
@@ -3215,6 +3206,86 @@ mod tests {
         );
         assert!(events.try_recv().is_err());
         assert!(outcomes.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn ordinary_chat_form_resumes_the_original_interaction() {
+        use crate::{
+            config::Protocol,
+            session_contract::{config, fixture},
+        };
+        use axum::{Router, routing::post};
+        use serde_json::json;
+        let (_dir, w) = fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = config(
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            Protocol::ChatCompletions,
+        );
+        let path = w.path(".pm-agent/config.toml").unwrap();
+        crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
+        let ask = json!({"questions":[{"id":"print","header":"Reprint","question":"Require a number?","options":[{"label":"Yes","description":"Require number"},{"label":"No","description":"Allow missing"}]}]});
+        let response = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"ask","function":{"name":"ask_clarification","arguments":ask.to_string()}}]},"finish_reason":"tool_calls"}]});
+        let routes = Router::new().route(
+            "/v1/chat/completions",
+            post(move || async move {
+                (
+                    [("content-type", "text/event-stream")],
+                    format!("data: {response}\n\ndata: [DONE]\n\n"),
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        let rt = Runtime::open_chat(w.clone(), cfg).await.unwrap();
+        let mut app = App::new(vec![]);
+        let (tx, _events) = mpsc::unbounded_channel();
+        let (done, mut outcomes) = mpsc::unbounded_channel();
+        dispatch(
+            &w,
+            &path,
+            &mut app,
+            &rt.store,
+            "Ask about reprint.".into(),
+            &tx,
+            &done,
+        )
+        .unwrap()
+        .unwrap();
+        let Outcome::Session(session) = outcomes.recv().await.unwrap() else {
+            panic!("Missing interaction")
+        };
+        assert_eq!(
+            session.status,
+            Status::WaitingClarification,
+            "{:?}",
+            session.history
+        );
+        let mut reopened = App::new(vec![]);
+        resume_session(&w, &mut reopened, &rt.store, &session.id).unwrap();
+        open_round(&w, &rt.store, &mut reopened).unwrap();
+        let form = reopened.answer_form.as_mut().unwrap();
+        assert!(
+            form.documents()
+                .next()
+                .unwrap()
+                .body
+                .contains("Require number")
+        );
+        form.event(crossterm::event::Event::Paste("1".into()));
+        let Command::SendRound(replies) = questionnaire_key(&mut reopened, 's') else {
+            panic!("No replies")
+        };
+        accept_round(&w, &rt.store, &mut reopened, &replies).unwrap();
+        let saved: Session = rt.store.load(&session.id).unwrap();
+        assert_eq!(saved.status, Status::Ready);
+        assert!(saved.pending.is_empty());
+        let calls = rt.store.calls(&session.id).unwrap();
+        assert_eq!(calls.len(), 1);
+        let answer: serde_json::Value =
+            serde_json::from_str(calls[0].result.as_deref().unwrap()).unwrap();
+        assert_eq!(answer["answers"]["print"]["answer"], "Yes — Require number");
+        assert!(accept_round(&w, &rt.store, &mut reopened, &replies).is_err());
+        server.abort();
     }
 
     #[tokio::test]
@@ -4132,7 +4203,7 @@ command = "this-command-must-not-run"
         .unwrap();
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let mut app = App::new(vec![]);
-        app.stage = "prd".into();
+        app.session = Some(Session::new(&Config::read(&config).unwrap(), "prd").unwrap());
         app.input.insert("Preserved composer text");
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (done, mut finished) = mpsc::unbounded_channel();

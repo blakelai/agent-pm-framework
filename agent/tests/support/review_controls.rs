@@ -25,7 +25,12 @@ async fn public_review_diagnostic() {
                 toml::to_string(&cfg).unwrap().as_bytes(),
             )
             .unwrap();
-            let output = json_chat(&w).arg("Create draft.").output().await.unwrap();
+            let output = json_chat(&w)
+                .arg("Create draft.")
+                .with_legacy_session()
+                .output()
+                .await
+                .unwrap();
             assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE-SENTINEL"));
             assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE-SENTINEL"));
             let events = chat_json_output(output, 2, "failed");

@@ -1,0 +1,200 @@
+use super::*;
+impl Session {
+    pub(in crate::runtime) fn draft_args(&self, w: &Workspace, wire: &Value) -> Result<Value> {
+        let Some(chat) = &self.chat else {
+            return Ok(wire.clone());
+        };
+        let path = discovery::path(w, tools::string(wire, "target")?)?;
+        let pin = |key: &str| -> Result<&discovery::Pin> {
+            let p = chat
+                .pins
+                .get(key)
+                .context("Unknown read reference. Read again.")?;
+            ensure!(
+                hash(w.read(&p.path)?.as_bytes()) == p.sha256,
+                "Stale reference to {}. Read again.",
+                p.path
+            );
+            Ok(p)
+        };
+        let expected = if wire["base_ref"].is_null() {
+            ensure!(
+                !w.path(&path)?.try_exists()?,
+                "Target exists. Read it and supply base_ref."
+            );
+            None
+        } else {
+            let base = pin(tools::string(wire, "base_ref")?)?;
+            ensure!(base.path == path, "base_ref belongs to another target");
+            Some(&base.sha256)
+        };
+        let (mut meta, body) = parse_note(tools::string(wire, "content")?)?;
+        for k in ["version", "approved", "confirmed_at", "confirmed_by"] {
+            ensure!(meta.get(k).is_none(), "Omit managed property {k}")
+        }
+        let mut ranges = BTreeMap::new();
+        let mut citations = BTreeMap::new();
+        for item in wire["citations"].as_array().context("Citations required")? {
+            let p = pin(tools::string(item, "source_ref")?)?;
+            ensure!(p.first != 0, "Read the document before citing it");
+            let first = item["start_line"].as_u64().context("start_line")?;
+            let last = item["end_line"].as_u64().context("end_line")?;
+            ensure!(
+                p.first <= first && first <= last && last <= p.last,
+                "Citation outside read range {}:{}-{}",
+                p.path,
+                p.first,
+                p.last
+            );
+            let version = parse_note(&w.read(&p.path)?)
+                .ok()
+                .map(|v| v.0["version"].clone());
+            ranges.insert((&p.path,first,last),json!({"path":p.path,"version":version,"sha256":p.sha256,"start_line":first,"end_line":last}));
+            citations.insert(&p.path, json!({"path":p.path,"sha256":p.sha256}));
+        }
+        meta["evidence_ranges"] = json!(ranges.into_values().collect::<Vec<_>>());
+        Ok(
+            json!({"path":path,"content":note(meta,&body)?,"citations":citations.into_values().collect::<Vec<_>>(),"expected_hash":expected}),
+        )
+    }
+}
+impl Execution<'_> {
+    pub(super) async fn write(&mut self, wire: &Value) -> Result<Option<Value>> {
+        let w = &self.rt.workspace;
+        let args = self.s.draft_args(w, wire)?;
+        let path = tools::string(&args, "path")?;
+        let (meta, _) = parse_note(tools::string(&args, "content")?)?;
+        if let Some(feedback) = source_refs::evidence_feedback(w, &args, &meta, None)? {
+            return Ok(Some(json!({"status":"rejected","findings":[feedback]})));
+        }
+        let identity = (
+            tools::string(&meta, "id")?.to_owned(),
+            tools::string(&meta, "type")?.to_owned(),
+        );
+        let (packet, scoped) = match grounding::Packet::prepare(w, &args) {
+            Ok(packet) => (packet, false),
+            Err(error) if identity.1 == "plan" || identity.1 == "prd" => {
+                let packet = self
+                    .rt
+                    .scoped_packet(self.s, &args, &identity)
+                    .map_err(|e| error.context(e))?;
+                (packet, true)
+            }
+            Err(e) => return Err(e),
+        };
+        let (m, _) = parse_note(&packet.candidate)?;
+        let mut readiness = json!({});
+        source_refs::report_readiness(w, &packet, &mut readiness, None);
+        let mut result = json!({"status":"unchanged","document":{"id":m["id"],"path":path,"version":m["version"],"sha256":packet.candidate_sha256,"ref":wire["base_ref"]},"findings":readiness["readiness"].get("gaps").cloned().unwrap_or(json!([])),"readiness":if readiness["readiness"].is_null(){"ready"}else{"partial"},"affected_documents":[],"review":"unverified"});
+        if args["expected_hash"] == packet.candidate_sha256 {
+            if self
+                .s
+                .reviewed_save(w, path)
+                .is_some_and(|r| r.candidate_sha256 == packet.candidate_sha256)
+            {
+                result["review"] = json!("supported");
+            } else {
+                result["findings"].as_array_mut().unwrap().push(json!({"code":"unverified_basis","path":path,"reason":"No current verified save for these bytes."}));
+            }
+            return Ok(Some(result));
+        }
+        if let Some(feedback) = source_refs::metadata_feedback(w, &args, &packet.candidate)? {
+            return Ok(Some(json!({"status":"rejected","findings":[feedback]})));
+        }
+        let baseline = draft_write::baseline(w, &packet)?;
+        let review = match self
+            .rt
+            .review_draft(
+                self.s,
+                self.call,
+                &packet,
+                self.events,
+                self.cancel,
+                self.steering,
+            )
+            .await
+        {
+            Ok(Some(review)) => review,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                return Ok(Some(
+                    json!({"status":"failed","outcome":"not_applied","code":"review_failed","reason":format!("{e:#}")}),
+                ));
+            }
+        };
+        if !matches!(review.decision, grounding::Decision::Supported) {
+            return Ok(Some(
+                json!({"status":"rejected","review":review.decision,"findings":review.findings,"question":review.question}),
+            ));
+        }
+        for span in review.assessments.iter().flat_map(|u| &u.evidence) {
+            ensure!(
+                meta["evidence_ranges"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|range| range["path"] == span.path
+                        && span
+                            .start_line
+                            .is_some_and(|n| Some(n as u64) >= range["start_line"].as_u64())
+                        && span
+                            .end_line
+                            .is_some_and(|n| Some(n as u64) <= range["end_line"].as_u64())),
+                "Reviewer evidence outside cited lines for {}. Read and cite the supporting range.",
+                span.path
+            );
+        }
+        self.rt.verify_reviewed_draft(self.s, self.call, &packet)?;
+        if self.s.draft_preview.is_none() && self.s.requires_draft_preview(w, &args, &packet)? {
+            let preview = DraftPreview::new(w, self.call, &args, &packet, scoped)?;
+            let _ = self.events.send(Event::Notice(preview.text.clone()));
+            self.s.await_confirmation(preview);
+            return Ok(None);
+        }
+        if let Some(preview) = &self.s.draft_preview {
+            ensure!(preview.confirmed_at.is_some(), "Confirm preview");
+            preview.ensure_current(self.rt, self.call, &args, self.s)?;
+        }
+        let affected = crate::records::Records::for_edit(w)?
+            .active
+            .into_iter()
+            .filter(|d| {
+                d.metadata["sources"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|r| r["resource"] == path))
+            })
+            .map(|d| d.path)
+            .collect::<Vec<_>>();
+        let fingerprint = packet.fingerprint()?;
+        self.begin()?;
+        draft_write::Reviewed {
+            packet: &packet,
+            identity: scoped.then_some(&identity),
+            baseline: Some(&baseline),
+        }
+        .commit(self.rt, self.s, self.call, &args)?;
+        let key = format!("R{}", &packet.candidate_sha256[..20]);
+        self.s.state().pins.insert(
+            key.clone(),
+            discovery::Pin {
+                path: path.into(),
+                sha256: packet.candidate_sha256.clone(),
+                first: 0,
+                last: 0,
+            },
+        );
+        result["document"]["ref"] = json!(key);
+        result["status"] = json!("saved");
+        result["affected_documents"] = json!(affected);
+        result["review"] = json!("supported");
+        result["sha256"] = json!(packet.candidate_sha256);
+        result["native_revision"] = json!(true);
+        result["arguments_sha256"] = json!(hash(&serde_json::to_vec(wire)?));
+        result["grounding_review"] = json!({"decision":"supported","packet_sha256":fingerprint});
+        if let Some(preview) = &self.s.draft_preview {
+            result["applied_preview"] =
+                json!({"id":preview.id,"path":preview.path,"confirmed_at":preview.confirmed_at});
+        }
+        Ok(Some(result))
+    }
+}

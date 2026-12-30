@@ -133,8 +133,11 @@ pub fn deny(
         ) && session.pending.first() == Some(expected),
         "Pending tool changed; review the current approval request"
     );
+    session.clear_interaction(true);
     for (index, call) in std::mem::take(&mut session.pending).into_iter().enumerate() {
-        let result = if index == 0 {
+        let result = if session.is_chat() {
+            json!({"status":"denied"})
+        } else if index == 0 {
             json!({"status":"denied_by_user","instruction":include_str!("../resources/prompts/task/denied.md")})
         } else {
             json!({"status":"cancelled_by_user","instruction":include_str!("../resources/prompts/task/cancelled.md")})
@@ -259,6 +262,7 @@ fn discard_queue(
         session.status = Status::NeedsReconciliation;
         "## Pending tool recovery\n\nThe discard request is saved. Record the interrupted tool's actual outcome to close the remaining calls.\n"
     } else {
+        session.clear_interaction(false);
         for (call, entry) in std::mem::take(&mut session.pending).into_iter().zip(saved) {
             let output = entry.and_then(|(_, result)| result);
             append_pending_output(

@@ -52,8 +52,13 @@ impl Session {
     ) -> Result<bool> {
         let meta = parse_note(&packet.candidate)?.0;
         Ok(crate::draft_lifecycle::requires_preview(
-            self.chat_objective
-                .and_then(|index| self.rewind_prompt(index))
+            self.chat
+                .as_ref()
+                .and_then(|c| c.instructions.last().map(String::as_str))
+                .or_else(|| {
+                    self.chat_objective
+                        .and_then(|index| self.rewind_prompt(index))
+                })
                 .or_else(|| {
                     self.goal
                         .as_ref()?
@@ -112,6 +117,7 @@ impl Runtime {
         }
         let args: Value = serde_json::from_str(&call.arguments)?;
         s.verify_dispatch(&self.workspace, call, &args)?;
+        let args = s.draft_args(&self.workspace, &args)?;
         let guidance = self.review_guidance_digest(s)?;
         let preview = s.requires_draft_preview(&self.workspace, &args, packet)?;
         let applicable = baseline(&self.workspace, packet)?;
@@ -150,7 +156,7 @@ impl Runtime {
         packet: &grounding::Packet,
     ) -> Result<()> {
         self.review_authority(s, call, packet)?;
-        let args = serde_json::from_str(&call.arguments)?;
+        let args = s.draft_args(&self.workspace, &serde_json::from_str(&call.arguments)?)?;
         let scopes = self.design_bindings(s, packet, &args)?;
         s.replay_support(packet, call.local_id(), &scopes)?;
         s.check_draft_support(&self.workspace, call, packet)

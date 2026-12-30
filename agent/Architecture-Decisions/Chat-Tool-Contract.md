@@ -40,8 +40,8 @@ Preflight type properties, lineage and AC-first TC mapping. Apply scoped policy 
 
 ### ask_clarification
 
-`{"questions":[{"id":"reprint","header":"重印規則","question":"缺號時可以重印嗎？","options":[{"label":"禁止","description":"先補號"},{"label":"允許","description":"保留缺號"}]}]}` →
-`{"status":"answered","answers":{"reprint":{"answer":"禁止","answer_ref":"A-001"}}}`.
+`{"questions":[{"id":"reprint","header":"Reprint","question":"Allow reprinting with missing numbers?","options":[{"label":"No","description":"Fill gaps first"},{"label":"Yes","description":"Keep gaps"}]}]}` →
+`{"status":"answered","answers":{"reprint":{"answer":"No","answer_ref":"A-001"}}}`.
 Prefer one material question with two or three exclusive choices, recommended first, or omit options for open input. UI adds free text, defer and decline. Suspend the original call until real input. Record per-question deferral explicitly, e.g. `{"status":"deferred"}`, and cancellation as denied. Resume at the unanswered item. Bind immutable answers to the session and call, never trust local IDs as proof. Keep answers in session evidence. A reply does not publish a decision. Preserve selectable text, links, multi-file browsing, keyboard and mouse. Only dependent operations check unresolved scope.
 
 ### propose_decision

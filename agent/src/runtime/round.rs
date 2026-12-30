@@ -373,7 +373,9 @@ impl Session {
         let mut next = self.clone();
         next.pending_withdrawal = None;
         (|| {
-            finish_round(w, &mut next, &deferred)?;
+            if !next.is_chat() {
+                finish_round(w, &mut next, &deferred)?;
+            }
             store.save(&next.id, &next)
         })()
         .with_context(|| {
@@ -410,7 +412,8 @@ impl Session {
         replies: &'a [RoundReply],
     ) -> Result<Vec<(&'a RoundReply, Document)>> {
         ensure!(
-            self.status == Status::WaitingClarification && self.pending.is_empty(),
+            self.status == Status::WaitingClarification
+                && (self.is_chat() || self.pending.is_empty()),
             "This clarification round has changed"
         );
         ensure!(
@@ -503,6 +506,19 @@ impl Session {
             } else {
                 None
             };
+        if self.is_chat() {
+            for (r, _) in plan {
+                self.answer_chat(
+                    w,
+                    store,
+                    &r.path,
+                    r.answer
+                        .as_deref()
+                        .unwrap_or(if r.withdraw { "/decline" } else { "/defer" }),
+                )?;
+            }
+            return Ok(());
+        }
         let result = self.apply_round_answers(w, store, plan, &deferred);
         if let Some(progress) = progress {
             result.with_context(|| {

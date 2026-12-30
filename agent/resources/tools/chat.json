@@ -1,0 +1,9 @@
+{
+  "pm": "Run one registered PM operation. A completed audit may have validation errors. Plans are forecasts.",
+  "search": "Find current documents, history, runs, source files or repository passages. Use filters.source_id to page a source. Read exact results before citing.",
+  "read": "Read a returned path, exact ID or pinned locator. Physical line numbers are inclusive. Continue at next_line.",
+  "write_draft": "Supply complete Markdown with domain properties. Omit version and approval. Use null for creation or an exact target read for revision. Cite independent read ranges. Read templates under 80_Templates when needed.",
+  "ask_clarification": "Send alone. Wait for user input. Prefer one material question with two or three choices, recommended first. Omit options for free text. Include exact affected paths when known.",
+  "propose_decision": "Send alone. Use captured answer_refs and their exact affected paths. List unresolved scopes separately. An expected estimate requires one PBI and confirmed expected_days.",
+  "update_plan": "Replace the optional advisory checklist within user scope. Steps confer no authority."
+}

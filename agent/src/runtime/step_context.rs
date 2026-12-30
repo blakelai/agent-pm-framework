@@ -110,6 +110,36 @@ impl Runtime {
     }
 
     fn guidance(&self, s: &Session) -> Result<Guidance> {
+        if let Some(chat) = &s.chat {
+            let skills::Guidance {
+                catalog,
+                methods,
+                stamps,
+            } = Catalog::activate(&self.workspace, &s.selected_skills)?;
+            let mut core = format!(
+                include_str!("../../resources/prompts/author/chat.md"),
+                language = self.workspace.language()?,
+                response = s.response_language.as_deref().unwrap_or("user language")
+            );
+            for path in REQUIRED_GOVERNANCE {
+                core.push_str(&format!(
+                    "\n--- Governance: {path} ---\n{}",
+                    self.workspace.read(path)?
+                ));
+            }
+            let mut tools = chat.specs();
+            tools.extend_from_slice(self.mcp.specs());
+            ensure!(
+                core.len() + catalog.len() + methods.len() < 180000,
+                "Context too large"
+            );
+            return Ok(Guidance {
+                stable: StableContext { core, catalog },
+                methods,
+                stamps,
+                tools,
+            });
+        }
         let stable = self.core_instructions(s)?;
         let mut prompt = String::new();
         let skills::Guidance {
@@ -297,7 +327,9 @@ impl AuthorContext {
         events: &UnboundedSender<Event>,
     ) -> Result<ContextSnapshot> {
         let mut guidance = self.guidance(runtime, s, events)?;
-        guidance.tools.retain(|t| s.available_during_task(&t.name));
+        if !s.is_chat() {
+            guidance.tools.retain(|t| s.available_during_task(&t.name));
+        }
         let active = runtime.config.active()?;
         let protocol = &active.protocol;
         let changed = runtime.provider_changed(s)?;
@@ -335,6 +367,28 @@ impl AuthorContext {
                 "Continuing saved conversation with provider {} (model {}).",
                 runtime.config.provider, active.model
             )));
+        }
+        if let Some(chat) = &s.chat {
+            let task = chat.snapshot()?;
+            let terminal = crate::provider::Terminal {
+                context_sha256: hash(&serde_json::to_vec(&(
+                    &guidance.stable.core,
+                    &guidance.methods,
+                    &task,
+                ))?),
+                ..Default::default()
+            };
+            return Ok(ContextSnapshot {
+                terminal,
+                stable: guidance.stable,
+                task,
+                step: StepContext {
+                    methods: guidance.methods,
+                    tools: guidance.tools,
+                    evidence: String::new(),
+                },
+                history: wire_history,
+            });
         }
         let receipts = s.clarification_receipts(&runtime.workspace)?;
         // Preserve the previous diagnosis across compaction without treating

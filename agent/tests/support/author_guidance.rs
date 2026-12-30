@@ -1,6 +1,6 @@
 use super::*;
 
-fn configure_chat(w: &Workspace, url: String, protocol: &Protocol) {
+pub(super) fn configure_chat(w: &Workspace, url: String, protocol: &Protocol) {
     let profile = toml::to_string(&config(url, protocol.clone())).unwrap();
     atomic_write(
         &w.path(".pm-agent/config.toml").unwrap(),
@@ -9,7 +9,7 @@ fn configure_chat(w: &Workspace, url: String, protocol: &Protocol) {
     .unwrap();
 }
 
-fn instructions(request: &Value) -> &str {
+pub(super) fn instructions(request: &Value) -> &str {
     request["instructions"]
         .as_str()
         .or_else(|| request["messages"][0]["content"].as_str())
@@ -56,7 +56,7 @@ async fn print_scope_and_publication_on_continue() {
                 let mut cmd = chat_command(binary, &w);
                 cmd.args(args);
                 async move {
-                    let out = cmd.output().await.unwrap();
+                    let out = cmd.with_legacy_session().output().await.unwrap();
                     assert!(out.status.success(), "{out:?}");
                     String::from_utf8(out.stdout).unwrap()
                 }
@@ -201,6 +201,7 @@ async fn backlog_routes_and_current_gates() {
                     "backlog",
                     "Design cases for confirmed behavior. Effort is unknown.",
                 ])
+                .with_legacy_session()
                 .output()
                 .await
                 .unwrap();
@@ -274,6 +275,7 @@ async fn pinned_read_routes_use_distinct_hash_fields() {
         configure_chat(&w, url, &protocol);
         let out = json_chat(&w)
             .arg("Inspect the pinned passage and its entire document.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -494,6 +496,7 @@ async fn design_only_prd_and_continue_keep_delivery_conditional() {
                 "prd",
                 "Design only. Document supported behavior.",
             ])
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -634,7 +637,7 @@ async fn replay_answers(original: bool) {
                     chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w);
                 cmd.args(args);
                 async move {
-                    let out = cmd.output().await.unwrap();
+                    let out = cmd.with_legacy_session().output().await.unwrap();
                     assert_eq!(out.status.success(), ok, "{out:?}");
                     String::from_utf8(out.stdout).unwrap()
                 }
@@ -1140,7 +1143,7 @@ async fn atomic_round_keeps_one_held_choice_through_first_brd_and_plan() {
             let mut cmd = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w);
             cmd.args(args);
             async move {
-                let out = cmd.output().await.unwrap();
+                let out = cmd.with_legacy_session().output().await.unwrap();
                 assert!(out.status.success(), "{out:?}");
                 String::from_utf8(out.stdout).unwrap()
             }
@@ -1276,7 +1279,7 @@ async fn reviewer_publication(protocol: &Protocol, case: &str) {
         );
         cmd.args(args);
         async move {
-            let out = cmd.output().await.unwrap();
+            let out = cmd.with_legacy_session().output().await.unwrap();
             assert_eq!(out.status.success(), ok, "{out:?}");
             format!(
                 "{}{}",
@@ -1619,6 +1622,7 @@ async fn question_link_examples_resolve_from_the_question_directory() {
         configure_chat(&w, url, &protocol);
         let out = json_chat(&w)
             .arg("Clarify the receipt format for the BRD.")
+            .with_legacy_session()
             .output()
             .await
             .unwrap();
@@ -1666,7 +1670,7 @@ async fn delegated_task_keeps_user_authority_across_cli_turns() {
             let mut cmd = json_chat(&w);
             cmd.args(args);
             async move {
-                let out = cmd.output().await.unwrap();
+                let out = cmd.with_legacy_session().output().await.unwrap();
                 assert!(out.status.success(), "{out:?}");
             }
         };
@@ -1763,7 +1767,7 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
             cmd.args(args);
 
             async move {
-                let out = cmd.output().await.unwrap();
+                let out = cmd.with_legacy_session().output().await.unwrap();
                 assert!(out.status.success(), "{out:?}");
             }
         };
@@ -2080,7 +2084,7 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
             let mut cmd = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w);
             cmd.args(args);
             async move {
-                let out = cmd.output().await.unwrap();
+                let out = cmd.with_legacy_session().output().await.unwrap();
                 assert_eq!(out.status.success(), ok, "{out:?}");
                 String::from_utf8(out.stdout).unwrap()
             }
@@ -2252,7 +2256,7 @@ async fn unchanged_delegated_proof_pauses_even_when_the_plan_changes() {
             let mut cmd = json_chat(&w);
             cmd.args(args);
             async move {
-                let out = cmd.output().await.unwrap();
+                let out = cmd.with_legacy_session().output().await.unwrap();
                 assert!(out.status.success(), "{out:?}");
             }
         };
@@ -2308,6 +2312,7 @@ async fn delegated_plan_churn_stops_without_a_fourth_request() {
     configure_chat(&w, url, &Protocol::ChatCompletions);
     let out = json_chat(&w)
         .arg("Prepare business scope.")
+        .with_legacy_session()
         .output()
         .await
         .unwrap();
@@ -2384,7 +2389,12 @@ async fn delegated_proposals_respect_evidence_and_terminal_text() {
             } else {
                 "Write a BRD."
             };
-            let out = json_chat(&w).arg(objective).output().await.unwrap();
+            let out = json_chat(&w)
+                .arg(objective)
+                .with_legacy_session()
+                .output()
+                .await
+                .unwrap();
             assert!(out.status.success(), "{out:?}");
             let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
             let session = store

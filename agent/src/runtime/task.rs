@@ -142,6 +142,9 @@ impl Session {
     }
 
     pub fn task_status(&self, w: &Workspace) -> Result<Option<Task>> {
+        if self.is_chat() {
+            return Ok(None);
+        }
         let continuation = if self.selection().is_some() {
             self.continuation(w)?
         } else {
@@ -269,7 +272,11 @@ pub struct Progress {
 impl Session {
     pub fn progress(&self, w: &Workspace) -> Result<Progress> {
         let (continuation, receipts) = self.continuation_and_receipts(w)?;
-        let task = self.project_task(w, continuation.as_ref())?;
+        let task = if self.is_chat() {
+            None
+        } else {
+            self.project_task(w, continuation.as_ref())?
+        };
         Ok(Progress {
             task,
             continuation,
@@ -280,6 +287,15 @@ impl Session {
     /// Prepare an explicit continuation of the current conversation. Pending
     /// decisions and uncertain tool outcomes require their own runtime actions.
     pub fn request_continue(&mut self) {
+        if self.is_chat() {
+            if matches!(
+                self.status,
+                Status::Completed | Status::Cancelled | Status::Failed | Status::LimitReached
+            ) {
+                self.status = Status::Ready;
+            }
+            return;
+        }
         self.workflow_continue = self.pending.is_empty()
             && self.draft_preview.is_none()
             && self.status != Status::Running;

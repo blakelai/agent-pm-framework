@@ -89,6 +89,10 @@ fn editable(session: &Session) -> Result<()> {
 }
 
 pub fn set(workspace: &Workspace, session: &mut Session, mut criteria: Criteria) -> Result<()> {
+    anyhow::ensure!(
+        !session.is_chat(),
+        "Create a separate constrained Goal session"
+    );
     editable(session)?;
     ensure!(
         session.goal.is_none(),

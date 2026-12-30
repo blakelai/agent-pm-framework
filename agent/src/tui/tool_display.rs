@@ -15,6 +15,19 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub(super) fn action(call: &Call) -> String {
     let args = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
     match call.name.as_str() {
+        "search" => format!(
+            msg!(fmt tool_display.search_documents_by_keyword),
+            text(&args, "query")
+        ),
+        "read" => format!(msg!(fmt tool_display.read_document), args["target"]),
+        "write_draft" if args["target"].is_string() => {
+            format!(msg!(fmt tool_display.save_draft), text(&args, "target"))
+        }
+        "ask_clarification" if args["questions"].is_array() => format!(
+            msg!(fmt tool_display.ask_for_clarification),
+            text(&args["questions"][0], "question")
+        ),
+        "update_plan" | "propose_decision" => call.name.replace('_', " "),
         "query_context" => format!(
             msg!(fmt tool_display.read_project_context),
             text(&args, "query")
@@ -63,7 +76,8 @@ fn pm_action(command: &str) -> &'static str {
 }
 
 pub(super) fn failed(value: &Value) -> bool {
-    value.get("error").is_some_and(|v| !v.is_null())
+    matches!(value["status"].as_str(), Some("rejected" | "failed"))
+        || value.get("error").is_some_and(|v| !v.is_null())
         || value["success"] == false
         || value["successful"] == false
         || value["exit_code"].as_i64().is_some_and(|n| n != 0)
@@ -166,8 +180,8 @@ pub(super) fn present(
                     content
                 ));
             }
-            "write_draft" if value["status"] == "draft_saved" => {
-                preview = if args["expected_hash"].is_string() {
+            "write_draft" if matches!(value["status"].as_str(), Some("draft_saved" | "saved")) => {
+                preview = if args["expected_hash"].is_string() || args["base_ref"].is_string() {
                     msg!(tool_display.draft_update_saved)
                 } else {
                     msg!(tool_display.new_draft_saved)
