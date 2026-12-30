@@ -41,6 +41,15 @@ struct PartialDecision {
 }
 
 impl PartialDecision {
+    fn marker(&self, language: &str) -> String {
+        let label = if language == "zh-TW" {
+            "仍待釐清"
+        } else {
+            "Still open"
+        };
+        format!("**{label}** — {}\n\n", self.unresolved)
+    }
+
     fn path(&self) -> String {
         format!("07_Decisions/{}.md", self.id)
     }
@@ -242,6 +251,19 @@ struct Publication {
     notes: Vec<(String, String, String)>,
 }
 
+// Only the write journal is durable. Preview and receipt use the same
+// ordered inventory produced while rendering the exact publication.
+struct PublicationPlan {
+    journal: Publication,
+    pending: Vec<Value>,
+}
+
+pub(super) struct DecisionPreview {
+    pub text: String,
+    pub token: String,
+    pub unresolved: Vec<Value>,
+}
+
 impl Publication {
     fn digest(&self, session: &Session) -> Result<String> {
         let fields = (
@@ -265,6 +287,13 @@ impl Phase {
         self.splits
             .get(path)
             .or_else(|| self.held.get(path)?.partial.as_ref())
+    }
+
+    fn open_split(&self, path: &str) -> Option<&PartialDecision> {
+        self.replies
+            .get(path)
+            .and_then(|r| r.partial.as_ref())
+            .or_else(|| self.split(path))
     }
 
     fn record_publication(&mut self, digest: &str, path: String, sha: String, at: usize) {
@@ -744,37 +773,71 @@ impl Session {
                 .iter()
                 .any(|c| c["path"] == path && c["sha256"] == digest)
         };
-        if !self.phase.confirmed_deferred(&d.path, &d.hash) || !pinned(&d.path, &d.hash) {
-            return false;
+        pinned(&d.path, &d.hash) && self.verified_sibling(w, d, pinned).is_some()
+    }
+
+    // A split retains the original open Question. Its narrower sibling
+    // proves only the confirmed part, never the outstanding scope.
+    fn verified_sibling(
+        &self,
+        w: &Workspace,
+        d: &Document,
+        eligible: impl Fn(&str, &str) -> bool,
+    ) -> Option<Document> {
+        if !self.phase.confirmed_deferred(&d.path, &d.hash) {
+            return None;
         }
-        let required = self.phase.split(&d.path).map(PartialDecision::path);
+        let required = self.phase.split(&d.path);
         match self.held_reply(d) {
             Some(Hold::Deferred) => {}
             Some(Hold::Ambiguous) if required.is_some() => {}
-            _ => return false,
+            _ => return None,
         }
-        self.clarification_receipts(w).is_ok_and(|rows| {
-            rows.iter().any(|row| {
+        self.clarification_receipts(w)
+            .ok()?
+            .into_iter()
+            .find_map(|row| {
                 let ClarificationReceipt::Published {
                     question,
                     question_sha256,
                     ..
                 } = row
                 else {
-                    return false;
+                    return None;
                 };
-                pinned(question, question_sha256)
-                    && required.as_ref().is_none_or(|path| path == question)
-                    && records::read(w, question).is_ok_and(|sibling| {
-                        (required.is_none()
-                            || sibling.metadata["partial_of"]
-                                == json!({"path":d.path,"sha256":d.hash}))
-                            && ["blocking_scope", "affected_ids", "affected_paths"]
-                                .iter()
-                                .all(|k| sibling.metadata[*k] == d.metadata[*k])
-                    })
+                if !eligible(&question, &question_sha256)
+                    || required.is_some_and(|split| split.path() != question)
+                {
+                    return None;
+                }
+                let sibling = records::read(w, &question).ok()?;
+                if sibling.hash != question_sha256
+                    || !clarification::same_question_scope(&sibling.metadata, &d.metadata).ok()?
+                {
+                    return None;
+                }
+                if let Some(split) = required {
+                    if sibling.metadata["partial_of"] != json!({"path":d.path,"sha256":d.hash}) {
+                        return None;
+                    }
+                    let asset = w.read(sibling.metadata["answer_path"].as_str()?).ok()?;
+                    let section = Self::published_section(
+                        w,
+                        &records::Records::for_edit(w).ok()?,
+                        d,
+                        &mut BTreeMap::new(),
+                        publication::Purpose::Current,
+                    )
+                    .ok()?;
+                    let marker = split.marker(sibling.metadata["language"].as_str()?);
+                    if hash(asset.as_bytes()) != sibling.metadata["answer_sha256"]
+                        || !asset.contains(&format!("{section}{marker}"))
+                    {
+                        return None;
+                    }
+                }
+                Some(sibling)
             })
-        })
     }
 
     pub(super) fn stage_partial(
@@ -1019,10 +1082,7 @@ impl Session {
                         question: path.clone(),
                         title: self
                             .phase
-                            .replies
-                            .get(path)
-                            .and_then(|r| r.partial.as_ref())
-                            .or_else(|| self.phase.split(path))
+                            .open_split(path)
                             .map_or_else(|| d.title.clone(), |p| p.unresolved.clone()),
                         disposition: if self
                             .phase
@@ -1222,7 +1282,8 @@ impl Session {
         )
     }
 
-    fn publication(&self, w: &Workspace, store: &Store) -> Result<Publication> {
+    fn publication(&self, w: &Workspace, store: &Store) -> Result<PublicationPlan> {
+        let mut pending_scopes = Vec::new();
         let records = records::Records::load(w)?;
         let mut pins = BTreeMap::new();
         let calls = store.calls(&self.id)?;
@@ -1235,21 +1296,48 @@ impl Session {
         let mut questions = Vec::new();
         for q in &self.questions {
             let d = records::read(w, &q.path)?;
-            if self.phase.closed.get(&q.path) == Some(&d.hash)
-                && !self.phase.replies.contains_key(&q.path)
-                && !self.unanswered(&d)
-            {
-                continue;
-            }
             if clarification::withdrawn(&d) || d.metadata["workflow_status"] == "resolved" {
                 continue;
             }
+            // A declined input has no capture. A prior publication can
+            // retain an open capture, regardless of its disposition.
+            let reference = if self.is_chat() {
+                let Some((_, capture)) = self.private_answer(&d) else {
+                    ensure!(
+                        !self.phase.has_reply(&q.path) && self.phase.split(&q.path).is_none(),
+                        "Missing current capture for {}",
+                        q.path
+                    );
+                    continue;
+                };
+                Some(tools::string(capture, "question_ref")?)
+            } else {
+                if self.phase.closed.get(&q.path) == Some(&d.hash) && !self.phase.has_reply(&q.path)
+                {
+                    continue;
+                }
+                None
+            };
             ensure!(
                 d.metadata["session_id"] == self.id,
                 "Question session changed"
             );
             if d.metadata.get("clarification_schema").is_some() {
                 clarification::scope(&records, &d.metadata)?;
+            }
+            let split = self.phase.open_split(&q.path);
+            if self.is_chat()
+                && self.phase.split(&q.path).is_some()
+                && !self.phase.has_reply(&q.path)
+            {
+                let sibling = self
+                    .verified_sibling(w, &d, |_, _| true)
+                    .with_context(|| format!("Review changed split decision for {}", d.path))?;
+                pins.insert(
+                    records::string(&sibling.metadata, "answer_path")?,
+                    records::string(&sibling.metadata, "answer_sha256")?,
+                );
+                pins.insert(sibling.path, sibling.hash);
             }
             let origin = self.verify_question_origin(&calls, &d)?;
             if !self.phase.has_reply(&q.path)
@@ -1305,7 +1393,7 @@ impl Session {
                             "{} · {}\n\n<!-- expected:{id} -->\n{}\n<!-- end-expected:{id} -->\n\n",
                             id, e.item, e.line
                         );
-                        unresolved += &format!("{}\n\n{section}", e.risk);
+                        unresolved += &format!("{}\n\n", e.risk);
                     }
                 } else if let Some(partial) = &reply.partial {
                     let decision = reply
@@ -1324,28 +1412,13 @@ impl Session {
                     decisions += &format!(
                         "{section_child}<!-- decision:{child_id} -->\n{decision}\n<!-- end:{child_id} -->\n\n"
                     );
-                    let label = if w.language()? == "zh-TW" {
-                        "仍待釐清"
-                    } else {
-                        "Still open"
-                    };
-                    unresolved += &format!("{section}**{label}** — {}\n\n", partial.unresolved);
                     questions.push((child.path.clone(), child.hash.clone()));
                     notes.push((child.path, child.hash, decision.to_owned()));
                 } else if let Some(hold) = self.held_reply(&d) {
-                    if let Some(split) = self.phase.split(&q.path) {
-                        let label = if w.language()? == "zh-TW" {
-                            "仍待釐清"
-                        } else {
-                            "Still open"
-                        };
-                        unresolved += &format!("**{label}** — {}\n\n", split.unresolved);
-                    }
                     unresolved += match hold {
                         Hold::Deferred => "**Deferred / 尚未決定**\n\n",
                         Hold::Ambiguous => "**Ambiguous / 答覆不明**\n\n",
                     };
-                    unresolved += &section;
                 } else if let Some(decision) = &reply.decision {
                     if let Some(remaining) = &reply.remaining {
                         let current =
@@ -1390,10 +1463,19 @@ impl Session {
                     notes.push((q.path.clone(), d.hash.clone(), decision.clone()));
                 } else {
                     unresolved += "**Not assessed / 尚未判定**\n\n";
-                    unresolved += &section;
                 }
-            } else {
+            }
+            if !notes.iter().any(|(path, _, _)| path == &d.path) {
                 unresolved += &section;
+                let scope = if let Some(split) = split {
+                    unresolved += &split.marker(&w.language()?);
+                    split.unresolved.clone()
+                } else {
+                    d.title
+                };
+                if let Some(reference) = reference {
+                    pending_scopes.push(json!({"question_ref":reference,"scope":scope}));
+                }
             }
             questions.push((q.path.clone(), d.hash));
         }
@@ -1434,21 +1516,24 @@ impl Session {
         };
         let digest = publication.digest(self)?;
         publication.path = format!("01_Sources/Assets/CLARIFICATION-{digest}.md");
-        Ok(publication)
+        Ok(PublicationPlan {
+            journal: publication,
+            pending: pending_scopes,
+        })
     }
 
-    pub(super) fn decision_preview(
-        &self,
-        w: &Workspace,
-        store: &Store,
-    ) -> Result<(String, String)> {
+    pub(super) fn decision_preview(&self, w: &Workspace, store: &Store) -> Result<DecisionPreview> {
         ensure!(
             self.phase_idle(store)? && !self.phase.publishing(),
             "Handle the pending operation first"
         );
-        let proposal = self.publication(w, store)?;
-        let token = proposal.digest(self)?;
-        Ok((proposal.text, token))
+        let PublicationPlan { journal, pending } = self.publication(w, store)?;
+        let token = journal.digest(self)?;
+        Ok(DecisionPreview {
+            text: journal.text,
+            token,
+            unresolved: pending,
+        })
     }
     fn phase_idle(&self, store: &Store) -> Result<bool> {
         let publishing = self.is_chat()
@@ -1550,7 +1635,7 @@ impl Session {
                 );
                 return Ok(format!("Saved {path}"));
             }
-            self.publication(w, store)?
+            self.publication(w, store)?.journal
         };
         let digest = p
             .path

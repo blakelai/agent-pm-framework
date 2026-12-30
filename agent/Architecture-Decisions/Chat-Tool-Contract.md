@@ -60,6 +60,8 @@ The operator sees the proposed interpretation, original replies, paths, remainin
 
 Require the original pin for every affected path, including captured absence. Older sessions can reuse a verifiable single-PBI digest. Ask again when evidence is missing. Reject local IDs or ambiguous, stale and foreign references in `unresolved`. Listing a cited question reference splits the confirmed decision from the original open remainder, including for expected-only effort. A distinct deferred Question stays separate. Return the open captures from the saved publication, using the persisted remainder or original question, even when the proposal omitted a deferral.
 
+Each publication uses one ordered inventory of current captured Questions for its preview, saved text and receipt. A confirmed batch may contain unresolved Questions. Keep a prior split under its original Question reference, verify the narrower sibling and its original publication, and carry only the outstanding scope into later summaries. Its confirmed portion keeps its own locator and adoption history. An unrelated publication grants no new authority over that target.
+
 Estimates retain their narrower contract. Bind one PBI revision, the question with exclusions and the actual expected effort. A documentation estimate cannot become whole-package effort. Never infer bounds, QA or sibling estimates.
 
 ### update_plan

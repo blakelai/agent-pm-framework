@@ -119,7 +119,7 @@ impl Execution<'_> {
                 .take()
                 .context("Missing preview")?;
         }
-        let captures = candidate.open_captures(w, &self.rt.store)?;
+        candidate.bind_open_captures(w, &self.rt.store)?;
         let mut open = BTreeMap::new();
         for item in a["unresolved"].as_array().unwrap() {
             let reference = tools::string(item, "question_ref")?;
@@ -254,7 +254,11 @@ impl Execution<'_> {
             affected.extend(captured);
         }
         ensure!(!refs.is_empty(), "Empty proposal");
-        let (document, token) = candidate.decision_preview(w, &self.rt.store)?;
+        let grilling::DecisionPreview {
+            text: document,
+            token,
+            unresolved,
+        } = candidate.decision_preview(w, &self.rt.store)?;
         let display = format!(
             "Review this interpretation. Approve only the supported scope. Deny to revise.\nModel proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
             serde_json::to_string_pretty(a)?,
@@ -284,17 +288,6 @@ impl Execution<'_> {
         saved?;
         let file = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
 
-        let unresolved: Vec<_> = captures
-            .into_iter()
-            .filter_map(|(path, reference, title)| {
-                self.s
-                    .questions
-                    .iter()
-                    .find(|q| q.path == path && q.is_pending())?;
-                let scope = self.s.held_remainder(&path).unwrap_or(title);
-                Some(json!({"question_ref":reference,"scope":scope}))
-            })
-            .collect();
         Ok(Some(
             json!({"status":"published","answer_refs":refs.keys().collect::<Vec<_>>(),"document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":unresolved}),
         ))
@@ -373,12 +366,7 @@ fn choice_text(option: &Value) -> String {
 impl Session {
     // Resolve identity before preview and again before dispatch. Build the
     // receipt without fallible reads after the publication has committed.
-    fn open_captures(
-        &mut self,
-        w: &Workspace,
-        store: &Store,
-    ) -> Result<Vec<(String, String, String)>> {
-        let mut captures = vec![];
+    fn bind_open_captures(&mut self, w: &Workspace, store: &Store) -> Result<()> {
         let mut calls = None;
         let answers = &mut self.chat.as_mut().context("Missing Chat")?.answers;
         for q in self.questions.iter().filter(|q| q.is_pending()) {
@@ -399,9 +387,7 @@ impl Session {
                 "Question changed. Renew clarification for {}",
                 d.path
             );
-            let reference = if let Some(reference) = record["question_ref"].as_str() {
-                reference.to_owned()
-            } else {
+            if !record["question_ref"].is_string() {
                 let calls = match &calls {
                     Some(calls) => calls,
                     None => calls.insert(store.calls(&self.id)?),
@@ -424,11 +410,9 @@ impl Session {
                 let key = key.clone();
                 answers.get_mut(&key).context("Missing capture")?["question_ref"] =
                     json!(reference);
-                reference
-            };
-            captures.push((d.path, reference, d.title));
+            }
         }
-        Ok(captures)
+        Ok(())
     }
 
     pub(crate) fn private_answer(&self, d: &crate::workspace::Document) -> Option<(&str, &Value)> {
