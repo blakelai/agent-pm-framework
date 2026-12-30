@@ -2041,9 +2041,13 @@ impl Runtime {
             } else {
                 Some(context.guidance(self, s, events)?)
             };
-            let plan_only = s.delegation.as_ref().is_some_and(|p| !p.aside)
+            let plan_batch = s.delegation.as_ref().is_some_and(|p| !p.aside)
+                && s.selection().is_none()
                 && !s.pending.is_empty()
-                && s.pending.iter().all(|c| c.name == "update_task");
+                && s.pending
+                    .iter()
+                    .all(|c| c.name == "update_task" || Session::task_read(&c.name));
+            let mut plan_reads = vec![];
             let batch_start = s.history.len();
             let mut reads = Vec::new();
             let mut attempted_decision_write = false;
@@ -2073,6 +2077,9 @@ impl Runtime {
                 );
                 let mut args: Value = serde_json::from_str(&call.arguments)
                     .context("Tool arguments are invalid JSON")?;
+                if plan_batch && call.name != "update_task" {
+                    plan_reads.push((s.history.len(), call.name.clone(), args.clone()));
+                }
                 let guidance = pending.as_ref().context("Missing pending author context")?;
                 if s.scheduled_revision()
                     && call.name == "ask_clarification"
@@ -3130,7 +3137,9 @@ impl Runtime {
                 let _ = events.send(Event::Text(s.last_output.clone()));
                 return Ok(());
             }
-            if plan_only && s.repeated_plan(&self.workspace, &mut plan_attempts, events)? {
+            if plan_batch
+                && s.repeated_plan(&self.workspace, &mut plan_attempts, &plan_reads, events)?
+            {
                 return Ok(());
             }
             if attempted_decision_write {

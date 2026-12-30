@@ -2168,3 +2168,79 @@ async fn delegated_plan_churn_stops_without_a_fourth_request() {
     assert!(session.pending.is_empty());
     server.abort();
 }
+
+#[tokio::test]
+async fn delegated_proposals_respect_evidence_and_terminal_text() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        for mode in [
+            "empty",
+            "analysis",
+            "blocked",
+            "mixed",
+            "alternate",
+            "new_read",
+        ] {
+            let (_dir, w) = fixture();
+            let reply = |calls| fixture_reply(&protocol, "", calls);
+            let mut replies = vec![reply(vec![call(
+                0,
+                "start",
+                "create_task",
+                json!({"outcomes":if matches!(mode,"analysis"|"empty"){json!([])}else{json!(["brd"])},"steps":["Read"]}),
+            )])];
+            let changes: &[&str] = match mode {
+                "empty" => &["done"],
+                "analysis" => &["active", "done"],
+                "blocked" => &["active", "blocked"],
+                "alternate" => &["active", "blocked", "active", "blocked"],
+                "new_read" => &["active", "active", "blocked"],
+                _ => &["active"; 6],
+            };
+            for (i, proposal) in changes.iter().enumerate() {
+                let mut calls = vec![call(
+                    0,
+                    &format!("step{i}"),
+                    "update_task",
+                    json!({"steps":[format!("Read {i}")],"proposal":proposal}),
+                )];
+                if mode == "mixed" || mode == "new_read" && i < 2 {
+                    calls.push(call(1,&format!("read{i}"),"read_document",json!({"path":if mode=="new_read"&&i==1{"AGENTS.md"}else{"00_Governance/Project.md"}})));
+                }
+                replies.push(reply(calls));
+            }
+            replies.push(fixture_reply(&protocol, "Actual response.", vec![]));
+            let (url, _, requests, server) = server(replies).await;
+            configure_chat(&w, url, &protocol);
+            let objective = if mode == "analysis" {
+                "Analyze the options."
+            } else {
+                "Write a BRD."
+            };
+            let out = json_chat(&w).arg(objective).output().await.unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let session = store
+                .load::<Session>(&store.sessions().unwrap()[0].0)
+                .unwrap();
+            let task = serde_json::to_value(session.task_status(&w).unwrap()).unwrap();
+            assert_eq!(task["objective"], objective);
+            let (state, count) = match mode {
+                "empty" => ("model_assessed", 3),
+                "analysis" => ("model_assessed", 4),
+                "blocked" => ("blocked", 4),
+                "new_read" => ("blocked", 5),
+                "alternate" => ("suspended", 4),
+                _ => ("suspended", 3),
+            };
+            assert_eq!(task["state"], state, "{mode} {task}");
+            assert_eq!(requests.lock().unwrap().len(), count, "{mode}");
+            if state != "suspended" {
+                assert_eq!(session.last_output, "Actual response.");
+            }
+            if state == "model_assessed" {
+                assert_eq!(task["artifacts"], json!([]));
+            }
+            server.abort();
+        }
+    }
+}

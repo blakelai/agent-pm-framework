@@ -56,17 +56,20 @@ impl Delegation {
 
 impl Session {
     pub(in crate::runtime) fn available_during_task(&self, name: &str) -> bool {
-        !self.delegation.as_ref().is_some_and(|p| p.aside)
-            || matches!(
-                name,
-                "read_document"
-                    | "query_documents_v2"
-                    | "query_context"
-                    | "system_context"
-                    | "list_source_files"
-                    | "list_documents"
-                    | "search_documents"
-            )
+        !self.delegation.as_ref().is_some_and(|p| p.aside) || Self::task_read(name)
+    }
+
+    pub(in crate::runtime) fn task_read(name: &str) -> bool {
+        matches!(
+            name,
+            "read_document"
+                | "query_documents_v2"
+                | "query_context"
+                | "system_context"
+                | "list_source_files"
+                | "list_documents"
+                | "search_documents"
+        )
     }
 
     pub(in crate::runtime) fn task_control(&mut self, name: &str, args: &Value) -> Result<Value> {
@@ -129,12 +132,13 @@ impl Session {
 }
 
 impl Session {
-    // A plan-only response still consumes a request. Rewording the steps
-    // cannot keep buying another turn without changing native evidence.
+    // Compare completed reads without wire IDs or checklist prose. A new
+    // proposal gets one opportunity to explain itself for the same proof.
     pub(in crate::runtime) fn repeated_plan(
         &mut self,
         w: &Workspace,
         seen: &mut std::collections::BTreeSet<String>,
+        reads: &[(usize, String, Value)],
         events: &UnboundedSender<Event>,
     ) -> Result<bool> {
         let Some(Task {
@@ -147,7 +151,17 @@ impl Session {
         else {
             return Ok(false);
         };
-        let key = progress.proof_key(&id, &artifacts, None)?;
+        let proof = progress.proof_key(&id, &artifacts, None)?;
+        let mut evidence = std::collections::BTreeSet::new();
+        for (index, name, args) in reads {
+            let result = self
+                .history
+                .get(*index)
+                .context("Missing completed task read")?;
+            let output = result.get("output").unwrap_or(&result["content"]);
+            evidence.insert(hash(&serde_json::to_vec(&(name, args, output))?));
+        }
+        let key = hash(&serde_json::to_vec(&(proof, progress.proposal, evidence))?);
         if seen.insert(key) {
             return Ok(false);
         }

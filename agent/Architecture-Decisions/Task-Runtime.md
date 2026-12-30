@@ -19,6 +19,14 @@ A fluent reply can contradict published decisions. A current example of each art
 
 At idle, re-read evidence before dispatch. Prefer verified pending adoption under the parent. Respect human waits, previews, uncertain operations, cancellation and limits. Bound repeated work by task, action and evidence, never by changes to prose. Recheck the parent after a reflected save. Preserve manual /goal exact paths and optional explicit whole-Vault validation. Keep Deliverables: and old sessions readable. Ordinary delegation requires neither syntax nor a clean global audit.
 
+## Evidence and advisory progress
+
+* With no requested draft kinds, a finish proposal yields `model_assessed`. Preserve the objective and return the analysis. Never use an empty checklist as native proof of a document or as authority to replace the task.
+* Resolve required test coverage from verified task PBIs and the exact current owners of verified case mappings. Coverage creates no write authority. A PBI with no connection to this work stays out of scope.
+* Derive completion and dispatch from the same eligible published targets. A saved sibling cannot fill an outstanding target of the same kind. At safe idle these targets take precedence over an advisory blocker. Reassess the parent after adoption. The publication command alone has no live model turn.
+* Within a live turn, compare task proof, proposal and completed read arguments and results. Ignore call IDs and checklist wording. A distinct proposal may receive its explanation once per evidence set. Revisiting a proposal cannot sustain a loop.
+* Conditional planning asks only whether the pinned Question is unanswered and which remainder is held. The runtime supplies these facts through `PlanQuestions` and keeps conversation mechanics private.
+
 ## Implementation and acceptance plan
 
 Use the CLI, model tools and controlled provider sessions as test seams. In order:
@@ -36,9 +44,11 @@ The [controlled Chat tests](../tests/support/author_guidance.rs) use the CLI wit
 | --- | --- | --- |
 | delegated_task_keeps_user_authority_across_cli_turns | Ask an unrelated question, then Continue | Reload the full objective and steps across compaction. Refuse creation, scope changes and new Questions during the aside |
 | unchanged_delegated_proof_pauses_even_when_the_plan_changes and delegated_plan_churn_stops_without_a_fourth_request | Ask a plain question or delegate work | No scheduling for Q&A. Changing text and checklist entries cannot replace a missing save |
-| task_checks_each_requested_case_and_ignores_unrelated_sizing | Continue independent work with an export Question open | Check both ACs of the saved print PBI against the saved TC. Leave the export Question open |
+| task_checks_each_requested_case_and_ignores_unrelated_sizing | Continue independent work with an export Question open | Check both ACs on a new or pre-existing print PBI. Keep its original bytes in TC-only work and ignore an unrelated PBI and Question |
 | unanswered_plan_uses_only_independent_evidence | Continue independent work and confirm the exact preview | Preserve two pinned open choices on the BRD. Require an original premise and separate unknown units. Record no answer or deferral |
-| delegated_adoption_returns_to_parent_after_one_confirmed_create | Answer twice, confirm publication, Continue, confirm the preview, repeat the confirmation | Two published decisions, one absent BRD, one confirmed write, both reflected, original parent still missing PRD |
+| delegated_adoption_returns_to_parent_after_one_confirmed_create | Answer twice, confirm publication, Continue, confirm the preview, repeat the confirmation | Two published decisions, one absent BRD, one confirmed write, both reflected, original parent still missing PRD even after a false publication blocker |
+| Same test with two BRDs | Answer an additional export Question and confirm publication | Require the second BRD after the first save. Leave the unrelated export PRD pending |
+| delegated_proposals_respect_evidence_and_terminal_text | Delegate analysis or a draft | Distinguish model assessment from verified completion, allow a final explanation and a new read, stop repeated mixed batches and alternating proposals |
 
 The author chooses whether to create a delegation and identifies requested draft kinds. Natural-language intent and subjective completeness still need model assessment. Runtime checks cover observable receipts and the applicable declared criteria of requested task backlog items. Manual Goals retain exact paths and their deliberate validation option. Automatic selection spends no write approval and creates no project authority. Live-model quality and human acceptance remain distinct from these controls.
 

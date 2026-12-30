@@ -13,6 +13,7 @@ pub enum State {
     Blocked,
     Suspended,
     Recoverable,
+    ModelAssessed,
     Done,
 }
 

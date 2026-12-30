@@ -12,7 +12,7 @@ pub struct Progress {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     steps: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    proposal: Option<delegation::Proposal>,
+    pub(super) proposal: Option<delegation::Proposal>,
     requested: Vec<&'static str>,
     verified: Vec<String>,
     uncovered: Vec<String>,
@@ -226,7 +226,11 @@ impl Session {
             && self.pending.is_empty()
             && self.draft_preview.is_none()
         {
-            task.state = State::Done;
+            task.state = if requested.is_empty() {
+                State::ModelAssessed
+            } else {
+                State::Done
+            };
         } else if plan.is_some_and(|p| p.proposal == Proposal::Blocked)
             && matches!(task.state, State::Active)
             && !targets.iter().any(|t| Some(t.kind.as_str()) == next)
