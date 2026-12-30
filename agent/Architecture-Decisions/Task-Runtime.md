@@ -6,7 +6,7 @@ language: "en"
 
 # Delegation and task continuity
 
-Accepted design for contributors. Keep this decision outside initialized Vaults. See also [Document lifecycle and validation](Document-Lifecycle-and-Validation.md).
+Superseded for ordinary Chat by [Chat tool contract](Chat-Tool-Contract.md). Retained for legacy session recovery and explicit constrained goals. Keep this decision outside initialized Vaults. See also [Document lifecycle and validation](Document-Lifecycle-and-Validation.md).
 
 ## Why one Task Runtime
 

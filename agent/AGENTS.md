@@ -2,7 +2,9 @@
 
 ## Development Scope
 
-When changing task identity, progress, completion or continuation, follow [Delegation and task continuity](Architecture-Decisions/Task-Runtime.md).
+When changing ordinary Chat, tools, interaction or recovery, follow [Chat tool contract](Architecture-Decisions/Chat-Tool-Contract.md).
+
+When changing legacy task identity, progress, completion or continuation, follow [Delegation and task continuity](Architecture-Decisions/Task-Runtime.md).
 
 When changing document writes, revisions, versioning, review, validation or readiness, read [Document lifecycle and validation](Architecture-Decisions/Document-Lifecycle-and-Validation.md). Deviations require an explicit design decision and regression proof.
 
