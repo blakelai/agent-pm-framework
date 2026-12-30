@@ -1720,7 +1720,7 @@ async fn delegated_task_keeps_user_authority_across_cli_turns() {
 
 #[tokio::test]
 async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
-    for complete in [false, true] {
+    for (existing, complete) in [(false, false), (false, true), (true, false), (true, true)] {
         let (_dir, w) = fixture();
         let src = "01_Sources/Assets/print.md";
         let fact = "Print booking receipts.";
@@ -1755,7 +1755,7 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
         ])
         .await;
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
-        let id = store.sessions().unwrap()[0].0.clone();
+        let mut id = store.sessions().unwrap()[0].0.clone();
         let covers = if complete {
             json!(["PBI-PRINT#AC-01", "PBI-PRINT#AC-02"])
         } else {
@@ -1787,6 +1787,25 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
             let mut args = json!({"path":path,"content":content,"expected_hash":null,"citations":paths.iter().map(|p|pin(p)).collect::<Vec<_>>()});
             let mut review = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
             decision_dependencies(&w, &mut args, &mut review).await;
+            let only = existing && path == tc;
+            let mut original = String::new();
+            if only {
+                original = w.read(pbi).unwrap();
+                atomic_write(
+                    &w.path("05_Backlog/PBI-OTHER.md").unwrap(),
+                    original.replace("PBI-PRINT", "PBI-OTHER").as_bytes(),
+                )
+                .unwrap();
+                queue.lock().unwrap().push_back(chat(
+                    "",
+                    vec![call(
+                        0,
+                        "start",
+                        "create_task",
+                        json!({"outcomes":["testcase"],"steps":["Cover both criteria"]}),
+                    )],
+                ));
+            }
             queue.lock().unwrap().extend([
                 chat("", vec![call(0, "design", "write_draft", args)]),
                 chat(
@@ -1794,6 +1813,34 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
                     vec![call(0, "review", "submit_grounding_review", review)],
                 ),
             ]);
+            if only {
+                queue.lock().unwrap().extend([
+                    chat(
+                        "",
+                        vec![call(
+                            0,
+                            "end",
+                            "update_task",
+                            json!({"steps":["Complete"],"proposal":"done"}),
+                        )],
+                    ),
+                    chat("Done.", vec![]),
+                    chat("Check coverage.", vec![]),
+                ]);
+                run(vec![
+                    "Write all acceptance tests for existing PBI-PRINT. Do not edit the PBI.",
+                ])
+                .await;
+                assert_eq!(w.read(pbi).unwrap(), original);
+                id = store
+                    .sessions()
+                    .unwrap()
+                    .into_iter()
+                    .find(|(other, _)| other != &id)
+                    .unwrap()
+                    .0;
+                continue;
+            }
             queue.lock().unwrap().push_back(chat("Done.", vec![]));
             run(vec!["--session", &id, "--independent"]).await;
         }
@@ -1801,7 +1848,7 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
         let task = serde_json::to_value(session.task_status(&w).unwrap()).unwrap();
         assert_eq!(
             task["artifacts"].as_array().unwrap().len(),
-            2,
+            if existing { 1 } else { 2 },
             "{:?}",
             session.history
         );
@@ -1823,14 +1870,23 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
             "{task}"
         );
         assert_eq!(task["state"] == "done", complete, "{task}");
-        assert!(session.questions[0].answer.is_none());
+        if !existing {
+            assert!(session.questions[0].answer.is_none());
+        }
         server.abort();
     }
 }
 
 #[tokio::test]
 async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
-    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+    for (mode, protocol) in ["sibling", "plain", "blocked"]
+        .into_iter()
+        .flat_map(|mode| {
+            [Protocol::ChatCompletions, Protocol::Responses].map(|protocol| (mode, protocol))
+        })
+    {
+        let blocked = mode == "blocked";
+        let sibling = mode == "sibling";
         let (_dir, w) = fixture();
         delivery_focus(&w);
         let path = "04_Requirements/BRD-PRINT.md";
@@ -1842,14 +1898,27 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
         let ask = |title: &str| json!({"question":title,"body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[path]});
         let mut both = ask("How to print blank numbers?");
         both["related"] = json!([ask("What about reprints?")]);
-        let (url, queue, requests, server) = server(vec![
-            tool(
-                "create_task",
-                json!({"outcomes":["brd","prd"],"steps":["Print scope","Design"]}),
-            ),
-            tool("ask_clarification", both),
-        ])
-        .await;
+        let first = "04_Requirements/BRD-FIRST.md";
+        let other = "04_Requirements/PRD-EXPORT.md";
+        let mut start = vec![tool(
+            "create_task",
+            json!({"outcomes":if sibling {json!(["brd"])}else{json!(["brd","prd"])},"steps":["Print scope","Design"]}),
+        )];
+        if sibling {
+            let content=note(json!({"id":"BRD-FIRST","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Printing","owner":"Operations"}),"# Printing\n\nPrint booking receipts.").unwrap();
+            let mut a = json!({"path":first,"expected_hash":null,"content":content,"citations":[{"path":src,"sha256":hash(fact.as_bytes())}]});
+            let mut r = json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+            if protocol == Protocol::Responses {
+                r["decision_impact"] = Value::Null;
+            }
+            decision_dependencies(&w, &mut a, &mut r).await;
+            start.extend([tool("write_draft", a), tool("submit_grounding_review", r)]);
+            let mut extra = ask("Which export format?");
+            extra["affected_paths"] = json!([other]);
+            both["related"].as_array_mut().unwrap().push(extra);
+        }
+        start.push(tool("ask_clarification", both));
+        let (url, queue, requests, server) = server(start).await;
         configure_chat(&w, url, &protocol);
         let run = |args: Vec<&str>, ok| {
             let mut cmd = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w);
@@ -1860,7 +1929,11 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
                 String::from_utf8(out.stdout).unwrap()
             }
         };
-        let objective = "Draft the BRD and PRD for receipt printing.";
+        let objective = if sibling {
+            "Draft two BRDs for printing and numbering. Leave the export PRD untouched."
+        } else {
+            "Draft the BRD and PRD for receipt printing."
+        };
         run(vec![objective], true).await;
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let id = store.sessions().unwrap()[0].0.clone();
@@ -1868,17 +1941,21 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
         let task = || serde_json::to_value(load().task_status(&w).unwrap()).unwrap();
         let parent = task()["id"].clone();
         let questions = load().questions;
-        let answers = [
+        let mut answers = vec![
             "Print Unnumbered for blank numbers.",
             "Keep the original number on reprint.",
         ];
-        assert_eq!(questions.len(), 2);
+        if sibling {
+            answers.push("Export as CSV.");
+            assert!(w.read(first).is_ok());
+        }
+        assert_eq!(questions.len(), answers.len());
         for (i, q) in questions.iter().enumerate() {
             queue.lock().unwrap().push_back(tool(
                 "resolve_clarification",
                 json!({"path":q.path,"disposition":"decision","resolution":answers[i]}),
             ));
-            if i == 0 {
+            if i + 1 < answers.len() {
                 queue.lock().unwrap().push_back(reply("Staged.", vec![]));
             }
             run(
@@ -1900,7 +1977,7 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
         .await;
         let receipts = || serde_json::to_value(load().clarification_receipts(&w).unwrap()).unwrap();
         let published = receipts();
-        assert_eq!(published.as_array().unwrap().len(), 2);
+        assert_eq!(published.as_array().unwrap().len(), answers.len());
         assert!(
             published
                 .as_array()
@@ -1918,14 +1995,26 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
             review["decision_impact"] = Value::Null;
             review["assessments"][0]["applies_decisions"] = Value::Null;
         }
-        for (i, q) in questions.iter().enumerate() {
+        for (i, q) in questions.iter().take(2).enumerate() {
             review["assessments"][i + 1]["evidence"] =
                 json!([{"path":asset,"line":fixture_line(&bytes,answers[i])}]);
             review["assessments"][i + 1]["applies_decisions"] =
                 json!([workspace::parse_note(&w.read(&q.path).unwrap()).unwrap().0["id"]]);
         }
         decision_dependencies(&w, &mut args, &mut review).await;
-        let before = requests.lock().unwrap().len();
+        if sibling {
+            assert_eq!(task()["workflow"]["next"], "brd", "{}", task());
+            queue.lock().unwrap().push_back(tool(
+                "update_task",
+                json!({"proposal":"done","steps":["Finished both"]}),
+            ));
+        } else if blocked {
+            queue.lock().unwrap().push_back(tool(
+                "update_task",
+                json!({"proposal":"blocked","steps":["Wait for publication"]}),
+            ));
+        }
+        let before = requests.lock().unwrap().len() + usize::from(blocked || sibling);
         queue.lock().unwrap().extend([
             reply("These decisions have not been published.", vec![]),
             tool("write_draft", args),
@@ -1943,23 +2032,42 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
         queue.lock().unwrap().extend([
             tool(
                 "update_task",
-                json!({"steps":["Need product input"],"proposal":"blocked"}),
+                if sibling {
+                    json!({"steps":["Both saved"],"proposal":"done"})
+                } else {
+                    json!({"steps":["Need product input"],"proposal":"blocked"})
+                },
             ),
-            reply("Product input missing.", vec![]),
+            reply(
+                if sibling {
+                    "Both saved."
+                } else {
+                    "Product input missing."
+                },
+                vec![],
+            ),
         ]);
         run(vec!["--session", &id, "--apply-draft", &token], true).await;
         run(vec!["--session", &id, "--apply-draft", &token], false).await;
         assert_eq!(requests.lock().unwrap().len(), before + 5);
         assert_eq!(task()["id"], parent);
         assert_eq!(task()["objective"], objective);
-        assert_eq!(task()["workflow"]["next"], "prd", "{}", task());
-        assert_eq!(task()["state"], "blocked");
+        if sibling {
+            assert_eq!(task()["state"], "done", "{}", task());
+            assert_eq!(task()["artifacts"].as_array().unwrap().len(), 2);
+            assert!(w.read(other).is_err());
+            assert_eq!(receipts()[2]["adoption"][0]["state"], "pending");
+        } else {
+            assert_eq!(task()["workflow"]["next"], "prd", "{}", task());
+            assert_eq!(task()["state"], "blocked");
+        }
         assert_eq!(w.read(asset).unwrap(), bytes);
         assert!(
             receipts()
                 .as_array()
                 .unwrap()
                 .iter()
+                .take(2)
                 .all(|r| r["adoption"][0]["state"] == "reflected")
         );
         assert_eq!(
@@ -1969,7 +2077,7 @@ async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
                 .iter()
                 .filter(|c| c.name == "write_draft")
                 .count(),
-            1
+            if sibling { 2 } else { 1 }
         );
         server.abort();
     }

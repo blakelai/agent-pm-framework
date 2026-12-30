@@ -1335,10 +1335,17 @@ pub(crate) fn uncovered_design(records: &Records, scope: &[&Document]) -> Vec<St
         .filter_map(|case| case_criteria(records, case).ok())
         .flatten()
         .collect::<BTreeSet<_>>();
-    scope
+    // A verified case binds the existing owner of its ACs. This expands
+    // coverage checks without granting permission to edit that owner.
+    let owners = covered.iter().map(|(id, _)| id).collect::<BTreeSet<_>>();
+    records
+        .active
         .iter()
         .filter(|d| {
-            d.kind == "pbi" && requires_case(d.metadata["work_type"].as_str().unwrap_or(""))
+            d.kind == "pbi"
+                && (d.id.as_ref().is_some_and(|id| owners.contains(id))
+                    || scope.iter().any(|item| item.path == d.path))
+                && requires_case(d.metadata["work_type"].as_str().unwrap_or(""))
         })
         .filter_map(|d| Some((d.id.as_ref()?, declared_criteria(&d.body))))
         .flat_map(|(id, criteria)| criteria.into_iter().map(move |ac| (id.clone(), ac)))

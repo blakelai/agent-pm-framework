@@ -73,23 +73,21 @@ pub struct DraftOptions {
 }
 
 impl Session {
-    pub(super) fn next_revision(
+    pub(super) fn workflow_targets(
         &self,
         w: &Workspace,
         start: usize,
         order: &[&str],
-        allow_create: bool,
-    ) -> Result<Option<Selection>> {
-        let receipts = self.clarification_receipts(w)?;
+        records: &Records,
+        receipts: &[ClarificationReceipt],
+    ) -> Result<Vec<Selection>> {
         if order.is_empty() || !receipts.iter().any(ClarificationReceipt::has_pending_draft) {
-            return Ok(None);
+            return Ok(vec![]);
         }
-        let records = Records::load(w)?;
-        let mut best = None;
-        let mut rank = order.len();
+        let mut choices = vec![];
         // Session Question order, then canonical path order. A receipt on
         // another workflow or an unverified predecessor conveys no scope.
-        for receipt in &receipts {
+        for receipt in receipts {
             let ClarificationReceipt::Published {
                 question_id,
                 question,
@@ -106,20 +104,16 @@ impl Session {
                     continue;
                 }
                 if let Ok(choice) =
-                    Selection::from_receipts(w, self, question_id, path, &records, &receipts)
-                    && let Some(index) = order[..rank].iter().position(|kind| *kind == choice.kind)
-                    && (allow_create || choice.action == Action::Revise)
+                    Selection::from_receipts(w, self, question_id, path, records, receipts)
+                    && order.contains(&choice.kind.as_str())
                     && choice.workflow_revision(w, self, start)?
                 {
-                    best = Some(choice);
-                    if index == 0 {
-                        return Ok(best);
-                    }
-                    rank = index;
+                    choices.push(choice);
                 }
             }
         }
-        Ok(best)
+        choices.sort_by_key(|c| order.iter().position(|k| *k == c.kind));
+        Ok(choices)
     }
 
     fn require_draft_idle(&self) -> Result<()> {
@@ -487,6 +481,9 @@ impl Selection {
         })
     }
 
+    pub(super) fn is_revision(&self) -> bool {
+        self.action == Action::Revise
+    }
     fn workflow_revision(&self, w: &Workspace, s: &Session, start: usize) -> Result<bool> {
         let Some(at) = s
             .phase

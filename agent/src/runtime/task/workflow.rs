@@ -20,6 +20,8 @@ pub struct Progress {
     // Ephemeral proof for this projection, never persisted or accepted as input.
     #[serde(skip)]
     handoff: window::Handoff,
+    #[serde(skip)]
+    targets: Vec<decision_draft::Selection>,
 }
 
 // Only an explicit list gives machine-checkable draft criteria. Never infer
@@ -58,10 +60,8 @@ impl Session {
     // A continuation can narrow the next requested deliverable to a reviewed
     // predecessor. Never select a new file or reorder the remaining workflow.
     pub(super) fn schedule_workflow_revision(&mut self, w: &Workspace) -> Result<()> {
-        let Some(start) = self.chat_objective else {
-            return Ok(());
-        };
-        if self.questions.is_empty()
+        if self.chat_objective.is_none()
+            || self.questions.is_empty()
             || self.pending_round_answer.is_some()
             || self.pending_withdrawal.is_some()
         {
@@ -79,7 +79,7 @@ impl Session {
         // A verified sibling of the same kind does not settle another
         // target. Search in requested order only through the first gap.
         if !matches!(state, State::Blocked)
-            && let Some(selection) = self.next_revision(w, start, progress.eligible(), false)?
+            && let Some(selection) = progress.adoption(false)
         {
             self.select_workflow(w, selection)?;
         }
@@ -181,7 +181,11 @@ impl Session {
                 current = false;
             }
         }
-        let uncovered = if requested.contains(&"pbi") && requested.contains(&"testcase") {
+        // A saved sibling cannot settle an absent task-owned target. Use
+        // the same verified selections for completion and idle dispatch.
+        let targets = self.workflow_targets(w, start, &requested, &records, &receipts)?;
+        verified.retain(|kind| !targets.iter().any(|t| &t.kind == kind));
+        let uncovered = if requested.contains(&"testcase") {
             crate::traceability::uncovered_design(&records, &scope)
         } else {
             vec![]
@@ -225,6 +229,7 @@ impl Session {
             task.state = State::Done;
         } else if plan.is_some_and(|p| p.proposal == Proposal::Blocked)
             && matches!(task.state, State::Active)
+            && !targets.iter().any(|t| Some(t.kind.as_str()) == next)
         {
             task.state = State::Blocked;
         }
@@ -237,6 +242,7 @@ impl Session {
             uncovered,
             next,
             handoff,
+            targets,
         });
         Ok(())
     }
@@ -292,14 +298,11 @@ impl Session {
         else {
             return Ok(false);
         };
-        let Some(start) = self.chat_objective else {
-            return Ok(false);
-        };
         // Legacy Chat without any saved draft has no durable execution plan.
         if self.delegation.is_none() && artifacts.is_empty() {
             return Ok(false);
         }
-        let selection = self.next_revision(w, start, flow.eligible(), true)?;
+        let selection = flow.adoption(true);
         if self.delegation.is_none() && selection.is_none() {
             return Ok(false);
         }
@@ -359,6 +362,10 @@ impl Session {
         op.pause = Some(selection.discovery(w));
         op.selection = Some(selection);
         op.scheduled = true;
+        // A proposal made before adoption cannot settle the resumed parent.
+        if let Some(plan) = &mut self.delegation {
+            plan.proposal = delegation::Proposal::Active;
+        }
         self.last_output.clear();
         Ok(())
     }
@@ -384,12 +391,11 @@ impl Progress {
             pins,
         ))?))
     }
-    fn eligible(&self) -> &[&'static str] {
-        let end = self
-            .next
-            .and_then(|next| self.requested.iter().position(|k| *k == next))
-            .map_or(self.requested.len(), |index| index + 1);
-        &self.requested[..end]
+    fn adoption(&self, allow_create: bool) -> Option<decision_draft::Selection> {
+        self.targets
+            .iter()
+            .find(|t| Some(t.kind.as_str()) == self.next && (allow_create || t.is_revision()))
+            .cloned()
     }
 }
 
