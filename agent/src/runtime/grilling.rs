@@ -613,6 +613,23 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn unanswered(&self, d: &Document) -> bool {
+        d.metadata["session_id"] == self.id
+            && d.metadata["workflow_status"] == "open"
+            && d.metadata["answer_path"].is_null()
+            && self
+                .questions
+                .iter()
+                .any(|q| q.path == d.path && q.is_pending() && q.answer.is_none())
+            && !self.phase.has_reply(&d.path)
+            && !self.phase.held.contains_key(&d.path)
+            && !self.phase.closed.contains_key(&d.path)
+            && self.phase.split(&d.path).is_none()
+            && !self.unverified_answer_paths.contains(&d.path)
+            && self.pending_round_answer.is_none()
+            && !self.phase.publishing()
+    }
+
     pub(crate) fn held_remainder(&self, path: &str) -> Option<String> {
         self.phase.split(path).map(|p| p.unresolved.clone())
     }

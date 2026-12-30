@@ -9892,7 +9892,13 @@ async fn held_scope_preflight_then_one_targeted_repair() {
     }
 }
 
+#[tokio::test]
+async fn unanswered_plan_uses_only_independent_evidence() {
+    review_discussion(Discussion::Unanswered, false, false, false).await;
+}
+
 enum Discussion {
+    Unanswered,
     Held(Protocol, bool),
     Mixed,
     Automatic,
@@ -9910,7 +9916,10 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
         _ => Protocol::ChatCompletions,
     };
     let chat = |text: &str, calls| fixture_reply(&protocol, text, calls);
-    let new = matches!(mode, Discussion::Standalone | Discussion::Held(..));
+    let new = matches!(
+        mode,
+        Discussion::Standalone | Discussion::Held(..) | Discussion::Unanswered
+    );
     let first_pair = matches!(
         mode,
         Discussion::Automatic
@@ -10007,6 +10016,53 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
     let decided = &start.questions[0].path;
     let held = &start.questions[1].path;
     let before = w.read(held).unwrap();
+    if matches!(mode, Discussion::Unanswered) {
+        let fact = "Use synthetic data for rehearsal.";
+        let src = "01_Sources/Assets/rehearsal.md";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+        let mut m = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+        m["pending_decisions"]=json!(start.questions.iter().map(|q|json!({"id":workspace::parse_note(&w.read(&q.path).unwrap()).unwrap().0["id"],"question":q.question,"question_sha256":pin(&q.path)["sha256"],"affected_path":brd})).collect::<Vec<_>>());
+        atomic_write(
+            &w.path(brd).unwrap(),
+            note(m, "# Discussion").unwrap().as_bytes(),
+        )
+        .unwrap();
+        let candidate=note(json!({"id":"PLAN-CLASS","title":"Discussion","type":"delivery_plan","language":w.language().unwrap(),"version":1,"doc_status":"draft","parents":[brd],"advisory_only":true}),&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{decided}]]\n\nDelivery order? Pending. [[{held}]]")).unwrap();
+        let args = json!({"path":plan,"content":candidate,"expected_hash":null,"citations":[pin(src),pin(brd),pin(decided),pin(held)]});
+        let mut review = json!({"decision":"supported","checked_sources":[src,brd,decided,held],"assessments":assessment_values(&candidate,src,fact),"findings":[],"question":"","body":""});
+        for unit in [3, 4] {
+            review["assessments"][unit - 1] = json!({"unit_id":unit,"classification":"unknown","rationale":"Open.","evidence":[]});
+        }
+        queue.lock().unwrap().extend([
+            chat("", vec![call(0, "conditional", "write_draft", args)]),
+            chat(
+                "",
+                vec![call(0, "check", "submit_grounding_review", review)],
+            ),
+            chat("Pending.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--independent"]).await;
+        let preview = load().draft_preview.unwrap();
+        run(vec!["--session", &id, "--apply-draft", &preview.id]).await;
+        assert_eq!(
+            workspace::parse_note(&w.read(plan).unwrap()).unwrap().0["pending_decisions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(load().status, Status::WaitingClarification);
+        assert!(
+            load()
+                .questions
+                .iter()
+                .all(|q| q.answer.is_none() && !q.resolved)
+        );
+        assert_eq!(w.read(held).unwrap(), before);
+        server.abort();
+        return;
+    }
     let decision = if narrative {
         "首波人工補位。初期候補流程 8～14 開發人日以人工補位為前提。"
     } else {

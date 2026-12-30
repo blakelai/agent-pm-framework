@@ -888,7 +888,7 @@ impl Packet {
         args: &Value,
         identity: &(String, String),
         first: Option<&crate::runtime::FirstDiscussion>,
-        remainder: impl Fn(&str) -> Option<String>,
+        session: &crate::runtime::Session,
     ) -> Result<Self> {
         let path = tools::string(args, "path")?;
         let citations = args["citations"].as_array().context("Missing citations")?;
@@ -1102,6 +1102,9 @@ impl Packet {
                 .or_else(|| {
                     pair.as_ref()
                         .map(|(b, p)| crate::clarification::Discussion::Existing(b, p))
+                })
+                .or_else(|| {
+                    standalone.then_some(crate::clarification::Discussion::Independent(session))
                 }),
             &candidate,
             citations,
@@ -1220,13 +1223,13 @@ impl Packet {
                 answer.discussion_basis = first.is_some();
             }
         }
-        if first.is_some() || discussion || advisory || standalone {
+        if first.is_some() || discussion || advisory {
             ensure!(
                 !packet.resolved_answers.is_empty(),
                 "A verified conclusion section is required"
             );
         }
-        packet.plan_holds = plan_holds(&packet, &text, remainder)?;
+        packet.plan_holds = plan_holds(&packet, &text, |path| session.held_remainder(path))?;
         Ok(packet)
     }
 
@@ -1695,6 +1698,8 @@ impl Packet {
                 policy.push_str(text.capacity);
             }
             policy.push_str(text.risk);
+        } else if standalone && self.resolved_answers.is_empty() {
+            policy.push_str(include_str!("../resources/prompts/reviewer/unanswered.md"));
         } else if standalone {
             policy.push_str(text.windows);
         }
@@ -2699,7 +2704,9 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         && standalone_discussion(&metadata, &packet.path)
         && matches!(review.decision, Decision::Supported);
     let first = packet.first_discussion() && matches!(review.decision, Decision::Supported);
-    if first {
+    let independent =
+        standalone && packet.resolved_answers.is_empty() && !packet.plan_holds.is_empty();
+    if first || independent {
         ensure!(
             review
                 .assessments
@@ -2897,7 +2904,7 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         }
     }
     ensure!(
-        !(advisory || standalone) || cites_decision,
+        !(advisory || standalone) || independent || cites_decision,
         "Ground a conditional premise in the verified published decision section for the affected work"
     );
     if first {

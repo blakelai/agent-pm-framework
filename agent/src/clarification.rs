@@ -1065,6 +1065,7 @@ fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result
 }
 
 pub(crate) enum Discussion<'a> {
+    Independent(&'a crate::runtime::Session),
     Existing(&'a str, &'a str),
     First(&'a crate::runtime::FirstDiscussion),
 }
@@ -1209,7 +1210,18 @@ pub(crate) fn provisional_questions(
                     found = true;
                 }
             }
-            ensure!(found, "Pin a published decision on this same BRD");
+            if !found {
+                // No published premise exists. Never use this route to omit a
+                // sibling, reclassify a staged answer or spend a deferral.
+                ensure!(
+                    matches!(discussion,Some(Discussion::Independent(s)) if s.unanswered(q))
+                        && !records.active.iter().any(|d| d.kind == "question"
+                            && d.metadata["session_id"] == session
+                            && d.metadata["workflow_status"] == "resolved"
+                            && only_parent(d)),
+                    "Pin a published decision on this same BRD"
+                );
+            }
         } else if let Some(Discussion::Existing(brd, plan)) = discussion {
             ensure!(
                 q.metadata["workflow_status"] == "open"

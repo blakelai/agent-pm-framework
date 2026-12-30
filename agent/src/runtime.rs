@@ -2355,7 +2355,10 @@ impl Runtime {
                                                                 citations,
                                                             )
                                                     }
-                                                    None => false,
+                                                    None => {
+                                                        grounding::standalone_discussion(&m, path)
+                                                            && s.unanswered(&q)
+                                                    }
                                                 })
                                     }))
                             && let Some(id) = m["id"].as_str()
@@ -3944,9 +3947,7 @@ impl Runtime {
                 None
             };
             let mut packet =
-                grounding::Packet::provisional(w, args, identity, pair.as_ref(), |path| {
-                    session.held_remainder(path)
-                })?;
+                grounding::Packet::provisional(w, args, identity, pair.as_ref(), session)?;
             if identity.1 == "testcase" {
                 session.bind_reviewed_criteria(w, &mut packet)?;
             }
