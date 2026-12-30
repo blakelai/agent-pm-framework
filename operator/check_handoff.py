@@ -1,4 +1,4 @@
-"""Verify a fixed selected BRD → PLAN diagnostic from final native chat --json turns."""
+"""Legacy fixture 2 only. Verify a fixed selected BRD → PLAN diagnostic from final native chat --json turns."""
 import hashlib
 import json
 from pathlib import Path

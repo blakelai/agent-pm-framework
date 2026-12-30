@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "case_id": "brownfield-book-print",
-  "fixture_version": 2,
+  "fixture_version": 3,
   "execution_kind": "fixed",
   "binary_version": null,
   "binary_sha256": null,
@@ -91,15 +91,15 @@
   "unresolved_scopes": [],
   "reviewer_evidence": [],
   "variant": "B-FULL",
-  "framework_revision": "56ee574ed64297d41f65dc505a7a48eceae7bd88",
+  "framework_revision": "86939497959618c5af5a4843972c9ae4ccc8d38b",
   "fixture_revision": null,
   "provider_shim": null,
   "performed_by": "operator",
-  "task_id": null,
   "question_receipts": [],
   "publication_receipts": [],
   "adoption_receipts": [],
   "preview_confirmation_digests": [],
   "save_receipts": [],
-  "raw_reports": []
+  "raw_reports": [],
+  "interaction_ids": []
 }

@@ -1,11 +1,13 @@
 {
-  "fixture_version": 2,
+  "fixture_version": 3,
   "files": {
     "B3-original.md": "0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe",
-    "OPERATOR-ONLY.md": "258722eb195bb5a2bb9e0af3aec18e67ea1683e042823bb31c7ac6aa4be1dba5",
+    "OPERATOR-ONLY.md": "fb9de0e8ccc7de07da117a86d0ef93b18200187dbb92dcdbc9f6c3f7e97a95a0",
+    "audit.py": "ae502f65f622a2a70dc479f69de2db8e5d4594e398f26fb2566df187514a9dc5",
     "check_brownfield_bootstrap.py": "b2ef03c0d3771a344e05d4b39208fe62b87f537cb6de7a81c80cb10e571a3b11",
-    "check_handoff.py": "dbbcb7e8be2e412fe6396b072a4bdd2aa0777a53c1af9728459dfcfce797af1c",
-    "preflight.py": "a11764271d355987dbdd9141bb16be10000a32ed274f24b0951d636afe65b285",
-    "result-example.json": "b7ac67f8504b8e432f4378855ffb3f4fbf599d8e69e1e726c4529354d8cd477f"
+    "check_handoff.py": "f23ab49576c93279d23c6aa1458f1bf8b621a66ac992371a5446376550de66aa",
+    "offline.py": "d9bf84f9dc1d25470406ad632368ae2011c45250b8d8328ee8e83eae92fca675",
+    "preflight.py": "29ea8df910ae231f5b90798885b14a65685f0dd87cc85a5c053685da897959fd",
+    "result-example.json": "861e79797285c7ccd49e597439d348cd5a9c6ca2c7889ada999fc3ffae58bf3d"
   }
 }

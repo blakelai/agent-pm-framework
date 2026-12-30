@@ -1,11 +1,23 @@
-# PM Agent end-to-end scenarios
+# PM Agent offline scenarios
 
-Run these fictional brownfield handover and greenfield inception cases with a separately installed `pm-agent` v0.1.26 executable. Use a fresh Vault for each case.
+Fixture 3 exercises ordinary Chat with the packaged pm-agent 0.2.10 from [8693949](https://github.com/blakelai/agent-pm-framework/commit/86939497959618c5af5a4843972c9ae4ccc8d38b). Use a clean checkout, Python 3.10+, Git and a fresh output directory outside this tree. Run from the fixture root with PM set to the absolute path of the extracted bin/pm-agent. Keep the package intact for REVISION and SHA256SUMS checks.
 
-Fixture 2 targets framework 56ee574ed64297d41f65dc505a7a48eceae7bd88 (tree bd5d0c4a994dba89e0966dd836dd6747b71794d7). Replay fixture 1 at 5bad6f8dcfdc582e51c8859dfbe43cb7f0352ae6, including its original paper-QA continuation. Keep that continuation separate.
+```sh
+OUT=$(mktemp -d)
+python3 -B operator/preflight.py "$PM" "$OUT/setup" || exit 1
+for protocol in responses chat_completions; do
+  for variant in B-FULL G; do
+    python3 -B operator/offline.py "$PM" "$OUT/$protocol-$variant" "$protocol" "$variant" || exit 1
+  done
+done
+```
 
-Run `python3 operator/preflight.py /absolute/path/to/pm-agent NEW_OUTPUT` before Chat. Give the agent only the selected staged participant case. Start with the selected case’s `START.md` and import that case’s Inbox. The brownfield case also supplies a small local code and Wiki fixture.
+Each replay performs setup again, runs the packaged CLI with a loopback-only scripted author and reviewer, and records result.json after checking the saved Vault. Keep request files, raw trace.jsonl, setup record.json, saved bytes and final native reports private. Inspect failures in the corresponding output folder. A successful script verifies only these fixed interactions. Product execution, UAT, human semantic review and model capability require separate evidence.
 
-The [operator runbook](operator/OPERATOR-ONLY.md) contains the answers, scoring rules and replay instructions. Keep the operator directory outside the Vault and the model’s workspace. Both directories include manifests for checking the original fixture bytes.
+Give only the chosen participant case to a participant. Keep the [operator runbook](operator/OPERATOR-ONLY.md), scripts, answers and reports outside the participant workspace. The test branch carries no framework implementation.
+
+## Historical replays
+
+Fixture 2 at d1018b945bea5a06d88900799fec0ebef773741c targets framework 56ee574ed64297d41f65dc505a7a48eceae7bd88. Its original manifest pair is preserved under historical/d1018b9. Use that checkout for the old selected-create diagnostic. Replay fixture 1 at 5bad6f8dcfdc582e51c8859dfbe43cb7f0352ae6, including its separate paper-QA continuation.
 
 For a third case, start with the [in-progress community-center equipment loan project](scenarios/inflight-equipment-loans/participant/START.md). It covers delivery progress, a change to the reservation period, and two engineering requests. Operators can [seed a disposable Vault and replay the fixed-response CLI checks](scenarios/inflight-equipment-loans/operator/README.md) on the pinned v0.1.7 candidate. Share only the participant materials with the agent.

@@ -1,3 +1,5 @@
+$pm-workflow
+
 # 棕地：社區場地預約單加印案件編號
 
 你剛接手既有的社區場地預約系統。沒有舊 BRD、PRD 或 Backlog。專案代碼 BOOK-PRINT，業務／產品窗口為櫃台主管林怡君，技術窗口為維運工程師許小安。報告基準日為 2027-01-03。可讀 repo/src、repo/tests 和 repo/openwiki；不需要執行程式或接觸正式站。
@@ -11,4 +13,3 @@
 請把可支持的內容分階段存成草稿。先在 PRD 用情境名稱，存檔後再建立需求與有編號驗收條件的工作項目。將有條件的交付建議與正式指派分開。
 
 本次已在全新 Vault 完成章程設定與 Inbox 匯入，文件使用 zh-TW，釐清模式為 delivery-focused。已套用 B3 容量並同步 BOOKING 快照。
-Deliverables: BRD -> PRD -> REQ -> PBI -> TC -> PLAN
