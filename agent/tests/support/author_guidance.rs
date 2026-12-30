@@ -1704,3 +1704,113 @@ async fn delegated_task_keeps_user_authority_across_cli_turns() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
+    for complete in [false, true] {
+        let (_dir, w) = fixture();
+        let src = "01_Sources/Assets/print.md";
+        let fact = "Print booking receipts.";
+        let prd = "04_Requirements/PRD-PRINT.md";
+        atomic_write(&w.path(prd).unwrap(),note(json!({"type":"prd","id":"PRD-PRINT","title":"Print","version":1,"doc_status":"draft","language":"en"}),"# Print").unwrap().as_bytes()).unwrap();
+        let req = "04_Requirements/REQ-PRINT.md";
+        let pbi = "05_Backlog/PBI-PRINT.md";
+        let tc = "08_Verification/Cases/TC-PRINT.md";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        fixture_evidence(&w, src, fact).await;
+        let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+        let base=note(json!({"id":"REQ-PRINT","type":"requirement","title":"Print","version":1,"language":"en","doc_status":"draft","requirement_kind":"FR","evidence":["EVD-REG"]}),"# Print\n\nPrint booking receipts.").unwrap();
+        atomic_write(&w.path(req).unwrap(), base.as_bytes()).unwrap();
+        let ask = json!({"question":"Which export format?","body":"Export sizing.","decision_impact":"decision","blocking_scope":"records","affected_paths":["05_Backlog/PBI-EXPORT.md"]});
+        let (url, queue, _, server) = server(vec![chat(
+            "",
+            vec![call(0, "ask", "ask_clarification", ask)],
+        )])
+        .await;
+        configure_chat(&w, url, &Protocol::ChatCompletions);
+        let run = |args: Vec<&str>| {
+            let mut cmd = json_chat(&w);
+            cmd.args(args);
+
+            async move {
+                let out = cmd.output().await.unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+        };
+        run(vec![
+            "Prepare the print backlog and all cases.\nDeliverables: PBI -> TC",
+        ])
+        .await;
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let covers = if complete {
+            json!(["PBI-PRINT#AC-01", "PBI-PRINT#AC-02"])
+        } else {
+            json!(["PBI-PRINT#AC-01"])
+        };
+        for (path, kind, extra, body) in [
+            (
+                pbi,
+                "pbi",
+                json!({"parents":[prd],"owner":"QA","work_type":"feature","satisfies":[req],"delivery_status":"proposed"}),
+                "AC-01: Print receipts.\nAC-02: Reprint receipts.",
+            ),
+            (
+                tc,
+                "testcase",
+                json!({"covers_ac":covers,"requirements":[req]}),
+                "Print the booking receipt and check its number.",
+            ),
+        ] {
+            let mut meta = json!({"type":kind,"id":Path::new(path).file_stem().unwrap().to_str().unwrap(),"title":"Print","version":1,"language":"en","doc_status":"draft","evidence":["EVD-REG"]});
+            meta.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let content = note(meta, &format!("# Print\n\n{body}")).unwrap();
+            let mut paths = vec![src, req, prd];
+            if path == tc {
+                paths.push(pbi);
+            }
+            let mut args = json!({"path":path,"content":content,"expected_hash":null,"citations":paths.iter().map(|p|pin(p)).collect::<Vec<_>>()});
+            let mut review = json!({"decision":"supported","checked_sources":paths,"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+            decision_dependencies(&w, &mut args, &mut review).await;
+            queue.lock().unwrap().extend([
+                chat("", vec![call(0, "design", "write_draft", args)]),
+                chat(
+                    "",
+                    vec![call(0, "review", "submit_grounding_review", review)],
+                ),
+            ]);
+            queue.lock().unwrap().push_back(chat("Done.", vec![]));
+            run(vec!["--session", &id, "--independent"]).await;
+        }
+        let session = store.load::<Session>(&id).unwrap();
+        let task = serde_json::to_value(session.task_status(&w).unwrap()).unwrap();
+        assert_eq!(
+            task["artifacts"].as_array().unwrap().len(),
+            2,
+            "{:?}",
+            session.history
+        );
+        assert_eq!(
+            task["workflow"]["verified"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("testcase")),
+            complete,
+            "{task}"
+        );
+        assert_eq!(
+            task["workflow"]["uncovered"],
+            if complete {
+                json!([])
+            } else {
+                json!(["PBI-PRINT#AC-02"])
+            },
+            "{task}"
+        );
+        assert_eq!(task["state"] == "done", complete, "{task}");
+        assert!(session.questions[0].answer.is_none());
+        server.abort();
+    }
+}

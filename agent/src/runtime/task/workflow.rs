@@ -15,6 +15,7 @@ pub struct Progress {
     proposal: Option<delegation::Proposal>,
     requested: Vec<&'static str>,
     verified: Vec<String>,
+    uncovered: Vec<String>,
     next: Option<&'static str>,
     // Ephemeral proof for this projection, never persisted or accepted as input.
     #[serde(skip)]
@@ -151,6 +152,7 @@ impl Session {
                 current = false;
             }
         }
+        let mut scope = vec![];
         for artifact in &task.artifacts {
             let path = &artifact.path;
             let pending = receipts.iter().any(|r| r.pending_for(path));
@@ -183,6 +185,7 @@ impl Session {
                 {
                     handoff.record(self, operations, &history[path], review, version);
                 }
+                scope.push(d);
                 if !verified.contains(&d.kind) {
                     verified.push(d.kind.clone());
                 }
@@ -190,42 +193,52 @@ impl Session {
                 current = false;
             }
         }
+        let uncovered = if requested.contains(&"pbi") && requested.contains(&"testcase") {
+            crate::traceability::uncovered_design(&records, &scope)
+        } else {
+            vec![]
+        };
+        if !uncovered.is_empty() {
+            verified.retain(|kind| kind != "testcase");
+        }
         let next = requested
             .iter()
             .copied()
             .find(|kind| !verified.iter().any(|k| k == kind));
-        if task
-            .objective
-            .lines()
-            .last()
-            .is_some_and(|line| line.trim().starts_with("Deliverables:"))
-            && !requested.is_empty()
-            && next.is_none()
+        use delegation::Proposal;
+        let proposed = plan.map_or_else(
+            || {
+                !requested.is_empty()
+                    && task
+                        .objective
+                        .lines()
+                        .last()
+                        .is_some_and(|line| line.trim().starts_with("Deliverables:"))
+            },
+            |p| p.proposal == Proposal::Done,
+        );
+        // saved_design_clear checked each draft against its exact scoped
+        // dependencies. A Question about a different record may stay open.
+        let idle = self.status == Status::Completed
+            || (self.status == Status::WaitingClarification
+                && !scope.is_empty()
+                && self.blocked_questions.is_empty()
+                && self.pending_round_answer.is_none()
+                && !self.phase.publishing());
+        if plan.is_some_and(|p| p.aside) {
+            task.state = State::Suspended;
+        } else if proposed
             && current
-            && self.status == Status::Completed
+            && next.is_none()
+            && idle
             && self.pending.is_empty()
-            && !self.questions.iter().any(Question::is_pending)
+            && self.draft_preview.is_none()
         {
             task.state = State::Done;
-        }
-        if let Some(plan) = plan {
-            use delegation::Proposal;
-            if plan.aside {
-                task.state = State::Suspended;
-            } else if matches!(task.state, State::Active) {
-                match plan.proposal {
-                    Proposal::Blocked => task.state = State::Blocked,
-                    Proposal::Done
-                        if current
-                            && next.is_none()
-                            && self.status == Status::Completed
-                            && self.pending.is_empty() =>
-                    {
-                        task.state = State::Done
-                    }
-                    _ => (),
-                }
-            }
+        } else if plan.is_some_and(|p| p.proposal == Proposal::Blocked)
+            && matches!(task.state, State::Active)
+        {
+            task.state = State::Blocked;
         }
         task.workflow = Some(Progress {
             steps: plan.map(|p| p.steps.clone()).unwrap_or_default(),
@@ -233,6 +246,7 @@ impl Session {
             skills: self.task_skills()?,
             requested,
             verified,
+            uncovered,
             next,
             handoff,
         });

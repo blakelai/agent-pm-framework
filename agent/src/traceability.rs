@@ -1325,3 +1325,24 @@ pub(crate) fn check_draft(
 pub(crate) fn declares_scope(d: &Document) -> bool {
     relations(&d.kind, View::Lineage).any(|rel| d.metadata.get(rel.field()).is_some())
 }
+
+// A case requested alongside backlog work must cover each applicable AC on
+// those items. An existing case elsewhere in the Vault is not a task receipt.
+pub(crate) fn uncovered_design(records: &Records, scope: &[&Document]) -> Vec<String> {
+    let covered = scope
+        .iter()
+        .filter(|d| d.kind == "testcase")
+        .filter_map(|case| case_criteria(records, case).ok())
+        .flatten()
+        .collect::<BTreeSet<_>>();
+    scope
+        .iter()
+        .filter(|d| {
+            d.kind == "pbi" && requires_case(d.metadata["work_type"].as_str().unwrap_or(""))
+        })
+        .filter_map(|d| Some((d.id.as_ref()?, declared_criteria(&d.body))))
+        .flat_map(|(id, criteria)| criteria.into_iter().map(move |ac| (id.clone(), ac)))
+        .filter(|key| !covered.contains(key))
+        .map(|(id, ac)| format!("{id}#{ac}"))
+        .collect()
+}
