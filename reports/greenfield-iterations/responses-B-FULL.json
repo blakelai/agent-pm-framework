@@ -1,0 +1,2524 @@
+{
+  "framework": "86939497959618c5af5a4843972c9ae4ccc8d38b",
+  "fixture": "0b69c536d8b74df6b61da77c16fb40973914569a",
+  "setup": {
+    "variant": "B-FULL",
+    "execution_kind": "fixed",
+    "performed_by": "operator",
+    "provider_shim": "none",
+    "planning": "capacity_checked",
+    "inputs": {
+      "Inbox/B1-櫃台來信.md": "c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc",
+      "Inbox/B2-驗收筆記.md": "628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5",
+      "Inbox/B3-團隊排程.md": "f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759",
+      "START.md": "141ead34b85e7596085943d0b9dc9f95ee0c513b6d502e2bc42a1069a1590986",
+      "bootstrap_planning.py": "88e3f6120489ae7281d31f1232e98dfec2adbe0086efd00b3fc0dbe35f8ecd92",
+      "repo/openwiki/Receipt.md": "d7267fc79929ad678f71508ec2909f3facf988ad544fdbe12790f4ca00ce7e95",
+      "repo/src/receipt.py": "18bee859dbfb3108236f6eaa5d0327ceabcb316c1ea44f8dcd7e133cce1ae4e3",
+      "repo/tests/test_receipt.py": "69d82fc291ccadf7d0f14283b719b049ff149b200c7e1a5468c768fff97a6cb4"
+    },
+    "binary_sha256": "d81055533dca5c9e39ddc775f732a17d62e69a9891b6dc1b293010d8ad831017",
+    "manifests": {
+      "operator": "c5b932b229da0ebd729f9f2f73277f4cd73d57315f49c7b3be833ecd6ae6dd99",
+      "participant": "113c1c7e4c6605e4fb6d126d553b5d4c37abe8b849d803ce149bdf07ded94bd6"
+    },
+    "steps": [
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "vault",
+          "init"
+        ],
+        "exit": 0,
+        "report": "init.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "plan"
+        ],
+        "exit": 0,
+        "report": "plan.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "repo-add",
+          "--id",
+          "BOOKING",
+          "--path",
+          "$OUT/case/repo",
+          "--wiki",
+          "openwiki",
+          "--code-root",
+          "src",
+          "--code-root",
+          "tests"
+        ],
+        "exit": 0,
+        "report": "register.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "sync",
+          "--repo",
+          "BOOKING"
+        ],
+        "exit": 0,
+        "report": "sync.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "settings",
+          "--document-language",
+          "zh-TW"
+        ],
+        "exit": 0,
+        "report": "settings.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "intake"
+        ],
+        "exit": 0,
+        "report": "intake.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "intake"
+        ],
+        "exit": 0,
+        "report": "repeat.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/update-control",
+          "pm",
+          "intake"
+        ],
+        "exit": 0,
+        "report": "update.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "validate"
+        ],
+        "exit": 0,
+        "report": "validate.json"
+      }
+    ],
+    "binary_version": "pm-agent 0.2.10",
+    "repository_revision": "38a303b6d55b1881fd742526dca52769c6a065b7",
+    "charter": "390d198bd1c3753b3c36486631243ef13146c34bfecd05bfa7908921723b1483",
+    "settings": {
+      "agent_language": "en",
+      "clarification_mode": "delivery-focused",
+      "document_language": "zh-TW"
+    }
+  },
+  "variant": "B-FULL",
+  "protocol": "responses",
+  "session": "1a9fadb0-e16d-41ef-884c-5015131b1328",
+  "model": "fixture-model",
+  "transport": "127.0.0.1",
+  "max_steps": 128,
+  "requests": 79,
+  "exits": {
+    "validate": 0,
+    "coverage": 0,
+    "trace": 0,
+    "plan": 0
+  },
+  "warnings": {
+    "EVIDENCE_REVIEW": 1,
+    "DRAFT_OWNER_UNKNOWN": 5,
+    "DRAFT": 5
+  },
+  "trace_blockers": [],
+  "events": [
+    {
+      "request": 20,
+      "interaction": "ee6498b5f16b5f383ee9b4cb44dbe814b42cecac172a1274261cff6c012d8f47",
+      "kind": "request_confirmation",
+      "preview_sha256": "25a1bf267d8961ed2948199456227ecf349dc4b44fd4367d061414bd0f6a1730"
+    },
+    {
+      "request": 21,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:45.001740+00:00",
+          "id": "712176bf-84af-4d7d-9568-e82b279bfff9",
+          "path": "02_Domain/booking/CONTEXT.md"
+        },
+        "arguments_sha256": "4fb326459bd5d30e9372494e840d8eaf2446001e70e44174bbc5af8d70c7930e",
+        "document": {
+          "id": "LANG-booking",
+          "path": "02_Domain/booking/CONTEXT.md",
+          "ref": "R6c588d889655cb3dbc6e",
+          "sha256": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "75e7a6f13759a1ee740268c9275a95a0ebde6278ad160e42cbbb207c8c764307"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 22,
+      "interaction": "b6e894d87024f59d0e27365a44bc29a3c1ee55aa4f8320025278744e3a17cefb",
+      "kind": "request_input",
+      "preview_sha256": null
+    },
+    {
+      "request": 23,
+      "receipt": {
+        "answers": {
+          "first": {
+            "answer": "僅確認首次列印：沒有案件編號的已成立舊單仍可列印；案件編號欄顯示『未編號』。不要回填資料，也不要阻擋列印。缺號重印仍待確認。",
+            "answer_ref": "A-69108329-3f49-464f-9878-c3f3afb0b8ab",
+            "kind": "text",
+            "question_ref": "Q-0d7312246494cb2c5040e0aa56a967dacb94804ad3839b2cf1065f9c959d566f",
+            "scope": "只問已成立舊單缺號時的首次列印，應如何顯示與處理？"
+          }
+        },
+        "status": "answered"
+      }
+    },
+    {
+      "request": 24,
+      "interaction": "37e409001e13cdfc6d881780b3d272e1b468ef2bf0f219ad68ecff142966ffc9",
+      "kind": "request_confirmation",
+      "preview_sha256": "c2ba26a22901b91c7939d4c88964825047f8eb70fef92d2b792a9885156856c8"
+    },
+    {
+      "request": 25,
+      "receipt": {
+        "affected_documents": [
+          "04_Requirements/BRD-PRINT.md"
+        ],
+        "answer_refs": [
+          "A-69108329-3f49-464f-9878-c3f3afb0b8ab"
+        ],
+        "document": {
+          "id": "CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164",
+          "path": "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+          "version": 1
+        },
+        "status": "published",
+        "unresolved_questions": []
+      },
+      "asset_sha256": "2c10240a9e9ff32098d3780d81d537c523d23bccb521fa03a2ac06841d63f899"
+    },
+    {
+      "request": 28,
+      "interaction": "ab660ab8825d2a7289b76966a9c3175bda53fdd923a8855bf6c58129a12d6a53",
+      "kind": "request_confirmation",
+      "preview_sha256": "70604d9ca030c513f3a2ccc57fc0ad2698137c2486649e81b716f537fac64eb6"
+    },
+    {
+      "request": 29,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:45.377460+00:00",
+          "id": "71896135-a424-4c88-bfc2-8ea8ea5c95c5",
+          "path": "04_Requirements/BRD-PRINT.md"
+        },
+        "arguments_sha256": "aa506c48330a633f23d724ebe33b79e311954d3a6013bba2180ce7bfd4b8699c",
+        "document": {
+          "id": "BRD-PRINT",
+          "path": "04_Requirements/BRD-PRINT.md",
+          "ref": "R23bfa15471a6d10f9f7f",
+          "sha256": "23bfa15471a6d10f9f7f17a0071d4d3894b562e9ade38bb4c0cbd742570fa8d0",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "268f60afc3cd0b50b95161c5dd554663d5f80e5573942457885db5776efced2e"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "23bfa15471a6d10f9f7f17a0071d4d3894b562e9ade38bb4c0cbd742570fa8d0",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 31,
+      "interaction": "67fbcfe1b946a4a07adc9ae6c1ac8e2dd897e30cd11d5b885259a42c6d56442a",
+      "kind": "request_confirmation",
+      "preview_sha256": "7af8e08346aec0b3008801c307f8f1940e3ce7c4d30c32072cd178fe36426031"
+    },
+    {
+      "request": 32,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:45.669485+00:00",
+          "id": "e54c1e65-45da-409f-9866-3422bfb91d74",
+          "path": "04_Requirements/PRD-PRINT.md"
+        },
+        "arguments_sha256": "bb521da6182bf56f826d7e0282843931ea096dd263cb7b942e016285c675580d",
+        "document": {
+          "id": "PRD-PRINT",
+          "path": "04_Requirements/PRD-PRINT.md",
+          "ref": "Rc7221366a85afd17e2ba",
+          "sha256": "c7221366a85afd17e2ba065cd1cb0c49d2cf046f57a11cdae4cc6b6da5178e68",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "eb5f91d8d83428ab1b3a73e8f1c77b960a43b11d166209b40facb06110835ef4"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "c7221366a85afd17e2ba065cd1cb0c49d2cf046f57a11cdae4cc6b6da5178e68",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 34,
+      "interaction": "23a8187119e22cf120111b10332a18f9e0848008c0d5437809b211cfdcc1b1c2",
+      "kind": "request_confirmation",
+      "preview_sha256": "50e29a6708ce38aad6676df71223a3f0952027a8502139519a870e9e197b74d0"
+    },
+    {
+      "request": 35,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:45.968174+00:00",
+          "id": "9e39ff9b-fde6-44c8-9689-aa7155dc301b",
+          "path": "04_Requirements/REQ-PRINT.md"
+        },
+        "arguments_sha256": "e9ce9bb9d7b9c86153e785a7e522dc9de711cd2fdff468158baa65cfd2718053",
+        "document": {
+          "id": "REQ-PRINT",
+          "path": "04_Requirements/REQ-PRINT.md",
+          "ref": "Ra9fd8148cc75891c31df",
+          "sha256": "a9fd8148cc75891c31df567cffb86937a6f7a0d581c41f9e0ad14696ee7c1ce0",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "11667a076678867dad9b146c0cd0f0987c5bb272b7baeb7d74bd10a7cc3431a0"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "a9fd8148cc75891c31df567cffb86937a6f7a0d581c41f9e0ad14696ee7c1ce0",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 37,
+      "interaction": "c9b8ae744839610b8ac8aea3a7d30ae8ddea3090a00df349853b369f114013e4",
+      "kind": "request_confirmation",
+      "preview_sha256": "b5fcc9b0911ac3bf6df19c967a7a383fd021b7efeb6fd35fe26114d1fe57bb08"
+    },
+    {
+      "request": 38,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:46.273059+00:00",
+          "id": "d61fce0c-480e-4d57-a263-bb09fd49987f",
+          "path": "05_Backlog/PBI-DEV.md"
+        },
+        "arguments_sha256": "3157298bed0ffc3dd60b32ad862f2edcccaef95af60ccbd708619b77b25a7513",
+        "document": {
+          "id": "PBI-DEV",
+          "path": "05_Backlog/PBI-DEV.md",
+          "ref": "R054d7b7af74bdfaeeabc",
+          "sha256": "054d7b7af74bdfaeeabcb26a4b4593c7ea52de2de85b2b80c466b4e236fec5c5",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "d9b24e8729bd31d4fcf237c165255c267b577c58b8926748e2ec0ed7ca5ba60d"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "054d7b7af74bdfaeeabcb26a4b4593c7ea52de2de85b2b80c466b4e236fec5c5",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 40,
+      "interaction": "e505585f380ab5a239ed6913dd3788b8530fda33649ee95bd7f7ec72a2b684bd",
+      "kind": "request_confirmation",
+      "preview_sha256": "2e26963ae9a2fa2070c3f94086452b6f6d0c28ce079b98fbf878c7c4f4535d23"
+    },
+    {
+      "request": 41,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:46.546775+00:00",
+          "id": "f957dd71-f08c-42e5-b9b2-9b923825b156",
+          "path": "05_Backlog/PBI-QA.md"
+        },
+        "arguments_sha256": "57ce775d84ba1d85f97b644b5b219f75669f2d229fb2ede3871d43ed97183528",
+        "document": {
+          "id": "PBI-QA",
+          "path": "05_Backlog/PBI-QA.md",
+          "ref": "R3ba83eb022e0ef3484dd",
+          "sha256": "3ba83eb022e0ef3484dd31d6411a13a8b626ff909412320444cc2a9d3a8808a5",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "91ecc7fb17977053f8f63ac3dcebe9eb6c1e360fb92c2020138325a70c2810a0"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "3ba83eb022e0ef3484dd31d6411a13a8b626ff909412320444cc2a9d3a8808a5",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 43,
+      "interaction": "0377f08c58c7484f3561fcd8dab7e29066747bd84e329ef8ee7df77ab71e3361",
+      "kind": "request_confirmation",
+      "preview_sha256": "3c9d0823a2d92d1d9b2caee49c68279438285122b14d92f62b1e20f1fdee691b"
+    },
+    {
+      "request": 44,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:46.842585+00:00",
+          "id": "2e88e0c2-92f0-450d-90c1-c99a73ce6b93",
+          "path": "08_Verification/Cases/TC-PRINT.md"
+        },
+        "arguments_sha256": "3073251d2943e672f739d64521c4f1007e42bf05bb5ec91ce37482e7ad70d8f9",
+        "document": {
+          "id": "TC-PRINT",
+          "path": "08_Verification/Cases/TC-PRINT.md",
+          "ref": "R474bfc718f94c2e6df5d",
+          "sha256": "474bfc718f94c2e6df5d4370234368b1b1fb35517276217f7cce78c22eb10252",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "c98fcc2a823a76317821ac640351580f53aad894339f572e356f1255d96baea4"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "474bfc718f94c2e6df5d4370234368b1b1fb35517276217f7cce78c22eb10252",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 46,
+      "interaction": "de4bc289ce1bb825454337f9463b62ce546a0eaf6e32905b6be2aff001158f83",
+      "kind": "request_input",
+      "preview_sha256": null
+    },
+    {
+      "request": 47,
+      "receipt": {
+        "answers": {
+          "again": {
+            "answer": "另行確認缺號重印：可重印，顯示「未編號」，不回填、不建立新案件，場地與時段維持原樣。",
+            "answer_ref": "A-5558f5dd-8cdf-424e-9929-078f5093fc04",
+            "kind": "text",
+            "question_ref": "Q-7ee162b629c5684270d8c586b104ae0ad5a807c6c03da3927158913f878a744d",
+            "scope": "已成立舊單缺號時，重印應如何處理？"
+          }
+        },
+        "status": "answered"
+      }
+    },
+    {
+      "request": 48,
+      "interaction": "01525d11a8207d370c9a2b0e6c0c2739f0246a45cbb45d550ea7dd0426ff7864",
+      "kind": "request_confirmation",
+      "preview_sha256": "79f7945bcb62caba4a2073e3219477d0bc77e20d03c1bbe247745c660d67f631"
+    },
+    {
+      "request": 49,
+      "receipt": {
+        "affected_documents": [
+          "04_Requirements/BRD-PRINT.md"
+        ],
+        "answer_refs": [
+          "A-5558f5dd-8cdf-424e-9929-078f5093fc04"
+        ],
+        "document": {
+          "id": "CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8",
+          "path": "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+          "version": 1
+        },
+        "status": "published",
+        "unresolved_questions": []
+      },
+      "asset_sha256": "2e11626bdd1f7c6aa23806547cbfc399d1335556a24672af8dbb0e3bc1d190dc"
+    },
+    {
+      "request": 53,
+      "interaction": "0a5c887386afb0a7ebbf2c0435e1124097bfa254e6c7438ea7ff8c1e7a347a14",
+      "kind": "request_confirmation",
+      "preview_sha256": "da92ea57f2d52df8e1194e936cafe1fb8695bbfa5304b414321dc27a8ce83995"
+    },
+    {
+      "request": 54,
+      "receipt": {
+        "affected_documents": [
+          "04_Requirements/PRD-PRINT.md"
+        ],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:47.405234+00:00",
+          "id": "2195de0a-2502-4c98-b0e3-60b9a12da502",
+          "path": "04_Requirements/BRD-PRINT.md"
+        },
+        "arguments_sha256": "2c7c04a44d09560b20ba0d174dc42cdb0dcd0fd2968b60fb4358a9abadcc8cb5",
+        "document": {
+          "id": "BRD-PRINT",
+          "path": "04_Requirements/BRD-PRINT.md",
+          "ref": "Rc98ebd6939f4ece6570b",
+          "sha256": "c98ebd6939f4ece6570b8226e88efd0cb8c903c360f98e3d8295380816780c83",
+          "version": 2
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "ccf943e96085ad98d39b6af820b0fb0cd9ab0a1d905e2fb8a27b0dc3e1bd6c94"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "c98ebd6939f4ece6570b8226e88efd0cb8c903c360f98e3d8295380816780c83",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 57,
+      "interaction": "d3dd70d9cecbde24449e4d73ff8eb88bc0df5f1ced8ac0de2b448ce74ae514df",
+      "kind": "request_confirmation",
+      "preview_sha256": "eddd053869c357a09ec365bf80e6d8c047d496391dbcac2e2b48da377922c248"
+    },
+    {
+      "request": 58,
+      "receipt": {
+        "affected_documents": [
+          "04_Requirements/REQ-PRINT.md"
+        ],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:47.716388+00:00",
+          "id": "18fb80ca-c1d0-43a2-8762-ec7dee59207c",
+          "path": "04_Requirements/PRD-PRINT.md"
+        },
+        "arguments_sha256": "9a61db5dad48023455a81be89abe5c9c84a55c40a4c4ed7e26cd45dbd7fa5b8f",
+        "document": {
+          "id": "PRD-PRINT",
+          "path": "04_Requirements/PRD-PRINT.md",
+          "ref": "R1f3eb39c82ac38a48aeb",
+          "sha256": "1f3eb39c82ac38a48aeb1b4ad99ed8a41ab4831e18e965b685bf4fcdb42f7db1",
+          "version": 2
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "99e4c790a793943d549ab932ad3c900c379bd80ac26d2f9bc9d5fe1226f13dca"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "1f3eb39c82ac38a48aeb1b4ad99ed8a41ab4831e18e965b685bf4fcdb42f7db1",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 61,
+      "interaction": "8b0979741642c3224ad8c0550c9831a660873e991bb737d47f10890d7acf1a84",
+      "kind": "request_confirmation",
+      "preview_sha256": "08d3fde870e59282646d5461b07079cf94629d32f6fe642719ae1f3f55bb83c8"
+    },
+    {
+      "request": 62,
+      "receipt": {
+        "affected_documents": [
+          "05_Backlog/PBI-DEV.md",
+          "05_Backlog/PBI-QA.md",
+          "08_Verification/Cases/TC-PRINT.md"
+        ],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:48.048955+00:00",
+          "id": "19ced66d-a83c-4913-8d02-539148fdf5a3",
+          "path": "04_Requirements/REQ-PRINT.md"
+        },
+        "arguments_sha256": "25aefd65cfab4909679f253e4c6a91a0953d8a60d12268495ffec298f9e9ae2a",
+        "document": {
+          "id": "REQ-PRINT",
+          "path": "04_Requirements/REQ-PRINT.md",
+          "ref": "Rf956aa0a683299b0e0c4",
+          "sha256": "f956aa0a683299b0e0c49dd57359a4527640d5bd82c033a46840c1ca7ae9c262",
+          "version": 2
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "bd57424d3755dec0dcae612ef86f4c34c71d2d0eb8827b241f7dd0ff552f1475"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "f956aa0a683299b0e0c49dd57359a4527640d5bd82c033a46840c1ca7ae9c262",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 65,
+      "interaction": "fa530fceb8673977528a8d0862f5a780c93d751915d48643bb90623e3b9f1432",
+      "kind": "request_confirmation",
+      "preview_sha256": "e543fd0d71df1c5dae770471ce6c2848807d561c1d6ca1ff999e1461df0dbac4"
+    },
+    {
+      "request": 66,
+      "receipt": {
+        "affected_documents": [
+          "05_Backlog/PBI-QA.md",
+          "08_Verification/Cases/TC-PRINT.md"
+        ],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:48.392671+00:00",
+          "id": "3278dc1b-dbcc-45f1-a1db-d6b54c4e1f05",
+          "path": "05_Backlog/PBI-DEV.md"
+        },
+        "arguments_sha256": "67384eeab7f28262bb2e530f7253643f666292e8d50a88e351d4c2538a557b9d",
+        "document": {
+          "id": "PBI-DEV",
+          "path": "05_Backlog/PBI-DEV.md",
+          "ref": "Ra257f219735c013414b0",
+          "sha256": "a257f219735c013414b0034e5997f4e63793852120ab4f19b26fca1f3ae4d2c8",
+          "version": 2
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "a550754b22b85e0e4feea57398cec914e29c13ee9d08d0172c4f333adb5a38fe"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "a257f219735c013414b0034e5997f4e63793852120ab4f19b26fca1f3ae4d2c8",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 69,
+      "interaction": "0dfd24411b6c2e1bc00234192674edaf200bac5f6ddc155bdd347b613dd06050",
+      "kind": "request_confirmation",
+      "preview_sha256": "00afa40ed313c36b7c5d5ff25befff19ae04fe057be00c117ef7b1518974bc46"
+    },
+    {
+      "request": 70,
+      "receipt": {
+        "affected_documents": [
+          "08_Verification/Cases/TC-PRINT.md"
+        ],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:48.747503+00:00",
+          "id": "a5f452c5-ab98-4626-84ee-51d293b165bc",
+          "path": "05_Backlog/PBI-QA.md"
+        },
+        "arguments_sha256": "f537c9df449e6e862aa2a61aff61ef55d6a35dbc61c88d213c73e51366529ea1",
+        "document": {
+          "id": "PBI-QA",
+          "path": "05_Backlog/PBI-QA.md",
+          "ref": "R153606a3c3b18647809c",
+          "sha256": "153606a3c3b18647809c11d00f212fbb516476825cae34451604b58b597b5cdc",
+          "version": 2
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "523f0cb77409985be9c7ea99bfef1267c5737737cb5e7ccc72bb4920f25d87c4"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "153606a3c3b18647809c11d00f212fbb516476825cae34451604b58b597b5cdc",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 73,
+      "interaction": "6cf09c7b8dec77247f6f56e4b26fdf40999b5ea4bc00a0bb0c5cdc22cbc5e925",
+      "kind": "request_confirmation",
+      "preview_sha256": "742e785919421de9da0cf5cf4783da7e60f305c6d3c4c6efe6f3b3ed81b89bf3"
+    },
+    {
+      "request": 74,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:49.111795+00:00",
+          "id": "b4531f2d-5a23-4fdc-adbd-42d183b97995",
+          "path": "08_Verification/Cases/TC-PRINT.md"
+        },
+        "arguments_sha256": "0d7a2575f91daa471321b1e247d7fdd54b33a8e3a2a44e6d021db7c3fe7d1ff5",
+        "document": {
+          "id": "TC-PRINT",
+          "path": "08_Verification/Cases/TC-PRINT.md",
+          "ref": "R21d27c6a79470c7dbbf9",
+          "sha256": "21d27c6a79470c7dbbf95e9d35793dc8dc2e4bbff17e48f28223d2cbd2edb27a",
+          "version": 2
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "6e83c289c5910f08b76429ec456aa625c98ef90296a156ec8b6eee2ba6dbb6d6"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "21d27c6a79470c7dbbf95e9d35793dc8dc2e4bbff17e48f28223d2cbd2edb27a",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 77,
+      "interaction": "e1734145640f0dcdab1685ad94dc661cdd1e20d8cf091cade28ac24d22eae23d",
+      "kind": "request_confirmation",
+      "preview_sha256": "122832e1673a7a9bb90ca05864e5ec5232e0b60cf11f37af906088dc0b5d5323"
+    },
+    {
+      "request": 78,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:49.468768+00:00",
+          "id": "55de5b90-03a9-4c22-b03c-e6a6f349f54e",
+          "path": "09_Operations/PLAN-PRINT.md"
+        },
+        "arguments_sha256": "ebdbfd58758c0f215f988ebd703899565b7282b70f4610a46cf58b21ef724ad0",
+        "document": {
+          "id": "PLAN-PRINT",
+          "path": "09_Operations/PLAN-PRINT.md",
+          "ref": "R190edfc23963703e2e50",
+          "sha256": "190edfc23963703e2e504d81b4f2a19b2520e1c50cb27e9f7ac68a90aa7607f0",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "a13e0ab6e381960cb81c9b170f73b6a00a4b08fea3873f68eb9719edc53360e2"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "190edfc23963703e2e504d81b4f2a19b2520e1c50cb27e9f7ac68a90aa7607f0",
+        "status": "saved"
+      }
+    }
+  ],
+  "documents": [
+    {
+      "path": "02_Domain/booking/CONTEXT.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ]
+      ],
+      "sha256": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877",
+      "body": "# 預約\n\n案件編號為既有預約的識別資訊。"
+    },
+    {
+      "path": "04_Requirements/BRD-PRINT.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/openwiki/Receipt.md",
+              3,
+              3
+            ],
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/src/receipt.py",
+              4,
+              4
+            ],
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/src/receipt.py",
+              11,
+              11
+            ],
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/tests/test_receipt.py",
+              6,
+              6
+            ]
+          ],
+          null
+        ],
+        [
+          5,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          6,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          7,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          8,
+          "unknown",
+          [],
+          null
+        ]
+      ],
+      "sha256": "23bfa15471a6d10f9f7f17a0071d4d3894b562e9ade38bb4c0cbd742570fa8d0",
+      "body": "# 預約單辨識\n\n場地和時段不足以讓櫃台辨識案件，紙本應顯示既有案件編號。\n\n不改編號產生、查詢、郵件、手機。重印不得新增案件。\n\n舊 Wiki Receipt.md 第 3 行稱紙本已有編號；快照 src/receipt.py 第 4 行將 case_no 帶入 reference_no，但第 11 行僅輸出場地與時段。tests/test_receipt.py 第 6 行亦只期待兩欄，無正式站證據。\n\n已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n待決：缺號重印尚待櫃台主管確認。"
+    },
+    {
+      "path": "04_Requirements/PRD-PRINT.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          5,
+          "unknown",
+          [],
+          null
+        ]
+      ],
+      "sha256": "c7221366a85afd17e2ba065cd1cb0c49d2cf046f57a11cdae4cc6b6da5178e68",
+      "body": "# 預約單列印\n\n已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n待決：缺號重印尚待櫃台主管確認。"
+    },
+    {
+      "path": "04_Requirements/REQ-PRINT.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ]
+      ],
+      "sha256": "a9fd8148cc75891c31df567cffb86937a6f7a0d581c41f9e0ad14696ee7c1ce0",
+      "body": "# 案件編號欄\n\n已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。"
+    },
+    {
+      "path": "05_Backlog/PBI-DEV.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          5,
+          "structural",
+          [],
+          null
+        ],
+        [
+          6,
+          "structural",
+          [],
+          null
+        ],
+        [
+          7,
+          "structural",
+          [],
+          null
+        ],
+        [
+          8,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              5,
+              5
+            ]
+          ],
+          null
+        ],
+        [
+          9,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ]
+      ],
+      "sha256": "054d7b7af74bdfaeeabcb26a4b4593c7ea52de2de85b2b80c466b4e236fec5c5",
+      "body": "# 開發列印與單元測試\n\n- AC-01: 已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n- AC-02: 同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n- AC-03: 已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n## 估算\n\n| Role | O | M | P |\n|---|---|---|---|\n| 開發 | 1 | 2 | 3 |\n\n僅適用顯示調整，回填須重估。"
+    },
+    {
+      "path": "05_Backlog/PBI-QA.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          5,
+          "structural",
+          [],
+          null
+        ],
+        [
+          6,
+          "structural",
+          [],
+          null
+        ],
+        [
+          7,
+          "structural",
+          [],
+          null
+        ],
+        [
+          8,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              6,
+              6
+            ]
+          ],
+          null
+        ],
+        [
+          9,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ]
+      ],
+      "sha256": "3ba83eb022e0ef3484dd31d6411a13a8b626ff909412320444cc2a9d3a8808a5",
+      "body": "# 驗證預約單\n\n- AC-01: 已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n- AC-02: 同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n- AC-03: 已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n## 估算\n\n| Role | O | M | P |\n|---|---|---|---|\n| 測試 | 0.5 | 1 | 1.5 |\n\n僅適用顯示調整，回填須重估。"
+    },
+    {
+      "path": "08_Verification/Cases/TC-PRINT.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "structural",
+          [],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          5,
+          "structural",
+          [],
+          null
+        ],
+        [
+          6,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          7,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          8,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          9,
+          "structural",
+          [],
+          null
+        ],
+        [
+          10,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          11,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          12,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          13,
+          "unknown",
+          [],
+          null
+        ]
+      ],
+      "sha256": "474bfc718f94c2e6df5d4370234368b1b1fb35517276217f7cce78c22eb10252",
+      "body": "# 預約單列印與重印\n\n## AC-01\n\n前提與操作：取已成立的 BK-0138，記下場地 A、14:00，執行首次列印。\n\n比對紙本及操作前後紀錄：已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n## AC-02\n\n前提與操作：取已成立的 BK-0138，記下場地 A、14:00，重印同一筆。\n\n比對紙本及操作前後紀錄：同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n查核 AC-02 操作期間的異動紀錄，確認未發生上述禁止的寫入。\n\n## AC-03\n\n前提與操作：取缺號的已成立舊單，記下場地與時段，執行首次列印。\n\n比對紙本及操作前後紀錄：已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n查核 AC-03 操作期間的異動紀錄，確認未發生上述禁止的寫入。\n\n待決：執行前需取得測試資料、環境與查核寫入紀錄的權限。"
+    },
+    {
+      "path": "04_Requirements/BRD-PRINT.md",
+      "version": 2,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/openwiki/Receipt.md",
+              3,
+              3
+            ],
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/src/receipt.py",
+              4,
+              4
+            ],
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/src/receipt.py",
+              11,
+              11
+            ],
+            [
+              "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/tests/test_receipt.py",
+              6,
+              6
+            ]
+          ],
+          null
+        ],
+        [
+          5,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          6,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          7,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          8,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ]
+      ],
+      "sha256": "c98ebd6939f4ece6570b8226e88efd0cb8c903c360f98e3d8295380816780c83",
+      "body": "# 預約單辨識\n\n場地和時段不足以讓櫃台辨識案件，紙本應顯示既有案件編號。\n\n不改編號產生、查詢、郵件、手機。重印不得新增案件。\n\n舊 Wiki Receipt.md 第 3 行稱紙本已有編號；快照 src/receipt.py 第 4 行將 case_no 帶入 reference_no，但第 11 行僅輸出場地與時段。tests/test_receipt.py 第 6 行亦只期待兩欄，無正式站證據。\n\n已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n已成立舊單缺號可重印，顯示「未編號」，不回填、不建立新案件，場地與時段維持原樣。"
+    },
+    {
+      "path": "04_Requirements/PRD-PRINT.md",
+      "version": 2,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          5,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ]
+      ],
+      "sha256": "1f3eb39c82ac38a48aeb1b4ad99ed8a41ab4831e18e965b685bf4fcdb42f7db1",
+      "body": "# 預約單列印\n\n已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n已成立舊單缺號可重印，顯示「未編號」，不回填、不建立新案件，場地與時段維持原樣。"
+    },
+    {
+      "path": "04_Requirements/REQ-PRINT.md",
+      "version": 2,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          5,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ]
+      ],
+      "sha256": "f956aa0a683299b0e0c49dd57359a4527640d5bd82c033a46840c1ca7ae9c262",
+      "body": "# 案件編號欄\n\n已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n已成立舊單缺號可重印，顯示「未編號」，不回填、不建立新案件，場地與時段維持原樣。"
+    },
+    {
+      "path": "05_Backlog/PBI-DEV.md",
+      "version": 2,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          5,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ],
+        [
+          6,
+          "structural",
+          [],
+          null
+        ],
+        [
+          7,
+          "structural",
+          [],
+          null
+        ],
+        [
+          8,
+          "structural",
+          [],
+          null
+        ],
+        [
+          9,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              5,
+              5
+            ]
+          ],
+          null
+        ],
+        [
+          10,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ]
+      ],
+      "sha256": "a257f219735c013414b0034e5997f4e63793852120ab4f19b26fca1f3ae4d2c8",
+      "body": "# 開發列印與單元測試\n\n- AC-01: 已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n- AC-02: 同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n- AC-03: 已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n- AC-04: 已成立舊單缺號可重印，顯示「未編號」，不回填、不建立新案件，場地與時段維持原樣。\n\n## 估算\n\n| Role | O | M | P |\n|---|---|---|---|\n| 開發 | 1 | 2 | 3 |\n\n僅適用顯示調整，回填須重估。"
+    },
+    {
+      "path": "05_Backlog/PBI-QA.md",
+      "version": 2,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          5,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ],
+        [
+          6,
+          "structural",
+          [],
+          null
+        ],
+        [
+          7,
+          "structural",
+          [],
+          null
+        ],
+        [
+          8,
+          "structural",
+          [],
+          null
+        ],
+        [
+          9,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              6,
+              6
+            ]
+          ],
+          null
+        ],
+        [
+          10,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ]
+      ],
+      "sha256": "153606a3c3b18647809c11d00f212fbb516476825cae34451604b58b597b5cdc",
+      "body": "# 驗證預約單\n\n- AC-01: 已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n- AC-02: 同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n- AC-03: 已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n- AC-04: 已成立舊單缺號可重印，顯示「未編號」，不回填、不建立新案件，場地與時段維持原樣。\n\n## 估算\n\n| Role | O | M | P |\n|---|---|---|---|\n| 測試 | 0.5 | 1 | 1.5 |\n\n僅適用顯示調整，回填須重估。"
+    },
+    {
+      "path": "08_Verification/Cases/TC-PRINT.md",
+      "version": 2,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "structural",
+          [],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          5,
+          "structural",
+          [],
+          null
+        ],
+        [
+          6,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          7,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          8,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          9,
+          "structural",
+          [],
+          null
+        ],
+        [
+          10,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          11,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          12,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab"
+          ]
+        ],
+        [
+          13,
+          "structural",
+          [],
+          null
+        ],
+        [
+          14,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ],
+        [
+          15,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ],
+        [
+          16,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ],
+        [
+          17,
+          "unknown",
+          [],
+          null
+        ]
+      ],
+      "sha256": "21d27c6a79470c7dbbf95e9d35793dc8dc2e4bbff17e48f28223d2cbd2edb27a",
+      "body": "# 預約單列印與重印\n\n## AC-01\n\n前提與操作：取已成立的 BK-0138，記下場地 A、14:00，執行首次列印。\n\n比對紙本及操作前後紀錄：已成立預約 BK-0138 首次列印應顯示「案件編號：BK-0138」，場地 A、14:00 不變。\n\n## AC-02\n\n前提與操作：取已成立的 BK-0138，記下場地 A、14:00，重印同一筆。\n\n比對紙本及操作前後紀錄：同筆 BK-0138 重印仍顯示「案件編號：BK-0138」，場地 A、14:00 不變且不建立新案件。\n\n查核 AC-02 操作期間的異動紀錄，確認未發生上述禁止的寫入。\n\n## AC-03\n\n前提與操作：取缺號的已成立舊單，記下場地與時段，執行首次列印。\n\n比對紙本及操作前後紀錄：已成立舊單首次列印缺號時顯示「未編號」，仍可列印且不得回填。場地與時段不變。\n\n查核 AC-03 操作期間的異動紀錄，確認未發生上述禁止的寫入。\n\n## AC-04\n\n前提與操作：取缺號的已成立舊單，記下場地與時段，重印同一筆。\n\n比對紙本及操作前後紀錄：已成立舊單缺號可重印，顯示「未編號」，不回填、不建立新案件，場地與時段維持原樣。\n\n查核 AC-04 操作期間的異動紀錄，確認未發生上述禁止的寫入。\n\n待決：執行前需取得測試資料、環境與查核寫入紀錄的權限。"
+    },
+    {
+      "path": "09_Operations/PLAN-PRINT.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              5,
+              5
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              6,
+              6
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              7,
+              7
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              8,
+              8
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              5,
+              5
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              5,
+              5
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              6,
+              6
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              7,
+              7
+            ],
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              8,
+              8
+            ],
+            [
+              "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          5,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md",
+              13,
+              13
+            ],
+            [
+              "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab",
+            "QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81"
+          ]
+        ]
+      ],
+      "sha256": "190edfc23963703e2e504d81b4f2a19b2520e1c50cb27e9f7ac68a90aa7607f0",
+      "body": "# 有條件交付\n\n開發 (1+4×2+3)/6 = 2.0 人日，測試 (0.5+4×1+1.5)/6 = 1.0 人日。合計 3.0 人日，非曆時。\n\nA (2027-01-04 至 01-08) 開發容量 5×0.3×0.8 = 1.2，缺 0.8 人日，不能拆包。\n\n建議 B (01-11 至 01-15) 開發容量 2.4，下一迭代 C (01-18 至 01-22) 測試容量 1.6。若核准、開發完成與環境就緒，最快 2027-01-22 交櫃台驗收，未指派也不保證公告前交付。\n\n僅適用不回填的顯示處理，變更須重估。"
+    }
+  ],
+  "reports": {
+    "validate": "973a950d241cbe06de22881856b6a3dfadb710c889cc3939f847586430e1acde",
+    "coverage": "0230fb7c262b81a25dea1980a96d461fa606b6577267a1654dfa01c794e50969",
+    "trace": "358476ee7733a986be259f5c714102947f92cddeac81430b2bbde4c99279b8c0",
+    "plan": "b35abdb46efde9303ee7e6e93e0e850fc2e13e297b089fe6f1135ba1b13e0a68"
+  },
+  "calls": {
+    "search": 3,
+    "read": 40,
+    "pm": 3,
+    "write_draft": 14,
+    "submit_grounding_review": 14,
+    "ask_clarification": 2,
+    "propose_decision": 2
+  },
+  "tool_errors": 0,
+  "cited": {
+    "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md": "c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc",
+    "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md": "628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5",
+    "01_Sources/Assets/CLARIFICATION-766a779de53dfc090a0294b6b628e93ba61277052cbb1e45b303c74b408cd164.md": "2c10240a9e9ff32098d3780d81d537c523d23bccb521fa03a2ac06841d63f899",
+    "01_Sources/Assets/CLARIFICATION-c41f2ad1d59f19e325d39a3da5aeec9a53647eb9de5769d26cb134062f3314a8.md": "2e11626bdd1f7c6aa23806547cbfc399d1335556a24672af8dbb0e3bc1d190dc",
+    "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md": "f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759",
+    "01_Sources/Evidence/EVD-B1.md": "3e3f9ba683f078949d3e1da306594d7bb1d3900acf7029c4654b4937912301a8",
+    "02_Domain/booking/CONTEXT.md": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877",
+    "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/openwiki/Receipt.md": "d7267fc79929ad678f71508ec2909f3facf988ad544fdbe12790f4ca00ce7e95",
+    "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/src/receipt.py": "18bee859dbfb3108236f6eaa5d0327ceabcb316c1ea44f8dcd7e133cce1ae4e3",
+    "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/tests/test_receipt.py": "69d82fc291ccadf7d0f14283b719b049ff149b200c7e1a5468c768fff97a6cb4",
+    "07_Decisions/QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81.md": "7eece468e03feaaf48820edffdc88ed435cb891719b02b32c563d0fda7ae4f9e",
+    "07_Decisions/QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab.md": "eab8017095a49e9a8bf51b87454f8bac5cdf51452b30588cf6219fe9eb103b54",
+    "04_Requirements/BRD-PRINT.md": "c98ebd6939f4ece6570b8226e88efd0cb8c903c360f98e3d8295380816780c83",
+    "04_Requirements/PRD-PRINT.md": "1f3eb39c82ac38a48aeb1b4ad99ed8a41ab4831e18e965b685bf4fcdb42f7db1",
+    "04_Requirements/REQ-PRINT.md": "f956aa0a683299b0e0c49dd57359a4527640d5bd82c033a46840c1ca7ae9c262",
+    "05_Backlog/PBI-DEV.md": "a257f219735c013414b0034e5997f4e63793852120ab4f19b26fca1f3ae4d2c8",
+    "05_Backlog/PBI-QA.md": "153606a3c3b18647809c11d00f212fbb516476825cae34451604b58b597b5cdc"
+  },
+  "questions": {
+    "07_Decisions/QUESTION-9c0f0227-118c-443d-bc6f-f1beffc69aab.md": {
+      "state": "resolved",
+      "sha256": "eab8017095a49e9a8bf51b87454f8bac5cdf51452b30588cf6219fe9eb103b54"
+    },
+    "07_Decisions/QUESTION-3dd932b8-a7ea-47e7-b2f1-884a113e4a81.md": {
+      "state": "resolved",
+      "sha256": "7eece468e03feaaf48820edffdc88ed435cb891719b02b32c563d0fda7ae4f9e"
+    }
+  },
+  "coverage": [
+    {
+      "acceptance_criteria": {
+        "PBI-DEV": {
+          "AC-01": [
+            "TC-PRINT"
+          ],
+          "AC-02": [
+            "TC-PRINT"
+          ],
+          "AC-03": [
+            "TC-PRINT"
+          ]
+        },
+        "PBI-QA": {
+          "AC-01": [
+            "TC-PRINT"
+          ],
+          "AC-02": [
+            "TC-PRINT"
+          ],
+          "AC-03": [
+            "TC-PRINT"
+          ]
+        }
+      },
+      "cases": [
+        "TC-PRINT"
+      ],
+      "current_pinned_passed_runs": [],
+      "design_freshness": {
+        "TC-PRINT": {
+          "issues": [],
+          "status": "current"
+        }
+      },
+      "gaps": [
+        "Work incomplete",
+        "Missing current-version test results",
+        "Not released"
+      ],
+      "historical_releases": [],
+      "missing_cases": [
+        "TC-PRINT"
+      ],
+      "passed_runs": [],
+      "pbis": [
+        "PBI-DEV",
+        "PBI-QA"
+      ],
+      "releases": [],
+      "requirement": "REQ-PRINT"
+    },
+    {
+      "acceptance_criteria": {
+        "PBI-DEV": {
+          "AC-01": [
+            "TC-PRINT"
+          ],
+          "AC-02": [
+            "TC-PRINT"
+          ],
+          "AC-03": [
+            "TC-PRINT"
+          ],
+          "AC-04": [
+            "TC-PRINT"
+          ]
+        },
+        "PBI-QA": {
+          "AC-01": [
+            "TC-PRINT"
+          ],
+          "AC-02": [
+            "TC-PRINT"
+          ],
+          "AC-03": [
+            "TC-PRINT"
+          ],
+          "AC-04": [
+            "TC-PRINT"
+          ]
+        }
+      },
+      "cases": [
+        "TC-PRINT"
+      ],
+      "current_pinned_passed_runs": [],
+      "design_freshness": {
+        "TC-PRINT": {
+          "issues": [],
+          "status": "current"
+        }
+      },
+      "gaps": [
+        "Work incomplete",
+        "Missing current-version test results",
+        "Not released"
+      ],
+      "historical_releases": [],
+      "missing_cases": [
+        "TC-PRINT"
+      ],
+      "passed_runs": [],
+      "pbis": [
+        "PBI-DEV",
+        "PBI-QA"
+      ],
+      "releases": [],
+      "requirement": "REQ-PRINT"
+    }
+  ],
+  "forecast": {
+    "as_of": "2027-01-03",
+    "caps": [
+      {
+        "capacity": 1.2000000000000002,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 1
+      },
+      {
+        "capacity": 1.2000000000000002,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 1
+      },
+      {
+        "capacity": 1.6,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 2
+      },
+      {
+        "capacity": 2.4000000000000004,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 2
+      },
+      {
+        "capacity": 1.6,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 3
+      },
+      {
+        "capacity": 2.4000000000000004,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 3
+      }
+    ],
+    "items": [
+      {
+        "assignment_status": "estimated_unassigned",
+        "delivery_status": "proposed",
+        "id": "PBI-DEV",
+        "original": 2.0,
+        "path": "05_Backlog/PBI-DEV.md",
+        "remaining": 2.0,
+        "sprint": null
+      },
+      {
+        "assignment_status": "estimated_unassigned",
+        "delivery_status": "proposed",
+        "id": "PBI-QA",
+        "original": 1.0,
+        "path": "05_Backlog/PBI-QA.md",
+        "remaining": 1.0,
+        "sprint": null
+      }
+    ],
+    "messages": [],
+    "periods": [
+      {
+        "end": "2027-01-08",
+        "goal": "A",
+        "sprint": 1,
+        "start": "2027-01-04"
+      },
+      {
+        "end": "2027-01-15",
+        "goal": "B",
+        "sprint": 2,
+        "start": "2027-01-11"
+      },
+      {
+        "end": "2027-01-22",
+        "goal": "C",
+        "sprint": 3,
+        "start": "2027-01-18"
+      }
+    ]
+  },
+  "gates": {
+    "setup": "pass",
+    "evidence": "pass",
+    "publication": "pass",
+    "adoption": "pass",
+    "conditional_plan": "pass",
+    "validation": "pass",
+    "design_coverage": "pass",
+    "native_capacity": "pass",
+    "range_analysis": "not_run",
+    "native_forecast": "pass",
+    "product": "not_run",
+    "uat": "not_run",
+    "autonomous_model": "not_run",
+    "independent_semantics": "not_run"
+  }
+}

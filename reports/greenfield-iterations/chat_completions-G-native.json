@@ -1,0 +1,137 @@
+{
+  "engine": "rust",
+  "exit_code": 0,
+  "forecast": {
+    "as_of": "2027-03-01",
+    "caps": [
+      {
+        "capacity": 6.8,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 1
+      },
+      {
+        "capacity": 6.8,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 1
+      },
+      {
+        "capacity": 20.4,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 1
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 2
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 2
+      },
+      {
+        "capacity": 19.38,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 2
+      },
+      {
+        "capacity": 7.14,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 3
+      },
+      {
+        "capacity": 7.14,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 3
+      },
+      {
+        "capacity": 21.42,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 3
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 4
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 4
+      },
+      {
+        "capacity": 19.38,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 4
+      }
+    ],
+    "items": [],
+    "messages": [],
+    "periods": [
+      {
+        "end": "2027-03-31",
+        "goal": "測試預設 2027-03",
+        "sprint": 1,
+        "start": "2027-03-02"
+      },
+      {
+        "end": "2027-04-30",
+        "goal": "測試預設 2027-04",
+        "sprint": 2,
+        "start": "2027-04-01"
+      },
+      {
+        "end": "2027-05-31",
+        "goal": "測試預設 2027-05",
+        "sprint": 3,
+        "start": "2027-05-01"
+      },
+      {
+        "end": "2027-06-28",
+        "goal": "測試預設 2027-06",
+        "sprint": 4,
+        "start": "2027-06-01"
+      }
+    ]
+  },
+  "generated_at": "2026-12-30T16:23:46Z",
+  "reports": [
+    {
+      "content": "---\nid: \"REPORT-PLAN\"\nlanguage: \"zh-TW\"\nplan_snapshot_sha256: \"35c817a750f5d880fbc036d9b4267f70a6fb7c1ef61cc5d1cda36bdcb4c49533\"\ntitle: \"人力與交付預測\"\ntype: \"report\"\nworkflow_status: \"forecast\"\n---\n\n# 人力與交付預測\n\n預測基準日：2027-03-01。已排程剩餘工作：0.00 人日。未排程已知工作：0.00 人日，另有 0 項未估算。完成與取消項目不占未來產能。\n\n> 尚無已排程未完成的PBI；以下Sprint與產能僅是配置，不構成交付計畫。未估算的工作量不是零。\n\nPeople工作日必須由Owner填入基準日之後的剩餘可用日；工具不猜測假日、已消耗工時，也不自動重排或提供達交機率。\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n| 1 | 2027-03-02 | 2027-03-31 | 測試預設 2027-03 |\n| 2 | 2027-04-01 | 2027-04-30 | 測試預設 2027-04 |\n| 3 | 2027-05-01 | 2027-05-31 | 測試預設 2027-05 |\n| 4 | 2027-06-01 | 2027-06-28 | 測試預設 2027-06 |\n\n| Sprint | Role | 剩餘需求人日 | 可用人日 | 餘額 | 狀態 |\n|---|---|---:|---:|---:|---|\n| 1 | 測試 | 0.00 | 6.80 | 6.80 | 容量內 |\n| 1 | 產品分析 | 0.00 | 6.80 | 6.80 | 容量內 |\n| 1 | 開發 | 0.00 | 20.40 | 20.40 | 容量內 |\n| 2 | 測試 | 0.00 | 6.46 | 6.46 | 容量內 |\n| 2 | 產品分析 | 0.00 | 6.46 | 6.46 | 容量內 |\n| 2 | 開發 | 0.00 | 19.38 | 19.38 | 容量內 |\n| 3 | 測試 | 0.00 | 7.14 | 7.14 | 容量內 |\n| 3 | 產品分析 | 0.00 | 7.14 | 7.14 | 容量內 |\n| 3 | 開發 | 0.00 | 21.42 | 21.42 | 容量內 |\n| 4 | 測試 | 0.00 | 6.46 | 6.46 | 容量內 |\n| 4 | 產品分析 | 0.00 | 6.46 | 6.46 | 容量內 |\n| 4 | 開發 | 0.00 | 19.38 | 19.38 | 容量內 |\n\n## 項目預測\n\n| PBI | 執行狀態 | 原始估算人日 | 剩餘人日 | Sprint |\n|---|---|---:|---:|---|\n\n## 相依及外部等待\n\n未發現本工具可檢查的相依衝突。外部承諾仍需確認。\n\n## 決策\n\n超載可透過拆分、移期、調整範圍或可用投入處理；等待外部窗口通常無法靠增加人數消除。保留前次預測，記錄決策後重算。\n",
+      "path": "06_Delivery/Plan-Report.md",
+      "sha256": "465450d85954d59d2fdcd6e7871a4867ac0c72555ad03beaf7ab6d7c1cfb346c"
+    }
+  ],
+  "stderr": "",
+  "stdout": "$OUT/vault/06_Delivery/Plan-Report.md\n",
+  "successful": true,
+  "totals": {
+    "known_remaining": 0.0,
+    "pending_items": 0,
+    "total_remaining": 0.0
+  }
+}

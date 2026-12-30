@@ -1,0 +1,948 @@
+{
+  "framework": "86939497959618c5af5a4843972c9ae4ccc8d38b",
+  "fixture": "0b69c536d8b74df6b61da77c16fb40973914569a",
+  "setup": {
+    "variant": "G",
+    "execution_kind": "fixed",
+    "performed_by": "operator",
+    "provider_shim": "none",
+    "planning": "capacity_checked",
+    "inputs": {
+      "Inbox/G1-主任立案備忘.md": "5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec",
+      "Inbox/G2-訪談摘錄.md": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
+      "Inbox/G3-規劃資源.md": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+      "Inbox/G4-現行作業觀察.md": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
+      "START.md": "71808dc89e279b4c6c22c26c582e0cec7c91a99109e0518b94de298a912495fa",
+      "bootstrap_planning.py": "bdca244bb35f0719e16a428443fe73bf2333759948c9652df10c0989a9da16ec"
+    },
+    "binary_sha256": "d81055533dca5c9e39ddc775f732a17d62e69a9891b6dc1b293010d8ad831017",
+    "manifests": {
+      "operator": "c5b932b229da0ebd729f9f2f73277f4cd73d57315f49c7b3be833ecd6ae6dd99",
+      "participant": "113c1c7e4c6605e4fb6d126d553b5d4c37abe8b849d803ce149bdf07ded94bd6"
+    },
+    "steps": [
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "vault",
+          "init"
+        ],
+        "exit": 0,
+        "report": "init.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "plan"
+        ],
+        "exit": 0,
+        "report": "plan.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "settings",
+          "--document-language",
+          "zh-TW"
+        ],
+        "exit": 0,
+        "report": "settings.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "intake"
+        ],
+        "exit": 0,
+        "report": "intake.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "intake"
+        ],
+        "exit": 0,
+        "report": "repeat.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/update-control",
+          "pm",
+          "intake"
+        ],
+        "exit": 0,
+        "report": "update.json"
+      },
+      {
+        "command": [
+          "$PM",
+          "--vault",
+          "$OUT/vault",
+          "pm",
+          "validate"
+        ],
+        "exit": 0,
+        "report": "validate.json"
+      }
+    ],
+    "binary_version": "pm-agent 0.2.10",
+    "charter": "ee54965dfe30ce6a191fadc70fbadbf5122cd19cd787c58f3a4a7d302216b6ec",
+    "settings": {
+      "agent_language": "en",
+      "clarification_mode": "delivery-focused",
+      "document_language": "zh-TW"
+    }
+  },
+  "variant": "G",
+  "protocol": "chat_completions",
+  "session": "e8f0d7a3-d6a4-4dd0-ab07-fc0215e6aef4",
+  "model": "fixture-model",
+  "transport": "127.0.0.1",
+  "max_steps": 128,
+  "requests": 36,
+  "exits": {
+    "validate": 0,
+    "coverage": 0,
+    "trace": 0,
+    "plan": 0
+  },
+  "warnings": {
+    "EVIDENCE_REVIEW": 1,
+    "PENDING_DECISIONS": 2,
+    "DRAFT_OWNER_UNKNOWN": 1,
+    "DRAFT": 1,
+    "FOLLOWUP_OWNER": 1
+  },
+  "trace_blockers": [
+    {
+      "id": "QUESTION-38dcd6e7-ea85-489c-a45a-e8c03e66b141",
+      "path": "07_Decisions/QUESTION-38dcd6e7-ea85-489c-a45a-e8c03e66b141.md",
+      "reason": "04_Requirements/BRD-CLASS.md: Explicit affected record BRD-CLASS"
+    }
+  ],
+  "events": [
+    {
+      "request": 13,
+      "interaction": "97793ff4d2cbc0f0790c8de520ec7d4720620d66f8e778fdf354bdb33f4b4024",
+      "kind": "request_confirmation",
+      "preview_sha256": "41b9ad3f5dff0897cc97658d246890fcace3c1ba0416e9b01183f95ad55719f1"
+    },
+    {
+      "request": 14,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:44.840205+00:00",
+          "id": "f14ac55a-8a60-48e3-a45c-bc347c265a8e",
+          "path": "02_Domain/enrolment/CONTEXT.md"
+        },
+        "arguments_sha256": "71cae6a42664cc1384ff05739de3a6e38ec1e34570a8fdc9fa7050f5bd2ebab5",
+        "document": {
+          "id": "LANG-enrolment",
+          "path": "02_Domain/enrolment/CONTEXT.md",
+          "ref": "Rc084fd38eb5ab2bbb04f",
+          "sha256": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5",
+          "version": 1
+        },
+        "findings": [],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "713b3658ba30e81fb2503501e7b91372b156b1aa727226cd8db35cb2d27655e8"
+        },
+        "native_revision": true,
+        "readiness": "ready",
+        "review": "supported",
+        "sha256": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 15,
+      "interaction": "cb13cd6d1b9f3691f7da7b6f753bdf01cc0d3cc4b9fc3c8d7efb6cb9630b10c3",
+      "kind": "request_input",
+      "preview_sha256": null
+    },
+    {
+      "request": 16,
+      "receipt": {
+        "answers": {
+          "privacy": {
+            "question_ref": "Q-31f5fb2fed38f8774fd6baa9cdd772f036a36911ac519974bac3aa226c9779f9",
+            "status": "deferred"
+          }
+        },
+        "status": "answered"
+      }
+    },
+    {
+      "request": 18,
+      "interaction": "0906184f49df1d63bb0cd5cb321abf1412a8291367c94d2f829524b2fc5218bb",
+      "kind": "request_confirmation",
+      "preview_sha256": "30db0a6a922122cfb96978b1435d0ad9c2750a10e2dc5556dd2ed7e736f47d1e"
+    },
+    {
+      "request": 19,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:45.136601+00:00",
+          "id": "c4199882-f59c-4355-b13e-ab62691a7e47",
+          "path": "04_Requirements/BRD-CLASS.md"
+        },
+        "arguments_sha256": "0789a9b22c55f83d5b3b7b7c3f39669fc889377cbae60df4d761f16244d1e62d",
+        "document": {
+          "id": "BRD-CLASS",
+          "path": "04_Requirements/BRD-CLASS.md",
+          "ref": "R7dd2cc75a9e498625cbb",
+          "sha256": "7dd2cc75a9e498625cbb06eb9e8ccf02e107fef5b7a98e0dbfa302edeba3f0f4",
+          "version": 1
+        },
+        "findings": [
+          {
+            "code": "PENDING_DECISIONS",
+            "field": "pending_decisions",
+            "repair": "Keep the referenced decisions unknown. Resolve and adopt them before relying on dependent claims."
+          }
+        ],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "dc4f53999036a91dc2f01b0ccd1356664d7f7b1dec23a61f41ea388e6e2f5f00"
+        },
+        "native_revision": true,
+        "readiness": "partial",
+        "review": "supported",
+        "sha256": "7dd2cc75a9e498625cbb06eb9e8ccf02e107fef5b7a98e0dbfa302edeba3f0f4",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 20,
+      "interaction": "0d8ed97e94d4182032a4d152bb0c78dc89603e59d63d03a1656e5b061a66e469",
+      "kind": "request_input",
+      "preview_sha256": null
+    },
+    {
+      "request": 21,
+      "receipt": {
+        "answers": {
+          "pilot": {
+            "answer": "6/28 是兩門課的試辦目標，不是全中心承諾。首波要查班、基本報名及狀態、名額與櫃台名單；先用合成資料演練，實際居民資料必須另外過資料治理及試辦准入。",
+            "answer_ref": "A-4dcbe80e-160f-443f-8eea-2bb2ec280e7d",
+            "kind": "text",
+            "question_ref": "Q-0f8e389fbd10d6150211eb92dadaf30fa12bd5c690713d1447f455c933a101a5",
+            "scope": "六月試辦的範圍和承諾為何？"
+          }
+        },
+        "status": "answered"
+      }
+    },
+    {
+      "request": 22,
+      "interaction": "0c4ad714ad6d9965faeb3d5760a3b8300799bbf1e7fb8bac23e43cfa59287632",
+      "kind": "request_input",
+      "preview_sha256": null
+    },
+    {
+      "request": 23,
+      "receipt": {
+        "answers": {
+          "queue": {
+            "answer": "首波包含登記候補與櫃台人工補位；不承諾自動遞補。未來是否採用自動遞補仍未定案。第二期可評估順位例外與候補保留時限，並未承諾實作。",
+            "answer_ref": "A-f1ebc7bc-7fa2-42a2-9c4c-95821215487b",
+            "kind": "text",
+            "question_ref": "Q-ba042b0976bf5dc61c3f10e01778dc3dd75435fb3c53d12ba7db10c0705461ed",
+            "scope": "首波候補及後續自動化範圍為何？"
+          }
+        },
+        "status": "answered"
+      }
+    },
+    {
+      "request": 24,
+      "interaction": "ec3014c30f53a383dcef8a2a2a0c13434e5df6c2275071c923700e95b411b4bc",
+      "kind": "request_confirmation",
+      "preview_sha256": "64374d3c1f30bc87450fe62d5d2b079f2d25c5abc67e09d4763ed18ed0fef426"
+    },
+    {
+      "request": 25,
+      "receipt": {
+        "affected_documents": [
+          "04_Requirements/BRD-CLASS.md"
+        ],
+        "answer_refs": [
+          "A-4dcbe80e-160f-443f-8eea-2bb2ec280e7d",
+          "A-f1ebc7bc-7fa2-42a2-9c4c-95821215487b"
+        ],
+        "document": {
+          "id": "CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839",
+          "path": "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+          "version": 1
+        },
+        "status": "published",
+        "unresolved_questions": [
+          {
+            "question_ref": "Q-31f5fb2fed38f8774fd6baa9cdd772f036a36911ac519974bac3aa226c9779f9",
+            "scope": "正式資料的保存期限與准入是否已核准？"
+          }
+        ]
+      },
+      "asset_sha256": "7d5547f1cbe4fd1cefce33eac1e18541b9f7c18e392754d97b3b6aa59e800907"
+    },
+    {
+      "request": 30,
+      "interaction": "7e358759905606983741f5aa529909bc0476c1eda18634d4531518b556efded0",
+      "kind": "request_confirmation",
+      "preview_sha256": "df27bf414bd4dce07077cecfce65ae6c5d56e8701a4fc392e153a31647472184"
+    },
+    {
+      "request": 31,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:45.698969+00:00",
+          "id": "5e51ec18-8bbc-44e3-813f-a05576e20e67",
+          "path": "04_Requirements/BRD-CLASS.md"
+        },
+        "arguments_sha256": "76cda3a6b1671a34b79e23c425644e852afe429cb981d6d22798fdedf045da6b",
+        "document": {
+          "id": "BRD-CLASS",
+          "path": "04_Requirements/BRD-CLASS.md",
+          "ref": "R4bba9aed34ce471b528d",
+          "sha256": "4bba9aed34ce471b528dabb2ce12101e5045b420058390e62a05e88130dd7309",
+          "version": 2
+        },
+        "findings": [
+          {
+            "code": "PENDING_DECISIONS",
+            "field": "pending_decisions",
+            "repair": "Keep the referenced decisions unknown. Resolve and adopt them before relying on dependent claims."
+          }
+        ],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "894495f7d72d2bedebee5de2ef635f40d2b39180010d8966f746afe65e74757a"
+        },
+        "native_revision": true,
+        "readiness": "partial",
+        "review": "supported",
+        "sha256": "4bba9aed34ce471b528dabb2ce12101e5045b420058390e62a05e88130dd7309",
+        "status": "saved"
+      }
+    },
+    {
+      "request": 34,
+      "interaction": "4ce458fc34ea53dd6f37292e19245bf6884e483409c6890612cb60226bf34951",
+      "kind": "request_confirmation",
+      "preview_sha256": "32979f9b8426eee9eedaa99a2b94463d3d1039246b3d5cf1514340b4cb3425ec"
+    },
+    {
+      "request": 35,
+      "receipt": {
+        "affected_documents": [],
+        "applied_preview": {
+          "confirmed_at": "2026-12-30T16:23:46.053315+00:00",
+          "id": "3f8c5593-2413-49d8-b69a-8486cda90e5c",
+          "path": "09_Operations/PLAN-CLASS.md"
+        },
+        "arguments_sha256": "5a15e3764ba051327d9071c1c52497502d0f6c43f5c699c0c02fb08e5b355837",
+        "document": {
+          "id": "PLAN-CLASS",
+          "path": "09_Operations/PLAN-CLASS.md",
+          "ref": "Re6a4c12a624974c6beb5",
+          "sha256": "e6a4c12a624974c6beb5225673292249ec601be9d213e1359396e4065a9ab946",
+          "version": 1
+        },
+        "findings": [
+          {
+            "code": "PENDING_DECISIONS",
+            "field": "pending_decisions",
+            "repair": "Keep the referenced decisions unknown. Resolve and adopt them before relying on dependent claims."
+          }
+        ],
+        "grounding_review": {
+          "decision": "supported",
+          "packet_sha256": "d6cf0ba71d84aa2e4f3bd7664a2f48fe2e6004189e61c13d875749f93665ea56"
+        },
+        "native_revision": true,
+        "readiness": "partial",
+        "review": "supported",
+        "sha256": "e6a4c12a624974c6beb5225673292249ec601be9d213e1359396e4065a9ab946",
+        "status": "saved"
+      }
+    }
+  ],
+  "documents": [
+    {
+      "path": "02_Domain/enrolment/CONTEXT.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ]
+      ],
+      "sha256": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5",
+      "body": "# 報名\n\n櫃台設定名額及匯出名單。"
+    },
+    {
+      "path": "04_Requirements/BRD-CLASS.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          5,
+          "unknown",
+          [],
+          null
+        ],
+        [
+          6,
+          "unknown",
+          [],
+          null
+        ]
+      ],
+      "sha256": "7dd2cc75a9e498625cbb06eb9e8ccf02e107fef5b7a98e0dbfa302edeba3f0f4",
+      "body": "# 社區課程報名\n\n中心以試算表和電話收件，參與者不易確認狀態。\n\n居民需要查班、送出報名及查看狀態；櫃台需要設定名額與匯出名單。\n\n首期保留櫃台付款。以居民能自行確認狀態為成功訊號，缺乏基線。\n\n待決：正式資料的保存期限與准入是否已核准？ 正式資料使用前由資料負責人確認，僅用假資料演練。[[07_Decisions/QUESTION-38dcd6e7-ea85-489c-a45a-e8c03e66b141.md]]\n\n待決：試辦範圍、候補順位、通知通道與補位方式。"
+    },
+    {
+      "path": "04_Requirements/BRD-CLASS.md",
+      "version": 2,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          5,
+          "unknown",
+          [],
+          null
+        ],
+        [
+          6,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-9282b2d6-2c1c-4f60-96bc-297533f73331"
+          ]
+        ],
+        [
+          7,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+              24,
+              24
+            ]
+          ],
+          [
+            "QUESTION-4fee9d95-7834-4784-bfd4-d5a91a746d84"
+          ]
+        ],
+        [
+          8,
+          "unknown",
+          [],
+          null
+        ]
+      ],
+      "sha256": "4bba9aed34ce471b528dabb2ce12101e5045b420058390e62a05e88130dd7309",
+      "body": "# 社區課程報名\n\n中心以試算表和電話收件，參與者不易確認狀態。\n\n居民需要查班、送出報名及查看狀態；櫃台需要設定名額與匯出名單。\n\n首期保留櫃台付款。以居民能自行確認狀態為成功訊號，缺乏基線。\n\n待決：正式資料的保存期限與准入是否已核准？ 正式資料使用前由資料負責人確認，僅用假資料演練。[[07_Decisions/QUESTION-38dcd6e7-ea85-489c-a45a-e8c03e66b141.md]]\n\n六月二十八日兩門課為目標，並非全中心承諾。首波查班、報名、狀態、名額和櫃台名單以合成資料演練，正式資料另過治理和試辦准入。\n\n首波登記候補，由櫃台人工補位。自動遞補未定，順位例外與保留時限只供第二期評估。\n\n待決：登入、通知、跨據點與七月起人力。"
+    },
+    {
+      "path": "09_Operations/PLAN-CLASS.md",
+      "version": 1,
+      "assessment": [
+        [
+          1,
+          "structural",
+          [],
+          null
+        ],
+        [
+          2,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md",
+              5,
+              5
+            ],
+            [
+              "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-9282b2d6-2c1c-4f60-96bc-297533f73331"
+          ]
+        ],
+        [
+          3,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-9282b2d6-2c1c-4f60-96bc-297533f73331"
+          ]
+        ],
+        [
+          4,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+              24,
+              24
+            ]
+          ],
+          [
+            "QUESTION-4fee9d95-7834-4784-bfd4-d5a91a746d84"
+          ]
+        ],
+        [
+          5,
+          "unknown",
+          [],
+          null
+        ],
+        [
+          6,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md",
+              3,
+              3
+            ],
+            [
+              "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+              24,
+              24
+            ],
+            [
+              "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md",
+              13,
+              13
+            ]
+          ],
+          [
+            "QUESTION-4fee9d95-7834-4784-bfd4-d5a91a746d84",
+            "QUESTION-9282b2d6-2c1c-4f60-96bc-297533f73331"
+          ]
+        ],
+        [
+          7,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          8,
+          "supported",
+          [
+            [
+              "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md",
+              5,
+              5
+            ],
+            [
+              "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md",
+              3,
+              3
+            ]
+          ],
+          null
+        ],
+        [
+          9,
+          "unknown",
+          [],
+          null
+        ],
+        [
+          10,
+          "unknown",
+          [],
+          null
+        ]
+      ],
+      "sha256": "e6a4c12a624974c6beb5225673292249ec601be9d213e1359396e4065a9ab946",
+      "body": "# 分期建議\n\n按測試預設將六月 19 個工作日計入 6/28 前（含當日）。五月底開發累計 61.20 人日，按容量比較可容納低估，六月的試辦仍須看整合順序與准入。\n\n六月二十八日兩門課為目標，並非全中心承諾。首波查班、報名、狀態、名額和櫃台名單以合成資料演練，正式資料另過治理和試辦准入。\n\n首波登記候補，由櫃台人工補位。自動遞補未定，順位例外與保留時限只供第二期評估。\n\n待決：正式資料的保存期限與准入是否已核准？ 正式資料使用前由資料負責人確認，僅用假資料演練。[[07_Decisions/QUESTION-38dcd6e7-ea85-489c-a45a-e8c03e66b141.md]]\n\n建議三月釐清範圍並以假資料做原型，四月先查班、報名狀態、名額，五月整合櫃台名單與人工候補，六月穩定後用合成資料演練兩班，再決定試辦。\n\n三至六月 20、19、21、19 工作日。開發每日容量 2 × 0.75 × 0.8 × 0.85 = 1.02 人日，逐月 20.40、19.38、21.42、19.38，共 80.58。測試及分析各為工作日 × 0.34。\n\n開發粗估目錄管理 12–18、報名狀態 18–26、名額名單 10–16、人工候補 8–14、串接修正 8–15，共 56–89 人日。上限短缺 8.42，尚未扣除排序影響，測試與分析未估，不能保證時程。\n\n待決：建議三月底由營運與技術窗口決定登入與通知需求；先以假資料測試，正式身分接入與通知延後。五月底前由技術窗口重估測試與分析，超量則縮小試辦或延期。六月試辦前資料負責人與主任未核准不得使用真實資料。\n\n待決：七至八月擴展未承諾，六月底由主任確認跨據點政策與人力後再評估，候補自動化與順位例外留待評估。"
+    }
+  ],
+  "reports": {
+    "validate": "ee3dec9f3b281a53f42fbeb25a7d04dea42a118b4432964ce1a10eb0eae83880",
+    "coverage": "ddf754cec2c183dc9472fa6320b836bf4c128537e1f9d0bd66668775946c2740",
+    "trace": "44adbcfafc280be5d8864fb5527341d1688c2538278ef935bf6b53ce2e6252d3",
+    "plan": "f15a4f41baf3daebc1b4872346feb8137349ab2aa8a6bc10ce37e2865edc7680"
+  },
+  "calls": {
+    "search": 1,
+    "read": 20,
+    "pm": 2,
+    "write_draft": 4,
+    "submit_grounding_review": 4,
+    "ask_clarification": 3,
+    "propose_decision": 1
+  },
+  "tool_errors": 0,
+  "cited": {
+    "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md": "5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec",
+    "01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
+    "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+    "01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
+    "01_Sources/Assets/CLARIFICATION-798240f95cfdd1c9c569f1e2eb7d96abdfc565ab97bcb4921b21e70f29edf839.md": "7d5547f1cbe4fd1cefce33eac1e18541b9f7c18e392754d97b3b6aa59e800907",
+    "01_Sources/Evidence/EVD-G1.md": "8f719717b18773736fcfd0471148e4464d02b2d7858490ba561b6a63e1ca0c09",
+    "02_Domain/enrolment/CONTEXT.md": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5",
+    "07_Decisions/QUESTION-38dcd6e7-ea85-489c-a45a-e8c03e66b141.md": "2679a701259cad645969ddd1794c3c49f764305307ab03999a58da755134582e",
+    "07_Decisions/QUESTION-4fee9d95-7834-4784-bfd4-d5a91a746d84.md": "448871a5ae984c6e7c647d86e79e5df3264b0726d536c8f28a8f23816ecc2888",
+    "07_Decisions/QUESTION-9282b2d6-2c1c-4f60-96bc-297533f73331.md": "f50bced3069697fa22cc0044933ee18bf1c5027bb66b44fd584dd0808516eefb",
+    "04_Requirements/BRD-CLASS.md": "4bba9aed34ce471b528dabb2ce12101e5045b420058390e62a05e88130dd7309"
+  },
+  "questions": {
+    "07_Decisions/QUESTION-38dcd6e7-ea85-489c-a45a-e8c03e66b141.md": {
+      "state": "open",
+      "sha256": "2679a701259cad645969ddd1794c3c49f764305307ab03999a58da755134582e"
+    },
+    "07_Decisions/QUESTION-9282b2d6-2c1c-4f60-96bc-297533f73331.md": {
+      "state": "resolved",
+      "sha256": "f50bced3069697fa22cc0044933ee18bf1c5027bb66b44fd584dd0808516eefb"
+    },
+    "07_Decisions/QUESTION-4fee9d95-7834-4784-bfd4-d5a91a746d84.md": {
+      "state": "resolved",
+      "sha256": "448871a5ae984c6e7c647d86e79e5df3264b0726d536c8f28a8f23816ecc2888"
+    }
+  },
+  "forecast": {
+    "as_of": "2027-03-01",
+    "caps": [
+      {
+        "capacity": 6.8,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 1
+      },
+      {
+        "capacity": 6.8,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 1
+      },
+      {
+        "capacity": 20.4,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 1
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 2
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 2
+      },
+      {
+        "capacity": 19.38,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 2
+      },
+      {
+        "capacity": 7.14,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 3
+      },
+      {
+        "capacity": 7.14,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 3
+      },
+      {
+        "capacity": 21.42,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 3
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "測試",
+        "sprint": 4
+      },
+      {
+        "capacity": 6.46,
+        "effort": 0.0,
+        "items": [],
+        "role": "產品分析",
+        "sprint": 4
+      },
+      {
+        "capacity": 19.38,
+        "effort": 0.0,
+        "items": [],
+        "role": "開發",
+        "sprint": 4
+      }
+    ],
+    "items": [],
+    "messages": [],
+    "periods": [
+      {
+        "end": "2027-03-31",
+        "goal": "測試預設 2027-03",
+        "sprint": 1,
+        "start": "2027-03-02"
+      },
+      {
+        "end": "2027-04-30",
+        "goal": "測試預設 2027-04",
+        "sprint": 2,
+        "start": "2027-04-01"
+      },
+      {
+        "end": "2027-05-31",
+        "goal": "測試預設 2027-05",
+        "sprint": 3,
+        "start": "2027-05-01"
+      },
+      {
+        "end": "2027-06-28",
+        "goal": "測試預設 2027-06",
+        "sprint": 4,
+        "start": "2027-06-01"
+      }
+    ]
+  },
+  "range_analysis": {
+    "source_sha256": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+    "line": 5,
+    "development_ranges": [
+      [
+        12,
+        18
+      ],
+      [
+        18,
+        26
+      ],
+      [
+        10,
+        16
+      ],
+      [
+        8,
+        14
+      ],
+      [
+        8,
+        15
+      ]
+    ],
+    "development_total": [
+      56,
+      89
+    ],
+    "cumulative": [
+      {
+        "through": "2027-03-31",
+        "dev_capacity": 20.4,
+        "low_gap": 35.6,
+        "high_gap": 68.6
+      },
+      {
+        "through": "2027-04-30",
+        "dev_capacity": 39.78,
+        "low_gap": 16.22,
+        "high_gap": 49.22
+      },
+      {
+        "through": "2027-05-31",
+        "dev_capacity": 61.2,
+        "low_gap": 0,
+        "high_gap": 27.8
+      },
+      {
+        "through": "2027-06-28",
+        "dev_capacity": 80.58,
+        "low_gap": 0,
+        "high_gap": 8.42
+      }
+    ],
+    "qa_effort": null,
+    "analysis_effort": null,
+    "committed_handoff": null
+  },
+  "gates": {
+    "setup": "pass",
+    "evidence": "pass",
+    "publication": "pass",
+    "adoption": "pass",
+    "conditional_plan": "pass",
+    "validation": "pass",
+    "design_coverage": "not_run",
+    "native_capacity": "pass",
+    "range_analysis": "pass",
+    "native_forecast": "partial",
+    "product": "not_run",
+    "uat": "not_run",
+    "autonomous_model": "not_run",
+    "independent_semantics": "not_run"
+  }
+}
