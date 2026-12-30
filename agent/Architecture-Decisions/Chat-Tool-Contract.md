@@ -38,6 +38,8 @@ For revision use the current target read as base_ref. Never cite the target as i
 
 Preflight type properties, lineage and AC-first TC mapping. Apply scoped policy including approved data safeguards. Report safe partial drafts with explicit dependent blocks. Unrelated validation failures do not veto a save. Review new and substantive revisions against pinned evidence in isolation, without author history or write tools. The reviewer maps units. Distinguish supported, revise_draft and needs_clarification from invalid review or transport failure. Return material findings to the author without opening questions. Skip redundant review for unchanged or purely operational status changes while enforcing policy. After required confirmation or requested preview, save atomically, record compact proof before enrichment and expose affected stale downstream documents without rewriting them.
 
+For BRD creation and revision, scoped review can preserve an explicit session deferral or the open remainder of a verified split. Require original support and an independently reviewed unknown unit linked to each current pinned Question. Derive `pending_decisions` at save. Report `PENDING_DECISIONS` as partial readiness. Audit broken BRD pins as errors. An open dependency grants no approval and cannot support dependent assertions. See [Grounding](../Grounding.md) for the line contract.
+
 ### ask_clarification
 
 `{"questions":[{"id":"reprint","header":"Reprint","question":"Allow reprinting with missing numbers?","options":[{"label":"No","description":"Fill gaps first"},{"label":"Yes","description":"Keep gaps"}]}]}` →

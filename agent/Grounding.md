@@ -31,6 +31,8 @@ The Author supplies `write_draft.citations` using pinned paths or a `source_ref`
 
 Every unresolved unit needs at least one finding. Each finding refers to exactly one such unit. The application attaches the candidate line. A verified answer is Published. Adoption pending continues until a current reviewed draft shows application of the decision (Reflected). Held Questions remain open. Continue independent work within those limits. Only actual confirmation satisfies a confirmation gate.
 
+In ordinary Chat, a new or revised BRD can retain a scoped, explicitly deferred Question. Cite its current read alongside original evidence. Put the exact open question or verified remainder on a separate unresolved line outside a visible wiki link to its exact Question path. The reviewer must classify that unit as `unknown` with empty evidence and no applied decision. Omit `pending_decisions` from author input. The application derives the pending pins and reports partial readiness.
+
 For a first BRD or conditional plan with deferred decisions, a supported review requires original evidence and an explicit `unknown` assessment. When a line links directly to a deferred Question, at least one line linked to that Question must be assessed as unknown. The diagnostic lists the linked candidate unit IDs. Separate mixed claims before resubmitting. A rationale alone cannot change a classification. Without an explicit mapping, the reviewer remains responsible for matching the unknown to the decision. The application never manufactures an unknown assessment or publishes an answer from the review.
 
 A supported review permits the existing draft writer to run after the packet is checked again for changes. Ordinary authorized drafts save automatically. Request `--preview-drafts` to inspect each proposal before saving.
@@ -39,7 +41,7 @@ For BRD, PRD, requirement, PBI, testcase, plan, delivery_plan, glossary, design 
 
 A `draft_unchanged` response creates no save receipt. A `draft_revalidation_required` response means matching text lacks current review proof in this session. Inspect the file and supporting evidence independently. Neither response approves manual edits. Recheck downstream freshness after an upstream change. Update each affected draft only when its own content or evidence changes. Computed `REPORT-PLAN` snapshots remain under `pm plan`.
 
-The application records the selected candidate line for each finding. A review requiring an operator decision supplies an actual question and material request in the project language. The runtime creates and surfaces a scoped Question for that draft, keeps downstream work pending, cancels remaining parallel calls and pauses. No answer, owner, date or approval is invented. The user can supply the answer or explicitly continue independent work through the existing clarification workflow.
+The application records the selected candidate line for each finding. A review requiring an operator decision supplies an actual question and material request in the project language. Ordinary Chat returns the finding to the author, who can ask a scoped Question or revise the draft. Legacy guided sessions can create a scoped Question and pause. No answer, owner, date or approval is invented. The user can supply the answer or explicitly continue independent work through the existing clarification workflow.
 
 ## Upgrading reviewer guidance
 

@@ -809,7 +809,11 @@ fn testcase_acceptance_parent(
 }
 
 pub(crate) fn provisional_target(meta: &Value, path: &str) -> bool {
-    matches!(meta["type"].as_str(), Some("plan" | "prd")) || standalone_discussion(meta, path)
+    matches!(meta["type"].as_str(), Some("plan" | "prd"))
+        || standalone_discussion(meta, path)
+        || (meta["type"] == "brd"
+            && meta["doc_status"] == "draft"
+            && path.starts_with("04_Requirements/"))
 }
 
 pub(crate) fn standalone_discussion(meta: &Value, path: &str) -> bool {
@@ -2264,6 +2268,20 @@ fn parse_for(
 
 // This is a write invariant. Historical review replay still checks the
 // original response against the original packet, without granting a new save.
+impl Packet {
+    pub(crate) fn bind_deferred_units(
+        &mut self,
+        w: &Workspace,
+        meta: &Value,
+        body: &str,
+        remainder: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
+        let text = QuestionText::parse(Some(w), &self.path, body)?;
+        self.plan_holds = deferred_units(self, meta, &text, None, Some(&remainder))?;
+        Ok(())
+    }
+}
+
 fn plan_holds(
     packet: &Packet,
     text: &QuestionText,
@@ -2331,11 +2349,18 @@ pub(crate) fn check_plan_holds(
     remainder: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
     let (meta, body) = parse_note(&packet.candidate)?;
-    if !standalone_discussion(&meta, &packet.path) || meta.get("pending_decisions").is_none() {
+    let held_brd = meta["type"] == "brd" && !packet.plan_holds.is_empty();
+    if !(held_brd || standalone_discussion(&meta, &packet.path))
+        || meta.get("pending_decisions").is_none()
+    {
         return Ok(());
     }
     let text = QuestionText::parse(Some(w), &packet.path, &body)?;
-    let holds = plan_holds(packet, &text, remainder)?;
+    let holds = if held_brd {
+        deferred_units(packet, &meta, &text, None, Some(&remainder))?
+    } else {
+        plan_holds(packet, &text, remainder)?
+    };
     ensure!(
         missing_unknown(&holds, review).is_empty(),
         "Retain each held decision on its own unknown line. Include the exact outstanding scope outside its visible Question link."
@@ -2704,7 +2729,10 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
     let first = packet.first_discussion() && matches!(review.decision, Decision::Supported);
     let independent =
         standalone && packet.resolved_answers.is_empty() && !packet.plan_holds.is_empty();
-    if first || independent {
+    let deferred_brd = metadata["type"] == "brd"
+        && !packet.plan_holds.is_empty()
+        && matches!(review.decision, Decision::Supported);
+    if first || independent || deferred_brd {
         ensure!(
             review
                 .assessments
@@ -2872,6 +2900,7 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
                             policy
                         ) || !provisional
                             || !first
+                                && !deferred_brd
                                 && !standalone
                                 && !discussion_pair(&metadata, &packet.path)
                                 && metadata["type"].as_str().and_then(design_parent).is_none()
@@ -3177,7 +3206,7 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
             .plan_holds
             .iter()
             .all(|h| h.require_empty_evidence_per_unit);
-    if standalone && !packet.plan_holds.is_empty() && !author_revision {
+    if (standalone || deferred_brd) && !packet.plan_holds.is_empty() && !author_revision {
         let missing = missing_unknown(&packet.plan_holds, &review);
         if !missing.is_empty() {
             return Err(ContractConflict::HeldPlan(missing).into());

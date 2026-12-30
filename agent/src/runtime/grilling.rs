@@ -624,6 +624,10 @@ impl Session {
 impl PlanQuestions for Session {
     fn unanswered(&self, d: &Document) -> bool {
         d.metadata["session_id"] == self.id
+            && (!self.is_chat()
+                || self
+                    .private_answer(d)
+                    .is_some_and(|(_, a)| a["kind"] == "deferred"))
             && d.metadata["workflow_status"] == "open"
             && d.metadata["answer_path"].is_null()
             && self
@@ -647,26 +651,43 @@ impl PlanQuestions for Session {
 impl Session {
     // Check the actual pending set again on all provisional paths, including
     // Reviewer re-entry, preview confirmation and the final write.
-    pub(super) fn verify_split_dependencies(
+    pub(super) fn bind_pending_dependencies(
         &self,
         w: &Workspace,
-        packet: &grounding::Packet,
+        packet: &mut grounding::Packet,
         citations: &Value,
     ) -> Result<()> {
-        let (meta, _) = parse_note(&packet.candidate)?;
+        let (meta, body) = parse_note(&packet.candidate)?;
         if !matches!(meta["type"].as_str(), Some("brd" | "delivery_plan")) {
             return Ok(());
         }
+        let deferred = self.is_chat() && meta["type"] == "brd";
         for row in meta["pending_decisions"].as_array().into_iter().flatten() {
             let path = format!("07_Decisions/{}.md", tools::string(row, "id")?);
+            let q = records::read(w, &path)?;
+            if deferred {
+                ensure!(
+                    citations.as_array().is_some_and(|pins| pins
+                        .iter()
+                        .any(|p| p["path"] == path && p["sha256"] == q.hash)),
+                    "Read and cite the current pending Question {path}"
+                );
+            }
             if let Some(split) = self.phase.split(&path) {
-                let q = records::read(w, &path)?;
                 ensure!(
                     self.pinned_sibling(w, &q, citations.as_array().context("Missing citations")?),
                     "Pin the verified partial decision {} for the held remainder of {path}",
                     split.path()
                 );
+            } else if deferred {
+                ensure!(
+                    self.unanswered(&q),
+                    "An explicit deferral of the current Question is required: {path}"
+                );
             }
+        }
+        if deferred {
+            packet.bind_deferred_units(w, &meta, &body, |p| self.held_remainder(p))?;
         }
         Ok(())
     }

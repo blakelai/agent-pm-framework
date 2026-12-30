@@ -420,7 +420,6 @@ pub(super) fn report_readiness(
     // when preflight describes downstream readiness on an unchanged save.
     let mut readiness = feedback.unwrap_or_else(|| json!({}));
     if let Ok(d) = crate::records::parse_document(&packet.path, &packet.candidate)
-        && matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
         && let Ok(records) = crate::records::Records::for_edit(w)
     {
         let gaps = crate::validation::draft_gaps(&records, &d);

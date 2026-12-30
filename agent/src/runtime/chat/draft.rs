@@ -29,7 +29,13 @@ impl Session {
             Some(&base.sha256)
         };
         let (mut meta, body) = parse_note(tools::string(wire, "content")?)?;
-        for k in ["version", "approved", "confirmed_at", "confirmed_by"] {
+        for k in [
+            "version",
+            "approved",
+            "confirmed_at",
+            "confirmed_by",
+            "pending_decisions",
+        ] {
             ensure!(meta.get(k).is_none(), "Omit managed property {k}")
         }
         let mut ranges = BTreeMap::new();

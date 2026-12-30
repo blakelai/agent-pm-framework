@@ -2926,7 +2926,7 @@ impl Runtime {
             if identity.1 == "testcase" {
                 session.bind_reviewed_criteria(w, &mut packet)?;
             }
-            session.verify_split_dependencies(w, &packet, &args["citations"])?;
+            session.bind_pending_dependencies(w, &mut packet, &args["citations"])?;
             Ok(packet)
         }
     }

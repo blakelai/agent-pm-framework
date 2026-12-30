@@ -972,17 +972,144 @@ async fn ordinary_chat_expected_only_is_bound_to_one_pbi() {
 }
 
 #[tokio::test]
+async fn ordinary_chat_brd_requires_current_scoped_deferral() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for mode in ["none", "unrelated", "text", "changed", "stale"] {
+            let (_dir, w) = fixture();
+            let brd = "04_Requirements/BRD-CLASS.md";
+            let src = "01_Sources/Assets/rehearsal.md";
+            let fact = "Use synthetic data for rehearsal.";
+            atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+            let reply =
+                |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+            let done = || fixture_reply(&protocol, "done", vec![]);
+            let affected = if mode == "unrelated" {
+                "04_Requirements/BRD-OTHER.md"
+            } else {
+                brd
+            };
+            let (url, q, _, server) = server(vec![]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            if mode != "none" {
+                q.lock().unwrap().push_back(reply("ask_clarification",json!({"questions":[{"id":"q","header":"Access","question":"Allow access?","affected":[affected]}]})));
+            }
+            q.lock().unwrap().push_back(done());
+            let _ = json_chat(&w)
+                .arg("Prepare a discussion draft")
+                .output()
+                .await
+                .unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let mut sources = vec![src.to_owned()];
+            let mut body = format!("# Discussion\n\n{fact}");
+            if mode != "none" {
+                let path = load().questions[0].path.clone();
+                let input = if mode == "text" {
+                    json!({"action":"text","question":path,"text":"/defer"})
+                } else {
+                    json!({"action":"defer","question":path})
+                };
+                assert!(
+                    respond(&w, &id, input)
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                if mode == "changed" {
+                    atomic_write(
+                        &w.path(&path).unwrap(),
+                        format!("{}\n", w.read(&path).unwrap()).as_bytes(),
+                    )
+                    .unwrap();
+                }
+                if mode != "unrelated" {
+                    body.push_str(&format!("\n\nAllow access? Pending. [[{path}]]"));
+                    sources.push(path);
+                }
+            }
+            for path in &sources {
+                q.lock()
+                    .unwrap()
+                    .push_back(reply("read", json!({"target":path})));
+            }
+            q.lock().unwrap().push_back(done());
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Read current sources"])
+                .output()
+                .await
+                .unwrap();
+            let pins=chat_receipts(&load()).iter().filter(|v|v["source_ref"].is_string()).map(|v|json!({"source_ref":v["source_ref"],"start_line":1,"end_line":v["range"]["end_line"]})).collect::<Vec<_>>();
+            assert_eq!(pins.len(), sources.len());
+            if mode == "stale" {
+                atomic_write(
+                    &w.path(&sources[1]).unwrap(),
+                    format!("{}\n", w.read(&sources[1]).unwrap()).as_bytes(),
+                )
+                .unwrap();
+            }
+            let content=note(json!({"id":"BRD-CLASS","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion"}),&body).unwrap();
+            q.lock().unwrap().push_back(reply(
+                "write_draft",
+                json!({"target":brd,"base_ref":null,"content":content,"citations":pins}),
+            ));
+            let independent = matches!(mode, "none" | "unrelated");
+            if independent {
+                q.lock().unwrap().push_back(reply("submit_grounding_review",json!({"decision":"supported","checked_sources":sources,"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""})));
+            }
+            q.lock().unwrap().push_back(done());
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Save the discussion draft"])
+                .output()
+                .await
+                .unwrap();
+            if load().draft_preview.is_some() {
+                assert!(independent);
+                let _ = respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap();
+            }
+            let result = chat_receipts(&load()).pop().unwrap();
+            assert_eq!(
+                result["status"],
+                if independent { "saved" } else { "rejected" },
+                "{mode} {result}"
+            );
+            assert_eq!(w.path(brd).unwrap().exists(), independent);
+            if independent {
+                assert!(
+                    workspace::parse_note(&w.read(brd).unwrap())
+                        .unwrap()
+                        .0
+                        .get("pending_decisions")
+                        .is_none()
+                );
+            } else {
+                let reason = result["findings"][0]["reason"].as_str().unwrap();
+                assert!(
+                    reason.contains(if mode == "stale" {
+                        "Stale reference"
+                    } else {
+                        "explicit deferral"
+                    }),
+                    "{mode} {reason}"
+                );
+            }
+            server.abort()
+        }
+    }
+}
+
+#[tokio::test]
 async fn ordinary_chat_conditional_plan_requires_pending_pins() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         let (_dir, w) = fixture();
         let brd = "04_Requirements/BRD-CLASS.md";
         let plan = "09_Operations/PLAN-CLASS.md";
-        let mut m = json!({"id":"BRD-CLASS","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion","version":1});
-        atomic_write(
-            &w.path(brd).unwrap(),
-            note(m.clone(), "# Discussion").unwrap().as_bytes(),
-        )
-        .unwrap();
         let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
         let done = || fixture_reply(&protocol, "done", vec![]);
         let titles = ["Automatic waitlist?", "Delivery order?"];
@@ -1012,28 +1139,137 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 .await
                 .unwrap();
         }
-        m["pending_decisions"]=json!(paths.iter().zip(titles).map(|(p,t)|json!({"id":workspace::parse_note(&w.read(p).unwrap()).unwrap().0["id"],"question":t,"question_sha256":hash(w.read(p).unwrap().as_bytes()),"affected_path":brd})).collect::<Vec<_>>());
-        atomic_write(
-            &w.path(brd).unwrap(),
-            note(m, "# Discussion").unwrap().as_bytes(),
-        )
-        .unwrap();
         let fact = "Use synthetic data for rehearsal.";
         let src = "01_Sources/Assets/rehearsal.md";
         atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
-        let sources = [src, brd, &paths[0], &paths[1]];
-        for p in sources {
+        for p in [src, &paths[0], &paths[1]] {
             q.lock()
                 .unwrap()
-                .push_back(reply("read", json!({"target":p})))
+                .push_back(reply("read", json!({"target":p})));
         }
         q.lock().unwrap().push_back(done());
         let _ = json_chat(&w)
-            .args(["--session", &id, "read"])
+            .args(["--session", &id, "Read evidence and open questions"])
             .output()
             .await
             .unwrap();
-        let citations=chat_receipts(&load()).iter().filter(|v|v["source_ref"].is_string()).map(|v|json!({"source_ref":v["source_ref"],"start_line":1,"end_line":v["range"]["end_line"]})).collect::<Vec<_>>();
+        let pins = || {
+            chat_receipts(&load()).iter().filter(|v|v["source_ref"].is_string()).map(|v|json!({"source_ref":v["source_ref"],"start_line":1,"end_line":v["range"]["end_line"]})).collect::<Vec<_>>()
+        };
+        let citations = pins();
+        let meta = json!({"id":"BRD-CLASS","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion"});
+        let mut base = Value::Null;
+        for mode in [
+            "missing",
+            "invented",
+            "unlinked",
+            "fabricated",
+            "first",
+            "revision",
+        ] {
+            let mut m = meta.clone();
+            if mode == "invented" {
+                m["pending_decisions"] = json!([]);
+            }
+            let detail = if mode == "revision" {
+                "Rehearsal only."
+            } else if mode == "fabricated" {
+                "Approved."
+            } else {
+                "Pending."
+            };
+            let mut body = format!(
+                "# Discussion\n\n{fact}\n\nAutomatic waitlist? {detail} [[{}]]\n\nDelivery order? Pending. [[{}]]",
+                paths[0], paths[1]
+            );
+            if mode == "unlinked" {
+                body = body.replace(&format!("[[{}]]", paths[1]), "");
+            }
+            let content = note(m, &body).unwrap();
+            let valid = matches!(mode, "first" | "revision");
+            q.lock().unwrap().push_back(reply("write_draft",json!({"target":brd,"base_ref":base,"content":content,"citations":&citations[..if mode=="missing"{2}else{3}]})));
+            if valid || mode == "fabricated" {
+                let mut review = json!({"decision":"supported","checked_sources":[src,paths[0],paths[1]],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+                for unit in if valid { vec![3, 4] } else { vec![4] } {
+                    review["assessments"][unit - 1] = json!({"unit_id":unit,"classification":"unknown","rationale":"Open.","evidence":[]});
+                }
+                q.lock()
+                    .unwrap()
+                    .push_back(reply("submit_grounding_review", review));
+            }
+            if mode != "fabricated" {
+                q.lock().unwrap().push_back(done());
+            }
+            let _ = json_chat(&w)
+                .args(["--session", &id, "--preview-drafts", mode])
+                .output()
+                .await
+                .unwrap();
+            if mode == "fabricated" {
+                let last = chat_receipts(&load()).pop().unwrap();
+                assert_eq!(last["code"], "review_failed", "{last}");
+                assert!(
+                    last["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("linked scope units [3]")
+                );
+                assert!(!w.path(brd).unwrap().exists());
+                continue;
+            }
+            if !valid {
+                assert_eq!(
+                    chat_receipts(&load()).last().unwrap()["status"],
+                    "rejected",
+                    "{mode}"
+                );
+                assert!(!w.path(brd).unwrap().exists());
+                continue;
+            }
+            assert!(
+                load().draft_preview.is_some(),
+                "{mode}: {:?}",
+                chat_receipts(&load()).last()
+            );
+            let _ = respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap();
+            let result = chat_receipts(&load()).pop().unwrap();
+            assert_eq!(result["status"], "saved", "{mode} {result}");
+            assert_eq!(result["readiness"], "partial");
+            assert!(
+                result["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["code"] == "PENDING_DECISIONS")
+            );
+            let saved = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+            assert_eq!(saved["version"], if mode == "first" { 1 } else { 2 });
+            for path in &paths {
+                assert!(
+                    saved["pending_decisions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row["affected_path"] == brd
+                            && row["question_sha256"] == hash(w.read(path).unwrap().as_bytes()))
+                );
+            }
+            q.lock()
+                .unwrap()
+                .extend([reply("read", json!({"target":brd})), done()]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Read current BRD"])
+                .output()
+                .await
+                .unwrap();
+            base = pins().pop().unwrap()["source_ref"].clone();
+        }
+        let sources = [src, brd, &paths[0], &paths[1]];
+        let mut citations = citations;
+        citations.insert(1, pins().pop().unwrap());
         for mode in ["missing", "assigned", "conditional"] {
             let mut meta = json!({"id":"PLAN-CLASS","title":"Discussion","type":"delivery_plan","language":w.language().unwrap(),"doc_status":"draft","parents":[brd],"advisory_only":true});
             if mode == "assigned" {
@@ -1064,6 +1300,16 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                     .unwrap();
             }
             let result = chat_receipts(&load()).pop().unwrap();
+            if mode == "conditional" {
+                assert_eq!(result["readiness"], "partial");
+                assert!(
+                    result["findings"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v["code"] == "PENDING_DECISIONS")
+                );
+            }
             assert_eq!(
                 result["status"],
                 if mode == "conditional" {
@@ -1074,6 +1320,20 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 "{mode} {result}"
             );
         }
+        let audit = || {
+            pm_agent::validation::inspect(&w)
+                .unwrap()
+                .into_iter()
+                .filter(|f| f.code == "PENDING_DECISIONS" && f.file == brd)
+                .map(|f| f.level)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(audit(), vec!["WARN"]);
+        // Simulate corruption after save, leaving the original citation intact.
+        let (mut m, b) = workspace::parse_note(&w.read(brd).unwrap()).unwrap();
+        m["pending_decisions"][0]["question_sha256"] = json!("forged");
+        atomic_write(&w.path(brd).unwrap(), note(m, &b).unwrap().as_bytes()).unwrap();
+        assert_eq!(audit(), vec!["ERROR"]);
         assert_eq!(
             workspace::parse_note(&w.read(plan).unwrap()).unwrap().0["pending_decisions"]
                 .as_array()

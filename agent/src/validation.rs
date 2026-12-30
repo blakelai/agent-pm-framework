@@ -466,6 +466,7 @@ pub(crate) fn glossary_pinned(doc: &Document, pins: &[Value]) -> Result<bool> {
 pub(crate) enum DraftField {
     Contexts,
     Evidence,
+    PendingDecisions,
 }
 
 #[derive(Serialize)]
@@ -479,6 +480,12 @@ pub(crate) struct DraftGap {
 // chain deliberately returns an empty slice from evidence_links.
 pub(crate) fn draft_gaps(records: &Records, d: &Document) -> Vec<DraftGap> {
     let mut gaps = vec![];
+    if d.metadata["pending_decisions"]
+        .as_array()
+        .is_some_and(|p| !p.is_empty())
+    {
+        gaps.push(DraftGap {code:"PENDING_DECISIONS",field:DraftField::PendingDecisions,repair:"Keep the referenced decisions unknown. Resolve and adopt them before relying on dependent claims.".into()});
+    }
     if !matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
         return gaps;
     }
@@ -1000,6 +1007,44 @@ fn provisional_ownership_draft(d: &Document) -> bool {
             && records::positive_version(m).is_ok()
     }
 }
+// A pending reference describes an open dependency, never an answer.
+// Audit direct BRD pins separately from inherited downstream dependencies.
+fn pending_brd(records: &Records, d: &Document) -> Result<()> {
+    let m = &d.metadata;
+    let rows = m["pending_decisions"]
+        .as_array()
+        .context("Expected pending Question references")?;
+    ensure!(
+        !rows.is_empty() && m["doc_status"] == "draft",
+        "Expected a provisional BRD"
+    );
+    let targets = BTreeSet::from([d.path.clone()]);
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        let id = records::string(row, "id")?;
+        let q = records.by_id(&id)?;
+        ensure!(
+            seen.insert(id.clone())
+                && q.kind == "question"
+                && q.path == format!("07_Decisions/{id}.md")
+                && row["affected_path"] == d.path
+                && m["sources"].as_array().is_some_and(|pins| pins
+                    .iter()
+                    .any(|p| p["resource"] == q.path && p["sha256"] == row["question_sha256"])),
+            "Invalid or missing pending Question pin for {id}"
+        );
+        ensure!(
+            q.hash == row["question_sha256"]
+                && q.title == row["question"]
+                && q.metadata["workflow_status"] == "open"
+                && crate::clarification::affected_for_work(records, q, &targets)?
+                    .contains_key(&d.path),
+            "Pending Question {id} changed or no longer affects this BRD. Review the current decision and revise the draft."
+        );
+    }
+    Ok(())
+}
+
 fn inspect_record(
     records: &Records,
     usage: ProofUse,
@@ -1011,6 +1056,14 @@ fn inspect_record(
 ) {
     let m = &d.metadata;
     let kind = d.kind.as_str();
+    if m.get("pending_decisions").is_some()
+        && (kind != "brd"
+            || findings
+                .check("PENDING_DECISIONS", &d.path, pending_brd(records, d))
+                .is_some())
+    {
+        findings.warn("PENDING_DECISIONS",&d.path,"Dependent claims remain provisional until the referenced decisions are resolved and adopted.");
+    }
     if kind == crate::reviews::KIND
         && findings
             .check(
