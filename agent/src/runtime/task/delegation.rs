@@ -48,15 +48,6 @@ pub(in crate::runtime) fn specs() -> [ToolSpec; 2] {
 }
 
 impl Delegation {
-    pub(in crate::runtime) fn protects_pbi(&self, path: &str, meta: &Value) -> bool {
-        self.coverage_pbis
-            .iter()
-            .any(|p| p.path == path || meta["id"] == p.id)
-            || (meta["type"] == "pbi"
-                && self.outcomes.iter().any(|k| k == "testcase")
-                && !self.outcomes.iter().any(|k| k == "pbi"))
-    }
-
     pub(super) fn order(&self) -> Vec<&'static str> {
         self.outcomes
             .iter()
@@ -66,6 +57,25 @@ impl Delegation {
 }
 
 impl Session {
+    pub(in crate::runtime) fn protects_pbi(&self, path: &str, meta: &Value) -> bool {
+        let Some(plan) = &self.delegation else {
+            // A refused or omitted binding cannot enable edits before pinning.
+            return meta["type"] == "pbi"
+                && self
+                    .chat_objective
+                    .and_then(|i| self.history.get(i))
+                    .and_then(user_text)
+                    .and_then(workflow::requested)
+                    .is_some_and(|kinds| kinds == ["testcase"]);
+        };
+        plan.coverage_pbis
+            .iter()
+            .any(|p| p.path == path || meta["id"] == p.id)
+            || (meta["type"] == "pbi"
+                && plan.outcomes.iter().any(|k| k == "testcase")
+                && !plan.outcomes.iter().any(|k| k == "pbi"))
+    }
+
     pub(in crate::runtime) fn available_during_task(&self, name: &str) -> bool {
         !self.delegation.as_ref().is_some_and(|p| p.aside) || Self::task_read(name)
     }
@@ -101,9 +111,17 @@ impl Session {
         );
         if name == "create_task" {
             let input = user_text(&self.history[index]).context("Missing user input")?;
+            let outcomes: Vec<String> = serde_json::from_value(args["outcomes"].clone())?;
+            let ids = serde_json::from_value::<Option<Vec<String>>>(args["coverage_pbis"].clone())?
+                .unwrap_or_default();
+            // A TC-only checklist already owns the task and its outcomes.
+            // Its initial tool call may add read-only pins exactly once.
+            let compatible = workflow::requested(input).is_none_or(|requested| {
+                requested == ["testcase"] && outcomes == requested && !ids.is_empty()
+            });
             ensure!(
                 self.delegation.is_none()
-                    && workflow::requested(input).is_none()
+                    && compatible
                     && self
                         .rewind_contexts
                         .get(&index)
@@ -117,9 +135,6 @@ impl Session {
                         .any(|m| m["role"] == "user"),
                 "Only the initial user request can establish a task. Keep existing outcomes."
             );
-            let outcomes: Vec<String> = serde_json::from_value(args["outcomes"].clone())?;
-            let ids = serde_json::from_value::<Option<Vec<String>>>(args["coverage_pbis"].clone())?
-                .unwrap_or_default();
             let mut coverage_pbis = vec![];
             if !ids.is_empty() {
                 ensure!(

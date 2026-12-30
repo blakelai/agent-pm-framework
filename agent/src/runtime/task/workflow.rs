@@ -108,7 +108,14 @@ impl Session {
                 .push(child);
         }
         let plan = self.delegation.as_ref();
-        let order = requested(&task.objective).or_else(|| plan.map(delegation::Delegation::order));
+        let legacy = requested(&task.objective);
+        let checklist = legacy.is_some()
+            && task
+                .objective
+                .lines()
+                .last()
+                .is_some_and(|line| line.trim().starts_with("Deliverables:"));
+        let order = legacy.or_else(|| plan.map(delegation::Delegation::order));
         if order.is_none() && children.is_empty() {
             return Ok(());
         }
@@ -203,17 +210,11 @@ impl Session {
             .copied()
             .find(|kind| !verified.iter().any(|k| k == kind));
         use delegation::Proposal;
-        let proposed = plan.map_or_else(
-            || {
-                !requested.is_empty()
-                    && task
-                        .objective
-                        .lines()
-                        .last()
-                        .is_some_and(|line| line.trim().starts_with("Deliverables:"))
-            },
-            |p| p.proposal == Proposal::Done,
-        );
+        let proposed = match plan.map(|p| p.proposal) {
+            Some(Proposal::Done) => true,
+            Some(Proposal::Blocked) => false,
+            _ => checklist,
+        };
         // saved_design_clear checked each draft against its exact scoped
         // dependencies. A Question about a different record may stay open.
         let idle = self.status == Status::Completed

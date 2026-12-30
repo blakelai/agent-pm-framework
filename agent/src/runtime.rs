@@ -2261,9 +2261,7 @@ impl Runtime {
                     // existing preview only revalidates its original packet below.
                     let parsed = parse_note(content);
                     if let Ok((meta, _)) = &parsed
-                        && s.delegation
-                            .as_ref()
-                            .is_some_and(|p| p.protects_pbi(path, meta))
+                        && s.protects_pbi(path, meta)
                     {
                         record_tool(
                             &mut s.history,

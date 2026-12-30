@@ -1729,7 +1729,11 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
         ("both", true),
         ("partial", true),
         ("omitted", true),
+        ("legacy-both", true),
+        ("legacy-missing", true),
     ] {
+        let legacy = mode.starts_with("legacy-");
+        let mode = mode.strip_prefix("legacy-").unwrap_or(mode);
         let existing = mode != "new";
         let multi = matches!(mode, "missing" | "both" | "partial" | "omitted");
         let second = "05_Backlog/PBI-REPRINT.md";
@@ -1819,6 +1823,19 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
                         json!(["PBI-PRINT"])
                     };
                 }
+                if legacy {
+                    let mut broaden = create.clone();
+                    broaden["outcomes"] = json!(["pbi", "testcase"]);
+                    queue
+                        .lock()
+                        .unwrap()
+                        .push_back(chat("", vec![call(0, "broaden", "create_task", broaden)]));
+                    let forbidden = json!({"path":second,"content":w.read(second).unwrap(),"expected_hash":pin(second)["sha256"],"citations":[pin(src)]});
+                    queue
+                        .lock()
+                        .unwrap()
+                        .push_back(chat("", vec![call(0, "before", "write_draft", forbidden)]));
+                }
                 queue
                     .lock()
                     .unwrap()
@@ -1860,8 +1877,8 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
                 enqueue(args, review);
             }
             if only {
-                queue.lock().unwrap().extend([
-                    chat(
+                if !legacy {
+                    queue.lock().unwrap().push_back(chat(
                         "",
                         vec![call(
                             0,
@@ -1869,14 +1886,17 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
                             "update_task",
                             json!({"steps":["Complete"],"proposal":"done"}),
                         )],
-                    ),
-                    chat("Done.", vec![]),
-                    chat("Check coverage.", vec![]),
-                ]);
-                run(vec![
-                    if multi {"Write all acceptance tests for PBI-PRINT and PBI-REPRINT. Do not edit the PBIs. Leave PBI-OTHER untouched."}else{"Write all acceptance tests for existing PBI-PRINT. Do not edit the PBI."},
-                ])
-                .await;
+                    ));
+                }
+                queue
+                    .lock()
+                    .unwrap()
+                    .extend([chat("Done.", vec![]), chat("Check coverage.", vec![])]);
+                let mut objective=if multi {"Write all acceptance tests for PBI-PRINT and PBI-REPRINT. Do not edit the PBIs. Leave PBI-OTHER untouched."}else{"Write all acceptance tests for existing PBI-PRINT. Do not edit the PBI."}.to_owned();
+                if legacy {
+                    objective.push_str("\nDeliverables: TC");
+                }
+                run(vec![&objective]).await;
                 assert_eq!(w.read(pbi).unwrap(), original);
                 assert_eq!(
                     w.read(second).unwrap(),
@@ -1900,6 +1920,30 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
         }
         let session = store.load::<Session>(&id).unwrap();
         let task = serde_json::to_value(session.task_status(&w).unwrap()).unwrap();
+        if legacy {
+            assert!(
+                session
+                    .history
+                    .iter()
+                    .any(|m| m.to_string().contains("Coverage inputs are read-only"))
+            );
+            assert_eq!(task["id"], format!("{id}:chat:0"));
+            assert_eq!(task["workflow"]["requested"], json!(["testcase"]));
+            assert_eq!(
+                task["workflow"]["coverage_pbis"].as_array().unwrap().len(),
+                2
+            );
+            assert_eq!(
+                serde_json::to_value(&session).unwrap()["delegation"]["outcomes"],
+                json!(["testcase"])
+            );
+            assert!(
+                session
+                    .history
+                    .iter()
+                    .any(|m| m.to_string().contains("Keep existing outcomes"))
+            );
+        }
         assert_eq!(
             task["artifacts"].as_array().unwrap().len(),
             if existing && mode != "both" { 1 } else { 2 },
