@@ -1814,3 +1814,199 @@ async fn task_checks_each_requested_case_and_ignores_unrelated_sizing() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn delegated_adoption_returns_to_parent_after_one_confirmed_create() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        delivery_focus(&w);
+        let path = "04_Requirements/BRD-PRINT.md";
+        let src = "01_Sources/Assets/print.md";
+        let fact = "Print booking receipts.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let reply = |text: &str, calls| fixture_reply(&protocol, text, calls);
+        let tool = |name: &str, args| reply("", vec![call(0, "step", name, args)]);
+        let ask = |title: &str| json!({"question":title,"body":format!("Receipt printing per [[{src}]]."),"blocking_scope":"records","decision_impact":"decision","affected_paths":[path]});
+        let mut both = ask("How to print blank numbers?");
+        both["related"] = json!([ask("What about reprints?")]);
+        let (url, queue, requests, server) = server(vec![
+            tool(
+                "create_task",
+                json!({"outcomes":["brd","prd"],"steps":["Print scope","Design"]}),
+            ),
+            tool("ask_clarification", both),
+        ])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let run = |args: Vec<&str>, ok| {
+            let mut cmd = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w);
+            cmd.args(args);
+            async move {
+                let out = cmd.output().await.unwrap();
+                assert_eq!(out.status.success(), ok, "{out:?}");
+                String::from_utf8(out.stdout).unwrap()
+            }
+        };
+        let objective = "Draft the BRD and PRD for receipt printing.";
+        run(vec![objective], true).await;
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let task = || serde_json::to_value(load().task_status(&w).unwrap()).unwrap();
+        let parent = task()["id"].clone();
+        let questions = load().questions;
+        let answers = [
+            "Print Unnumbered for blank numbers.",
+            "Keep the original number on reprint.",
+        ];
+        assert_eq!(questions.len(), 2);
+        for (i, q) in questions.iter().enumerate() {
+            queue.lock().unwrap().push_back(tool(
+                "resolve_clarification",
+                json!({"path":q.path,"disposition":"decision","resolution":answers[i]}),
+            ));
+            if i == 0 {
+                queue.lock().unwrap().push_back(reply("Staged.", vec![]));
+            }
+            run(
+                vec!["--session", &id, "--answer", &q.path, answers[i]],
+                true,
+            )
+            .await;
+        }
+        let preview = run(vec!["--session", &id, "--finish-grilling"], true).await;
+        run(
+            vec![
+                "--session",
+                &id,
+                "--finish-grilling",
+                preview.split_whitespace().last().unwrap(),
+            ],
+            true,
+        )
+        .await;
+        let receipts = || serde_json::to_value(load().clarification_receipts(&w).unwrap()).unwrap();
+        let published = receipts();
+        assert_eq!(published.as_array().unwrap().len(), 2);
+        assert!(
+            published
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["state"] == "published" && r["adoption"][0]["state"] == "pending")
+        );
+        let asset = published[0]["answer_path"].as_str().unwrap();
+        let bytes = w.read(asset).unwrap();
+        let pin = |p: &str| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())});
+        let content=note(json!({"id":"BRD-PRINT","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Receipt printing","owner":"Operations"}),&format!("# Receipt printing\n\n{}\n\n{}",answers[0],answers[1])).unwrap();
+        let mut args = json!({"path":path,"expected_hash":null,"content":content,"citations":[pin(src),pin(&questions[0].path),pin(&questions[1].path)]});
+        let mut review = json!({"decision":"supported","checked_sources":[src,questions[0].path,questions[1].path,asset],"assessments":assessment_values(&content,src,fact),"findings":[],"question":"","body":""});
+        if protocol == Protocol::Responses {
+            review["decision_impact"] = Value::Null;
+            review["assessments"][0]["applies_decisions"] = Value::Null;
+        }
+        for (i, q) in questions.iter().enumerate() {
+            review["assessments"][i + 1]["evidence"] =
+                json!([{"path":asset,"line":fixture_line(&bytes,answers[i])}]);
+            review["assessments"][i + 1]["applies_decisions"] =
+                json!([workspace::parse_note(&w.read(&q.path).unwrap()).unwrap().0["id"]]);
+        }
+        decision_dependencies(&w, &mut args, &mut review).await;
+        let before = requests.lock().unwrap().len();
+        queue.lock().unwrap().extend([
+            reply("These decisions have not been published.", vec![]),
+            tool("write_draft", args),
+            tool("submit_grounding_review", review),
+        ]);
+        run(vec!["--session", &id], true).await;
+        assert_eq!(task()["parent_id"], parent, "{}", task());
+        let token = load().draft_preview.expect("adoption preview").id;
+        assert_eq!(requests.lock().unwrap().len(), before + 3);
+        assert!(
+            !requests.lock().unwrap()[before + 1]["tools"]
+                .to_string()
+                .contains("resolve_clarification")
+        );
+        queue.lock().unwrap().extend([
+            tool(
+                "update_task",
+                json!({"steps":["Need product input"],"proposal":"blocked"}),
+            ),
+            reply("Product input missing.", vec![]),
+        ]);
+        run(vec!["--session", &id, "--apply-draft", &token], true).await;
+        run(vec!["--session", &id, "--apply-draft", &token], false).await;
+        assert_eq!(requests.lock().unwrap().len(), before + 5);
+        assert_eq!(task()["id"], parent);
+        assert_eq!(task()["objective"], objective);
+        assert_eq!(task()["workflow"]["next"], "prd", "{}", task());
+        assert_eq!(task()["state"], "blocked");
+        assert_eq!(w.read(asset).unwrap(), bytes);
+        assert!(
+            receipts()
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["adoption"][0]["state"] == "reflected")
+        );
+        assert_eq!(
+            store
+                .calls(&id)
+                .unwrap()
+                .iter()
+                .filter(|c| c.name == "write_draft")
+                .count(),
+            1
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn unchanged_delegated_proof_pauses_even_when_the_plan_changes() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let say = |text| fixture_reply(&protocol, text, vec![]);
+        let control =
+            |name: &str, args| fixture_reply(&protocol, "", vec![call(0, "same", name, args)]);
+        let (url, queue, requests, server) = server(vec![say("Friday.")]).await;
+        configure_chat(&w, url, &protocol);
+        let run = |args: Vec<&str>| {
+            let mut cmd = json_chat(&w);
+            cmd.args(args);
+            async move {
+                let out = cmd.output().await.unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+        };
+        run(vec!["What day is it?"]).await;
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let task = || {
+            serde_json::to_value(store.load::<Session>(&id).unwrap().task_status(&w).unwrap())
+                .unwrap()
+        };
+        assert!(task()["workflow"].is_null());
+        queue.lock().unwrap().extend([
+            control("create_task", json!({"outcomes":["brd"],"steps":["Scope"]})),
+            say("All done."),
+            control(
+                "update_task",
+                json!({"steps":["Everything finished"],"proposal":"done"}),
+            ),
+            say("Everything finished."),
+        ]);
+        run(vec!["--session", &id, "Draft the registration BRD."]).await;
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        let paused = task();
+        assert_eq!(paused["workflow"]["next"], "brd");
+        assert_eq!(paused["state"], "suspended");
+        queue.lock().unwrap().push_back(say("Same status."));
+        run(vec!["--session", &id]).await;
+        assert_eq!(task()["id"], paused["id"]);
+        assert_eq!(task()["state"], "suspended");
+        assert_eq!(requests.lock().unwrap().len(), 6);
+        server.abort();
+    }
+}

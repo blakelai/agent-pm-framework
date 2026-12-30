@@ -14,7 +14,9 @@ pub(in crate::runtime) struct Delegation {
     pub(super) outcomes: Vec<String>,
     pub(super) steps: Vec<String>,
     pub(super) proposal: Proposal,
-    pub(super) aside: bool,
+    pub(in crate::runtime) aside: bool,
+    #[serde(default)]
+    pub(super) stalled: bool,
     skills: Vec<String>,
 }
 
@@ -87,6 +89,7 @@ impl Session {
                 steps,
                 proposal: Proposal::Active,
                 aside: false,
+                stalled: false,
                 skills: self.selected_skills.clone(),
             });
         } else {
@@ -105,6 +108,7 @@ impl Session {
         if let Some(plan) = &mut self.delegation {
             self.selected_skills = plan.skills.clone();
             plan.aside = false;
+            plan.stalled = false;
             plan.proposal = Proposal::Active;
         }
     }

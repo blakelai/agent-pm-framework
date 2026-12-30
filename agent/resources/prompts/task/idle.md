@@ -1,0 +1,1 @@
+[Application continuation. Check current task proof and continue the original delegation. Report progress or the precise blocker with update_task. No new authorization.]

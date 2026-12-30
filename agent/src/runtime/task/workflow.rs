@@ -78,22 +78,10 @@ impl Session {
         };
         // A verified sibling of the same kind does not settle another
         // target. Search in requested order only through the first gap.
-        let end = progress
-            .next
-            .and_then(|next| progress.requested.iter().position(|k| *k == next))
-            .map_or(progress.requested.len(), |index| index + 1);
-        if matches!(state, State::Blocked) {
-            return Ok(());
-        }
-        if let Some(selection) = self.next_revision(w, start, &progress.requested[..end])? {
-            let op = self
-                .operation
-                .as_mut()
-                .context("Missing workflow operation")?;
-            op.pause = Some(selection.discovery(w));
-            op.selection = Some(selection);
-            op.scheduled = true;
-            self.last_output.clear();
+        if !matches!(state, State::Blocked)
+            && let Some(selection) = self.next_revision(w, start, progress.eligible(), false)?
+        {
+            self.select_workflow(w, selection)?;
         }
         Ok(())
     }
@@ -225,7 +213,7 @@ impl Session {
                 && self.blocked_questions.is_empty()
                 && self.pending_round_answer.is_none()
                 && !self.phase.publishing());
-        if plan.is_some_and(|p| p.aside) {
+        if plan.is_some_and(|p| p.aside || p.stalled) {
             task.state = State::Suspended;
         } else if proposed
             && current
@@ -251,6 +239,144 @@ impl Session {
             handoff,
         });
         Ok(())
+    }
+}
+
+impl Session {
+    // Called only at an idle point in the live, budgeted execution loop.
+    // Never re-enter a pending tool, a selected pause or a confirmation.
+    pub(in crate::runtime) fn continue_idle(
+        &mut self,
+        w: &Workspace,
+        events: &UnboundedSender<Event>,
+    ) -> Result<bool> {
+        if self.status != Status::Completed
+            || !self.pending.is_empty()
+            || self.draft_preview.is_some()
+            || self.pending_approval.is_some()
+            || self.pending_round_answer.is_some()
+            || self.pending_withdrawal.is_some()
+            || self.deferred_steering.is_some()
+            || self.phase.publishing()
+            || self.phase.applying_source()
+            || self.delegation.as_ref().is_some_and(|p| p.aside)
+            || self.chat_objective.is_none()
+        {
+            return Ok(false);
+        }
+        if self.selection().is_some() {
+            if self.delegation.is_none()
+                || !self.scheduled_revision()
+                || !matches!(
+                    self.task_status(w)?,
+                    Some(Task {
+                        state: State::Done,
+                        ..
+                    })
+                )
+            {
+                return Ok(false);
+            }
+            self.begin_operation();
+        }
+        if self.delegation.is_none() && self.questions.is_empty() {
+            return Ok(false);
+        }
+        let Some(Task {
+            id,
+            state: State::Active,
+            workflow: Some(flow),
+            artifacts,
+            ..
+        }) = self.task_status(w)?
+        else {
+            return Ok(false);
+        };
+        let Some(start) = self.chat_objective else {
+            return Ok(false);
+        };
+        // Legacy Chat without any saved draft has no durable execution plan.
+        if self.delegation.is_none() && artifacts.is_empty() {
+            return Ok(false);
+        }
+        let selection = self.next_revision(w, start, flow.eligible(), true)?;
+        if self.delegation.is_none() && selection.is_none() {
+            return Ok(false);
+        }
+        if artifacts
+            .iter()
+            .any(|a| matches!(a.state, ArtifactState::Stale))
+        {
+            return Ok(false);
+        }
+        let pins = artifacts
+            .iter()
+            .map(|a| (&a.path, &a.sha256, &a.state))
+            .collect::<Vec<_>>();
+        let key = hash(&serde_json::to_vec(&(
+            id,
+            &selection,
+            flow.next,
+            flow.verified,
+            flow.uncovered,
+            pins,
+        ))?);
+        if self.idle_attempt.as_ref() == Some(&key) {
+            if let Some(plan) = &mut self.delegation {
+                plan.stalled = true;
+            }
+            let previous_bytes = self.last_output.len();
+            self.last_output = format!(
+                "Task paused with unchanged proof. Next: {}. Review the current evidence before continuing.",
+                flow.next.unwrap_or("verify outstanding outcomes")
+            );
+            let _ = events.send(Event::ReplaceText {
+                previous_bytes,
+                text: self.last_output.clone(),
+            });
+            return Ok(false);
+        }
+        self.idle_attempt = Some(key);
+        let previous_bytes = self.last_output.len();
+        self.last_output.clear();
+        let _ = events.send(Event::ReplaceText {
+            previous_bytes,
+            text: String::new(),
+        });
+        self.begin_operation();
+        if let Some(selection) = selection {
+            self.select_workflow(w, selection)?;
+        } else {
+            self.history.push(json!({"role":"user","content":include_str!("../../../resources/prompts/task/idle.md")}));
+        }
+        self.status = Status::Running;
+        Ok(true)
+    }
+
+    fn select_workflow(
+        &mut self,
+        w: &Workspace,
+        selection: decision_draft::Selection,
+    ) -> Result<()> {
+        let op = self
+            .operation
+            .as_mut()
+            .context("Missing workflow operation")?;
+        op.pause = Some(selection.discovery(w));
+        op.selection = Some(selection);
+        op.scheduled = true;
+        self.last_output.clear();
+        Ok(())
+    }
+}
+
+impl Progress {
+    fn eligible(&self) -> &[&'static str] {
+        let end = self
+            .next
+            .and_then(|next| self.requested.iter().position(|k| *k == next))
+            .map_or(self.requested.len(), |index| index + 1);
+        &self.requested[..end]
     }
 }
 

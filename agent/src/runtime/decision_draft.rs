@@ -78,6 +78,7 @@ impl Session {
         w: &Workspace,
         start: usize,
         order: &[&str],
+        allow_create: bool,
     ) -> Result<Option<Selection>> {
         let receipts = self.clarification_receipts(w)?;
         if order.is_empty() || !receipts.iter().any(ClarificationReceipt::has_pending_draft) {
@@ -107,6 +108,7 @@ impl Session {
                 if let Ok(choice) =
                     Selection::from_receipts(w, self, question_id, path, &records, &receipts)
                     && let Some(index) = order[..rank].iter().position(|kind| *kind == choice.kind)
+                    && (allow_create || choice.action == Action::Revise)
                     && choice.workflow_revision(w, self, start)?
                 {
                     best = Some(choice);
@@ -492,6 +494,11 @@ impl Selection {
         else {
             return Ok(false);
         };
+        if self.action == Action::Create {
+            return Ok(!s.question_excluded(&self.question)
+                && self.belongs_to(s, w, start)?
+                && !s.draft_saves(w, start, &[])?.contains_key(&self.target));
+        }
         Ok(self.action == Action::Revise
             && !s.question_excluded(&self.question)
             && self.belongs_to(s, w, start)?

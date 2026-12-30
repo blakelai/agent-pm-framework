@@ -198,6 +198,8 @@ pub struct Session {
     chat_objective: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delegation: Option<task::delegation::Delegation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idle_attempt: Option<String>,
     // Operator intent survives continuation even when a Goal owns the objective.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     preview_drafts: bool,
@@ -567,6 +569,7 @@ impl Session {
             history: vec![],
             chat_objective: None,
             delegation: None,
+            idle_attempt: None,
             preview_drafts: false,
             operation: None,
             decision_dispatch: false,
@@ -1889,10 +1892,17 @@ impl Runtime {
         }
 
         // Superseding a scoped action does not release its parent for authoring.
+        if let Some(plan) = &mut s.delegation {
+            plan.aside = true;
+        }
+        let parent = s.chat_objective;
         if s.selection().is_some() {
             s.chat_objective = None;
         }
         s.archive_selection();
+        if s.delegation.is_some() {
+            s.chat_objective = parent;
+        }
         let digest = hash(correction.text.as_bytes());
         let superseded_preview = s
             .draft_preview
@@ -2013,7 +2023,7 @@ impl Runtime {
         }
         let mut context = step_context::AuthorContext::default();
         let mut discovery = std::collections::BTreeSet::new();
-        loop {
+        'author: loop {
             if cancel.is_cancelled() {
                 bail!("Cancelled");
             }
@@ -3076,6 +3086,14 @@ impl Runtime {
                         Status::Completed
                     };
                     s.last_output.clear();
+                    if self.interactive_chat
+                        && !steering.is_cancelled()
+                        && !cancel.is_cancelled()
+                        && s.continue_idle(&self.workspace, events)?
+                    {
+                        self.save(s)?;
+                        continue 'author;
+                    }
                     return Ok(());
                 }
             }
@@ -3171,7 +3189,16 @@ impl Runtime {
                 execution::AuthorStep::Tools | execution::AuthorStep::RetryRevision => {
                     self.save(s)?
                 }
-                execution::AuthorStep::EndTurn => return Ok(()),
+                execution::AuthorStep::EndTurn => {
+                    if !self.interactive_chat
+                        || steering.is_cancelled()
+                        || cancel.is_cancelled()
+                        || !s.continue_idle(&self.workspace, events)?
+                    {
+                        return Ok(());
+                    }
+                    self.save(s)?;
+                }
             }
         }
     }
