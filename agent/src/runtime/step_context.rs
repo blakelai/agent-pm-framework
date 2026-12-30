@@ -147,6 +147,9 @@ impl Runtime {
         );
         let mut specs = tools::specs();
         specs.extend_from_slice(self.mcp.specs());
+        if s.chat_objective.is_some() && !s.goal.as_ref().is_some_and(Goal::is_active) {
+            specs.extend(task::delegation::specs());
+        }
         specs.push(ToolSpec {
             name: "resolve_clarification".into(),
             description: tool_text!(clarification.resolve_clarification).into(),

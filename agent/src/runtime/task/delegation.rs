@@ -1,0 +1,111 @@
+//! Advisory execution data. The accepted history item still owns the objective.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Proposal {
+    Active,
+    Blocked,
+    Done,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(in crate::runtime) struct Delegation {
+    pub(super) outcomes: Vec<String>,
+    pub(super) steps: Vec<String>,
+    pub(super) proposal: Proposal,
+    pub(super) aside: bool,
+    skills: Vec<String>,
+}
+
+const KINDS: [&str; 6] = [
+    "brd",
+    "prd",
+    "requirement",
+    "pbi",
+    "testcase",
+    "delivery_plan",
+];
+
+pub(in crate::runtime) fn specs() -> [ToolSpec; 2] {
+    let steps = json!({"type":"array","items":{"type":"string","minLength":1,"maxLength":240},"minItems":1,"maxItems":16});
+    [
+        ToolSpec {
+            name: "create_task".into(),
+            description: tool_text!(author.create_task).into(),
+            parameters: json!({"type":"object","properties":{"outcomes":{"type":"array","items":{"type":"string","enum":KINDS},"maxItems":6,"uniqueItems":true},"steps":steps},"required":["outcomes","steps"],"additionalProperties":false}),
+        },
+        ToolSpec {
+            name: "update_task".into(),
+            description: tool_text!(author.update_task).into(),
+            parameters: json!({"type":"object","properties":{"proposal":{"type":"string","enum":["active","blocked","done"]},"steps":steps},"required":["steps","proposal"],"additionalProperties":false}),
+        },
+    ]
+}
+
+impl Delegation {
+    pub(super) fn order(&self) -> Vec<&'static str> {
+        self.outcomes
+            .iter()
+            .filter_map(|s| KINDS.iter().copied().find(|k| k == s))
+            .collect()
+    }
+}
+
+impl Session {
+    pub(in crate::runtime) fn task_control(&mut self, name: &str, args: &Value) -> Result<Value> {
+        let index = self.chat_objective.context("No accepted Chat objective")?;
+        ensure!(
+            self.selection().is_none() && !self.goal.as_ref().is_some_and(Goal::is_active),
+            "Finish the selected operation first"
+        );
+        let steps: Vec<String> = serde_json::from_value(args["steps"].clone())?;
+        ensure!(
+            steps.iter().all(|s| !s.trim().is_empty()),
+            "Describe each step"
+        );
+        if name == "create_task" {
+            let input = user_text(&self.history[index]).context("Missing user input")?;
+            ensure!(
+                self.delegation.is_none()
+                    && workflow::requested(input).is_none()
+                    && self
+                        .rewind_contexts
+                        .get(&index)
+                        .is_some_and(|c| c.clarification_answer == Some(false))
+                    && self
+                        .operation
+                        .as_ref()
+                        .is_some_and(|op| op.start == index + 1)
+                    && !self.history[index + 1..]
+                        .iter()
+                        .any(|m| m["role"] == "user"),
+                "Only the initial user request can establish a task. Keep existing outcomes."
+            );
+            self.delegation = Some(Delegation {
+                outcomes: serde_json::from_value(args["outcomes"].clone())?,
+                steps,
+                proposal: Proposal::Active,
+                aside: false,
+                skills: self.selected_skills.clone(),
+            });
+        } else {
+            let plan = self
+                .delegation
+                .as_mut()
+                .filter(|p| !p.aside)
+                .context("No active delegation to update")?;
+            plan.proposal = serde_json::from_value(args["proposal"].clone())?;
+            plan.steps = steps;
+        }
+        Ok(json!({"task_id":format!("{}:chat:{index}",self.id),"status":"plan_recorded"}))
+    }
+
+    pub(in crate::runtime) fn resume_delegation(&mut self) {
+        if let Some(plan) = &mut self.delegation {
+            self.selected_skills = plan.skills.clone();
+            plan.aside = false;
+            plan.proposal = Proposal::Active;
+        }
+    }
+}

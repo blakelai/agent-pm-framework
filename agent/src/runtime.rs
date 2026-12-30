@@ -196,6 +196,8 @@ pub struct Session {
     // Only an accepted ordinary input establishes an unscoped Chat task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_objective: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delegation: Option<task::delegation::Delegation>,
     // Operator intent survives continuation even when a Goal owns the objective.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     preview_drafts: bool,
@@ -564,6 +566,7 @@ impl Session {
             rewind_contexts: Default::default(),
             history: vec![],
             chat_objective: None,
+            delegation: None,
             preview_drafts: false,
             operation: None,
             decision_dispatch: false,
@@ -1499,7 +1502,7 @@ impl Runtime {
         if s.status == Status::Completed {
             s.excluded_questions.clear();
         }
-        s.begin_chat_task(input);
+        s.begin_chat_task(input, &self.workspace)?;
         s.rewind_contexts.insert(s.history.len(), rewind_context);
         s.history
             .push(crate::chat_images::message(content, &images));
@@ -2952,7 +2955,9 @@ impl Runtime {
                         };
                     }
                     begin()?;
-                    let result = if let Some(packet) = &reviewed_write {
+                    let result = if matches!(call.name.as_str(), "create_task" | "update_task") {
+                        s.task_control(&call.name, &args)
+                    } else if let Some(packet) = &reviewed_write {
                         draft_write::Reviewed {
                             packet,
                             identity: provisional_identity.as_ref(),

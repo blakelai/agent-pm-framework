@@ -1,4 +1,6 @@
 {
+  "create_task": "Start delegated work from the current user request before acting. Skip ordinary Q&A and existing tasks. List all requested draft kinds in preferred order (empty for analysis) and execution steps. This grants no permissions.",
+  "update_task": "Revise or reorder execution steps within the original assignment. Propose active, blocked with the missing input, or done after checking every outcome. Native receipts determine verifiable progress.",
   "query_context": "Find excerpts, references, hashes and gaps. Related records may cross filters. Reopen via query_context using query=path, expect_sha256 and 1-based start_line and start_column only. Follow excerpt.next. For a whole document use read_document with path and expected_sha256.",
   "system_context": "Search Vault-wide notes and captured Markdown for current behavior. Check parents, evidence and gaps before delegation.",
   "delegate_research": "Investigate a remaining gap after Vault-wide system_context. Use project language for objective, gap and steps. Validated quotes yield draft Evidence. For restricted work read authorized files directly.",

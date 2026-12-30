@@ -1,6 +1,7 @@
 //! Current operator work. A projection over native receipts, never a grant or a journal.
 use super::*;
 use crate::goals;
+pub(super) mod delegation;
 mod workflow;
 
 #[derive(Debug, Serialize)]
@@ -326,6 +327,7 @@ impl Session {
     }
 
     pub(crate) fn install_goal(&mut self, goal: Goal) {
+        self.delegation = None;
         self.detach_task();
         self.selected_skills.clear();
         let id = goal.id();
@@ -353,7 +355,24 @@ impl Session {
         }
     }
 
-    pub(super) fn begin_chat_task(&mut self, input: &str) {
+    pub(super) fn begin_chat_task(&mut self, input: &str, w: &Workspace) -> Result<()> {
+        if self.delegation.is_some() {
+            if self.selection().is_none()
+                && matches!(
+                    self.task_status(w)?,
+                    Some(Task {
+                        state: State::Done,
+                        ..
+                    })
+                )
+            {
+                self.delegation = None;
+            } else {
+                self.delegation.as_mut().unwrap().aside = true;
+                self.preview_drafts |= crate::draft_lifecycle::preview_requested(input);
+                return Ok(());
+            }
+        }
         // A follow-up cannot replace an active Goal. Only clearing it or
         // starting an independent task ends its operator preview policy.
         if !self.goal.as_ref().is_some_and(Goal::is_active) {
@@ -361,10 +380,14 @@ impl Session {
             self.chat_objective = Some(self.history.len());
         }
         self.preview_drafts |= crate::draft_lifecycle::preview_requested(input);
+        Ok(())
     }
 
     pub(super) fn start_task_turn(&mut self, w: &Workspace) -> Result<()> {
         let continuing = std::mem::take(&mut self.workflow_continue);
+        if continuing {
+            self.resume_delegation();
+        }
         if std::mem::take(&mut self.decision_dispatch) {
             if let Some(op) = &mut self.operation {
                 op.stop = None;
@@ -444,7 +467,9 @@ impl Session {
             None
         };
         if let Some(task) = &mut task {
-            if task.workflow.is_some() {
+            if self.delegation.as_ref().is_some_and(|d| d.aside) {
+                prompt.push_str(include_str!("../../resources/prompts/task/aside.md"));
+            } else if task.workflow.is_some() {
                 ensure!(
                     !matches!(task.state, State::Blocked),
                     "The workflow decision is no longer current. Review the Question and draft before continuing."
@@ -454,7 +479,9 @@ impl Session {
                 ));
             }
             // This is a live request, unlike inspection of a persisted Running session.
-            task.state = State::Active;
+            if !matches!(task.state, State::Suspended) {
+                task.state = State::Active;
+            }
             if let Some(readiness) = &task.readiness {
                 match readiness {
                     Readiness::NeedsPreparation { .. } => prompt.push_str(include_str!(
@@ -518,6 +545,10 @@ impl Runtime {
         // Retain only a linked parent's preview requirement. The selected
         // draft still requires its own confirmation, independent of this flag.
         let parent_preview = parent.is_some() && s.preview_drafts;
+        ensure!(
+            s.delegation.is_none() || parent.is_some(),
+            "Use a separate session for an unrelated draft while a task is active"
+        );
         s.detach_task();
         s.chat_objective = parent;
         s.preview_drafts = parent_preview;
@@ -593,7 +624,10 @@ impl Runtime {
         validation_inputs: Option<Vec<goals::Receipt>>,
         output: &str,
     ) -> Result<()> {
-        if let Some(mut goal) = s.goal.clone()
+        if matches!(call.name.as_str(), "create_task" | "update_task") {
+            self.store
+                .finish_call_with_session(&s.id, call.local_id(), "completed", output, s)?;
+        } else if let Some(mut goal) = s.goal.clone()
             && goal.observe(&self.workspace, call, args, value, validation_inputs)
         {
             let prior = s.goal.replace(goal);

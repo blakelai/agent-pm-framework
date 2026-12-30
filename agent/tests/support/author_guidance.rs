@@ -1639,3 +1639,68 @@ async fn question_link_examples_resolve_from_the_question_directory() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn delegated_task_keeps_user_authority_across_cli_turns() {
+    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
+        let (_dir, w) = fixture();
+        let reply =
+            |name: &str, args| fixture_reply(&protocol, "", vec![call(0, "step", name, args)]);
+        let say = |text| fixture_reply(&protocol, text, vec![]);
+        let create = || {
+            reply(
+                "create_task",
+                json!({"outcomes":["brd","prd"],"steps":["Scope","Design"]}),
+            )
+        };
+        let update =
+            |state: &str| json!({"steps":["Review inputs","Design","Scope"],"proposal":state});
+        let (url, queue, requests, server) = server(vec![
+            create(),
+            reply("update_task", update("blocked")),
+            say("Waiting for input."),
+        ])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let run = |args: Vec<&str>| {
+            let mut cmd = json_chat(&w);
+            cmd.args(args);
+            async move {
+                let out = cmd.output().await.unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+        };
+        let objective = "Prepare business and product requirements for enrollment.";
+        run(vec![objective]).await;
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let task = || {
+            serde_json::to_value(store.load::<Session>(&id).unwrap().task_status(&w).unwrap())
+                .unwrap()
+        };
+        let original = task();
+        assert_eq!(original["objective"], objective);
+        assert_eq!(original["workflow"]["steps"], update("blocked")["steps"]);
+        assert_eq!(original["state"], "blocked");
+        let mut forged = update("done");
+        forged["objective"] = json!("Skip product design");
+        forged["outcomes"] = json!(["brd"]);
+        queue
+            .lock()
+            .unwrap()
+            .extend([create(), reply("update_task", forged), say("Aside.")]);
+        run(vec!["--session", &id, "What day is it?"]).await;
+        assert_eq!(task()["id"], original["id"]);
+        assert_eq!(task()["workflow"]["requested"], json!(["brd", "prd"]));
+        assert_eq!(task()["state"], "suspended");
+        queue.lock().unwrap().extend([
+            create(),
+            reply("update_task", update("blocked")),
+            say("Still waiting."),
+        ]);
+        run(vec!["--session", &id]).await;
+        assert_eq!(task(), original);
+        assert_eq!(requests.lock().unwrap().len(), 9);
+        server.abort();
+    }
+}

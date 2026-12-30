@@ -9,6 +9,10 @@ mod window;
 #[derive(Serialize)]
 pub struct Progress {
     skills: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    steps: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proposal: Option<delegation::Proposal>,
     requested: Vec<&'static str>,
     verified: Vec<String>,
     next: Option<&'static str>,
@@ -19,7 +23,7 @@ pub struct Progress {
 
 // Only an explicit list gives machine-checkable draft criteria. Never infer
 // authorization from a mention, a negated request or provider-generated text.
-fn requested(objective: &str) -> Option<Vec<&'static str>> {
+pub(super) fn requested(objective: &str) -> Option<Vec<&'static str>> {
     let last = objective.lines().last()?.trim();
     let line = last
         .strip_prefix("Deliverables:")
@@ -113,7 +117,8 @@ impl Session {
                 .or_default()
                 .push(child);
         }
-        let order = requested(&task.objective);
+        let plan = self.delegation.as_ref();
+        let order = requested(&task.objective).or_else(|| plan.map(delegation::Delegation::order));
         if order.is_none() && children.is_empty() {
             return Ok(());
         }
@@ -203,7 +208,28 @@ impl Session {
         {
             task.state = State::Done;
         }
+        if let Some(plan) = plan {
+            use delegation::Proposal;
+            if plan.aside {
+                task.state = State::Suspended;
+            } else if matches!(task.state, State::Active) {
+                match plan.proposal {
+                    Proposal::Blocked => task.state = State::Blocked,
+                    Proposal::Done
+                        if current
+                            && next.is_none()
+                            && self.status == Status::Completed
+                            && self.pending.is_empty() =>
+                    {
+                        task.state = State::Done
+                    }
+                    _ => (),
+                }
+            }
+        }
         task.workflow = Some(Progress {
+            steps: plan.map(|p| p.steps.clone()).unwrap_or_default(),
+            proposal: plan.map(|p| p.proposal),
             skills: self.task_skills()?,
             requested,
             verified,
