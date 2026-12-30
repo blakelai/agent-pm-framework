@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import hashlib
+import check_greenfield
 import json
 import os
 import shutil
@@ -146,6 +147,12 @@ def prepare(out, binary, variant):
         assert digest(v / snap["path"]) == snap["sha256"]
     else:
         assert not (case / "repo").exists() and not list(v.rglob("SNAP-*"))
+        subprocess.run(
+            [sys.executable, case / "bootstrap_planning.py", v], env=env, check=True
+        )
+        forecast = run("plan", "pm", "plan")["forecast"]
+        check_greenfield.check(forecast, case / "Inbox/G3-規劃資源.md")
+    record["planning"] = "capacity_checked"
     settings = v / "00_Governance/Settings.md"
     settings.write_text(
         settings.read_text().replace(
@@ -201,7 +208,7 @@ def prepare(out, binary, variant):
     assert row["sha256"] == digest(changed / path) and row["source"] != receipts[path]
     assert (changed / row["source"]).is_file() and (changed / receipts[path]).is_file()
     run("validate", "pm", "validate")
-    print(variant, "setup verified, planning not_run")
+    print(variant, "setup and native capacity verified")
 
 
 REVISION = "86939497959618c5af5a4843972c9ae4ccc8d38b"
@@ -219,7 +226,7 @@ def check(binary):
     for name in ("participant", "operator"):
         path = ROOT / name
         manifest = json.loads((path / "MANIFEST.json").read_text())
-        assert manifest["fixture_version"] == 3 and manifest["files"] == verify(path)
+        assert manifest["fixture_version"] == 4 and manifest["files"] == verify(path)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "case_id": "brownfield-book-print",
-  "fixture_version": 3,
+  "fixture_version": 4,
   "execution_kind": "fixed",
   "binary_version": null,
   "binary_sha256": null,

@@ -534,7 +534,20 @@ def green(r):
     lines.update(decisions)
     lines["待決：登入、通知、跨據點與七月起人力。"] = []
     yield from draft(r, "brd", "BRD-CLASS", "社區課程報名", lines, refs, **meta)
+    native = yield from tool("pm", command="plan", args={})
+    r.capacity = native["result"]["forecast"]
+    monthly = [
+        round(c["capacity"], 2)
+        for c in sorted(r.capacity["caps"], key=lambda c: c["sprint"])
+        if c["role"] == "開發"
+    ]
+    through_may = sum(monthly[:3])
     plan = {
+        f"按測試預設將六月 19 個工作日計入 6/28 前（含當日）。五月底開發累計 {through_may:.2f} 人日，按容量比較可容納低估，六月的試辦仍須看整合順序與准入。": [
+            "2027 年 3～6",
+            "團隊提供粗估",
+            "六月二十八日兩門課為目標",
+        ],
         **decisions,
         unknown: [],
         "建議三月釐清範圍並以假資料做原型，四月先查班、報名狀態、名額，五月整合櫃台名單與人工候補，六月穩定後用合成資料演練兩班，再決定試辦。": [

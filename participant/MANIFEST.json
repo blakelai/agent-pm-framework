@@ -1,7 +1,7 @@
 {
-  "fixture_version": 3,
+  "fixture_version": 4,
   "files": {
-    "README.md": "630e586880b355191387ae720729f8eacae360b531e1af2320d2aecbd0d61fe9",
+    "README.md": "3e29e7e3031bc547ec36a180032f364cb18f3646952176c76fee6991e3d9b6a7",
     "brownfield/Inbox/B1-櫃台來信.md": "c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc",
     "brownfield/Inbox/B2-驗收筆記.md": "628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5",
     "brownfield/Inbox/B3-團隊排程.md": "f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759",
@@ -14,6 +14,7 @@
     "greenfield/Inbox/G2-訪談摘錄.md": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
     "greenfield/Inbox/G3-規劃資源.md": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
     "greenfield/Inbox/G4-現行作業觀察.md": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
-    "greenfield/START.md": "0ad13a4a7958539d25bbeb7133c5e805774cfb44582a6857a1cee370cb5c68fd"
+    "greenfield/START.md": "71808dc89e279b4c6c22c26c582e0cec7c91a99109e0518b94de298a912495fa",
+    "greenfield/bootstrap_planning.py": "bdca244bb35f0719e16a428443fe73bf2333759948c9652df10c0989a9da16ec"
   }
 }

@@ -6,6 +6,7 @@ import json
 import subprocess
 
 import preflight
+import greenfield
 
 
 def sha(text):
@@ -51,7 +52,7 @@ def audit(run):
         (base / f"final-{cmd}.err").write_bytes(proc.stderr)
         exits[cmd] = proc.returncode
         raw[cmd] = json.loads(proc.stdout)
-    assert exits == dict(validate=0, coverage=0, trace=0, plan=0 if brown else 2), exits
+    assert exits == dict(validate=0, coverage=0, trace=0, plan=0), exits
     assert raw["validate"]["errors"] == 0
     setup = json.loads((base / "record.json").read_text())
     setup = json.loads(
@@ -239,13 +240,23 @@ def audit(run):
             x in plan for x in ("缺 0.8", "建議 B", "迭代 C", "3.0 人日", "不保證")
         )
     else:
-        assert forecast is None and "Planning is not configured" in str(raw["plan"])
+        assert (
+            forecast
+            == json.loads((base / "plan.json").read_text())["forecast"]
+            == run.capacity
+        )
+        report["forecast"] = forecast
+        report["range_analysis"] = greenfield.analyze(
+            forecast, run.v / "01_Sources/Inbox/G3-規劃資源.md"
+        )
+        assert report["range_analysis"]["source_sha256"] in report["cited"].values()
         assert not raw["coverage"]["coverage"]
         assert len(docs) == 3 and report["trace_blockers"]
         plan = docs["09_Operations/PLAN-CLASS.md"]
         assert all(
             x in plan
             for x in (
+                "五月底開發累計 61.20",
                 "56–89",
                 "80.58",
                 "8.42",
@@ -262,6 +273,8 @@ def audit(run):
         conditional_plan="pass",
         validation="pass",
         design_coverage="pass" if brown else "not_run",
+        native_capacity="pass",
+        range_analysis="not_run" if brown else "pass",
         native_forecast="pass" if brown else "partial",
         product="not_run",
         uat="not_run",
