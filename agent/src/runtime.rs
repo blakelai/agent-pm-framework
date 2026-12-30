@@ -120,12 +120,21 @@ impl Question {
         !self.resolved && !self.withdrawn
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub enum ChatAnswer<'a> {
+    Text(&'a str),
+    Selection(usize),
+    Defer,
+    Decline,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoundReply {
     pub path: String,
     pub hash: String,
     pub answer: Option<String>,
     pub withdraw: bool,
+    pub selection: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1316,7 +1325,7 @@ impl Runtime {
     ) -> Result<()> {
         if s.is_chat() {
             ensure!(images.is_empty(), "Answer in text");
-            return s.answer_chat(&self.workspace, &self.store, id, input);
+            return s.answer_chat(&self.workspace, &self.store, id, ChatAnswer::Text(input));
         }
         self.refresh_questions(s)?;
         ensure!(
@@ -1636,13 +1645,17 @@ impl Runtime {
                 "Draft dependencies changed. Discard this preview."
             );
         }
-        let observation = s
-            .draft_reviews
-            .iter()
-            .rev()
-            .find(|r| r.local_id() == call.local_id())
-            .context("Missing draft review")?;
-        self.verify_reviewed_draft(s, call, &observation.packet)?;
+        // Chat re-prepares the exact packet and verifies its authorization in
+        // ensure_current, including a metadata-only repair with no review.
+        if !s.is_chat() {
+            let observation = s
+                .draft_reviews
+                .iter()
+                .rev()
+                .find(|r| r.local_id() == call.local_id())
+                .context("Missing draft review")?;
+            self.verify_reviewed_draft(s, call, &observation.packet)?;
+        }
         if s.is_chat()
             || s.selection().is_some()
             || preview.scoped_prd
@@ -2984,6 +2997,7 @@ mod tests {
                 hash: crate::records::read(&w, path).unwrap().hash,
                 answer: None,
                 withdraw: false,
+                selection: None,
             })
             .collect::<Vec<_>>();
         assert_eq!(replies.len(), 4);

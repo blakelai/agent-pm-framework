@@ -438,6 +438,14 @@ impl Session {
                     "Question changed: {}. Press F12 to review it.",
                     d.path
                 );
+                if let Some(index) = reply.selection {
+                    ensure!(
+                        !reply.withdraw
+                            && reply.answer.is_some()
+                            && self.answer_choices(&reply.path).get(index) == reply.answer.as_ref(),
+                        "Invalid selection"
+                    );
+                }
                 if reply.withdraw {
                     ensure!(
                         reply.answer.is_none() && clarification::can_withdraw(&d, &self.id, true),
@@ -512,9 +520,12 @@ impl Session {
                     w,
                     store,
                     &r.path,
-                    r.answer
-                        .as_deref()
-                        .unwrap_or(if r.withdraw { "/decline" } else { "/defer" }),
+                    match (r.selection, r.answer.as_deref(), r.withdraw) {
+                        (Some(i), _, _) => ChatAnswer::Selection(i),
+                        (_, Some(text), _) => ChatAnswer::Text(text),
+                        (_, _, true) => ChatAnswer::Decline,
+                        _ => ChatAnswer::Defer,
+                    },
                 )?;
             }
             return Ok(());
@@ -611,6 +622,7 @@ mod tests {
                 hash: records::read(&w, &q.path).unwrap().hash,
                 answer: Some(format!("Answer for {}", q.question)),
                 withdraw: false,
+                selection: None,
             })
             .collect();
         (dir, rt, s, replies)

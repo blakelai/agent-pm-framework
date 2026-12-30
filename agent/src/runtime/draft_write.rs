@@ -157,6 +157,16 @@ impl Runtime {
     ) -> Result<()> {
         self.review_authority(s, call, packet)?;
         let args = s.draft_args(&self.workspace, &serde_json::from_str(&call.arguments)?)?;
+        if s.is_chat()
+            && crate::draft_lifecycle::status_repair(
+                &self.workspace,
+                &packet.path,
+                args["expected_hash"].as_str(),
+                &packet.candidate,
+            )?
+        {
+            return Ok(());
+        }
         let scopes = self.design_bindings(s, packet, &args)?;
         s.replay_support(packet, call.local_id(), &scopes)?;
         s.check_draft_support(&self.workspace, call, packet)

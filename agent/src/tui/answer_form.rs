@@ -22,6 +22,7 @@ struct Item {
     doc: Document,
     editor: Editor,
     disposition: Disposition,
+    choices: Vec<String>,
     imported: Option<ImportedReply>,
     version_changed: bool,
 }
@@ -35,6 +36,7 @@ struct ImportedReply {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Disposition {
     Answer,
+    Selection(usize),
     Defer,
     Withdraw,
 }
@@ -203,7 +205,7 @@ impl AnswerForm {
                 refresh_error: None,
             });
         form.chinese = chinese;
-        form.update_documents(docs);
+        form.update_documents(docs, session);
         form.refresh_error = None;
         form.visible = true;
         Ok(form)
@@ -226,7 +228,7 @@ impl AnswerForm {
             self.session == session.id,
             msg!(answer_form.this_form_belongs_to_another_session)
         );
-        self.update_documents(Self::read_round(w, session)?);
+        self.update_documents(Self::read_round(w, session)?, session);
         self.refresh_error = None;
         Ok(())
     }
@@ -239,7 +241,7 @@ impl AnswerForm {
         self.refresh_error.is_some()
     }
 
-    fn update_documents(&mut self, docs: Vec<Document>) {
+    fn update_documents(&mut self, docs: Vec<Document>, session: &Session) {
         fn version(doc: &Document) -> (&str, &str) {
             (&doc.path, &doc.hash)
         }
@@ -265,6 +267,7 @@ impl AnswerForm {
                     return item;
                 }
                 Item {
+                    choices: session.answer_choices(&doc.path),
                     doc,
                     editor: Editor::default(),
                     disposition: Disposition::Answer,
@@ -453,6 +456,17 @@ impl AnswerForm {
             }
             Event::Key(k) if k.kind != KeyEventKind::Release => {
                 match (k.code, k.modifiers.contains(KeyModifiers::CONTROL)) {
+                    (KeyCode::F(8), _)
+                        if !item.choices.is_empty() && k.kind == KeyEventKind::Press =>
+                    {
+                        item.disposition = match item.disposition {
+                            Disposition::Selection(i) if i + 1 < item.choices.len() => {
+                                Disposition::Selection(i + 1)
+                            }
+                            Disposition::Selection(_) => Disposition::Answer,
+                            _ => Disposition::Selection(0),
+                        };
+                    }
                     (KeyCode::F(7), _) => {
                         self.scroll = 0;
                         return Command::Submit("/work-scope".into());
@@ -544,8 +558,20 @@ impl AnswerForm {
                                     .map(|x| RoundReply {
                                         path: x.doc.path.clone(),
                                         hash: x.doc.hash.clone(),
-                                        answer: (x.disposition == Disposition::Answer)
-                                            .then(|| x.editor.text.clone()),
+                                        answer: match x.disposition {
+                                            Disposition::Selection(index) => {
+                                                Some(x.choices[index].clone())
+                                            }
+                                            Disposition::Answer => Some(x.editor.text.clone()),
+                                            _ => None,
+                                        },
+                                        selection: if let Disposition::Selection(index) =
+                                            x.disposition
+                                        {
+                                            Some(index)
+                                        } else {
+                                            None
+                                        },
                                         withdraw: x.disposition == Disposition::Withdraw,
                                     })
                                     .collect(),
@@ -654,6 +680,7 @@ impl AnswerForm {
                 continue;
             }
             match item.disposition {
+                Disposition::Selection(_) => staged += 1,
                 Disposition::Answer if !item.editor.text.trim().is_empty() => staged += 1,
                 Disposition::Answer | Disposition::Defer => blank += 1,
                 Disposition::Withdraw => {}
@@ -683,6 +710,18 @@ impl AnswerForm {
                 review_count = review_count,
                 staged = staged,
                 blank = blank
+            )
+        };
+        let keys = if item.choices.is_empty() {
+            keys
+        } else {
+            format!(
+                "{} · {keys}",
+                label(
+                    self.chinese,
+                    msg!(answer_form.choose_option),
+                    msg!(zh_tw.answer_form.choose_option)
+                )
             )
         };
         let key_rows = Paragraph::new(keys).wrap(Wrap { trim: true });
@@ -789,6 +828,11 @@ impl AnswerForm {
         let block = Block::default()
             .borders(Borders::ALL)
             .title(match item.disposition {
+                Disposition::Selection(_) => label(
+                    self.chinese,
+                    msg!(answer_form.selected_option),
+                    msg!(zh_tw.answer_form.selected_option),
+                ),
                 Disposition::Answer => label(
                     self.chinese,
                     msg!(answer_form.your_answer),
@@ -806,7 +850,12 @@ impl AnswerForm {
         let area = block.inner(answer);
         self.answer_area = area;
         f.render_widget(block, answer);
-        if item.disposition == Disposition::Answer && !area.is_empty() {
+        if let Disposition::Selection(index) = item.disposition {
+            f.render_widget(
+                Paragraph::new(item.choices[index].as_str()).wrap(Wrap { trim: false }),
+                area,
+            );
+        } else if item.disposition == Disposition::Answer && !area.is_empty() {
             let (rows, (y, x)) = item.editor.rows(area.width as usize);
             let offset = (y + 1).saturating_sub(area.height as usize);
             self.answer_offset = offset;

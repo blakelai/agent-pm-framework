@@ -83,6 +83,10 @@ impl Execution<'_> {
             Err(e) => return Err(e),
         };
         let (m, _) = parse_note(&packet.candidate)?;
+        ensure!(
+            !crate::draft_lifecycle::controlled_status(&m) || m.get("workflow_status").is_none(),
+            "Remove workflow_status. Use doc_status for controlled documents and delivery_status for PBI execution."
+        );
         let mut readiness = json!({});
         source_refs::report_readiness(w, &packet, &mut readiness, None);
         let mut result = json!({"status":"unchanged","document":{"id":m["id"],"path":path,"version":m["version"],"sha256":packet.candidate_sha256,"ref":wire["base_ref"]},"findings":readiness["readiness"].get("gaps").cloned().unwrap_or(json!([])),"readiness":if readiness["readiness"].is_null(){"ready"}else{"partial"},"affected_documents":[],"review":"unverified"});
@@ -102,47 +106,55 @@ impl Execution<'_> {
             return Ok(Some(json!({"status":"rejected","findings":[feedback]})));
         }
         let baseline = draft_write::baseline(w, &packet)?;
-        let review = match self
-            .rt
-            .review_draft(
-                self.s,
-                self.call,
-                &packet,
-                self.events,
-                self.cancel,
-                self.steering,
-            )
-            .await
-        {
-            Ok(Some(review)) => review,
-            Ok(None) => return Ok(None),
-            Err(e) => {
+        let repair = crate::draft_lifecycle::status_repair(
+            w,
+            path,
+            args["expected_hash"].as_str(),
+            &packet.candidate,
+        )?;
+        if !repair {
+            let review = match self
+                .rt
+                .review_draft(
+                    self.s,
+                    self.call,
+                    &packet,
+                    self.events,
+                    self.cancel,
+                    self.steering,
+                )
+                .await
+            {
+                Ok(Some(review)) => review,
+                Ok(None) => return Ok(None),
+                Err(e) => {
+                    return Ok(Some(
+                        json!({"status":"failed","outcome":"not_applied","code":"review_failed","reason":format!("{e:#}")}),
+                    ));
+                }
+            };
+            if !matches!(review.decision, grounding::Decision::Supported) {
                 return Ok(Some(
-                    json!({"status":"failed","outcome":"not_applied","code":"review_failed","reason":format!("{e:#}")}),
+                    json!({"status":"rejected","review":review.decision,"findings":review.findings,"question":review.question}),
                 ));
             }
-        };
-        if !matches!(review.decision, grounding::Decision::Supported) {
-            return Ok(Some(
-                json!({"status":"rejected","review":review.decision,"findings":review.findings,"question":review.question}),
-            ));
-        }
-        for span in review.assessments.iter().flat_map(|u| &u.evidence) {
-            ensure!(
-                meta["evidence_ranges"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|range| range["path"] == span.path
-                        && span
-                            .start_line
-                            .is_some_and(|n| Some(n as u64) >= range["start_line"].as_u64())
-                        && span
-                            .end_line
-                            .is_some_and(|n| Some(n as u64) <= range["end_line"].as_u64())),
-                "Reviewer evidence outside cited lines for {}. Read and cite the supporting range.",
-                span.path
-            );
+            for span in review.assessments.iter().flat_map(|u| &u.evidence) {
+                ensure!(
+                    meta["evidence_ranges"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|range| range["path"] == span.path
+                            && span
+                                .start_line
+                                .is_some_and(|n| Some(n as u64) >= range["start_line"].as_u64())
+                            && span
+                                .end_line
+                                .is_some_and(|n| Some(n as u64) <= range["end_line"].as_u64())),
+                    "Reviewer evidence outside cited lines for {}. Read and cite the supporting range.",
+                    span.path
+                );
+            }
         }
         self.rt.verify_reviewed_draft(self.s, self.call, &packet)?;
         if self.s.draft_preview.is_none() && self.s.requires_draft_preview(w, &args, &packet)? {
@@ -186,11 +198,16 @@ impl Execution<'_> {
         result["document"]["ref"] = json!(key);
         result["status"] = json!("saved");
         result["affected_documents"] = json!(affected);
-        result["review"] = json!("supported");
+        result["review"] = json!(if repair { "not_required" } else { "supported" });
         result["sha256"] = json!(packet.candidate_sha256);
         result["native_revision"] = json!(true);
         result["arguments_sha256"] = json!(hash(&serde_json::to_vec(wire)?));
-        result["grounding_review"] = json!({"decision":"supported","packet_sha256":fingerprint});
+        if repair {
+            result["repair"] = json!("remove_legacy_workflow_status");
+        } else {
+            result["grounding_review"] =
+                json!({"decision":"supported","packet_sha256":fingerprint});
+        }
         if let Some(preview) = &self.s.draft_preview {
             result["applied_preview"] =
                 json!({"id":preview.id,"path":preview.path,"confirmed_at":preview.confirmed_at});

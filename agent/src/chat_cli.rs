@@ -388,7 +388,27 @@ async fn run_chat(
     } else if args.prompt.is_some() || !images.is_empty() {
         let prompt = args.prompt.as_deref().unwrap_or_default();
         if let Some(id) = &args.answer {
-            runtime.answer_with_images(&mut session, id, prompt, &images)?;
+            if session.is_chat() {
+                use pm_agent::runtime::ChatAnswer;
+                ensure!(images.is_empty(), "Answer in text");
+                let choices = session.answer_choices(id);
+                let answer = match prompt.trim() {
+                    "/defer" => ChatAnswer::Defer,
+                    "/decline" => ChatAnswer::Decline,
+                    other => {
+                        if let Ok(n) = other.parse::<usize>()
+                            && (1..=choices.len()).contains(&n)
+                        {
+                            ChatAnswer::Selection(n - 1)
+                        } else {
+                            ChatAnswer::Text(prompt.strip_prefix("/text ").unwrap_or(prompt))
+                        }
+                    }
+                };
+                session.answer_chat(&runtime.workspace, &runtime.store, id, answer)?;
+            } else {
+                runtime.answer_with_images(&mut session, id, prompt, &images)?;
+            }
         } else {
             let marked;
             let prompt = if args.preview_drafts {

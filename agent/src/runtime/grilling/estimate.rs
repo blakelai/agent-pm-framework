@@ -237,7 +237,7 @@ impl Session {
         let days = decision["expected_days"]
             .as_f64()
             .context("Supply expected_days")?;
-        let line = expected_line(w, id, days)?;
+        ensure!(days.is_finite() && days > 0., "Expected positive effort");
         // Closed input forms only. Never extract a number from unconstrained prose.
         let raw = tools::string(answer, "answer")?;
         ensure!(
@@ -249,6 +249,14 @@ impl Session {
                 || decision["conclusion"] == raw,
             "Use the exact answer or 'NUMBER expected days only'"
         );
+        // A target pin identifies the document only. Retain the exact question,
+        // including any exclusions. Never manufacture a whole-package assertion.
+        let asked = tools::string(answer, "question")?;
+        ensure!(
+            !asked.contains("<!--") && !asked.chars().any(char::is_control),
+            "Use a plain single-line question"
+        );
+        let line = format!("{id} — {asked} — {raw}");
         ensure!(
             self.stage_decision(w, question, &line)?,
             "Missing estimate reply"

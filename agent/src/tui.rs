@@ -3276,7 +3276,27 @@ mod tests {
                 .body
                 .contains("Require number")
         );
-        form.event(crossterm::event::Event::Paste("1".into()));
+        use crossterm::event::{Event as TerminalEvent, KeyCode, KeyEvent, KeyModifiers};
+        for text in ["1", "/defer", "/decline"] {
+            let mut literal = App::new(vec![]);
+            resume_session(&w, &mut literal, &rt.store, &session.id).unwrap();
+            open_round(&w, &rt.store, &mut literal).unwrap();
+            literal
+                .answer_form
+                .as_mut()
+                .unwrap()
+                .event(TerminalEvent::Paste(text.into()));
+            let Command::SendRound(replies) = questionnaire_key(&mut literal, 's') else {
+                panic!("Missing editor submission")
+            };
+            assert_eq!(replies[0].answer.as_deref(), Some(text));
+            assert_eq!(replies[0].selection, None);
+            assert!(!replies[0].withdraw);
+        }
+        form.event(TerminalEvent::Key(KeyEvent::new(
+            KeyCode::F(8),
+            KeyModifiers::NONE,
+        )));
         let Command::SendRound(replies) = questionnaire_key(&mut reopened, 's') else {
             panic!("No replies")
         };
@@ -3288,6 +3308,7 @@ mod tests {
         assert_eq!(calls.len(), 1);
         let answer: serde_json::Value =
             serde_json::from_str(calls[0].result.as_deref().unwrap()).unwrap();
+        assert_eq!(answer["answers"]["print"]["kind"], "selection");
         assert_eq!(answer["answers"]["print"]["answer"], "Yes — Require number");
         assert!(accept_round(&w, &rt.store, &mut reopened, &replies).is_err());
         server.abort();

@@ -1,4 +1,6 @@
 {
+  "selected_option": "Selected option",
+  "choose_option": "F8 cycle options / free text",
   "no_current_questions_to_answer": "No current questions to answer",
   "this_form_belongs_to_another_session": "This form belongs to another session",
   "the_current_round_has_duplicate_question": "The current round has duplicate question identities",

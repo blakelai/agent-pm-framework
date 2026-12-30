@@ -37,7 +37,7 @@ impl Execution<'_> {
                         tools::string(opt, "description")?
                     ));
                 }
-                body.push_str("\n\nEnter a choice number, free text, /defer or /decline.");
+                body.push_str("\n\nChoose an option, enter your own answer, defer or decline.");
                 let doc = note(m, &body)?;
                 crate::validation::check_planned_question_links(
                     &records::Records::for_edit(&self.rt.workspace)?,
@@ -98,6 +98,13 @@ impl Execution<'_> {
         );
         let w = &self.rt.workspace;
         let mut candidate = self.s.clone();
+        if self.authorized {
+            candidate.phase = candidate
+                .state()
+                .proposed
+                .take()
+                .context("Missing preview")?;
+        }
         let mut refs = BTreeMap::new();
         let mut affected = std::collections::BTreeSet::new();
         for decision in a["decisions"].as_array().unwrap() {
@@ -127,6 +134,7 @@ impl Execution<'_> {
                 let d = records::read(w, path)?;
                 ensure!(
                     answer["sha"] == d.hash
+                        && answer["question"] == d.metadata["title"]
                         && d.metadata["session_id"] == candidate.id
                         && candidate.current_reply(&d),
                     "Answer no longer current"
@@ -152,8 +160,8 @@ impl Execution<'_> {
                     "Expected effort requires kind estimate"
                 );
                 ensure!(
-                    answer["header"] == scope || answer["question"] == scope,
-                    "Use the exact captured header or question as scope. Ask separately for additional scope."
+                    answer["question"] == scope,
+                    "Use the exact answered question as scope. Ask separately for additional scope."
                 );
                 ensure!(
                     answer["answer"] == conclusion || answer["selection"] == conclusion,
@@ -178,16 +186,9 @@ impl Execution<'_> {
             }
         }
         ensure!(!refs.is_empty(), "Empty proposal");
-        if self.authorized {
-            candidate.phase = candidate
-                .state()
-                .proposed
-                .take()
-                .context("Missing preview")?;
-        }
         let (document, token) = candidate.decision_preview(w, &self.rt.store)?;
         let display = format!(
-            "{}\n\n{}\n\n{document}",
+            "Model proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
             serde_json::to_string_pretty(a)?,
             serde_json::to_string_pretty(&refs)?
         );
@@ -221,19 +222,46 @@ impl Execution<'_> {
     }
 }
 
+fn pending_identity(item: &Value, id: &str) -> bool {
+    item["path"] == id
+        || (id.starts_with("QUESTION-") && item["path"] == format!("07_Decisions/{id}.md"))
+}
+fn choice_text(option: &Value) -> String {
+    format!(
+        "{} — {}",
+        option["label"].as_str().unwrap_or_default(),
+        option["description"].as_str().unwrap_or_default()
+    )
+}
+
 impl Session {
     pub fn confirmation_text(&self) -> Option<&str> {
         self.chat.as_ref()?.display.as_deref()
     }
-    pub(in crate::runtime) fn answer_chat(
+    pub fn answer_choices(&self, id: &str) -> Vec<String> {
+        self.chat
+            .as_ref()
+            .and_then(|c| c.waiting.as_ref())
+            .and_then(|w| w["items"].as_array())
+            .and_then(|items| items.iter().find(|i| pending_identity(i, id)))
+            .and_then(|item| item["input"]["options"].as_array())
+            .into_iter()
+            .flatten()
+            .map(choice_text)
+            .collect()
+    }
+
+    pub fn answer_chat(
         &mut self,
         w: &Workspace,
         store: &Store,
         id: &str,
-        input: &str,
+        input: ChatAnswer<'_>,
     ) -> Result<()> {
         ensure!(
-            self.status == Status::WaitingClarification && !input.trim().is_empty(),
+            self.is_chat()
+                && self.status == Status::WaitingClarification
+                && !matches!(input,ChatAnswer::Text(t) if t.trim().is_empty()),
             "No pending input or empty reply"
         );
         let mut next = self.clone();
@@ -241,7 +269,13 @@ impl Session {
         *self = next;
         Ok(())
     }
-    fn capture(&mut self, w: &Workspace, store: &Store, id: &str, input: &str) -> Result<()> {
+    fn capture(
+        &mut self,
+        w: &Workspace,
+        store: &Store,
+        id: &str,
+        input: ChatAnswer<'_>,
+    ) -> Result<()> {
         let mut waiting = self.state().waiting.clone().context("No pending input")?;
         let call = self.pending.first().context("Missing input call")?.clone();
         ensure!(
@@ -251,40 +285,43 @@ impl Session {
         let items = waiting["items"].as_array_mut().unwrap();
         let item = items
             .iter_mut()
-            .find(|i| {
-                i["path"] == id
-                    || (id.starts_with("QUESTION-") && i["path"] == format!("07_Decisions/{id}.md"))
-            })
+            .find(|i| pending_identity(i, id))
             .context("Unknown pending question")?;
         let path = tools::string(item, "path")?.to_string();
         ensure!(
             item["reply"].is_null()
                 && (records::read(w, &path)?.hash == item["sha"]
-                    || (input == "/decline"
+                    || (matches!(input, ChatAnswer::Decline)
                         && clarification::withdrawn(&records::read(w, &path)?))),
             "Question changed or already answered"
         );
-        let mut answer = input.trim().to_string();
-        let mut selection = None;
-        if let Ok(i) = answer.parse::<usize>()
-            && let Some(option) = item["input"]["options"]
-                .get(i.saturating_sub(1))
-                .filter(|_| i > 0)
-        {
-            selection = Some(option["description"].clone());
-            answer = format!(
-                "{} — {}",
-                tools::string(option, "label")?,
-                tools::string(option, "description")?
-            );
-        }
-        item["reply"] = match input.trim() {
-            "/defer" => json!({"status":"deferred"}),
-            "/decline" => json!({"status":"denied"}),
-            _ => {
+        item["reply"] = match input {
+            ChatAnswer::Defer => json!({"status":"deferred"}),
+            ChatAnswer::Decline => json!({"status":"denied"}),
+            ChatAnswer::Text(_) | ChatAnswer::Selection(_) => {
+                let (answer, selection, kind) = match input {
+                    ChatAnswer::Text(text) => (text.to_owned(), Value::Null, "text"),
+                    ChatAnswer::Selection(index) => {
+                        let option = item["input"]["options"]
+                            .get(index)
+                            .context("Invalid question choice")?;
+                        (
+                            choice_text(option),
+                            option["description"].clone(),
+                            "selection",
+                        )
+                    }
+                    _ => unreachable!(),
+                };
                 let key = format!("A-{}", uuid::Uuid::new_v4());
-                self.state().answers.insert(key.clone(),json!({"path":path,"selection":selection,"header":item["input"]["header"],"target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],"question":item["input"]["question"],"answer":answer,"affected":item["input"].get("affected").cloned().unwrap_or(json!([]))}));
-                json!({"answer":answer,"answer_ref":key,"scope":item["input"]["header"]})
+                let question = &item["input"]["question"];
+                self.state().answers.insert(key.clone(),json!({
+                    "path":path,"kind":kind,"selection":selection,
+                    "target_hash":item["target_hash"],"sha":item["sha"],"question_id":item["id"],
+                    "question":question,"answer":answer,
+                    "affected":item["input"].get("affected").cloned().unwrap_or(json!([]))
+                }));
+                json!({"answer":answer,"answer_ref":key,"scope":question,"kind":kind})
             }
         };
         self.clarification_round.retain(|p| p != &path);

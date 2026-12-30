@@ -1,4 +1,6 @@
 {
+  "selected_option": "已選選項",
+  "choose_option": "F8 切換選項或自由輸入",
   "question_changed": "題目或背景與目前記錄不同。",
   "marked_for_withdrawal": "這一題已標記為撤回。",
   "unsent_answer": "這一題已有不同的未送出回答。",

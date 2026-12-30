@@ -74,6 +74,51 @@ pub(crate) fn editable(meta: &Value) -> bool {
         && (meta["delivery_status"].is_null() || meta["delivery_status"] == "proposed")
 }
 
+pub(crate) fn controlled_status(meta: &Value) -> bool {
+    meta["type"] == "pbi"
+        || meta["type"]
+            .as_str()
+            .is_some_and(|k| crate::baselines::DOCUMENT_TYPES.contains(&k))
+}
+
+// Only remove a redundant legacy draft marker from an otherwise identical
+// editable draft. Preserve every other field and the original design version.
+fn without_legacy_status(mut prior: Value, body: &str) -> Result<Option<String>> {
+    if !controlled_status(&prior)
+        || prior["workflow_status"] != "draft"
+        || prior["doc_status"] != "draft"
+        || !prior["baseline_id"].is_null()
+        || !prior["confirmed_by"].is_null()
+        || !prior["confirmed_at"].is_null()
+        || !prior["decision"].is_null()
+        || !prior["verified"].is_null()
+        || (!prior["delivery_status"].is_null() && prior["delivery_status"] != "proposed")
+        || crate::records::positive_version(&prior).is_err()
+    {
+        return Ok(None);
+    }
+    prior.as_object_mut().unwrap().remove("workflow_status");
+    Ok(Some(note(prior, body)?))
+}
+
+pub(crate) fn status_repair(
+    w: &Workspace,
+    path: &str,
+    expected: Option<&str>,
+    candidate: &str,
+) -> Result<bool> {
+    let Some(expected) = expected else {
+        return Ok(false);
+    };
+    let old = w.read(path)?;
+    ensure!(
+        hash(old.as_bytes()) == expected,
+        "Draft changed. Read again."
+    );
+    let (prior, body) = parse_note(&old)?;
+    Ok(without_legacy_status(prior, &body)?.as_deref() == Some(candidate))
+}
+
 fn effective(mut meta: Value) -> Value {
     // Omitted and explicit draft denote the same workflow state. Open,
     // approval, assignment and progress transitions remain distinct.
@@ -170,6 +215,11 @@ pub(crate) fn prepare(
             && body == text
             && effective(prior.clone()) == effective(meta.clone())
         {
+            if meta.get("workflow_status").is_none()
+                && let Some(clean) = without_legacy_status(prior, &text)?
+            {
+                return Ok(clean);
+            }
             return Ok(old);
         }
         successor(&prior)?
