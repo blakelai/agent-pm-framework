@@ -101,6 +101,9 @@ impl Session {
         text: &str,
         rewind: &mut RewindContext,
     ) -> Result<Vec<String>> {
+        self.state().native = false;
+        self.state().submission = None;
+        self.state().recheck = false;
         let prefix = skills::requested(text)?;
         if !flags.is_empty() || !prefix.is_empty() {
             let mut requested = flags.to_vec();

@@ -106,4 +106,75 @@ Before changing a released standard, freeze its effective text, conditional addi
 
 Standard v3 scopes the linked unknown line to editable drafts. The author submits only the fixed `# Conditional package forecast` body heading for a confirmed package forecast. Native code renders the body from verified input and the BRD ledger. The reviewer checks those generated units, original evidence, pending conditions and calculations without asking the author to add links to generated text. Confirmation grants no decision or delivery approval.
 
-The frozen v2 standard retains its exact selected bytes and capacity instruction. It shares the immutable v1 reviewer, schema and decision annotations. Current reviews bind v3. Pending previews must still match the originating standard, packet and input. Completed v2 proof remains historical.
+The frozen v2 standard retains its exact selected bytes and capacity instruction. It shares the immutable v1 reviewer, schema and decision annotations. The frozen v3 snapshot shares this bundle and preserves its separate standard. New reviews bind v4. Pending previews must still match the originating standard, packet and input. Completed v2 proof remains historical.
+
+## Document claims and evidence resolution
+
+Markdown owns the statement, OKF attribution and document version. A claim
+identifies one reviewed unit within a document. An assessment classifies the
+unit in the context of the whole candidate. Neither a positive assessment nor
+a published conclusion proves delivery, implementation or formal approval.
+
+Keep immutable, portable JSON snapshots under `01_Sources/Claims/`, outside
+the knowledge inventory. Address them by the SHA-256 of the document ID and the digest of the
+serialized proof. The page records the exact Markdown digest. A snapshot contains statement hashes and line locators, public support
+edges, classification, revision and receipt fingerprints. It carries no
+transcript, private answer or model rationale. Preserve predecessors. Allocate
+identity in the program, carry a unique unchanged unit across movement,
+advance its proof revision when the proof or context changes, and retire
+unmatched identities. Ambiguous edits get new identities. Never infer semantic
+equivalence by similarity. Reassess the complete candidate on substantive
+edits, including headings and adjacent qualifications.
+
+The writer stages immutable proof under the same lock before replacing the
+Markdown. Markdown selects a snapshot and the completed save receipt authenticates
+it. Neither an orphan snapshot nor a copied JSON file grants authority. Verify
+the exact receipt, policy, document, current sources and upstream proof before
+reuse. A missing local trust anchor leaves the portable evidence inspectable
+but unverified. Retain historical documents without backfilling provenance.
+External edits remain possible. A mismatch requires review and cannot refresh
+a dependent by association. Only the affected graph loses eligibility.
+
+Source reads, typed claim and decision handles converge on pinned ranges.
+Only a reviewed, current, explicitly cited upstream unit on the typed lineage
+can support derived behavior. The independent reviewer decides whether it
+actually entails the proposed assertion. A pending sibling imposes no blanket
+original-only rule. A new exception, estimate, decision or expanded scope
+still needs appropriate support. Keep the AC-first test rule and all adoption
+checks. Author and reviewer share the same versioned policy. A changed policy
+invalidates pending authority and leaves completed evidence historical.
+
+This extends the [OKF profile](../../90_Agent/OKF-Profile.md) with local proof
+storage. [OpenWiki grounded claims](https://github.com/langchain-ai/openwiki/blob/main/openwiki/concepts/grounded-claims.md)
+informs identity and reconciliation. PM decisions and readiness remain native
+domain responsibilities.
+
+
+### Verification and interruption
+
+Standard v4 permits inherited assertions from supported units on the direct
+typed parent. Every nonblank line in an inherited interval must be an
+eligible assertion or an independently classified structural unit. At least
+one supported assertion is required. Do not bridge an unknown, a new claim or
+a gap in citation authority. Include the direct claim revision and original
+span frontier. Resolve a decision through its published Question and exact
+conclusion. Check that scope again for the child. Current snapshots use the
+selected standard digest. Complete prior packets retain the policy under
+which they were reviewed.
+
+The transaction that completes a native write records the immutable snapshot
+digest in the document ledger. Pre-replacement interruption can leave an
+unselected object. Interrupted replacement without a completed receipt stays
+unverified until reconciled and reviewed. A human observation cannot mint
+a review. Resume after a recorded save returns its receipt without another
+write. Preserve the prior snapshot when rechecking identical bytes. Recheck
+without a design change retains the Markdown version. If Markdown was edited
+outside the application without advancing the design version, compare the
+normalized design with the last verified snapshot on submission.
+
+Verify at the CLI boundary with both provider protocols. Cover a supported
+parent assertion alongside local and inherited holds, a separate material
+finding, confirmed split adoption through one decision handle, fresh reads
+after external changes, a copied snapshot without its local receipt, and a
+modified proof. Inspect the generated document and verify the saved edges,
+not just a preview.

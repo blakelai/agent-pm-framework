@@ -191,6 +191,16 @@ impl Reviewed<'_> {
         call: &Call,
         args: &Value,
     ) -> Result<Value> {
+        self.commit_with_proof(rt, s, call, args, None)
+    }
+    pub(super) fn commit_with_proof(
+        &self,
+        rt: &Runtime,
+        s: &Session,
+        call: &Call,
+        args: &Value,
+        publication: Option<&crate::claims::Publication>,
+    ) -> Result<Value> {
         let w = &rt.workspace;
         let packet = self.packet;
         let target = w.path(&packet.path)?;
@@ -217,7 +227,11 @@ impl Reviewed<'_> {
                     && current.candidate == packet.candidate,
                 "Draft or evidence changed before write"
             );
-            rt.verify_reviewed_draft(s, call, packet)
+            rt.verify_reviewed_draft(s, call, packet)?;
+            if let Some(proof) = publication {
+                proof.stage(w)?;
+            }
+            Ok(())
         };
         if args["expected_hash"].is_null() && !estimate_command(args) {
             crate::workspace::atomic_create_with(&target, packet.candidate.as_bytes(), check)?;

@@ -2934,6 +2934,7 @@ impl Runtime {
             }
             s.bind_pending_dependencies(w, &mut packet, &args["citations"])?;
         }
+        crate::claims::bind(w, &mut packet)?;
         let report = crate::validation::ValidationReport::draft(w, &packet, args)?;
         Ok((packet, scoped, report))
     }

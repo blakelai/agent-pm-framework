@@ -21,6 +21,9 @@ use tokio_util::sync::CancellationToken;
 #[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
+    /// Submit one native read or write_draft JSON request. Use - for stdin. Writes require review and exact preview confirmation.
+    #[arg(long,requires="json",conflicts_with_all=["prompt","images","skills","steer_stdin","inspect","respond","approve","deny","reconcile","answer","review_source","apply_draft","discard_pending","independent"])]
+    submit: Option<String>,
     #[arg(long,requires="session",conflicts_with_all=["prompt","images","skills","steer_stdin","inspect"],help="Reply to the exact saved interaction with JSON {id,response}")]
     respond: Option<String>,
     #[arg(long,requires_all=["session","json"],conflicts_with_all=["prompt","images","skills","steer_stdin","confirm_provider"],help="Inspect the saved interaction and latest receipt offline")]
@@ -350,6 +353,7 @@ async fn run_chat(
     if let Some(stream) = json
         && input.is_none()
         && args.decision_draft.is_empty()
+        && args.submit.is_none()
         && args.prompt.is_none()
         && args.images.is_empty()
         && !args.approve
@@ -458,6 +462,13 @@ async fn run_chat(
         runtime.decision_draft(&mut session, action, id, path)?;
     } else if args.independent {
         runtime.continue_independent(&mut session)?;
+    } else if let Some(input) = &args.submit {
+        let request = if input == "-" {
+            serde_json::from_reader(std::io::stdin().lock())?
+        } else {
+            serde_json::from_str(input)?
+        };
+        runtime.submit_document(&mut session, request)?;
     } else if args.prompt.is_some() || !images.is_empty() {
         let prompt = args.prompt.as_deref().unwrap_or_default();
         if let Some(id) = &args.answer {

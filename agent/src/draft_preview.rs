@@ -15,6 +15,8 @@ const BASELINES: &str = "00_Governance/Baselines";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preview {
+    #[serde(default)]
+    claim_base: Option<String>,
     pub id: String,
     pub path: String,
     pub text: String,
@@ -117,6 +119,7 @@ impl Preview {
             "Draft preview exceeds 96 KiB; narrow the proposal so it can be reviewed in full"
         );
         Ok(Self {
+            claim_base: crate::claims::base(w, &packet.path)?,
             id: uuid::Uuid::new_v4().to_string(),
             path: packet.path.clone(),
             text,
@@ -136,6 +139,10 @@ impl Preview {
         session: &crate::runtime::Session,
     ) -> Result<Packet> {
         let w = &runtime.workspace;
+        ensure!(
+            self.claim_base == crate::claims::base(w, &self.path)?,
+            "Claim snapshot changed since preview"
+        );
         ensure!(
             self.call_sha256 == hash(&serde_json::to_vec(call)?),
             "Draft call changed"

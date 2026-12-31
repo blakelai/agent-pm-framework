@@ -3,6 +3,8 @@ use super::*;
 pub(super) struct Pin {
     pub path: String,
     pub sha256: String,
+    #[serde(default)]
+    pub proof_base: Option<String>,
     pub first: u64,
     pub last: u64,
 }
@@ -129,6 +131,10 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
         !relative.starts_with(".agents/skills/") && !relative.starts_with("90_agent/playbooks/"),
         "Use a registered Skill name. Method instructions cannot be evidence."
     );
+    ensure!(
+        !crate::claims::reserved(&relative),
+        "Read the reviewed document, not its generated proof"
+    );
     let data = tools::execute(w, "read_document", &json!({"path":path})).await?;
     if target.is_object() {
         ensure!(data["sha256"] == target["sha256"], "Stale source locator")
@@ -169,6 +175,9 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
         result["document"]["id"] = Value::Null;
         result["document"]["view_id"] = meta["id"].clone();
     }
+    let session = s.id.clone();
+    crate::claims::read_claims(w, &session, &mut s.state().references, &mut result)?;
+    let proof_base = crate::claims::base(w, &path)?;
     s.state().pins.insert(
         handle,
         Pin {
@@ -176,6 +185,7 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
             sha256,
             first,
             last: end,
+            proof_base,
         },
     );
     Ok(result)

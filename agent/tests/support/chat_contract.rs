@@ -346,6 +346,24 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                 },
                 "{result}"
             );
+            if mode == "save" {
+                let proof = &result["claim_proof"];
+                let file = proof["path"].as_str().expect("portable claim proof");
+                assert!(file.starts_with("01_Sources/Claims/"));
+                assert!(w.read(file).is_err());
+                let raw = std::fs::read_to_string(w.path(file).unwrap()).unwrap();
+                assert!(!raw.contains("PRIVATE_PILOT"));
+                let page: Value = serde_json::from_str(&raw).unwrap();
+                assert_eq!(page["markdown_sha256"], result["sha256"]);
+                assert!(
+                    page["claims"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|c| c["classification"] == "supported")
+                );
+                assert_eq!(proof["sha256"], workspace::hash(raw.as_bytes()));
+            }
             if mode == "unchanged" {
                 assert_eq!(result["review"], "supported", "{result}");
             }
@@ -1584,6 +1602,9 @@ async fn ordinary_chat_split_adoption_is_per_declared_target() {
             json!([{"question_ref":deferred,"scope":"Automatic waitlist?"}])
         );
         let asset = publication["document"]["path"].as_str().unwrap();
+        let decision = publication["decisions"][0]["decision_ref"]
+            .as_str()
+            .expect("verified publication handle");
         let answered = load().questions[1].path.clone();
         let sources = vec![src, open.as_str(), answered.as_str(), asset];
         for target in &sources {
@@ -1644,10 +1665,19 @@ async fn ordinary_chat_split_adoption_is_per_declared_target() {
                         assert!(!w.path(brd).unwrap().exists());
                     }
                 }
+                let citations = if index == 1 {
+                    vec![
+                        pins[0].clone(),
+                        pins[1].clone(),
+                        json!({"decision_ref":decision}),
+                    ]
+                } else {
+                    pins.clone()
+                };
                 q.lock().unwrap().extend([
                     reply(
                         "write_draft",
-                        json!({"target":brd,"base_ref":base,"content":content,"citations":pins}),
+                        json!({"target":brd,"base_ref":base,"content":content,"citations":citations}),
                     ),
                     reply(
                         "submit_grounding_review",
@@ -2330,8 +2360,27 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
             .unwrap();
         let all = pins();
         citations.extend_from_slice(&all[all.len() - 2..]);
+        let parent = chat_receipts(&load())
+            .into_iter()
+            .rev()
+            .find(|row| row["document"]["path"] == brd && row["source_ref"].is_string())
+            .unwrap();
+        let rows = parent["claim_store"]["claims"].as_array().unwrap();
+        let fact_ref = rows
+            .iter()
+            .find(|c| c["line"] == fixture_line(&w.read(brd).unwrap(), fact))
+            .unwrap();
+        assert!(fact_ref["evidence_ref"].is_string());
+        assert!(
+            rows.iter()
+                .filter(|c| c["classification"] == "unknown")
+                .all(|c| c.get("evidence_ref").is_none())
+        );
+        citations[1] = json!({"evidence_ref":fact_ref["evidence_ref"]});
         let content=note(json!({"id":"PRD-CLASS","title":"Discussion","type":"prd","evidence":["EVD-REG"],"language":w.language().unwrap(),"doc_status":"draft","parents":[brd]}),&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{}]]\n\nDelivery order? Pending. [[{}]]\n\nCheck eligibility? Pending. [[{local}]]",paths[0],paths[1])).unwrap();
         let mut review = json!({"checked_sources":[src,brd,paths[0],paths[1],local,evidence],"assessments":assessment_values(&content,src,fact),"findings":[]});
+        // Under both inherited and local holds the parent assertion is sufficient.
+        review["assessments"][1]["evidence"] = json!([{"path":brd,"line":fact_ref["line"]}]);
         for unit in 3..=5 {
             review["assessments"][unit - 1] = json!({"unit_id":unit,"classification":"unknown","rationale":"Open.","evidence":[]});
         }
@@ -2373,6 +2422,18 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                     .collect::<Vec<_>>()
             );
             assert_eq!(result["readiness"], "partial");
+            let page: Value = serde_json::from_slice(
+                &std::fs::read(
+                    w.path(result["claim_proof"]["path"].as_str().unwrap())
+                        .unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let edge = &page["claims"][1]["support"][0];
+            assert_eq!(edge["kind"], "upstream");
+            assert_eq!(edge["claims"][0]["claim_id"], fact_ref["claim_id"]);
+            assert_eq!(edge["origins"][0]["path"], src);
             let saved = workspace::parse_note(&w.read(prd).unwrap()).unwrap().0;
             assert_eq!(saved["version"], version);
             base = result["document"]["ref"].clone();
@@ -3214,12 +3275,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
-            assert_eq!(packet.authoring_version, Some(3));
+            assert_eq!(packet.authoring_version, Some(4));
             let mut stale = packet.clone();
             stale.authoring_version = Some(2);
             assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v3"));
+            assert!(policy.contains("Document Authoring Standard v4"));
             server.abort();
         }
     }
@@ -4739,5 +4800,135 @@ async fn ordinary_chat_publication_binds_only_current_related_answers() {
             assert_eq!(load().status, Status::WaitingApproval);
             server.abort()
         }
+    }
+}
+
+#[tokio::test]
+async fn native_document_submission_uses_review_and_receipt() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let old = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let path = old["path"].as_str().unwrap();
+        let src = old["citations"][0]["path"].as_str().unwrap();
+        let (url, q, requests, server) = server(vec![]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let read = |target: &str| json!({"name":"read","arguments":{"target":target}}).to_string();
+        let output = |o: std::process::Output| {
+            assert!(o.status.success(), "{o:?}");
+            let v: Value = serde_json::from_slice(
+                o.stdout
+                    .trim_ascii()
+                    .rsplit(|b| *b == b'\n')
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap();
+            v["submission"].clone()
+        };
+        let r = output(
+            json_chat(&w)
+                .args(["--submit", &read(src)])
+                .output()
+                .await
+                .unwrap(),
+        );
+        assert!(r["source_ref"].is_string(), "{r}");
+        let id = store.sessions().unwrap()[0].0.clone();
+        let proposal = json!({"name":"write_draft","arguments":{"target":path,"content":old["content"],"base_ref":null,"citations":[{"source_ref":r["source_ref"],"start_line":1,"end_line":1}]}});
+        q.lock().unwrap().push_back(fixture_reply(&protocol,"",vec![call(0,"review","submit_grounding_review",json!({"checked_sources":[src],"assessments":assessment_values(old["content"].as_str().unwrap(),src,w.read(src).unwrap().lines().next().unwrap()),"findings":[]}))]));
+        let out = json_chat(&w)
+            .args(["--session", &id, "--submit", &proposal.to_string()])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            store.load::<Session>(&id).unwrap().draft_preview.is_some(),
+            "{out:?}"
+        );
+        assert!(w.read(path).is_err());
+        let save = output(
+            respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(save["status"], "saved", "{save}");
+        let inspect = || async {
+            json_chat(&w)
+                .args(["--session", &id, "--submit", &read(path)])
+                .output()
+                .await
+        };
+        let current = output(inspect().await.unwrap());
+        assert!(
+            current["claim_store"]["claims"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["evidence_ref"].is_string()),
+            "{current}"
+        );
+        let source = w.read(src).unwrap();
+        atomic_write(&w.path(src).unwrap(), b"Edited source").unwrap();
+        assert_eq!(
+            output(inspect().await.unwrap())["claim_store"]["state"],
+            "review_required"
+        );
+        atomic_write(&w.path(src).unwrap(), source.as_bytes()).unwrap();
+        let original = w.read(path).unwrap();
+        let external = original.replace("1 through 7", "1 through 6");
+        assert_ne!(original, external);
+        atomic_write(&w.path(path).unwrap(), external.as_bytes()).unwrap();
+        assert_eq!(
+            output(inspect().await.unwrap())["claim_store"]["state"],
+            "review_required"
+        );
+        atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+        let reread = output(inspect().await.unwrap());
+        assert_eq!(current["claim_store"], reread["claim_store"]);
+        let mut repeat = proposal.clone();
+        repeat["arguments"]["base_ref"] = reread["source_ref"].clone();
+        let same = output(
+            json_chat(&w)
+                .args(["--session", &id, "--submit", &repeat.to_string()])
+                .output()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(same["status"], "unchanged", "{same}");
+        assert_eq!(same["claim_proof"], save["claim_proof"]);
+        let proof = save["claim_proof"]["path"].as_str().unwrap();
+        let bytes = std::fs::read(w.path(proof).unwrap()).unwrap();
+        let (_portable, copy) = fixture();
+        for f in [path, src, proof] {
+            atomic_write(
+                &copy.path(f).unwrap(),
+                &std::fs::read(w.path(f).unwrap()).unwrap(),
+            )
+            .unwrap();
+        }
+        configure_chat(&copy, "http://127.0.0.1:1/v1".into(), &protocol);
+        let imported = output(
+            json_chat(&copy)
+                .args(["--submit", &read(path)])
+                .output()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(imported["claim_store"]["state"], "unverified");
+        assert!(!imported.to_string().contains("evidence_ref"));
+        assert_eq!(std::fs::read(copy.path(proof).unwrap()).unwrap(), bytes);
+        atomic_write(
+            &w.path(save["claim_proof"]["path"].as_str().unwrap())
+                .unwrap(),
+            b"{}",
+        )
+        .unwrap();
+        let stale = output(inspect().await.unwrap());
+        assert_eq!(stale["claim_store"]["state"], "review_required");
+        assert!(!stale.to_string().contains("evidence_ref"));
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        server.abort();
     }
 }

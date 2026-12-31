@@ -1086,6 +1086,14 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
     )?;
     pending |= truth(decisions) || !blockers.is_empty();
     let mut out = json!({"id":id,"direct":direct,"derived":derived,"pending_decisions":decisions,"applicability_issue":applicability,"blockers":blockers,"issues":issues,"delivery_scope":root.metadata["delivery_scope"],"execution_scope":root.metadata["execution_scope"],"status":if pending{"review_required"}else{"structural_only"}});
+    let claims = crate::claims::report(&r.workspace, &root.path, &root.hash, 1, usize::MAX);
+    if matches!(
+        claims["state"].as_str(),
+        Some("review_required" | "unavailable")
+    ) {
+        out["status"] = json!("review_required");
+    }
+    out["claim_store"] = claims;
     if !retired.is_empty() {
         out["unresolved_locator"] = json!(retired.join(", "));
     }

@@ -288,8 +288,19 @@ impl Execution<'_> {
         saved?;
         let file = format!("01_Sources/Assets/CLARIFICATION-{token}.md");
 
+        let session = self.s.id.clone();
+        let decisions = crate::claims::decisions(
+            w,
+            &session,
+            &mut self.s.state().references,
+            &file,
+            1,
+            u64::MAX,
+            Some(&file),
+        )
+        .unwrap_or_default();
         Ok(Some(
-            json!({"status":"published","answer_refs":refs.keys().collect::<Vec<_>>(),"document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":unresolved}),
+            json!({"status":"published","decisions":decisions,"answer_refs":refs.keys().collect::<Vec<_>>(),"document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":unresolved}),
         ))
     }
 }

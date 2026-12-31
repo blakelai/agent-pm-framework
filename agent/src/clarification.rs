@@ -726,7 +726,7 @@ pub(crate) fn affected(records: &Records, d: &Document) -> Result<BTreeMap<Strin
 
 // Caller has validated the explicit scope. Include descendants even for an
 // invalidated resolution. A stale answer can never establish independence.
-fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
+pub(crate) fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     let mut paths = BTreeMap::new();
     if d.metadata["blocking_scope"] == "project" {
         paths.insert("*".into(), "Project-wide information gap".into());

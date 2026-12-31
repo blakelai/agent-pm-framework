@@ -40,7 +40,20 @@ fn call_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
     })
 }
 
+// Per-document append-only stream shares the save transaction, outside UUID
+// conversations. Deleting a conversation cannot erase a document receipt.
+fn claim_stream(path: &str) -> String {
+    format!("claims:{}", crate::workspace::hash(path.as_bytes()))
+}
 impl Store {
+    pub(crate) fn claim_receipt(&self, path: &str) -> Result<Option<crate::claims::Receipt>> {
+        use rusqlite::OptionalExtension;
+        let db = self.conn.lock().unwrap();
+        let raw:Option<String>=db.query_row("SELECT result FROM ledger WHERE session=?1 AND name='claim_snapshot' AND status='completed' ORDER BY id DESC LIMIT 1",[claim_stream(path)],|row|row.get(0)).optional()?;
+        raw.map(|r| serde_json::from_str(&r).map_err(Into::into))
+            .transpose()
+    }
+
     pub(crate) fn read_only(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Self {
@@ -245,6 +258,28 @@ impl Store {
             tx.execute("UPDATE ledger SET status=?1,result=?2 WHERE session=?3 AND call_id=?4 AND status='started'", params![status, result, session, id])? == 1,
             "Missing started tool receipt"
         );
+        // Local trust anchors contain no session data and outlive Chat deletion.
+        if status == "completed"
+            && result.contains("claim_proof")
+            && tx.query_row(
+                "SELECT name FROM ledger WHERE session=?1 AND call_id=?2",
+                params![session, id],
+                |r| r.get::<_, String>(0),
+            )? == "write_draft"
+        {
+            let saved: serde_json::Value = serde_json::from_str(result)?;
+            if saved["status"] == "saved"
+                && saved["review"] == "supported"
+                && !saved["claim_proof"].is_null()
+            {
+                let proof: crate::claims::Receipt =
+                    serde_json::from_value(saved["claim_proof"].clone())?;
+                let path = saved["document"]["path"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("Missing claim target"))?;
+                tx.execute("INSERT INTO ledger(session,call_id,name,arguments,status,result) VALUES(?1,?2,'claim_snapshot','{}','completed',?3)",params![claim_stream(path),id,serde_json::to_string(&proof)?])?;
+            }
+        }
         tx.execute(
             SAVE_SESSION,
             params![

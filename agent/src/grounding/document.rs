@@ -52,6 +52,17 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
+pub(crate) const STANDARD_VERSION: u8 = 4;
+pub(crate) fn current_standard(meta: &Value) -> String {
+    hash(standard(STANDARD, meta).as_bytes())
+}
+fn v3() -> &'static Frozen {
+    static V3: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v3.md").into(),
+        ..v2().clone()
+    });
+    &V3
+}
 fn standard(text: &str, meta: &Value) -> String {
     let kind = match meta["type"].as_str() {
         Some("delivery_plan") => "plan",
@@ -81,6 +92,7 @@ impl Packet {
         ) {
             (Contract::DocumentV2, None, true) => Some(v1()),
             (Contract::DocumentV2, Some(2), _) => Some(v2()),
+            (Contract::DocumentV2, Some(3), _) => Some(v3()),
             _ => None,
         }
     }
@@ -89,7 +101,7 @@ impl Packet {
         let text = match (self.frozen_standard(), self.authoring_version) {
             (Some(snapshot), _) => snapshot.standard.as_str(),
             (None, None) => return Ok(()),
-            (None, Some(3)) => STANDARD,
+            (None, Some(STANDARD_VERSION)) => STANDARD,
             _ => anyhow::bail!("Unknown Document Authoring Standard"),
         };
         let (meta, _) = parse_note(&self.candidate)?;
@@ -103,7 +115,7 @@ impl Packet {
     pub(crate) fn bind_standard(&mut self) -> Result<()> {
         let (meta, _) = parse_note(&self.candidate)?;
         self.contract = Contract::DocumentV2;
-        self.authoring_version = Some(3);
+        self.authoring_version = Some(STANDARD_VERSION);
         self.authoring_sha256 = Some(hash(standard(STANDARD, &meta).as_bytes()));
         Ok(())
     }
@@ -113,7 +125,7 @@ pub(super) fn policy(packet: &Packet) -> String {
     let m = parse_note(&packet.candidate)
         .map(|v| v.0)
         .unwrap_or_default();
-    if packet.authoring_version == Some(3) {
+    if packet.authoring_version == Some(STANDARD_VERSION) {
         return format!(
             "{}\n{}\n",
             standard(STANDARD, &m),
@@ -201,7 +213,7 @@ pub(super) fn disposition(value: &mut Value) -> Result<()> {
 }
 
 impl Packet {
-    pub(super) fn eligible_ranges(&self, index: usize, meta: &Value) -> Vec<[usize; 2]> {
+    pub(crate) fn eligible_ranges(&self, index: usize, meta: &Value) -> Vec<[usize; 2]> {
         let s = &self.sources[index];
         let mut ranges = BTreeSet::new();
         for pin in meta["evidence_ranges"]
@@ -284,6 +296,10 @@ mod tests {
         assert!(generated.contains(package_forecast::REQUEST));
         assert!(generated.contains("application renders the verified pending ledger"));
         assert!(generated.contains("No authored hold lines"));
+        assert_eq!(
+            hash(v3().standard.as_bytes()),
+            "12a10aaa6e02a98162dc5b76ff9063d1ff86bf1ebe8207665414d92f5fc5ce31"
+        );
         assert_eq!(
             hash(v2().standard.as_bytes()),
             "23b6724105d36ae4ad03c47cf59c31b4918a03d4cb59dd51a03a8bdf0dde06e4"

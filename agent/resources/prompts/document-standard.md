@@ -1,4 +1,5 @@
-Document Authoring Standard v3
+Document Authoring Standard v4
+For an inherited assertion cite the exact current upstream line listed in inherited, or eligible original evidence. Verify that scope, qualifications and exceptions still match. Never extend a claim by association. New behavior needs independent support. An open sibling grants no authority. Keep verified test design and forecast constraints below.
 Give each reviewable unit its own line. A heading can assert a claim. Keep each table row coherent across cells. Split a supported fact and an open choice into separate lines. In editable drafts, give each held Question (plan_holds) one unknown line with its visible [[path]] link and exact remaining scope outside the link.
 Attribute reports. Ground each assertion, qualifier and exclusion in eligible original lines and direct typed dependencies. Show premises, method and limits for deductions. Label assumptions and proposals. Missing evidence cannot establish absence or a decision. Do not require an answer just to record an open choice.
 Cite only within read ranges. Apply a published decision only when the whole draft implements the applicable behavior without contradictions. Cite its exact section and respect its scope. Questions, draft status and forecasts grant no approval. Recheck upstream versions and readiness before relying on a draft.

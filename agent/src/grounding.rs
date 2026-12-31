@@ -3,7 +3,7 @@ mod document;
 pub mod package_forecast;
 mod protocol;
 pub use document::Contract;
-pub(crate) use document::STANDARD;
+pub(crate) use document::{STANDARD, STANDARD_VERSION, current_standard};
 mod test_design;
 mod wire;
 use crate::{
@@ -132,7 +132,8 @@ pub struct Packet {
     pub candidate_sha256: String,
     pub candidate: String,
     pub sources: Vec<Source>,
-    /// Exact physical declaration lines with replayed supported AC reviews.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited: Vec<crate::claims::Inherited>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_ac_lines: BTreeMap<String, BTreeSet<usize>>,
     /// Integrity-only originals. Only the verified extracted text has line IDs.
@@ -1366,6 +1367,10 @@ impl Packet {
         let mut bytes = candidate.len();
         while let Some((index, source_path, expected)) = pending.pop_front() {
             ensure!(
+                !crate::claims::reserved(&source_path),
+                "Claim snapshots are not evidence"
+            );
+            ensure!(
                 !w.same_document(path, &source_path)?,
                 "citations[{index}] leads back to the target {path}. A draft cannot establish its own source support. Use the target hash only in expected_hash and cite independent evidence, avoiding direct or transitive references back to {path}."
             );
@@ -1557,6 +1562,7 @@ impl Packet {
             partial_line: None,
             candidate,
             sources: sources.into_values().collect(),
+            inherited: Vec::new(),
             reviewed_ac_lines: BTreeMap::new(),
             archive_pins,
         };
@@ -1565,6 +1571,33 @@ impl Packet {
     }
     // Use the same canonical, pinned question/asset pair as independent_quote.
     // The two HTML delimiters are navigation, never part of a decision.
+    pub(crate) fn claim_decision(&self, e: &Support) -> Option<Value> {
+        let i = self
+            .sources
+            .iter()
+            .position(|s| s.path == e.path && Some(&s.sha256) == e.sha256.as_ref())?;
+        let b = self.decision_bodies().into_iter().find(|b| {
+            b.source_id == i + 1
+                && b.start_line <= e.start_line.unwrap_or(0)
+                && e.end_line.unwrap_or(usize::MAX) <= b.end_line
+        })?;
+        let (q, a) = self
+            .resolved_answers
+            .iter()
+            .find(|(_, a)| a.question_id == b.question_id)?;
+        Some(
+            json!({"id":b.question_id,"path":q,"sha256":a.question_sha256,"start_line":b.start_line,"end_line":b.end_line}),
+        )
+    }
+    pub(crate) fn covers_decision(&self, e: &Value) -> bool {
+        let Ok(edge) = serde_json::from_value::<Support>(
+            json!({"path":e["path"],"quote":"","sha256":e["sha256"],"start_line":e["start_line"],"end_line":e["end_line"]}),
+        ) else {
+            return false;
+        };
+        self.claim_decision(&edge)
+            .is_some_and(|decision| e["decision"] == decision)
+    }
     fn decision_bodies(&self) -> Vec<DecisionBody> {
         self.resolved_answers
             .iter()
@@ -3301,6 +3334,8 @@ fn check_decoded(
                             e,
                             &review.decision,
                             policy
+                        ) || crate::claims::eligible(
+                            packet, e
                         ) || !provisional
                             || !first
                                 && !deferred_brd
@@ -3316,7 +3351,7 @@ fn check_decoded(
                             .iter()
                             .any(|prefix| e.path.starts_with(prefix)))
                             && packet.independent_quote(e, false))),
-                    "Supported candidate unit {} requires source quotations independent of any pending question. Cite an original or an eligible reviewed AC line for derived test design",
+                    "Supported candidate unit {} requires source quotations independent of any pending question. Cite an eligible original, verified inherited line or reviewed AC for derived test design",
                     assessment.unit_id
                 )
             }

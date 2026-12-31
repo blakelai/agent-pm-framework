@@ -43,3 +43,5 @@ Use an imperative subject. Describe the problem, change and observed checks. Lin
 ## Configuration & Test Data
 
 Supply credentials through the environment. Keep private `.pm-agent/` state, build output and real project data outside commits.
+
+For coding-host submissions and claim proofs, see [native document submission](Editing.md#native-document-submission).

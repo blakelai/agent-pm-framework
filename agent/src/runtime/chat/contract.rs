@@ -185,6 +185,7 @@ impl State {
             json!({"source_ref":text(),"start_line":line,"end_line":line}),
             &["source_ref", "start_line", "end_line"],
         );
+        let citation = json!({"anyOf":[citation,object(json!({"evidence_ref":text()}),&["evidence_ref"]),object(json!({"decision_ref":text()}),&["decision_ref"])]});
         let skill = object(
             json!({"kind":{"const":"skill"},"name":text()}),
             &["kind", "name"],

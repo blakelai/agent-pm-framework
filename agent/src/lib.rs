@@ -7,6 +7,7 @@ pub mod baselines;
 pub mod budget;
 pub mod change_review;
 pub mod chat_images;
+mod claims;
 pub mod clarification;
 pub mod compaction;
 pub mod config;

@@ -167,3 +167,12 @@ Exercise both provider protocols through offline CLI and TUI. Cover plain Q&A, r
 The write_draft contract exposes the packaged [Document Authoring Standard](Document-Lifecycle-and-Validation.md#document-authoring-standard-v1) independently of Skill selection. Maintain one version of the shared rules. The evidence policy owns the author's handoff check. Reassess requested outcomes and exceptions before dependent work, after an answer and before reporting completion. A reviewer decision on submitted lines cannot verify an omitted outcome. Keep unresolved effects visible and ask the most consequential material question while independent work continues. No stage transition, automatic answer, inferred permission or extra provider turn follows from this guidance.
 
 [Standard v2](Document-Lifecycle-and-Validation.md#conditional-plans-and-document-authoring-standard-v2) binds the authoring version and selected digest before review. Capacity comparisons require original evidence and the published condition. Package calculations require the exact confirmed input. Read the applicable clauses before preparing citations. Proposal markers grant no scheduling authority.
+
+### Claim handles and external authors
+
+A source_ref identifies a session read window. An evidence_ref selects one
+current supported claim within that window. A decision_ref selects a published
+conclusion paired with its verified Question. The latter two replace the
+entire citation object, never an edit base. Native submission uses the same
+read and write_draft tools, review and exact confirmation as ordinary Chat.
+There is no claim editing tool. See [document claims](Document-Lifecycle-and-Validation.md#document-claims-and-evidence-resolution).

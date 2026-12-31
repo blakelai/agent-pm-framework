@@ -21,6 +21,7 @@ pub(crate) struct Issue {
 impl Issue {
     pub fn code(&self) -> &'static str {
         match self.status {
+            "claim_proof" => "CLAIM_PROOF",
             "stale" => "SOURCE_PIN_STALE",
             "missing" => "SOURCE_PIN_MISSING",
             "unpinned" => "SOURCE_PIN_ABSENT",
@@ -29,6 +30,12 @@ impl Issue {
         }
     }
     pub fn message(&self) -> String {
+        if self.status == "claim_proof" {
+            return format!(
+                "{}: {}. Re-read the evidence and submit for review.",
+                self.downstream, self.source
+            );
+        }
         format!(
             "{} → {}: {} (recorded {}, current {}). {}. Review the affected draft; pins were not updated.",
             self.downstream,
@@ -234,11 +241,30 @@ impl Inventory {
     pub fn scan(r: &Records) -> Self {
         let mut index = Self::default();
         for d in &r.active {
+            let proof = crate::claims::report(&r.workspace, &d.path, &d.hash, 1, 0);
+            if matches!(
+                proof["state"].as_str(),
+                Some("review_required" | "unavailable")
+            ) {
+                index.issues.entry(d.path.clone()).or_default().push(Issue {
+                    downstream: d.path.clone(),
+                    source: proof["reason"]
+                        .as_str()
+                        .unwrap_or("Claim proof unavailable")
+                        .into(),
+                    recorded: None,
+                    current: None,
+                    status: "claim_proof",
+                    impact: "review_required",
+                });
+            }
             if d.metadata.get("sources").is_some() {
                 let mut inputs = Vec::new();
                 index
                     .issues
-                    .insert(d.path.clone(), direct(r, d, &mut inputs));
+                    .entry(d.path.clone())
+                    .or_default()
+                    .extend(direct(r, d, &mut inputs));
                 index.edges.insert(d.path.clone(), inputs);
                 if let Ok(edges) = crate::traceability::excluded_edges(r, d)
                     && !edges.is_empty()

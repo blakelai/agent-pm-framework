@@ -68,6 +68,8 @@ enum Line<'a> {
     #[serde(rename = "turn.finished")]
     Finished {
         #[serde(skip_serializing_if = "Option::is_none")]
+        submission: Option<&'a Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         terminal: Option<&'a pm_agent::provider::Terminal>,
         #[serde(skip_serializing_if = "Option::is_none")]
         continuation: Option<&'a pm_agent::runtime::Continuation>,
@@ -356,6 +358,7 @@ impl Stream {
                 .and_then(|l| l.requests.last()?.terminal.as_ref()),
             task: task.as_ref(),
             turn_result: session.turn_result(),
+            submission: session.submission(),
             continuation: continuation.as_ref(),
             status: session.status,
             run,
@@ -376,6 +379,7 @@ impl Stream {
         let artifacts: Vec<_> = std::mem::take(&mut self.artifacts).into_values().collect();
         self.emit(Line::Finished {
             terminal: None,
+            submission: None,
             continuation: None,
             task: None,
             turn_result: None,

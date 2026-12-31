@@ -13,12 +13,16 @@ use std::collections::BTreeMap;
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct State {
+    native: bool,
+    recheck: bool,
+    submission: Option<Value>,
     pub(super) selection: Selection,
     request_selection: Selection,
     request_standard: String,
     pub(super) instructions: Vec<String>,
     pub(super) plan: Vec<Value>,
     pins: BTreeMap<String, discovery::Pin>,
+    references: crate::claims::Handles,
     answers: BTreeMap<String, Value>,
     // Acknowledging an open issue grants no authority to settle it.
     open_captures: BTreeMap<String, String>,
@@ -55,6 +59,9 @@ impl State {
     }
 }
 impl Session {
+    pub fn submission(&self) -> Option<&Value> {
+        self.chat.as_ref()?.submission.as_ref()
+    }
     pub fn chat(config: &Config) -> Result<Self> {
         let mut s = Self::new(config, "workflow")?;
         s.stage.clear();
@@ -89,6 +96,69 @@ impl Session {
     }
 }
 impl Runtime {
+    /// Queue one local request in a ready session. The same dispatch,
+    /// approval, recovery and execution ledger serve both author adapters.
+    pub fn submit_document(&self, s: &mut Session, request: Value) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            name: String,
+            arguments: Value,
+            #[serde(default)]
+            recheck: bool,
+        }
+        let Request {
+            name,
+            arguments,
+            recheck,
+        } = serde_json::from_value(request)?;
+        ensure!(
+            matches!(name.as_str(), "read" | "write_draft"),
+            "Submit read or write_draft"
+        );
+        ensure!(
+            s.is_chat()
+                && s.pending.is_empty()
+                && s.interaction().is_none()
+                && matches!(s.status, Status::Ready | Status::Completed),
+            "Use a ready session with no pending interaction"
+        );
+        let call = Call {
+            id: format!("native-{}", uuid::Uuid::new_v4()),
+            execution_id: None,
+            name,
+            arguments: arguments.to_string(),
+        };
+        let item = json!({"type":"function_call","name":call.name,"arguments":call.arguments,"call_id":call.id});
+        let mut calls = vec![call];
+        s.record_tool_executions(&mut calls)?;
+        let guidance = s.method_context(&self.workspace)?;
+        s.skill_history.push(Activation {
+            at: chrono::Utc::now().to_rfc3339(),
+            skills: guidance.stamps,
+        });
+        let completion = crate::provider::Completion {
+            calls,
+            items: vec![item],
+            text: String::new(),
+            reasoning: String::new(),
+            usage: None,
+        };
+        s.preview_drafts = true;
+        s.state().native = true;
+        s.state().recheck = recheck;
+        s.state().submission = None;
+        s.status = Status::Ready;
+        self.enqueue(s, completion);
+        self.save(s)
+    }
+    fn enqueue(&self, s: &mut Session, completion: crate::provider::Completion) {
+        self.provider.append_completion(&mut s.history, &completion);
+        let chat = s.state();
+        chat.request_selection.clone_from(&chat.selection);
+        chat.request_standard = hash(grounding::STANDARD.as_bytes());
+        s.pending = completion.calls;
+    }
     pub(super) async fn chat_turn(
         &self,
         s: &mut Session,
@@ -205,6 +275,9 @@ impl Runtime {
                     state: ToolState::ResultRecorded,
                     result: Some(output),
                 });
+                if s.state().native {
+                    s.state().submission = Some(value.clone());
+                }
                 let repeated = if value["status"] == "rejected" {
                     let request = hash(&serde_json::to_vec(&(
                         &call.name,
@@ -223,6 +296,10 @@ impl Runtime {
                 }
                 self.save(s)?;
                 continue;
+            }
+            if s.state().native {
+                s.status = Status::Completed;
+                break;
             }
             let snapshot = context.snapshot(self, s, events)?;
             let Some(mut completion) = self
@@ -245,12 +322,7 @@ impl Runtime {
                 s.reasoning_summaries
                     .insert(s.history.len(), completion.reasoning.clone());
             }
-            self.provider.append_completion(&mut s.history, &completion);
-            // All siblings share the methods the author saw, even after a Skill read.
-            let chat = s.state();
-            chat.request_selection.clone_from(&chat.selection);
-            chat.request_standard = hash(grounding::STANDARD.as_bytes());
-            s.pending = completion.calls;
+            self.enqueue(s, completion);
             if s.pending.is_empty() {
                 s.status = Status::Completed;
             }

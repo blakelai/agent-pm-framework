@@ -262,6 +262,10 @@ fn effective(mut meta: Value) -> Value {
     meta
 }
 
+pub(crate) fn design_digest(m: &Value, body: &str) -> Result<String> {
+    Ok(hash(&serde_json::to_vec(&(effective(m.clone()), body))?))
+}
+
 pub(crate) fn successor(meta: &Value) -> Result<i64> {
     if meta["version"].is_null() {
         return Ok(1);
@@ -318,7 +322,9 @@ pub(crate) fn prepare(
         );
         let (prior, text) = parse_note(&old)?;
         validate(&prior)?;
+        let outside_edit = crate::claims::unversioned_edit(w, path, &prior, &text)?;
         if !prior["version"].is_null()
+            && !outside_edit
             && body == text
             && effective(prior.clone()) == effective(meta.clone())
         {

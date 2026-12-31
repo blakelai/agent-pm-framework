@@ -26,6 +26,10 @@ impl Session {
         } else {
             let base = pin(tools::string(wire, "base_ref")?)?;
             ensure!(base.path == path, "base_ref belongs to another target");
+            ensure!(
+                base.proof_base == crate::claims::base(w, &path)?,
+                "Target proof changed. Read again."
+            );
             Some(&base.sha256)
         };
         let (mut meta, body) = parse_note(tools::string(wire, "content")?)?;
@@ -50,6 +54,25 @@ impl Session {
         let mut ranges = BTreeMap::new();
         let mut citations = BTreeMap::new();
         for item in wire["citations"].as_array().context("Citations required")? {
+            if let Some(key) = item["evidence_ref"]
+                .as_str()
+                .or(item["decision_ref"].as_str())
+            {
+                let h = chat
+                    .references
+                    .get(key)
+                    .context("Unknown evidence or decision handle. Read again.")?;
+                for (source, digest, first, last) in
+                    h.expand(w, &path, &meta, item.get("decision_ref").is_some())?
+                {
+                    let version = parse_note(&w.read(&source)?)
+                        .ok()
+                        .map(|p| p.0["version"].clone());
+                    ranges.insert((source.clone(),first,last),json!({"path":source,"version":version,"sha256":digest,"start_line":first,"end_line":last}));
+                    citations.insert(source.clone(), json!({"path":source,"sha256":digest}));
+                }
+                continue;
+            }
             let p = pin(tools::string(item, "source_ref")?)?;
             ensure!(p.first != 0, "Read the document before citing it");
             let first = item["start_line"].as_u64().context("start_line")?;
@@ -65,8 +88,8 @@ impl Session {
             let version = parse_note(&w.read(&p.path)?)
                 .ok()
                 .map(|v| v.0["version"].clone());
-            ranges.insert((&p.path,first,last),json!({"path":p.path,"version":version,"sha256":p.sha256,"start_line":first,"end_line":last}));
-            citations.insert(&p.path, json!({"path":p.path,"sha256":p.sha256}));
+            ranges.insert((p.path.clone(),first,last),json!({"path":p.path,"version":version,"sha256":p.sha256,"start_line":first,"end_line":last}));
+            citations.insert(p.path.clone(), json!({"path":p.path,"sha256":p.sha256}));
         }
         meta["evidence_ranges"] = json!(ranges.into_values().collect::<Vec<_>>());
         Ok(
@@ -107,7 +130,14 @@ impl Execution<'_> {
             "Remove workflow_status. Use doc_status for controlled documents and delivery_status for PBI execution."
         );
         let mut result = json!({"status":"unchanged","document":{"id":m["id"],"path":path,"version":m["version"],"sha256":packet.candidate_sha256,"ref":wire["base_ref"]},"findings":report.gaps,"readiness":report.readiness(),"validation":report,"affected_documents":[],"review":"unverified"});
-        if args["expected_hash"] == packet.candidate_sha256 {
+        let unchanged = args["expected_hash"] == packet.candidate_sha256;
+        let verified = if unchanged {
+            crate::claims::verified(w, &packet)?
+        } else {
+            None
+        };
+        let recheck = unchanged && verified.is_none() && self.s.state().recheck;
+        if unchanged && !recheck {
             let saved = self
                 .s
                 .reviewed_save(w, path)
@@ -121,6 +151,12 @@ impl Execution<'_> {
                 } else {
                     json!("historical")
                 };
+            }
+            if let Some(receipt) = verified {
+                result["review"] = json!("supported");
+                result["claim_proof"] = json!(receipt);
+            } else if result["review"] == "supported" {
+                result["review"] = json!("unverified");
             }
             if result["review"] != "supported" {
                 result["readiness"] = json!("partial");
@@ -149,7 +185,10 @@ impl Execution<'_> {
             return Ok(Some(json!({"status":"rejected","findings":[feedback]})));
         }
         let baseline = draft_write::baseline(w, &packet)?;
-        let repair = !report.requires_review;
+        let repair = !report.requires_review && !recheck;
+        if recheck {
+            result["validation"]["requires_review"] = json!(true);
+        }
         if !repair {
             let review = loop {
                 match self
@@ -193,8 +232,9 @@ impl Execution<'_> {
                             r.outcome == Some(grounding::ReviewOutcome::InvalidResponse)
                                 && r.response.is_some()
                         });
+                        let diagnostic=chain.last().and_then(|r|r.error.as_deref()).filter(|e|invalid&&e.contains("Supported candidate unit")).map(|e|json!({"code":"independent_support","field":"assessments","reason":e,"repair":"Read the original or select an eligible current claim for this unit."}));
                         return Ok(Some(
-                            json!({"status":if invalid {"rejected"} else {"failed"},"outcome":"not_applied","code":"review_failed","reason":format!("{e:#}"),"target":path,"candidate_sha256":packet.candidate_sha256,"attempts":chain.len()}),
+                            json!({"findings":diagnostic.into_iter().collect::<Vec<_>>(),"status":if invalid {"rejected"} else {"failed"},"outcome":"not_applied","code":"review_failed","reason":format!("{e:#}"),"target":path,"candidate_sha256":packet.candidate_sha256,"attempts":chain.len()}),
                         ));
                     }
                 }
@@ -220,13 +260,31 @@ impl Execution<'_> {
         }
         let affected = report.affected_documents;
         let fingerprint = packet.fingerprint()?;
+        let publication = if repair {
+            None
+        } else {
+            let observation = self
+                .s
+                .review_chain(self.call.local_id())?
+                .last()
+                .copied()
+                .context("Missing review")?;
+            Some(crate::claims::prepare(
+                w,
+                &packet,
+                observation.review.as_ref().context("Missing review")?,
+            )?)
+        };
         self.begin()?;
         draft_write::Reviewed {
             packet: &packet,
             identity: scoped.then_some(&identity),
             baseline: Some(&baseline),
         }
-        .commit(self.rt, self.s, self.call, &args)?;
+        .commit_with_proof(self.rt, self.s, self.call, &args, publication.as_ref())?;
+        if let Some(publi) = publication {
+            result["claim_proof"] = json!(publi.receipt);
+        }
         let key = format!("R{}", &packet.candidate_sha256[..20]);
         self.s.state().pins.insert(
             key.clone(),
@@ -235,6 +293,11 @@ impl Execution<'_> {
                 sha256: packet.candidate_sha256.clone(),
                 first: 0,
                 last: 0,
+                proof_base: if let Some(publication) = result.get("claim_proof") {
+                    Some(crate::claims::published_base(publication)?)
+                } else {
+                    crate::claims::base(w, path)?
+                },
             },
         );
         result["document"]["ref"] = json!(key);

@@ -15,3 +15,5 @@ Use document-first lookup within the permitted scope. Reuse current Evidence and
 For a lookup, return the cited findings and gaps and stop. Standalone CLI lookups run without a Chat session or Run. PM Agent Chat keeps normal execution records. For project authoring, follow the [Vault authoring contract](../../../AGENTS.md#project-authoring) and the relevant capability.
 
 Use `pm trace ID` for direct dependencies, derived lineage and pin diagnostics. Check `pm delivery` for recorded decisions and `pm coverage` for current applicability.
+
+For a reviewed draft from a coding host, use [native document submission](../../../agent/Editing.md#native-document-submission). Read exact pins, submit complete Markdown and show the returned preview for human confirmation. Never author or edit claim JSON. A read requires no model generation. A write can charge the configured independent reviewer.

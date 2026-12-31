@@ -44,6 +44,9 @@ pub(crate) const FOLDERS: &[&str] = &[
 ];
 
 pub(crate) fn readable_knowledge(relative: &str) -> bool {
+    if crate::claims::reserved(relative) {
+        return false;
+    }
     FOLDERS.contains(&relative.split('/').next().unwrap_or(""))
         || GUIDES.contains(&relative)
         || matches!(
