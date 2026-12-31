@@ -112,6 +112,9 @@ pub(super) fn check_save(packet: &Packet, meta: &Value, assessments: &[Assessmen
         "Use a neutral Test case title or the exact AC label. Put assertions in reviewed steps."
     );
     for (key, v) in meta.as_object().context("Missing TC metadata")? {
+        if packet.contract == Contract::DocumentV2 && key == "evidence_ranges" {
+            continue;
+        }
         if !matches!(
             key.as_str(),
             "id" | "type"
@@ -152,6 +155,15 @@ pub(super) fn check_save(packet: &Packet, meta: &Value, assessments: &[Assessmen
         let claim = packet.units[a.unit_id - 1].text.trim();
         let layout = intent::layout(claim) || claim.strip_prefix("# ").is_some_and(allowed);
         let supported = match a.classification {
+            // A linked unresolved line carries no test assertion and cannot cover an AC.
+            Classification::Unknown => {
+                packet.contract == Contract::DocumentV2
+                    && packet.plan_holds.iter().any(|h| {
+                        h.linked_scope_units == [a.unit_id] && h.require_empty_evidence_per_unit
+                    })
+                    && a.evidence.is_empty()
+                    && a.applies_decisions.is_empty()
+            }
             Classification::Structural => layout,
             Classification::Supported => a.evidence.iter().any(|e| {
                 if let Some(c) = binding(packet, e) {

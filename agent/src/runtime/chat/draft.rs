@@ -108,15 +108,40 @@ impl Execution<'_> {
         );
         let mut result = json!({"status":"unchanged","document":{"id":m["id"],"path":path,"version":m["version"],"sha256":packet.candidate_sha256,"ref":wire["base_ref"]},"findings":report.gaps,"readiness":report.readiness(),"validation":report,"affected_documents":[],"review":"unverified"});
         if args["expected_hash"] == packet.candidate_sha256 {
-            if self
+            let saved = self
                 .s
                 .reviewed_save(w, path)
-                .is_some_and(|r| r.candidate_sha256 == packet.candidate_sha256)
-            {
-                result["review"] = json!("supported");
-            } else {
+                .filter(|r| r.candidate_sha256 == packet.candidate_sha256);
+            if let Some(r) = saved {
+                result["review_contract"] = json!(r.packet.contract);
+                result["review"] = if r.packet.contract == packet.contract
+                    && packet.fingerprint()? == r.packet_sha256
+                {
+                    json!("supported")
+                } else {
+                    json!("historical")
+                };
+            }
+            if result["review"] != "supported" {
                 result["readiness"] = json!("partial");
-                result["findings"].as_array_mut().unwrap().push(json!({"code":"unverified_basis","path":path,"reason":"No current verified save for these bytes."}));
+                let (code, reason) = if saved.is_some() {
+                    (
+                        "historical_review",
+                        "The earlier review is historical. It does not attest the current policy and packet.",
+                    )
+                } else {
+                    (
+                        "unverified_basis",
+                        "No current verified save for these bytes.",
+                    )
+                };
+                result["validation"]["blocked_operations"] =
+                    json!(["rely_on_incomplete_scope", "promote"]);
+                result["validation"]["proof"] = result["review"].clone();
+                result["findings"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"code":code,"path":path,"reason":reason}));
             }
             return Ok(Some(result));
         }

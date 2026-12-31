@@ -717,7 +717,7 @@ pub(crate) fn design_lineage(
 }
 
 /// A PBI cited by a test design is a parallel trace to its requirement.
-fn testcase_acceptance_parent(
+pub(crate) fn testcase_acceptance_parent(
     records: &crate::records::Records,
     candidate: &crate::workspace::Document,
     citations: &[Value],
@@ -1154,17 +1154,17 @@ impl Packet {
                 &lineage,
             )?
         {
-            lineage.push(pbi);
+            lineage.insert(0, pbi);
         }
-        let lineage_paths: BTreeSet<_> = lineage.iter().map(|d| d.path.as_str()).collect();
         let crate::clarification::ProvisionalScope {
+            roots,
             questions: pending,
             advisory_pins,
         } = crate::clarification::provisional_questions(
             w,
             path,
             affected_path,
-            &lineage_paths,
+            &lineage,
             first
                 .map(crate::clarification::Discussion::First)
                 .or_else(|| {
@@ -1182,11 +1182,12 @@ impl Packet {
         if package_plan {
             body = package_forecast::render(w, &meta, affected_path, &pending)?;
         }
-        for parent in &lineage {
+        // Ordinary Chat has already verified the precise upstream segment per Question.
+        for parent in lineage.iter().filter(|_| !questions.ordinary_chat()) {
             for (id, _, digest) in &pending {
                 ensure!(
                     (identity.1 == "testcase"
-                        && lineage.last().is_some_and(|p| p.kind == "pbi"
+                        && lineage.first().is_some_and(|p| p.kind == "pbi"
                             && p.metadata["sources"].as_array().is_some_and(|rows| rows
                                 .iter()
                                 .any(|v| v["resource"] == format!("07_Decisions/{id}.md")
@@ -1267,7 +1268,13 @@ impl Packet {
                 );
             }
         }
-        let entries: Vec<_> = pending.iter().map(|(id,title,digest)| json!({"id":id,"question":title,"question_sha256":digest,"affected_path":affected_path})).collect();
+        let entries: Vec<_> = pending
+            .iter()
+            .map(|(id, title, digest)| {
+                let root = roots.get(id).map_or(affected_path, String::as_str);
+                json!({"id":id,"question":title,"question_sha256":digest,"affected_path":root})
+            })
+            .collect();
         meta["pending_decisions"] = json!(entries);
         let (mut packet, text) = Self::candidate_with_links(
             w,
@@ -2546,14 +2553,14 @@ pub(crate) fn check_plan_holds(
     remainder: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
     let (meta, body) = parse_note(&packet.candidate)?;
-    let held_brd = meta["type"] == "brd" && !packet.plan_holds.is_empty();
-    if !(held_brd || standalone_discussion(&meta, &packet.path))
+    let bound_holds = !packet.plan_holds.is_empty();
+    if !(bound_holds || standalone_discussion(&meta, &packet.path))
         || meta.get("pending_decisions").is_none()
     {
         return Ok(());
     }
     let text = QuestionText::parse(Some(w), &packet.path, &body)?;
-    let holds = if held_brd {
+    let holds = if bound_holds {
         deferred_units(packet, &meta, &text, None, Some(&remainder))?
     } else {
         plan_holds(packet, &text, remainder)?
@@ -2609,24 +2616,7 @@ fn deferred_units(
         if let Some(remainder) = standalone {
             let scope =
                 remainder(&source.path).unwrap_or(crate::records::string(pending, "question")?);
-            ensure!(!scope.trim().is_empty(), "Empty verified Question scope");
-            // Count occurrences before checking whether a line can witness
-            // the hold. A malformed second mention still conflicts with it.
-            let linked_scope_units = linked
-                .get(source.path.as_str())
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|unit| text.lines[unit].mentions(&scope))
-                .collect();
-            holds.push(PlanHold {
-                id: id.into(),
-                path: source.path.clone(),
-                scope,
-                linked_scope_units,
-                required_classification: Classification::Unknown,
-                require_empty_evidence_per_unit: true,
-            });
+            holds.push(text.hold(id, &source.path, scope)?);
         } else if let Some(units) = linked.get(source.path.as_str()) {
             if units.is_disjoint(&unknown) {
                 return Err(anyhow::Error::new(protocol::Location::Deferred(
@@ -2643,28 +2633,76 @@ fn deferred_units(
             );
         }
     }
-    let missing: Vec<_> = holds
-        .iter()
-        .filter(|h| {
-            let [unit] = h.linked_scope_units.as_slice() else {
-                return true;
-            };
-            let line = &text.lines[unit];
-            !line.witnesses(&h.scope)
-                || line.links.iter().any(|path| {
-                    path != &h.path
-                        && packet
-                            .sources
-                            .iter()
-                            .any(|s| s.path == *path && s.question_context())
-                })
+    text.check_holds(holds, |path| {
+        packet
+            .sources
+            .iter()
+            .any(|s| s.path == path && s.question_context())
+    })
+}
+
+impl QuestionText {
+    fn hold(&self, id: &str, path: &str, scope: String) -> Result<PlanHold> {
+        ensure!(!scope.trim().is_empty(), "Empty verified Question scope");
+        let linked_scope_units = self
+            .lines
+            .iter()
+            .filter(|(_, line)| line.links.iter().any(|p| p == path) && line.mentions(&scope))
+            .map(|(&unit, _)| unit)
+            .collect();
+        Ok(PlanHold {
+            id: id.into(),
+            path: path.into(),
+            scope,
+            linked_scope_units,
+            required_classification: Classification::Unknown,
+            require_empty_evidence_per_unit: true,
         })
-        .cloned()
-        .collect();
-    if !missing.is_empty() {
-        return Err(MissingScopes(missing).into());
     }
-    Ok(holds)
+    fn check_holds(
+        &self,
+        holds: Vec<PlanHold>,
+        is_question: impl Fn(&str) -> bool,
+    ) -> Result<Vec<PlanHold>> {
+        let missing: Vec<_> = holds
+            .iter()
+            .filter(|h| {
+                let [unit] = h.linked_scope_units.as_slice() else {
+                    return true;
+                };
+                let line = &self.lines[unit];
+                !line.witnesses(&h.scope)
+                    || line.links.iter().any(|p| p != &h.path && is_question(p))
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(MissingScopes(missing).into());
+        }
+        Ok(holds)
+    }
+}
+pub(crate) fn audit_holds(
+    records: &crate::records::Records,
+    doc: &crate::workspace::Document,
+    questions: &[&crate::workspace::Document],
+) -> Result<()> {
+    let text = QuestionText::parse(Some(&records.workspace), &doc.path, &doc.body)?;
+    let holds = questions
+        .iter()
+        .map(|q| {
+            let scope = crate::runtime::Session::published_remainder(records, q, &doc.metadata)?
+                .unwrap_or_else(|| q.title.clone());
+            text.hold(tools::string(&q.metadata, "id")?, &q.path, scope)
+        })
+        .collect::<Result<_>>()?;
+    text.check_holds(holds, |p| {
+        records
+            .active
+            .iter()
+            .any(|d| d.path == p && d.kind == "question")
+    })?;
+    Ok(())
 }
 
 // Every raw locator has already been resolved against the pinned bytes.
@@ -3543,7 +3581,7 @@ fn check_decoded(
             .plan_holds
             .iter()
             .all(|h| h.require_empty_evidence_per_unit);
-    if (standalone || deferred_brd) && !packet.plan_holds.is_empty() && !author_revision {
+    if !packet.plan_holds.is_empty() && !author_revision {
         let missing = missing_unknown(&packet.plan_holds, &review);
         if !missing.is_empty() {
             return Err(ContractConflict::HeldPlan(missing).into());

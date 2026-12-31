@@ -71,13 +71,16 @@ struct PartialDecision {
 }
 
 impl PartialDecision {
-    fn marker(&self, language: &str) -> String {
+    fn prefix(language: &str) -> String {
         let label = if language == "zh-TW" {
             "仍待釐清"
         } else {
             "Still open"
         };
-        format!("**{label}** — {}\n\n", self.unresolved)
+        format!("**{label}** — ")
+    }
+    fn marker(&self, language: &str) -> String {
+        format!("{}{}\n\n", Self::prefix(language), self.unresolved)
     }
 
     fn path(&self) -> String {
@@ -812,13 +815,19 @@ impl Session {
         citations: &Value,
     ) -> Result<()> {
         let (meta, body) = parse_note(&packet.candidate)?;
-        if !matches!(meta["type"].as_str(), Some("brd" | "delivery_plan")) {
+        if !(matches!(meta["type"].as_str(), Some("brd" | "delivery_plan"))
+            || self.is_chat()
+                && meta["type"]
+                    .as_str()
+                    .and_then(grounding::design_parent)
+                    .is_some())
+        {
             return Ok(());
         }
         if self.is_chat() {
             // Admission already checked every exact Question and published
             // sibling. Bind each open scope to its own review unit.
-            if meta["type"] == "brd" {
+            if meta["type"] != "delivery_plan" {
                 packet.bind_deferred_units(w, &meta, &body, |p| self.held_remainder(p))?;
             }
         } else {
@@ -1050,6 +1059,56 @@ impl Session {
         r.expected_target = None;
         r.decision = Some(decision.trim().into());
         Ok(true)
+    }
+
+    // Native audits have no private reply. Recover only the public remainder
+    // from the current pinned sibling and the original's exact publication section.
+    pub(crate) fn published_remainder(
+        records: &records::Records,
+        original: &Document,
+        meta: &Value,
+    ) -> Result<Option<String>> {
+        let mut siblings = records
+            .active
+            .iter()
+            .filter(|d| d.kind == "question" && d.metadata["partial_of"]["path"] == original.path);
+        let Some(sibling) = siblings.next() else {
+            return Ok(None);
+        };
+        ensure!(
+            siblings.next().is_none()
+                && sibling.metadata["partial_of"]["sha256"] == original.hash
+                && sibling.metadata["workflow_status"] == "resolved"
+                && sibling.metadata["session_id"] == original.metadata["session_id"]
+                && clarification::same_question_scope(&sibling.metadata, &original.metadata)?
+                && meta["sources"].as_array().is_some_and(|pins| pins
+                    .iter()
+                    .any(|p| p["resource"] == sibling.path && p["sha256"] == sibling.hash)),
+            "Pin the current confirmed sibling of {}",
+            original.path
+        );
+        let w = &records.workspace;
+        let asset = Self::verify_published_source(w, records, sibling)?;
+        let section = Self::published_section(
+            w,
+            records,
+            original,
+            &mut BTreeMap::new(),
+            publication::Purpose::Current,
+        )?;
+        let marker =
+            section + &PartialDecision::prefix(&records::string(&sibling.metadata, "language")?);
+        let mut parts = asset.split(&marker).skip(1);
+        let scope = parts
+            .next()
+            .and_then(|s| s.split_once("\n\n"))
+            .map(|(scope, _)| scope)
+            .context("Missing published remainder")?;
+        ensure!(
+            parts.next().is_none() && !scope.contains('\n'),
+            "Invalid published remainder"
+        );
+        Ok(Some(scope.to_owned()))
     }
 
     pub(crate) fn verify_published_source(

@@ -1141,7 +1141,7 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
     {
         return Ok(m.get("pending_decisions").is_some());
     }
-    let mut root = d.path.clone();
+    let mut parents = Vec::new();
     if d.kind != "brd" {
         if m.get("pending_decisions").is_none()
             && !m["sources"].as_array().into_iter().flatten().any(|s| {
@@ -1156,7 +1156,7 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
         {
             return Ok(false);
         }
-        let parents = if d.kind == "delivery_plan" {
+        parents = if d.kind == "delivery_plan" {
             records.targets(m.get("parents"), &["brd"])?
         } else {
             let pins = m["sources"]
@@ -1165,11 +1165,17 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
                 .iter()
                 .map(|s| json!({"path":s["resource"],"sha256":s["sha256"]}))
                 .collect::<Vec<_>>();
-            crate::grounding::design_lineage(records, m, &pins)?
+            let mut lineage = crate::grounding::design_lineage(records, m, &pins)?;
+            if d.kind == "testcase"
+                && let Some(pbi) =
+                    crate::grounding::testcase_acceptance_parent(records, d, &pins, &lineage)?
+            {
+                lineage.insert(0, pbi);
+            }
+            lineage
         };
-        root = parents.last().context("Missing pending root")?.path.clone();
     }
-    let targets = BTreeSet::from([root.clone()]);
+
     let mut expected = BTreeMap::new();
     for pin in m["sources"].as_array().into_iter().flatten() {
         let Some(path) = pin["resource"]
@@ -1187,19 +1193,19 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
         };
         if q.metadata["workflow_status"] != "open"
             || q.metadata.get("clarification_schema").is_none()
-            || !crate::clarification::affected_for_work(records, q, &targets)?.contains_key(&root)
-            || !crate::clarification::VerifiedDecisionContext::resolve(records, q)?
-                .direct
-                .contains(&root)
         {
             continue;
         }
+        let context = crate::clarification::VerifiedDecisionContext::resolve(records, q)?;
+        let Some(root) = context.pending_root(&d.path, &parents)? else {
+            continue;
+        };
         let id = q.id.as_deref().context("Missing pending Question ID")?;
         ensure!(
             path == format!("07_Decisions/{id}.md") && pin["sha256"] == q.hash,
             "Invalid or stale pending Question pin for {id}"
         );
-        expected.insert(id, q);
+        expected.insert(id, (q, root));
     }
     if expected.is_empty() && m.get("pending_decisions").is_none() {
         return Ok(false);
@@ -1211,11 +1217,13 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
         !rows.is_empty() && m["doc_status"] == "draft",
         "Expected a provisional document"
     );
+    let mut questions = Vec::new();
     for row in rows {
         let id = records::string(row, "id")?;
-        let q = expected
+        let (q, root) = expected
             .remove(id.as_str())
             .with_context(|| format!("Unexpected, repeated or unpinned pending Question {id}"))?;
+        questions.push(q);
         ensure!(
             row["affected_path"] == root
                 && row["question_sha256"] == q.hash
@@ -1228,6 +1236,9 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
         "Missing pending Questions: {:?}",
         expected.keys()
     );
+    if managed {
+        crate::grounding::audit_holds(records, d, &questions)?;
+    }
     Ok(true)
 }
 

@@ -1117,6 +1117,7 @@ pub(crate) enum Discussion<'a> {
 }
 
 pub(crate) struct ProvisionalScope {
+    pub roots: BTreeMap<String, String>,
     pub questions: Vec<(String, String, String)>,
     // A publication may contain several decisions. Bind eligibility to the
     // exact pinned Question, not just its shared conclusion asset.
@@ -1127,7 +1128,7 @@ pub(crate) fn provisional_questions(
     w: &Workspace,
     path: &str,
     affected_path: &str,
-    lineage: &BTreeSet<&str>,
+    parents: &[Document],
     discussion: Discussion<'_>,
     content: &str,
     citations: &[Value],
@@ -1137,6 +1138,8 @@ pub(crate) fn provisional_questions(
     let meta = records::parse_document(path, content)?.metadata;
     let mut questions = Vec::new();
     let mut advisory_pins = BTreeMap::new();
+    let lineage: BTreeSet<_> = parents.iter().map(|d| d.path.as_str()).collect();
+    let mut roots = BTreeMap::new();
     for q in records
         .active
         .iter()
@@ -1164,17 +1167,23 @@ pub(crate) fn provisional_questions(
         {
             let context = VerifiedDecisionContext::resolve(&records, q)?;
             ensure!(
-                intersections.iter().all(|p| p.as_str() == affected_path
-                    || lineage.contains(p.as_str())
-                    || p.as_str() == path && context.direct.contains(path)),
+                // An existing draft can itself be a recorded descendant. The
+                // declared root and inherited pins are checked below in either case.
+                intersections
+                    .iter()
+                    .all(|p| p.as_str() == path || lineage.contains(p.as_str())),
                 "Unresolved dependency outside the draft lineage: {}",
                 q.path
             );
-            context.admit(&records, session, affected_path, citations)?;
+            let affected_path = context
+                .pending_root(path, parents)?
+                .with_context(|| format!("Unresolved dependency blocks this draft: {}", q.path))?;
+            context.admit(&records, session, &affected_path, citations)?;
+            roots.insert(records::string(&q.metadata, "id")?, affected_path.clone());
             if crate::grounding::standalone_discussion(&meta, path) {
                 advisory_pins.extend(context.published_basis(
                     &records,
-                    affected_path,
+                    &affected_path,
                     citations,
                 )?);
             }
@@ -1348,6 +1357,7 @@ pub(crate) fn provisional_questions(
     }
     questions.sort();
     Ok(ProvisionalScope {
+        roots,
         questions,
         advisory_pins,
     })
@@ -1423,6 +1433,35 @@ impl<'a> VerifiedDecisionContext<'a> {
             dependencies,
         })
     }
+    // Parents run from the immediate dependency to the design root. Only
+    // the segment descended from a declared target inherits this Question.
+    pub(crate) fn pending_root(&self, path: &str, parents: &[Document]) -> Result<Option<String>> {
+        let q = self.question;
+        let Some(index) = parents.iter().rposition(|d| self.direct.contains(&d.path)) else {
+            return Ok(self.direct.contains(path).then(|| path.to_owned()));
+        };
+        let root = &parents[index].path;
+        for d in &parents[..=index] {
+            let matching = d.metadata["pending_decisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["id"] == q.metadata["id"])
+                .collect::<Vec<_>>();
+            ensure!(
+                matches!(matching.as_slice(), [row] if row["question_sha256"]==q.hash
+                && row["question"]==q.title && row["affected_path"]==*root)
+                    && d.metadata["sources"].as_array().is_some_and(|pins| pins
+                        .iter()
+                        .any(|pin| pin["resource"] == q.path && pin["sha256"] == q.hash)),
+                "Each upstream design record must already record this exact pending decision: {} at {}",
+                q.path,
+                d.path
+            );
+        }
+        Ok(Some(root.clone()))
+    }
+
     fn admit(
         &self,
         records: &Records,

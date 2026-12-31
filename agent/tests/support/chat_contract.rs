@@ -346,6 +346,9 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                 },
                 "{result}"
             );
+            if mode == "unchanged" {
+                assert_eq!(result["review"], "supported", "{result}");
+            }
             if mode == "status" {
                 assert_eq!(saved, w.read(path).unwrap());
             }
@@ -1682,6 +1685,33 @@ async fn ordinary_chat_split_adoption_is_per_declared_target() {
                 assert_eq!(result["document"]["version"], version);
                 base = result["document"]["ref"].clone();
                 let saved = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+                let current = w.read(brd).unwrap();
+                let hold = current
+                    .lines()
+                    .find(|line| line.contains("Automatic waitlist?") && line.contains(&open))
+                    .unwrap();
+                let audit = |text: &str, invalid: bool| {
+                    atomic_write(&w.path(brd).unwrap(), text.as_bytes()).unwrap();
+                    let findings = pm_agent::validation::inspect(&w).unwrap();
+                    assert_eq!(
+                        findings.iter().any(|f| f.level == "ERROR"
+                            && f.file == brd
+                            && f.code == "PENDING_DECISIONS"),
+                        invalid,
+                        "{findings:?}"
+                    );
+                };
+                audit(&current.replace(hold, ""), true);
+                audit(&current.replace(hold, &format!("{hold}\n{hold}")), true);
+                audit(&current.replace(&format!("[[{open}]]"), ""), true);
+                audit(
+                    &current.replace(
+                        hold,
+                        &hold.replace("Automatic waitlist?", "Eligibility and waitlist?"),
+                    ),
+                    true,
+                );
+                audit(&current, false);
                 let rows = saved["pending_decisions"].as_array().unwrap();
                 assert_eq!(rows.len(), 1);
                 assert_eq!(
@@ -2171,6 +2201,91 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                     "rejected"
                 },
                 "{mode} {result}"
+            );
+        }
+        // Two inherited holds and a new local one coexist on the same draft.
+        let evidence = fixture_evidence(&w, src, fact).await;
+        let prd = "04_Requirements/PRD-CLASS.md";
+        q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"local","header":"Access","question":"Check eligibility?","affected":[prd]}]})),done()]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Clarify eligibility"])
+            .output()
+            .await
+            .unwrap();
+        let local = load().clarification_round[0].clone();
+        let _ = respond(&w, &id, json!({"action":"defer","question":local}))
+            .output()
+            .await
+            .unwrap();
+        q.lock().unwrap().extend([
+            reply("read", json!({"target":local})),
+            reply("read", json!({"target":evidence})),
+            done(),
+        ]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Read the question"])
+            .output()
+            .await
+            .unwrap();
+        let all = pins();
+        citations.extend_from_slice(&all[all.len() - 2..]);
+        let content=note(json!({"id":"PRD-CLASS","title":"Discussion","type":"prd","evidence":["EVD-REG"],"language":w.language().unwrap(),"doc_status":"draft","parents":[brd]}),&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{}]]\n\nDelivery order? Pending. [[{}]]\n\nCheck eligibility? Pending. [[{local}]]",paths[0],paths[1])).unwrap();
+        let mut review = json!({"checked_sources":[src,brd,paths[0],paths[1],local,evidence],"assessments":assessment_values(&content,src,fact),"findings":[]});
+        for unit in 3..=5 {
+            review["assessments"][unit - 1] = json!({"unit_id":unit,"classification":"unknown","rationale":"Open.","evidence":[]});
+        }
+        let mut base = Value::Null;
+        for version in [1, 2] {
+            let content = if version == 1 {
+                content.clone()
+            } else {
+                content.replace("Pending.", "Still pending.")
+            };
+            q.lock().unwrap().extend([
+                reply(
+                    "write_draft",
+                    json!({"target":prd,"base_ref":base,"content":content,"citations":citations}),
+                ),
+                reply("submit_grounding_review", review.clone()),
+                done(),
+            ]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Draft product rules"])
+                .output()
+                .await
+                .unwrap();
+            if load().draft_preview.is_some() {
+                let _ = respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap();
+            }
+            let result = chat_receipts(&load()).pop().unwrap();
+            assert_eq!(
+                result["status"],
+                "saved",
+                "{:?}",
+                chat_receipts(&load())
+                    .into_iter()
+                    .rev()
+                    .take(2)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(result["readiness"], "partial");
+            let saved = workspace::parse_note(&w.read(prd).unwrap()).unwrap().0;
+            assert_eq!(saved["version"], version);
+            base = result["document"]["ref"].clone();
+            let rows = saved["pending_decisions"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            for row in rows {
+                let direct = row["question_sha256"] == hash(w.read(&local).unwrap().as_bytes());
+                assert_eq!(row["affected_path"], if direct { prd } else { brd });
+            }
+            assert!(
+                !pm_agent::validation::inspect(&w)
+                    .unwrap()
+                    .iter()
+                    .any(|f| f.file == prd && f.code == "PENDING_DECISIONS" && f.level == "ERROR")
             );
         }
         let audit = || {
@@ -4242,7 +4357,11 @@ async fn ordinary_chat_skill_batch_keeps_the_request_methods_until_approval() {
 #[tokio::test]
 async fn ordinary_chat_publication_binds_only_current_related_answers() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
-        for shared in [true, false] {
+        for scenario in ["shared", "disjoint", "before", "during", "current"] {
+            let shared = scenario != "disjoint";
+            let mixed = matches!(scenario, "before" | "during" | "current");
+            let other = "04_Requirements/BRD-OTHER.md";
+            let mut reference = Value::Null;
             let a = "04_Requirements/PRD-GROUND.md";
             let (_dir, w) = fixture();
             let reply =
@@ -4271,7 +4390,12 @@ async fn ordinary_chat_publication_binds_only_current_related_answers() {
                     },
                 ),
             ] {
-                q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"q","header":"Project","question":format!("Allow {name}?"),"affected":[path]}]})),done()]);
+                let targets = if mixed && name == "Other" {
+                    vec![path, other]
+                } else {
+                    vec![path]
+                };
+                q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"q","header":"Project","question":format!("Allow {name}?"),"affected":targets}]})),done()]);
                 let _ = json_chat(&w)
                     .args(["--session", &id, name])
                     .output()
@@ -4287,8 +4411,66 @@ async fn ordinary_chat_publication_binds_only_current_related_answers() {
                 .await
                 .unwrap();
                 let capture = chat_receipts(&load()).pop().unwrap()["answers"]["q"].clone();
+                reference = capture["question_ref"].clone();
                 proposals.push(json!({"title":name,"decisions":[{"kind":"decision","scope":name,"conclusion":format!("Allow {name}"),"answer_refs":[capture["answer_ref"]],"affected":[path]}],"unresolved":[]}));
                 paths.push(question);
+            }
+            if mixed {
+                proposals[0]["unresolved"] =
+                    json!([{"question_ref":reference,"scope":"Allow Other?"}]);
+                let create = || {
+                    atomic_write(&w.path(other).unwrap(),note(json!({"type":"brd","id":"BRD-OTHER","title":"Other","language":w.language().unwrap(),"doc_status":"draft","version":1}),"# Other").unwrap().as_bytes()).unwrap()
+                };
+                if scenario == "before" {
+                    create();
+                }
+                q.lock()
+                    .unwrap()
+                    .extend([reply("propose_decision", proposals[0].clone()), done()]);
+                let _ = json_chat(&w)
+                    .args(["--session", &id, "Publish and keep B open"])
+                    .output()
+                    .await
+                    .unwrap();
+                if scenario != "before" {
+                    assert_eq!(
+                        load().status,
+                        Status::WaitingApproval,
+                        "{:?}",
+                        chat_receipts(&load()).last()
+                    );
+                    if scenario == "during" {
+                        create();
+                    }
+                    let _ = respond(&w, &id, json!({"action":"approve"}))
+                        .output()
+                        .await
+                        .unwrap();
+                } else {
+                    assert!(load().confirmation_text().is_none());
+                }
+                let receipt = chat_receipts(&load()).pop().unwrap();
+                let published = scenario == "current";
+                assert_eq!(
+                    receipt["status"] == "published",
+                    published,
+                    "{scenario} {receipt}"
+                );
+                assert_eq!(
+                    std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+                        .unwrap()
+                        .flatten()
+                        .any(|p| p.file_name().to_string_lossy().starts_with("CLARIFICATION")),
+                    published
+                );
+                if published {
+                    assert_eq!(
+                        receipt["unresolved_questions"][0]["question_ref"],
+                        reference
+                    );
+                }
+                server.abort();
+                continue;
             }
             let file = w.path(&paths[1]).unwrap();
             let before = w.read(&paths[1]).unwrap();

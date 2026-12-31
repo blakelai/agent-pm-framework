@@ -238,11 +238,10 @@ impl Execution<'_> {
                 let mut stamps = BTreeMap::new();
                 for path in open.keys() {
                     let d = records::read(w, path)?;
-                    if let Some((key, capture)) = self.s.private_answer(&d)
+                    if let Some((key, _)) = self.s.private_answer(&d)
                         && let Some(stamp) = self.s.capture_digest(key)
                         && self.s.held_remainder(path).is_none()
                     {
-                        verified_targets(w, capture)?;
                         stamps.insert(path.clone(), stamp);
                     }
                 }

@@ -313,15 +313,20 @@ impl Session {
                 .values()
                 .find(|c| c["question_ref"] == reference && c["superseded_by"].is_null())
             {
-                selected.insert(tools::string(c, "path")?.to_owned());
-                targets.extend(
-                    c["affected"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned),
-                );
+                let path = tools::string(c, "path")?;
+                selected.insert(path.to_owned());
+                // A published split retains its original scope through individual
+                // adoptions. Authenticate its sibling instead of requiring pre-adoption bytes.
+                if self.held_remainder(path).is_some() {
+                    let d = records::read(&records.workspace, path)?;
+                    self.verified_sibling(&records.workspace, &d, |_, _| true)
+                        .context("Changed split decision")?;
+                    targets.extend(
+                        clarification::VerifiedDecisionContext::resolve(records, &d)?.direct,
+                    );
+                } else {
+                    targets.extend(interaction::verified_targets(&records.workspace, c)?);
+                }
             }
         }
         let scope = clarification::dependency_closure(records, targets.clone())?;
