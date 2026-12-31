@@ -1138,9 +1138,7 @@ fn pending_inventory(
 ) -> Result<bool> {
     let m = &d.metadata;
     let declared = m.get("pending_decisions").is_some();
-    if !(matches!(d.kind.as_str(), "brd" | "delivery_plan")
-        || crate::grounding::design_parent(&d.kind).is_some())
-    {
+    if !crate::draft_lifecycle::managed(m) {
         return Ok(declared);
     }
     let references: BTreeSet<_> = traceability::recorded_paths(m)
@@ -1167,11 +1165,17 @@ fn pending_inventory(
     if open.is_empty() && !declared {
         return Ok(false);
     }
-    let mut parents = Vec::new();
-    if d.kind != "brd" {
-        parents = if d.kind == "delivery_plan" {
+    let parents = match d.kind.as_str() {
+        "brd" => Vec::new(),
+        // An open reference always requires validation, even if an editor
+        // removed advisory metadata. Closed pre-contract risk addenda retain
+        // their historical warning under the original discussion contract.
+        "delivery_plan"
+            if !open.is_empty() || crate::grounding::standalone_discussion(m, &d.path) =>
+        {
             records.targets(m.get("parents"), &["brd"])?
-        } else {
+        }
+        kind if crate::grounding::design_parent(kind).is_some() => {
             let pins = m["sources"]
                 .as_array()
                 .context("Missing inherited pins")?
@@ -1186,8 +1190,9 @@ fn pending_inventory(
                 lineage.insert(0, pbi);
             }
             lineage
-        };
-    }
+        }
+        _ => return Ok(declared),
+    };
 
     let mut expected = BTreeMap::new();
     for q in open {

@@ -43,7 +43,7 @@ For managed design drafts and conditional delivery plans, require one visible li
 
 ### Applicability of open Questions
 
-A missing range manifest means the coordinates are unknown. It never opts a document out of a hold. Discover referenced open clarification Questions from sources, evidence paths and ranges. Check each applicable direct or inherited Question against one current source pin, its pending row and its visible scope. A row without a matching pin is invalid.
+A missing range manifest means the coordinates are unknown. It never opts a document out of a hold. Discover referenced open clarification Questions from sources, evidence paths and ranges. Check each applicable direct or inherited Question against one current source pin, its pending row and its visible scope. An applicable open row without a matching pin is invalid. A historical estimate risk addendum outside the discussion contract can retain its warning after closure. An open Question still triggers the full check even if the advisory flag was removed.
 
 A native audit can also detect stripped references from a verified completed Document v2 save for the same path, ID, type and version, while the original Question remains open at the recorded hash. This optional read-only check recovers only public paths. It cannot authorize a claim or replace a missing pin. Vaults without local history still use public provenance. Where neither public provenance nor such a receipt survives, an open Question alone cannot establish that a historical document incorporated it. Never backfill evidence or apply a receipt across revisions.
 
