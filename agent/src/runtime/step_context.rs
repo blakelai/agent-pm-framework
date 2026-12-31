@@ -127,6 +127,8 @@ impl Runtime {
                     self.workspace.read(path)?
                 ));
             }
+            core.push('\n');
+            core.push_str(grounding::STANDARD);
             let mut tools = chat.specs();
             tools.extend_from_slice(self.mcp.specs());
             ensure!(

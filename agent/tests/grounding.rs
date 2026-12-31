@@ -15,6 +15,7 @@ fn fixture() -> (Packet, Value) {
     let content = "The process uses email. No evidence about automated validation is supplied.";
     let packet = Packet {
         contract: Default::default(),
+        authoring_sha256: None,
         plan_holds: vec![],
         reviewed_ac_lines: Default::default(),
         archive_pins: Default::default(),

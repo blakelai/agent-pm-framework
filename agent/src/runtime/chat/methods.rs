@@ -117,6 +117,10 @@ impl Session {
 
     pub(in crate::runtime) fn verify_pending_methods(&self, w: &Workspace) -> Result<()> {
         if self.is_chat() && !self.pending.is_empty() {
+            if self.pending.iter().any(|call| call.name == "write_draft") {
+                ensure!(self.chat.as_ref().is_some_and(|c| c.request_standard == hash(grounding::STANDARD.as_bytes())),
+                    "Document Authoring Standard changed. Discard the pending draft and resubmit under current guidance.");
+            }
             let active = self.method_context(w)?;
             ensure!(
                 self.skill_history

@@ -2203,6 +2203,75 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 "{mode} {result}"
             );
         }
+        // A previously saved empty discussion remains a plan. Reuse its
+        // actual base and assess the pending BRD scope on each revision.
+        let old_plan = "09_Operations/PLAN-PRIOR.md";
+        let mut original = json!({"id":"PLAN-PRIOR","title":"Earlier discussion","type":"plan","language":w.language().unwrap(),"doc_status":"draft","parents":[brd],"items":[]});
+        let body = format!(
+            "# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{}]]\n\nDelivery order? Pending. [[{}]]",
+            paths[0], paths[1]
+        );
+        let mut prior_meta = original.clone();
+        prior_meta["version"] = json!(1);
+        let mut revision = Value::Null;
+        for mode in ["new", "scheduled", "missing", "existing"] {
+            if mode == "scheduled" {
+                atomic_write(
+                    &w.path(old_plan).unwrap(),
+                    note(prior_meta.clone(), "# Prior").unwrap().as_bytes(),
+                )
+                .unwrap();
+                q.lock()
+                    .unwrap()
+                    .extend([reply("read", json!({"target":old_plan})), done()]);
+                let _ = json_chat(&w)
+                    .args(["--session", &id, "Read prior discussion"])
+                    .output()
+                    .await
+                    .unwrap();
+                revision = pins().pop().unwrap()["source_ref"].clone();
+                original["items"] = json!(["PBI-ALLOCATION"]);
+            } else {
+                original["items"] = json!([]);
+            }
+            let content = note(original.clone(), &body).unwrap();
+            q.lock().unwrap().push_back(reply("write_draft",json!({"target":old_plan,"base_ref":revision,"content":content,"citations":&citations[..if mode=="missing"{3}else{4}]})));
+            if mode == "existing" {
+                let mut review = json!({"checked_sources":sources,"assessments":assessment_values(&content,src,fact),"findings":[]});
+                for unit in [3, 4] {
+                    review["assessments"][unit - 1] = json!({"unit_id":unit,"classification":"unknown","rationale":"Open.","evidence":[]});
+                }
+                q.lock()
+                    .unwrap()
+                    .push_back(reply("submit_grounding_review", review));
+            }
+            q.lock().unwrap().push_back(done());
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Review discussion"])
+                .output()
+                .await
+                .unwrap();
+            if load().draft_preview.is_some() {
+                assert_eq!(mode, "existing");
+                let _ = respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap();
+            }
+            let result = chat_receipts(&load()).pop().unwrap();
+            if mode == "existing" {
+                assert_eq!(result["status"], "saved", "{result}");
+                let saved = workspace::parse_note(&w.read(old_plan).unwrap()).unwrap().0;
+                assert_eq!(saved["version"], 2);
+                assert_eq!(saved["type"], "plan");
+                assert_eq!(saved["pending_decisions"].as_array().unwrap().len(), 2);
+            } else {
+                assert_eq!(result["status"], "rejected", "{result}");
+                if mode == "new" {
+                    assert!(result.to_string().contains("delivery_plan"), "{result}");
+                }
+            }
+        }
         // Two inherited holds and a new local one coexist on the same draft.
         let evidence = fixture_evidence(&w, src, fact).await;
         let prd = "04_Requirements/PRD-CLASS.md";
@@ -3030,6 +3099,19 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                     .unwrap();
                 if open {
                     assert!(load().draft_preview.is_some(), "{:?}", load().error);
+                    let before = store.load::<Value>(&id).unwrap();
+                    let mut drift = before.clone();
+                    drift["chat"]["request_standard"] = json!("earlier-policy");
+                    store.save(&id, &drift).unwrap();
+                    let count = requests.lock().unwrap().len();
+                    let refused = respond(&w, &id, json!({"action":"approve"}))
+                        .output()
+                        .await
+                        .unwrap();
+                    assert!(!refused.status.success(), "{refused:?}");
+                    assert_eq!(requests.lock().unwrap().len(), count);
+                    assert!(!w.path(brd).unwrap().exists());
+                    store.save(&id, &before).unwrap();
                     assert!(
                         respond(&w, &id, json!({"action":"approve"}))
                             .output()
@@ -3072,10 +3154,36 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 assert!(load().questions.is_empty());
             }
             let wire = requests.lock().unwrap();
-            assert!(
-                instructions(&wire[3])
-                    .contains("Do not require an answer just to record an open choice")
+            let reviewer = instructions(&wire[3]);
+            assert!(reviewer.contains("Do not require an answer just to record an open choice"));
+            for line in include_str!("../../resources/prompts/document-standard.md").lines() {
+                for req in wire
+                    .iter()
+                    .filter(|r| !r["tools"].to_string().contains("submit_grounding_review"))
+                {
+                    assert!(
+                        instructions(req).contains(line),
+                        "missing author rule: {line}"
+                    );
+                }
+                if !line.starts_with("- ") || line.starts_with("- brd:") {
+                    assert!(reviewer.contains(line), "missing reviewer rule: {line}");
+                }
+            }
+            assert!(!reviewer.contains("- pbi:"));
+            assert!(!reviewer.contains("Before dependent work"));
+            let packet = &load().draft_reviews[0].packet;
+            let selected = include_str!("../../resources/prompts/document-standard.md")
+                .lines()
+                .filter(|line| !line.starts_with("- ") || line.starts_with("- brd:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert_eq!(
+                packet.authoring_sha256,
+                Some(workspace::hash(selected.as_bytes()))
             );
+            let policy = packet.policy();
+            assert!(policy.contains("Document Authoring Standard v1"));
             server.abort();
         }
     }
@@ -4203,6 +4311,10 @@ async fn ordinary_chat_skill_selection_survives_input_and_reopen() {
         assert_eq!(seen.len(), 10);
         for (i, req) in seen.iter().enumerate() {
             let prompt = instructions(req);
+            assert!(
+                prompt
+                    .contains(include_str!("../../resources/prompts/document-standard.md").trim())
+            );
             assert!(prompt.contains("# Project workflow entry point"));
             assert!(!prompt.contains("source_review"));
             assert_eq!(

@@ -14,12 +14,52 @@ impl Contract {
         *self == Self::Original
     }
 }
+pub(crate) const STANDARD: &str = include_str!("../../resources/prompts/document-standard.md");
+
+fn standard(meta: &Value) -> String {
+    let kind = match meta["type"].as_str() {
+        Some("delivery_plan") => "plan",
+        Some(kind) => kind,
+        None => "",
+    };
+    STANDARD
+        .lines()
+        .filter(
+            |line| match line.strip_prefix("- ").and_then(|s| s.split_once(':')) {
+                Some((target, _)) => target == kind,
+                None => true,
+            },
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+impl Packet {
+    pub(crate) fn bind_standard(&mut self) -> Result<()> {
+        let (meta, _) = parse_note(&self.candidate)?;
+        self.contract = Contract::DocumentV2;
+        self.authoring_sha256 = Some(hash(standard(&meta).as_bytes()));
+        Ok(())
+    }
+}
+
 pub(super) fn policy(packet: &Packet) -> String {
-    let mut p = include_str!("../../resources/prompts/reviewer/document.md").to_owned();
     let m = parse_note(&packet.candidate)
         .map(|v| v.0)
         .unwrap_or_default();
-    if m["type"] == "testcase" {
+    let mut p = if packet.authoring_sha256.is_some() {
+        format!(
+            "{}\n{}\n",
+            standard(&m),
+            include_str!("../../resources/prompts/reviewer/document.md")
+        )
+    } else {
+        // Frozen decoder input for immutable completed v2 receipts.
+        include_str!("../../resources/prompts/reviewer/document-v2-original.md").to_owned()
+    };
+    if m["type"] == "testcase" && packet.authoring_sha256.is_some() {
+        p.push_str("\nFor provisional observations use only reviewed_ac_lines and cite the exact declaration.");
+    } else if m["type"] == "testcase" {
         p.push_str("\nVerify each covers_ac against the owning PBI criterion and mapped requirement. For provisional cases use only reviewed_ac_lines for derived observations and cite the exact declaration. Check before and after states and audit history separately. Equal totals can hide changes.");
     }
     if m.get("forecast_version").is_some() {

@@ -1180,7 +1180,7 @@ pub(crate) fn provisional_questions(
                 .with_context(|| format!("Unresolved dependency blocks this draft: {}", q.path))?;
             context.admit(&records, session, &affected_path, citations)?;
             roots.insert(records::string(&q.metadata, "id")?, affected_path.clone());
-            if crate::grounding::standalone_discussion(&meta, path) {
+            if crate::draft_lifecycle::discussion(&meta, path) {
                 advisory_pins.extend(context.published_basis(
                     &records,
                     &affected_path,

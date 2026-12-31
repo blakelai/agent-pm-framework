@@ -3,6 +3,7 @@ mod document;
 pub mod package_forecast;
 mod protocol;
 pub use document::Contract;
+pub(crate) use document::STANDARD;
 mod test_design;
 mod wire;
 use crate::{
@@ -115,6 +116,8 @@ pub struct PlanHold {
 pub struct Packet {
     #[serde(default, skip_serializing_if = "Contract::original")]
     pub contract: Contract,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authoring_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_holds: Vec<PlanHold>,
     /// Populated only after checking the answer against the live Question and session.
@@ -937,6 +940,7 @@ impl Packet {
             args["expected_hash"].as_str(),
             citations,
         )?;
+        crate::draft_lifecycle::check_plan(w, path, &parse_note(&candidate)?.0)?;
         let blockers = crate::clarification::blockers(w, path, Some(&candidate), citations)?;
         if blockers.is_empty() {
             return Ok((Self::ordinary_candidate(w, args, candidate)?, false));
@@ -966,7 +970,11 @@ impl Packet {
         let path = tools::string(args, "path")?;
         let citations = args["citations"].as_array().context("Missing citations")?;
         let (mut meta, mut body) = parse_note(&candidate)?;
-        let standalone = standalone_discussion(&meta, path);
+        let standalone = if questions.ordinary_chat() {
+            crate::draft_lifecycle::discussion(&meta, path)
+        } else {
+            standalone_discussion(&meta, path)
+        };
         let advisory = identity.1 == "plan" && meta["advisory_only"] == true;
         if advisory || standalone {
             ensure!(
@@ -1528,6 +1536,7 @@ impl Packet {
         let text = check_question_links(w, path, &body, &sources)?;
         let packet = Self {
             contract: Contract::Original,
+            authoring_sha256: None,
             plan_holds: vec![],
             resolved_answers,
             delivery_focused: w.delivery_focused()?,
@@ -2493,7 +2502,8 @@ fn plan_holds(
 ) -> Result<Vec<PlanHold>> {
     let (meta, _) = parse_note(&packet.candidate)?;
     if meta.get("pending_decisions").is_some()
-        && standalone_discussion(&meta, &packet.path)
+        && (standalone_discussion(&meta, &packet.path)
+            || crate::draft_lifecycle::discussion(&meta, &packet.path))
         && !packet.first_discussion()
         && packet.partial_line.is_none()
     {
@@ -3083,7 +3093,11 @@ fn check_decoded(
         }
     }
     let standalone = provisional
-        && standalone_discussion(&metadata, &packet.path)
+        && (if packet.authoring_sha256.is_some() {
+            crate::draft_lifecycle::discussion(&metadata, &packet.path)
+        } else {
+            standalone_discussion(&metadata, &packet.path)
+        })
         && matches!(review.decision, Decision::Supported);
     let first = packet.first_discussion() && matches!(review.decision, Decision::Supported);
     let independent =

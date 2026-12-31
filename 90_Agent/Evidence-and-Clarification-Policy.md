@@ -26,6 +26,8 @@ Read the [project clarification mode](#project-clarification-mode) before decidi
 
 ## Completion
 
+Before dependent work, after each answer and at handoff, check every requested outcome and documented exception against saved evidence. If two plausible answers change scope, acceptance or delivery order, ask the highest-impact open question now. State what depends on it. Continue independent work. Recheck the rest after each answer. Report remaining gaps as partial. A note about an unknown or a successful review does not settle it.
+
 Map each factual assertion to a source passage or supported deduction. Check inherited BRD or PRD claims against original evidence as well as the upstream record. For a required measurement, ask for a baseline and method when absent; apply the project clarification mode before requesting optional measurements. An enforced validation rule alone cannot establish an observed KPI. Confirm deployment before making current capability or absence claims from static code. Require inventory evidence for claims of dependency completeness. Use templates and exception checklists to identify questions. Treat placeholders and test fixtures as non-project data.
 
 Before Agent draft writes, [automated source-to-claim review](../agent/Grounding.md) raises scoped questions for unresolved claims. Review actual sources and outputs after automated checks. Verify that required questions were presented and relied-on answers have provenance. List unresolved questions, dependent work and completed independent work in the English Run and user response.

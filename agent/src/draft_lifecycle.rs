@@ -14,6 +14,69 @@ fn root(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// A conditional roadmap carries no scheduled work. Preserve earlier plain
+/// plan drafts without extending this authority to an assigned plan or forecast.
+pub(crate) fn discussion(meta: &Value, path: &str) -> bool {
+    let empty = |key: &str| meta[key].is_null() || meta[key].as_array().is_some_and(Vec::is_empty);
+    path.starts_with("09_Operations/")
+        && meta["doc_status"] == "draft"
+        && meta["parents"].as_array().is_some_and(|p| p.len() == 1)
+        && [
+            "owner",
+            "sprint",
+            "baseline_id",
+            "delivery_status",
+            "forecast_version",
+            "forecast_input",
+            "work_packages",
+        ]
+        .iter()
+        .all(|k| meta[*k].is_null())
+        && empty("items")
+        && ((meta["type"] == "delivery_plan" && meta["advisory_only"] == true)
+            || (meta["type"] == "plan" && meta.get("advisory_only").is_none()))
+}
+
+pub(crate) fn check_plan(w: &Workspace, path: &str, meta: &Value) -> Result<()> {
+    if !matches!(meta["type"].as_str(), Some("plan" | "delivery_plan")) {
+        return Ok(());
+    }
+    let current = discussion(meta, path);
+    let prior = if w.path(path)?.try_exists()? {
+        Some(parse_note(&w.read(path)?)?.0)
+    } else {
+        None
+    };
+    if let Some(old) = prior.as_ref()
+        && (discussion(old, path) || current)
+    {
+        ensure!(
+            current
+                && discussion(old, path)
+                && meta["parents"] == old["parents"]
+                && meta["type"] == old["type"],
+            "Preserve the discussion draft type, BRD parent and unassigned scope"
+        );
+    }
+    if meta["type"] == "plan"
+        && meta.get("forecast_version").is_none()
+        && meta["parents"].as_array().is_some_and(|v| !v.is_empty())
+        && meta["items"].as_array().is_none_or(Vec::is_empty)
+    {
+        ensure!(
+            prior.is_some() && current,
+            "Create a conditional roadmap as delivery_plan with advisory_only true and one BRD parent"
+        );
+    }
+    if meta["type"] == "delivery_plan" && meta["advisory_only"] == true {
+        ensure!(
+            current,
+            "An advisory delivery_plan requires one BRD parent and no assignment, scheduled items or forecast"
+        );
+    }
+    Ok(())
+}
+
 // Version ownership does not confer decision selection or a new write root.
 pub(crate) fn versioned(kind: &str) -> bool {
     root(kind).is_some() || crate::baselines::DOCUMENT_TYPES.contains(&kind)

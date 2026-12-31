@@ -352,6 +352,14 @@ fn native_estimate_headers_preserve_bytes_and_distinguish_unknown_effort() {
     let unrelated = "| Person | Role |\n|---|---|\n| Team | QA |";
     for (t, state) in [
         (good.clone(), "ok"),
+        (format!("{good}\n條件式人日，未指派。"), "ok"),
+        (format!("{alias}\n\n條件式人日。"), "ok"),
+        (format!("{alias}\n測試 | 0.5 | 1 | 1.5 |"), "invalid"),
+        (format!("{alias}\n| 開發 | 1 | 2 | 3 |"), "invalid"),
+        (
+            format!("{alias}\n條件式。\n| 測試 | 1 | 2 | 3 |"),
+            "invalid",
+        ),
         (alias.clone(), "ok"),
         (format!("{alias}\n\n{sample}"), "ok"),
         (format!("{good}\n\n{alias}"), "invalid"),
@@ -369,6 +377,14 @@ fn native_estimate_headers_preserve_bytes_and_distinguish_unknown_effort() {
         write_est(&meta, &t);
         let before = w.read(A).unwrap();
         let result = value(plan());
+        assert_eq!(
+            pm_agent::validation::inspect(&w)
+                .unwrap()
+                .iter()
+                .any(|f| f.code == "ESTIMATE" && f.file == A),
+            state == "invalid",
+            "{t}"
+        );
         assert_eq!(before, w.read(A).unwrap());
         let f = &result["forecast"];
         let a = f["items"]

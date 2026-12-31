@@ -161,3 +161,7 @@ Exercise both provider protocols through offline CLI and TUI. Cover plain Q&A, r
 [handler]: https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/core/src/tools/handlers/plan.rs#L67-L97
 [plan]: https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/protocol/src/plan_tool.rs
 [goal]: https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/tools/src/goal_spec.rs#L37-L65
+
+## Authoring and handoff
+
+The write_draft contract exposes the packaged [Document Authoring Standard](Document-Lifecycle-and-Validation.md#document-authoring-standard-v1) independently of Skill selection. Maintain one version of the shared rules. The evidence policy owns the author's handoff check. Reassess requested outcomes and exceptions before dependent work, after an answer and before reporting completion. A reviewer decision on submitted lines cannot verify an omitted outcome. Keep unresolved effects visible and ask the most consequential material question while independent work continues. No stage transition, automatic answer, inferred permission or extra provider turn follows from this guidance.

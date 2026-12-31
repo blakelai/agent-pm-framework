@@ -10,4 +10,4 @@ For ordinary questions, answer directly. For project work choose a registered me
 
 Use pm-agent-tools for lookups, pm-intake for new materials, pm-system-analysis for current behavior and pm-language for terms. Choose pm-brd for business scope, pm-prd for product behavior and REQs, pm-backlog for PBIs, AC and test design, pm-estimate for forecasts or pm-review for impact. Switch when the work changes. Stop at the requested outcome.
 
-Continue independent work around open decisions. Check the confirmed section, affected targets and per-target review receipts before reporting adoption. Preserve unresolved scope and historical evidence. For requested test design, map each case to the actual AC. Report saved versions and remaining gaps.
+Before dependent work and handoff, apply the [completion check](../../../90_Agent/Evidence-and-Clarification-Policy.md#completion). Check the confirmed section, affected targets and per-target review receipts before reporting adoption. Preserve unresolved scope and historical evidence. For requested test design, map each case to the actual AC. Report saved versions and remaining gaps.

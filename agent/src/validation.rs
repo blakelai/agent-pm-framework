@@ -1170,8 +1170,8 @@ fn pending_inventory(
         // An open reference always requires validation, even if an editor
         // removed advisory metadata. Closed pre-contract risk addenda retain
         // their historical warning under the original discussion contract.
-        "delivery_plan"
-            if !open.is_empty() || crate::grounding::standalone_discussion(m, &d.path) =>
+        "delivery_plan" | "plan"
+            if crate::draft_lifecycle::discussion(m, &d.path) || !open.is_empty() =>
         {
             records.targets(m.get("parents"), &["brd"])?
         }
@@ -1215,6 +1215,15 @@ fn pending_inventory(
     }
     if expected.is_empty() && !declared {
         return Ok(false);
+    }
+    if matches!(d.kind.as_str(), "plan" | "delivery_plan")
+        && m.get("forecast_version").is_none()
+        && m["advisory_only"] != true
+    {
+        ensure!(
+            crate::draft_lifecycle::discussion(m, &d.path),
+            "An open discussion requires one BRD parent and no scheduled work"
+        );
     }
     let rows = m["pending_decisions"]
         .as_array()
@@ -1272,6 +1281,13 @@ fn inspect_record(
     let delivery_focused = policy.delivery_focused;
     let m = &d.metadata;
     let kind = d.kind.as_str();
+    if kind == "pbi" {
+        findings.check(
+            "ESTIMATE",
+            &d.path,
+            crate::planning::validate_estimates(&d.body),
+        );
+    }
     let pending = findings.check(
         "PENDING_DECISIONS",
         &d.path,

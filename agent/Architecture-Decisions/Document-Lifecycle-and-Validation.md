@@ -83,3 +83,13 @@ A stored packet without a contract tag retains its original policy, digest input
 | Actual material reviews, decision publication, TestRun, UAT, Release, Benefit and computed pm plan reports | Keep domain authority separate, share safe primitives only | Protected routes and compatibility |
 
 Require stable offline replay through both provider protocols, independent review and then real Brownfield and Greenfield acceptance. A universal writer and migration of every adapter are outside this slice. Deviations require an explicit design decision and regression proof.
+
+## Document Authoring Standard v1
+
+The packaged standard owns the shared meaning of a reviewable unit, evidence, uncertainty and document purpose. Keep the core and short type clauses together. The write tool offers every target on every turn, so its contract carries the core and the compact type index before a model can batch its first write. The isolated reviewer receives the identical core and the candidate's clause. Long method instructions remain on demand. The author owns missing outcomes and human questions. The reviewer assesses submitted units and never fills in missing authority. Native code owns paths, identity, pins, version, lineage, estimate syntax, readiness and approvals.
+
+Bind the selected text digest into the review packet and therefore the authorization fingerprint. Rebuild it with the candidate before commit. A completed pre-standard review keeps its frozen policy for replay. A policy change alone neither rewrites unchanged bytes nor proves current support. Historical proof cannot authorize a pending write under different instructions.
+
+A discussion plan is a conditional draft with one BRD parent and no scheduled items, forecast contract or assignment. Prefer an advisory delivery_plan for new work. An existing plain plan with this same shape retains its identity and type. Resolve its purpose from structure for both review and audit, including the original parent in lineage, without retyping or granting approval. A scheduled plan or computed forecast cannot gain this treatment by claiming advisory status. Apply the same current Question and decision pins to each affected document independently.
+
+The estimate table is the only numeric source for ordinary three-point estimates. Forecast, editor and audit share its exact row span. Adjacent prose is outside the span. Ambiguous rows, duplicate roles and invalid numbers require correction. Missing estimates remain unknown. A parsed estimate gives neither assignment nor a commitment.

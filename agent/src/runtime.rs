@@ -2927,7 +2927,7 @@ impl Runtime {
     ) -> Result<(grounding::Packet, bool, crate::validation::ValidationReport)> {
         let w = &self.workspace;
         let (mut packet, scoped) = grounding::Packet::document(w, args, s)?;
-        packet.contract = grounding::Contract::DocumentV2;
+        packet.bind_standard()?;
         if scoped {
             if parse_note(&packet.candidate)?.0["type"] == "testcase" {
                 s.bind_reviewed_criteria(w, &mut packet)?;

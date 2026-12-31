@@ -248,12 +248,29 @@ pub(crate) fn estimate_range(
             .map(str::trim)
             .collect::<Vec<_>>();
         if cells.len() == 4 && matches!(cells[0], "Role" | "角色") && cells[1..] == columns[1..] {
-            ensure!(
-                first.starts_with('|') && raw.lines().all(|l| l.trim_start().starts_with('|')),
-                "Use leading pipes on estimate rows"
-            );
+            // GFM may absorb following prose as a one-cell row. End the
+            // editable span there, but never discard a malformed data row.
+            let mut end = range.start;
+            let mut prose = false;
+            for (i, line) in raw.split_inclusive('\n').enumerate() {
+                if !line.trim_start().starts_with('|') {
+                    ensure!(
+                        i >= 3 && !line.contains('|'),
+                        "Estimate line {}: use leading pipes on estimate rows and separate prose containing pipes with a blank line",
+                        i + 1
+                    );
+                    prose = true;
+                } else {
+                    ensure!(
+                        !prose,
+                        "Estimate line {}: keep all rows together before explanatory text",
+                        i + 1
+                    );
+                    end += line.len();
+                }
+            }
             ensure!(found.is_none(), "Duplicate estimate tables");
-            found = Some(range);
+            found = Some(range.start..end);
         } else {
             let attempted = columns[1..].iter().filter(|v| cells.contains(v)).count() >= 2;
             let unknown = in_block
@@ -302,6 +319,17 @@ pub(crate) fn effort(body: &str, remaining: bool) -> Result<BTreeMap<String, f64
         )
     })
 }
+pub(crate) fn validate_estimates(body: &str) -> Result<()> {
+    for remaining in [false, true] {
+        if let Err(error) = effort(body, remaining)
+            && !error.is::<MissingEstimate>()
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
     let range = estimate_range(body, headers)?.context(MissingEstimate)?;
     let rows = estimate_rows(&body[range], headers)?;
@@ -309,14 +337,26 @@ fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
         return Err(MissingEstimate.into());
     }
     let mut result = BTreeMap::new();
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        let line = index + 3;
         let role = &row[0];
         ensure!(
             !role.is_empty() && !result.contains_key(role),
-            "Missing or duplicate estimate role"
+            "Missing or duplicate estimate role at table line {line}"
         );
-        let (o, m, p) = (number(&row[1])?, number(&row[2])?, number(&row[3])?);
-        ensure!(0. <= o && o <= m && m <= p, "Require 0 <= O <= M <= P");
+        let cell = |i: usize| {
+            number(&row[i]).with_context(|| {
+                format!(
+                    "Estimate line {line}, {role}, {}: supply a finite number",
+                    headers[i]
+                )
+            })
+        };
+        let (o, m, p) = (cell(1)?, cell(2)?, cell(3)?);
+        ensure!(
+            0. <= o && o <= m && m <= p,
+            "Require 0 <= O <= M <= P at table line {line} for {role}"
+        );
         result.insert(role.clone(), finite((o + 4. * m + p) / 6.)?);
     }
     ensure!(!result.is_empty(), "Empty estimate");
