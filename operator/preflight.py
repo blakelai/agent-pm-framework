@@ -211,7 +211,7 @@ def prepare(out, binary, variant):
     print(variant, "setup and native capacity verified")
 
 
-REVISION = "6342b206db727ad2283efb82afa9529ebfac9f39"
+REVISION = "2288add4085999aa4e3f57471f69dc35fb7ad86d"
 
 
 def check(binary):
