@@ -55,10 +55,7 @@ fn malformed_endpoints(
         {
             let obj = q.as_object_mut()?;
             for key in ["start_line", "end_line"] {
-                if !obj
-                    .get(key)
-                    .is_some_and(|v| v.as_u64().is_some_and(|n| n > 0))
-                {
+                if obj.get(key).and_then(Value::as_u64).unwrap_or_default() == 0 {
                     bad.push((i, j, key));
                     obj.insert(key.into(), json!(1));
                 }
