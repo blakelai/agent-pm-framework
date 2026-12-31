@@ -1111,9 +1111,7 @@ impl Packet {
                     pair.as_ref()
                         .map(|(b, p)| crate::clarification::Discussion::Existing(b, p))
                 })
-                .or_else(|| {
-                    standalone.then_some(crate::clarification::Discussion::Independent(questions))
-                }),
+                .unwrap_or(crate::clarification::Discussion::Independent(questions)),
             &candidate,
             citations,
         )?;

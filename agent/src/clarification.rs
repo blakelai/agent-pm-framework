@@ -1099,6 +1099,12 @@ fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result
 pub(crate) trait PlanQuestions {
     fn unanswered(&self, question: &Document) -> bool;
     fn held_remainder(&self, path: &str) -> Option<String>;
+    fn split_targets(
+        &self,
+        records: &Records,
+        question: &Document,
+        citations: &[Value],
+    ) -> Result<Option<BTreeSet<String>>>;
 }
 
 pub(crate) enum Discussion<'a> {
@@ -1119,7 +1125,7 @@ pub(crate) fn provisional_questions(
     path: &str,
     affected_path: &str,
     lineage: &BTreeSet<&str>,
-    discussion: Option<Discussion<'_>>,
+    discussion: Discussion<'_>,
     content: &str,
     citations: &[Value],
 ) -> Result<ProvisionalScope> {
@@ -1193,7 +1199,7 @@ pub(crate) fn provisional_questions(
                 !advisory_pins.is_empty(),
                 "Pin the published decision for the same proposed work. This does not settle the open question."
             );
-        } else if let Some(Discussion::First(pair)) = discussion {
+        } else if let Discussion::First(pair) = discussion {
             let pinned = |path: &str, digest: &str| {
                 citations
                     .iter()
@@ -1251,7 +1257,7 @@ pub(crate) fn provisional_questions(
                 // No published premise exists. Never use this route to omit a
                 // sibling, reclassify a staged answer or spend a deferral.
                 ensure!(
-                    matches!(discussion,Some(Discussion::Independent(s)) if s.unanswered(q))
+                    matches!(discussion,Discussion::Independent(s) if s.unanswered(q))
                         && !records.active.iter().any(|d| d.kind == "question"
                             && d.metadata["session_id"] == session
                             && d.metadata["workflow_status"] == "resolved"
@@ -1259,7 +1265,7 @@ pub(crate) fn provisional_questions(
                     "Pin a published decision on this same BRD"
                 );
             }
-        } else if let Some(Discussion::Existing(brd, plan)) = discussion {
+        } else if let Discussion::Existing(brd, plan) = discussion {
             ensure!(
                 q.metadata["workflow_status"] == "open"
                     && joint_scope(&records, q, brd, plan)?
@@ -1284,7 +1290,15 @@ pub(crate) fn provisional_questions(
                     && crate::runtime::Session::verify_published_source(w, &records, r).is_ok()),
                 "Pin the verified published sibling decision for this exact pair"
             );
-        } else {
+        } else if let Discussion::Independent(state) = discussion {
+            // A split retains the whole published impact set. Admit one direct
+            // member at a time, never a descendant merely reached by the graph.
+            let direct = if let Some(targets) = state.split_targets(&records, q, citations)? {
+                targets.contains(affected_path)
+            } else {
+                list(&q.metadata, "affected_paths")? == [affected_path]
+                    && list(&q.metadata, "affected_ids")?.is_empty()
+            };
             ensure!(
                 intersections.iter().any(|p| p.as_str() == affected_path)
                     && intersections
@@ -1292,8 +1306,7 @@ pub(crate) fn provisional_questions(
                         .all(|p| p.as_str() == affected_path || lineage.contains(p.as_str()))
                     && q.metadata["workflow_status"] == "open"
                     && q.metadata["blocking_scope"] == "records"
-                    && list(&q.metadata, "affected_paths")? == [affected_path]
-                    && list(&q.metadata, "affected_ids")?.is_empty(),
+                    && direct,
                 "Unresolved dependency blocks this draft: {}",
                 q.path
             );

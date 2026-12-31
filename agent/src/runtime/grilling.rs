@@ -686,6 +686,27 @@ impl PlanQuestions for Session {
             && !self.phase.publishing()
     }
 
+    fn split_targets(
+        &self,
+        records: &records::Records,
+        question: &Document,
+        citations: &[Value],
+    ) -> Result<Option<BTreeSet<String>>> {
+        let Some(split) = self.phase.split(&question.path) else {
+            return Ok(None);
+        };
+        let sibling = self
+            .pinned_publication(&records.workspace, question, citations)
+            .with_context(|| {
+                format!(
+                    "Pin the verified partial decision {} for the held remainder of {}",
+                    split.path(),
+                    question.path
+                )
+            })?;
+        self.phase.current_scope(records, &sibling).map(Some)
+    }
+
     fn held_remainder(&self, path: &str) -> Option<String> {
         self.phase.split(path).map(|p| p.unresolved.clone())
     }
@@ -777,12 +798,24 @@ impl Session {
     // Entry to provisional review only. Deferred atomic choices share a
     // target. An ambiguous remainder requires its own published split.
     pub(super) fn pinned_sibling(&self, w: &Workspace, d: &Document, citations: &[Value]) -> bool {
+        self.pinned_publication(w, d, citations).is_some()
+    }
+
+    fn pinned_publication(
+        &self,
+        w: &Workspace,
+        d: &Document,
+        citations: &[Value],
+    ) -> Option<Document> {
         let pinned = |path: &str, digest: &str| {
             citations
                 .iter()
                 .any(|c| c["path"] == path && c["sha256"] == digest)
         };
-        pinned(&d.path, &d.hash) && self.verified_sibling(w, d, pinned).is_some()
+        if !pinned(&d.path, &d.hash) {
+            return None;
+        }
+        self.verified_sibling(w, d, pinned)
     }
 
     // A split retains the original open Question. Its narrower sibling

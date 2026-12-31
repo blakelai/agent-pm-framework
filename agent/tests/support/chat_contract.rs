@@ -1277,6 +1277,210 @@ async fn ordinary_chat_open_scope_survives_consecutive_publications() {
 }
 
 #[tokio::test]
+async fn ordinary_chat_split_adoption_is_per_declared_target() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let brd = "04_Requirements/BRD-CLASS.md";
+        let targets = [
+            brd,
+            "04_Requirements/BRD-OTHER.md",
+            "05_Backlog/PBI-LATER.md",
+        ];
+        let (_dir, w) = fixture();
+        let src = "01_Sources/Assets/rehearsal.md";
+        let fact = "Use synthetic data for rehearsal.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+        let done = || fixture_reply(&protocol, "done", vec![]);
+        let (url, q, _, server) = server(vec![reply("ask_clarification",json!({"questions":[{"id":"q","header":"Access","question":"Eligibility and waitlist?","affected":targets}]})),done()]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let _ = json_chat(&w)
+            .arg("Prepare a discussion draft")
+            .output()
+            .await
+            .unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let open = load().questions[0].path.clone();
+        let conclusion = "Residents only.";
+        let _ = respond(
+            &w,
+            &id,
+            json!({"action":"text","question":open,"text":"Residents only. Automatic waitlist?"}),
+        )
+        .output()
+        .await
+        .unwrap();
+        let capture = chat_receipts(&load()).pop().unwrap()["answers"]["q"].clone();
+        let deferred = &capture["question_ref"];
+        let decision = json!({"kind":"decision","scope":"Enrolment","conclusion":conclusion,"answer_refs":[capture["answer_ref"]],"affected":targets});
+        q.lock().unwrap().extend([
+                reply(
+                    "propose_decision",
+                    json!({"title":"Eligibility","decisions":[decision],"unresolved":[{"question_ref":deferred,"scope":"Automatic waitlist?"}]}),
+                ),
+                done(),
+            ]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Publish"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            load()
+                .confirmation_text()
+                .unwrap()
+                .contains("Automatic waitlist?")
+        );
+        let _ = respond(&w, &id, json!({"action":"approve"}))
+            .output()
+            .await
+            .unwrap();
+        let publication = chat_receipts(&load()).pop().unwrap();
+        assert_eq!(publication["status"], "published");
+        assert_eq!(
+            publication["unresolved_questions"],
+            json!([{"question_ref":deferred,"scope":"Automatic waitlist?"}])
+        );
+        let asset = publication["document"]["path"].as_str().unwrap();
+        let answered = load().questions[1].path.clone();
+        let sources = vec![src, open.as_str(), answered.as_str(), asset];
+        for target in &sources {
+            q.lock()
+                .unwrap()
+                .push_back(reply("read", json!({"target":target})));
+        }
+        q.lock().unwrap().push_back(done());
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Read sources"])
+            .output()
+            .await
+            .unwrap();
+        let pins=chat_receipts(&load()).iter().filter(|v|v["source_ref"].is_string()).map(|v|json!({"source_ref":v["source_ref"],"start_line":1,"end_line":v["range"]["end_line"]})).collect::<Vec<_>>();
+        assert_eq!(pins.len(), sources.len());
+        for (index, brd) in targets[..2].iter().copied().enumerate() {
+            let mut base = Value::Null;
+            for version in [1, 2] {
+                let mut body =
+                    format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{open}]]");
+                if version == 2 {
+                    body = body.replace("Pending.", "Still pending.");
+                }
+                body.push_str(&format!("\n\n{conclusion}"));
+                let content=note(json!({"id":brd.trim_start_matches("04_Requirements/").trim_end_matches(".md"),"type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion"}),&body).unwrap();
+                let mut units = assessment_values(&content, src, fact);
+                units[2] = json!({"unit_id":3,"classification":"unknown","rationale":"Open.","evidence":[]});
+                {
+                    let meta = workspace::parse_note(&w.read(&answered).unwrap())
+                        .unwrap()
+                        .0;
+                    units[3]["evidence"] = json!([{"path":asset,"line":fixture_line(&w.read(asset).unwrap(),conclusion)}]);
+                    units[3]["applies_decisions"] = json!([meta["id"]]);
+                    if protocol == Protocol::Responses {
+                        for unit in &mut units.as_array_mut().unwrap()[..3] {
+                            unit["applies_decisions"] = Value::Null;
+                        }
+                    }
+                }
+                if version == 1 && index == 0 {
+                    let mut missing = pins.clone();
+                    missing.remove(2);
+                    for (candidate, evidence) in [
+                        (content.clone(), missing),
+                        (
+                            content
+                                .replace(&format!("Automatic waitlist? Pending. [[{open}]]"), ""),
+                            pins.clone(),
+                        ),
+                    ] {
+                        q.lock().unwrap().extend([reply("write_draft",json!({"target":brd,"base_ref":base,"content":candidate,"citations":evidence})),done()]);
+                        let _ = json_chat(&w)
+                            .args(["--session", &id, "--preview-drafts", "Check the evidence"])
+                            .output()
+                            .await
+                            .unwrap();
+                        assert_eq!(chat_receipts(&load()).pop().unwrap()["status"], "rejected");
+                        assert!(!w.path(brd).unwrap().exists());
+                    }
+                }
+                q.lock().unwrap().extend([
+                    reply("write_draft",json!({"target":brd,"base_ref":base,"content":content,"citations":pins})),
+                    reply("submit_grounding_review",json!({"decision":"supported","checked_sources":sources,"assessments":units,"findings":[],"question":"","body":""})),done()]);
+                let _ = json_chat(&w)
+                    .args(["--session", &id, "--preview-drafts", "Save draft"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(
+                    load().draft_preview.is_some(),
+                    "{brd} {version} {:?}",
+                    chat_receipts(&load())
+                        .into_iter()
+                        .rev()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                );
+                let _ = respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap();
+                let result = chat_receipts(&load()).pop().unwrap();
+                assert_eq!(result["status"], "saved", "{result}");
+                assert_eq!(result["review"], "supported");
+                assert_eq!(result["readiness"], "partial");
+                assert_eq!(result["document"]["version"], version);
+                base = result["document"]["ref"].clone();
+                let saved = workspace::parse_note(&w.read(brd).unwrap()).unwrap().0;
+                let rows = saved["pending_decisions"].as_array().unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(
+                    rows[0]["question_sha256"],
+                    hash(w.read(&open).unwrap().as_bytes())
+                );
+                assert!(
+                    pm_agent::clarification::blockers(&w, brd, None, &[])
+                        .unwrap()
+                        .iter()
+                        .any(|b| b.path == open)
+                );
+                assert!(!load().questions[0].resolved && load().questions[1].resolved);
+                let receipts =
+                    serde_json::to_value(load().clarification_receipts(&w).unwrap()).unwrap();
+                assert!(
+                    receipts.as_array().unwrap().iter().any(|r| r["adoption"]
+                        .as_array()
+                        .is_some_and(|a| a.len() == 3
+                            && a.iter()
+                                .filter(|row| row["state"] == "reflected")
+                                .map(|row| row["path"].as_str().unwrap())
+                                .collect::<Vec<_>>()
+                                == targets[..=index])),
+                    "{receipts}"
+                );
+                assert!(
+                    pm_agent::validation::inspect(&w)
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.code == "PENDING_DECISIONS"
+                            && f.file == brd
+                            && f.level == "WARN")
+                );
+            }
+        }
+        // Reflection requires current reviewed evidence, even after a successful save.
+        atomic_write(&w.path(src).unwrap(), b"Changed rehearsal guidance.").unwrap();
+        let receipts = serde_json::to_value(load().clarification_receipts(&w).unwrap()).unwrap();
+        assert!(
+            receipts.as_array().unwrap().iter().any(|r| r["adoption"]
+                .as_array()
+                .is_some_and(|a| a.len() == 3 && a.iter().all(|row| row["state"] == "pending"))),
+            "{receipts}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn ordinary_chat_publication_preserves_deferred_brd_scope() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         let brd = "04_Requirements/BRD-CLASS.md";
