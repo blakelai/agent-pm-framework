@@ -239,24 +239,37 @@ pub(crate) struct Inventory {
 }
 impl Inventory {
     pub fn scan(r: &Records) -> Self {
+        Self::inspect(r, None)
+    }
+
+    // A submission is asking for a new review. Its predecessor's proof
+    // describes different bytes and cannot attest or veto the proposed unit.
+    // Keep all candidate pin diagnostics and all upstream receipt checks.
+    pub fn for_submission(r: &Records, candidate: &Document) -> Self {
+        Self::inspect(r, Some(&candidate.path))
+    }
+
+    fn inspect(r: &Records, replacing: Option<&str>) -> Self {
         let mut index = Self::default();
         for d in &r.active {
-            let proof = crate::claims::report(&r.workspace, &d.path, &d.hash, 1, 0);
-            if matches!(
-                proof["state"].as_str(),
-                Some("review_required" | "unavailable")
-            ) {
-                index.issues.entry(d.path.clone()).or_default().push(Issue {
-                    downstream: d.path.clone(),
-                    source: proof["reason"]
-                        .as_str()
-                        .unwrap_or("Claim proof unavailable")
-                        .into(),
-                    recorded: None,
-                    current: None,
-                    status: "claim_proof",
-                    impact: "review_required",
-                });
+            if replacing != Some(d.path.as_str()) {
+                let proof = crate::claims::report(&r.workspace, &d.path, &d.hash, 1, 0);
+                if matches!(
+                    proof["state"].as_str(),
+                    Some("review_required" | "unavailable")
+                ) {
+                    index.issues.entry(d.path.clone()).or_default().push(Issue {
+                        downstream: d.path.clone(),
+                        source: proof["reason"]
+                            .as_str()
+                            .unwrap_or("Claim proof unavailable")
+                            .into(),
+                        recorded: None,
+                        current: None,
+                        status: "claim_proof",
+                        impact: "review_required",
+                    });
+                }
             }
             if d.metadata.get("sources").is_some() {
                 let mut inputs = Vec::new();

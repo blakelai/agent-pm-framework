@@ -1255,7 +1255,7 @@ pub(crate) fn check_draft(
             output.into(),
         )
     });
-    let index = crate::freshness::Inventory::scan(r);
+    let index = crate::freshness::Inventory::for_submission(r, d);
     for step in lineage_from(r, d)
         .map_err(|err| anyhow::anyhow!("Recheck the original sources for {}: {err:#}", d.path))?
     {
