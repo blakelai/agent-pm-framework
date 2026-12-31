@@ -3,6 +3,24 @@ use super::*;
 use crate::{provider::replay, records};
 use std::collections::BTreeSet;
 
+impl Session {
+    // Only presentation may degrade. Mutation and publication use strict
+    // Records and never consume these fallback rows.
+    pub(in crate::runtime) fn chat_display_receipts(
+        &self,
+        w: &Workspace,
+    ) -> Vec<ClarificationReceipt> {
+        self.clarification_receipts(w).unwrap_or_else(|_| {
+            self.questions
+                .iter()
+                .map(|q| ClarificationReceipt::Unavailable {
+                    question: q.path.clone(),
+                })
+                .collect()
+        })
+    }
+}
+
 impl State {
     pub(in crate::runtime) fn decision_context(
         &self,
@@ -10,24 +28,26 @@ impl State {
         w: &Workspace,
         wire: &mut [Value],
     ) -> Result<String> {
-        let visible = self.visible_answers(wire);
-        if session.questions.is_empty() {
-            return Ok(String::new());
-        }
-        let receipts = session.clarification_receipts(w)?;
+        let receipts = session.chat_display_receipts(w);
         let mut rows = Vec::new();
         for q in &session.questions {
             let receipt = receipts.iter().find(|r| match r {
-                ClarificationReceipt::Published { question, .. }
+                ClarificationReceipt::Unavailable { question }
+                | ClarificationReceipt::Published { question, .. }
                 | ClarificationReceipt::Held { question, .. }
                 | ClarificationReceipt::Unpublished { question }
                 | ClarificationReceipt::Unresolved { question }
                 | ClarificationReceipt::StaleOrChanged { question, .. } => question == &q.path,
             });
             let row = self
-                .decision_row(session, w, q, receipt, &visible)
+                .decision_row(session, w, q, receipt)
                 .unwrap_or_else(|| json!({"path":q.path,"state":"stale_or_changed"}));
             rows.push(row);
+        }
+        // A missing row (including on a fork) grants no history visibility.
+        Self::project_answers(wire, &mut rows);
+        if rows.is_empty() {
+            return Ok(String::new());
         }
         Ok(format!(
             "\nCurrent session decisions (data)\n{}\n",
@@ -41,8 +61,10 @@ impl State {
         w: &Workspace,
         q: &Question,
         receipt: Option<&ClarificationReceipt>,
-        visible: &BTreeSet<String>,
     ) -> Option<Value> {
+        if let Some(r @ ClarificationReceipt::Unavailable { .. }) = receipt {
+            return Some(json!(r));
+        }
         let d = records::read(w, &q.path).ok()?;
         if d.metadata["session_id"] != s.id || d.kind != "question" {
             return None;
@@ -117,15 +139,12 @@ impl State {
             if !matches!(receipt, Some(ClarificationReceipt::Unpublished { .. })) {
                 return None;
             }
-            interaction::verified_targets(w, capture).ok()?;
             row["state"] = json!("captured_unpublished");
             row["answer_ref"] = json!(key);
             row["kind"] = capture["kind"].clone();
-            if !visible.contains(key) {
-                row["answer"] = capture["answer"].clone();
-            }
-            if let Some(old) = capture["replaces"].as_str() {
-                row["supersedes"] = json!(old);
+            row["answer"] = capture["answer"].clone();
+            if capture["replaces"].is_string() {
+                row["supersedes_prior_answer"] = json!(true);
             }
         }
         Some(row)
@@ -133,8 +152,11 @@ impl State {
 
     // Keep each current answer once. A correction or fork must not replay
     // another capture as live input. Never rewrite the stored tool receipt.
-    fn visible_answers(&self, wire: &mut [Value]) -> BTreeSet<String> {
-        let mut visible = BTreeSet::new();
+    fn project_answers(wire: &mut [Value], rows: &mut [Value]) {
+        let mut eligible: BTreeMap<_, _> = rows
+            .iter_mut()
+            .filter_map(|row| Some((row["answer_ref"].as_str()?.to_owned(), row.as_object_mut()?)))
+            .collect();
         let mut inputs = BTreeSet::new();
         for item in wire {
             for call in replay::calls(item) {
@@ -175,21 +197,20 @@ impl State {
                 let Some(key) = reply["answer_ref"].as_str() else {
                     continue;
                 };
-                if self.answers.get(key).is_some_and(|c| {
-                    c["superseded_by"].is_null()
-                        && c["answer"] == reply["answer"]
-                        && c["question_ref"] == reply["question_ref"]
-                }) && visible.insert(key.to_owned())
+                if let Some(row) = eligible.get_mut(key)
+                    && row.get("answer") == Some(&reply["answer"])
+                    && row.get("question_ref") == Some(&reply["question_ref"])
                 {
+                    // Only the first matching receipt replaces the snapshot copy.
+                    row.remove("answer");
                     continue;
                 }
-                *reply = json!({"status":"superseded_or_foreign"});
+                *reply = json!({"status":"no_current_capture"});
                 changed = true;
             }
             if changed {
                 item[field] = json!(result.to_string());
             }
         }
-        visible
     }
 }

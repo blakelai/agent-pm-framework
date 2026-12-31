@@ -3468,3 +3468,128 @@ async fn ordinary_chat_partial_and_full_share_one_summary_and_recheck_all_target
         }
     }
 }
+
+#[tokio::test]
+async fn ordinary_chat_unverified_answers_are_not_replayed() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for damage in [
+            "duplicate",
+            "yaml",
+            "target",
+            "question",
+            "source",
+            "withdrawn",
+        ] {
+            let (_dir, w) = fixture();
+            let target = if damage == "source" {
+                let path = "01_Sources/Notes/SRC-PILOT.md";
+                let asset = "01_Sources/Assets/pilot.txt";
+                atomic_write(&w.path(asset).unwrap(), b"Original").unwrap();
+                let source = note(json!({"type":"source","id":"SRC-PILOT","title":"Pilot","asset":asset,"sha256":workspace::hash(b"Original"),"extraction_status":"text_extracted"}),"# Pilot").unwrap();
+                atomic_write(&w.path(path).unwrap(), source.as_bytes()).unwrap();
+                path
+            } else {
+                "04_Requirements/PRD-FUTURE.md"
+            };
+            let reply =
+                |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+            let done = || fixture_reply(&protocol, "Ok", vec![]);
+            let ask = json!({"questions":[{"id":"pilot","header":"Pilot","question":"Who may enrol?","affected":[target]}]});
+            let (url, q, requests, server) =
+                server(vec![reply("ask_clarification", ask), done(), done()]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            assert!(
+                json_chat(&w)
+                    .arg("Review pilot")
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let question = load().questions[0].path.clone();
+            let secret = "Residents only (private-75628)";
+            assert!(
+                respond(
+                    &w,
+                    &id,
+                    json!({"action":"text","question":question,"text":secret})
+                )
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+            );
+            let original = chat_receipts(&load())[0].clone();
+            let key = original["answers"]["pilot"]["answer_ref"].as_str().unwrap();
+            let write = |path: &str, text: &str| {
+                atomic_write(&w.path(path).unwrap(), text.as_bytes()).unwrap()
+            };
+            let other = note(
+                json!({"type":"brd","id":"BRD-ELSE","title":"Else","doc_status":"draft"}),
+                "# Else",
+            )
+            .unwrap();
+            match damage {
+                "withdrawn" => pm_agent::clarification::force_withdrawal::Review::open(&w,&question).unwrap().apply(&w,&workspace::WorkspaceLock::acquire(&w).unwrap()).unwrap(),
+                "source" => write(target,&format!("{}\nRevised",w.read(target).unwrap())),
+                "target"=>write(target,&note(json!({"type":"prd","id":"PRD-FUTURE","title":"Future","doc_status":"draft"}),"# Future").unwrap()),
+                "question"=>write(&question,&format!("{}\nChanged",w.read(&question).unwrap())),
+                "duplicate"=>{write("04_Requirements/BRD-A.md",&other);write("04_Requirements/BRD-B.md",&other);}
+                _=>write("04_Requirements/BRD-BAD.md","---\ntype: [broken\n---\n# Invalid"),
+            }
+            let out = json_chat(&w)
+                .args(["--session", &id, "Explain a checklist"])
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "{damage}: {out:?}");
+            let wire = requests.lock().unwrap()[2].clone();
+            let unavailable = matches!(damage, "duplicate" | "yaml");
+            let state = if damage == "withdrawn" {
+                "withdrawn"
+            } else if unavailable {
+                "unavailable"
+            } else {
+                "stale_or_changed"
+            };
+            assert!(instructions(&wire).contains(state), "{damage}");
+            if damage != "withdrawn" {
+                let line: Value = serde_json::from_str(
+                    String::from_utf8_lossy(&out.stdout).lines().last().unwrap(),
+                )
+                .unwrap();
+                assert_eq!(line["clarification_receipts"][0]["state"], state);
+            }
+            assert!(
+                !wire.to_string().contains(secret) && !wire.to_string().contains(key),
+                "{damage}"
+            );
+            assert_eq!(chat_receipts(&load())[0], original);
+            q.lock().unwrap().extend([reply("propose_decision",json!({"title":"Admission","decisions":[{"kind":"decision","affected":[target],"answer_refs":[key],"scope":"Pilot","conclusion":"Residents only"}],"unresolved":[]})),done()]);
+            let out = json_chat(&w)
+                .args(["--session", &id, "Review proposal"])
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "{damage}: {out:?}");
+            assert_eq!(chat_receipts(&load()).last().unwrap()["status"], "rejected");
+            assert!(load().interaction().is_none());
+            assert_eq!(
+                workspace::parse_note(&w.read(&question).unwrap())
+                    .unwrap()
+                    .0["workflow_status"],
+                if damage == "withdrawn" {
+                    "withdrawn"
+                } else {
+                    "open"
+                }
+            );
+            server.abort();
+        }
+    }
+}

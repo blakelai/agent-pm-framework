@@ -56,6 +56,8 @@ The completed input tool result carries the operator’s reply once. Never synth
 
 Every author request refreshes decision state from this session’s captures, current Questions and verified publication and adoption receipts. Formal `pm questions` output can show a null answer while a private answer is available. Use `captured_unpublished` references for a new interpretation. Keep deferred, declined, held and stale scope distinct. Published decisions identify their confirmed section and each pending or reflected target. Recheck evidence after changes. Historical tool errors and model prose confer no authority. If compaction removed the original reply, include the current answer once in the snapshot. Forks inherit no private answer authority.
 
+Verify the Question and all pinned inputs before projecting private replies. Only a current unpublished capture can appear in the outgoing answer history or its compacted replacement. Preserve original receipts privately. If the project inventory cannot be checked, show `unavailable` in Chat and CLI receipts and allow independent conversation. Publication and writes still require their normal strict checks.
+
 When resuming a partially answered call, bind the whole batch to its original pending execution. For older open captures without references, verify the saved Question revision and session, then match the original answer or deferral to one completed input in the session ledger. A correction retains the original Question identity. Missing or ambiguous evidence requires renewed clarification before preview. Never infer an execution from the current proposal or drop a deferral from the publication receipt.
 
 ### propose_decision

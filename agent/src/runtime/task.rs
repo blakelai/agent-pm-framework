@@ -271,7 +271,12 @@ pub struct Progress {
 
 impl Session {
     pub fn progress(&self, w: &Workspace) -> Result<Progress> {
-        let (continuation, receipts) = self.continuation_and_receipts(w)?;
+        let receipts = if self.is_chat() {
+            self.chat_display_receipts(w)
+        } else {
+            self.clarification_receipts(w)?
+        };
+        let continuation = self.continuation_with_receipts(w, &receipts)?;
         let task = if self.is_chat() {
             None
         } else {

@@ -449,6 +449,15 @@ impl Session {
         }
         Some(hash(&serde_json::to_vec(&(&self.id, key, record)).ok()?))
     }
+    pub(in crate::runtime) fn verify_unpublished_capture(
+        &self,
+        w: &Workspace,
+        d: &crate::workspace::Document,
+    ) -> Result<()> {
+        let (_, capture) = self.private_answer(d).context("Answer changed")?;
+        verified_targets(w, capture)?;
+        Ok(())
+    }
     pub(crate) fn private_answer(&self, d: &crate::workspace::Document) -> Option<(&str, &Value)> {
         if d.metadata["session_id"] != self.id {
             return None;
