@@ -3,13 +3,13 @@
   "files": {
     "B3-original.md": "0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe",
     "OPERATOR-ONLY.md": "27b50393dc85789915ea7fe28a28251cebe2e3a53c0afdd1c023a7955c56b9cb",
-    "audit.py": "d88965de7f0ca5d61edece8301654da06e47c365d5efbbe7b54f1eb5d316a696",
+    "audit.py": "6ccc55254551675238c740c54a4ca87fe4ece39584eb7acbc5527efa6712ea52",
     "check_brownfield_bootstrap.py": "b2ef03c0d3771a344e05d4b39208fe62b87f537cb6de7a81c80cb10e571a3b11",
     "check_greenfield.py": "433e9f24209fafa9c583e5d1da1ea23a21eed03a65ebdbdb697da2c573ddf9e3",
     "check_handoff.py": "f23ab49576c93279d23c6aa1458f1bf8b621a66ac992371a5446376550de66aa",
     "greenfield.py": "1d7c54fbb3181fd74da1727c74b03606a357c2235199d89a2fee2c2a5a8e62d0",
     "offline.py": "a868626ebdf25c7ea7f89b353cfae423188936f5bab8104e8ac934cbeed358a7",
-    "preflight.py": "ddc0a1ed3fb953836cb65ecd201de2f022f5a3dd980a77f3656882874423f632",
+    "preflight.py": "27430dc9de567361544702eba3efd296b997138d6e2e91931980f6102bb482ad",
     "result-example.json": "d9d9fe3774d4fb907b34bb6c2a4cf3faed8c16175d89d339fca08c666a5e8738"
   }
 }

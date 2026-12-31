@@ -3,7 +3,9 @@
 from collections import Counter
 import hashlib
 import json
+import sqlite3
 import subprocess
+from contextlib import closing
 
 import preflight
 import greenfield
@@ -32,6 +34,60 @@ def coverage(result, count):
         for item in ("PBI-DEV", "PBI-QA")
     }
     return row
+
+
+def publication_receipt(run, public):
+    uri = (run.v / ".pm-agent/runtime.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        rows = db.execute(
+            "SELECT result FROM ledger WHERE session=? "
+            "AND name='propose_decision' AND status='completed'",
+            (run.session,),
+        )
+        (receipt,) = (
+            r for (raw,) in rows if (r := json.loads(raw)).get("document") == public["document"]
+        )
+    projected = dict(receipt)
+    assert projected.pop("answer_refs")
+    projected["historical_open_count"] = len(projected.pop("unresolved_questions"))
+    assert public == projected
+    return receipt
+
+
+def check_adoption(run, report):
+    raw = subprocess.check_output(
+        [run.binary, "--vault", run.v, "chat", "--json", "--session", run.session, "--inspect"],
+        cwd=run.out, env=run.env, timeout=60, text=True,
+    )
+    rows = json.loads(raw.strip().splitlines()[-1])["clarification_receipts"]
+    assert Counter(r["question"] for r in rows) == Counter(run.paths.values())
+    receipts = [e["receipt"] for e in report["events"] if "receipt" in e]
+    published = {r["document"]["path"]: r for r in receipts if r["status"] == "published"}
+    saved = {r["document"]["path"]: r for r in receipts if r["status"] == "saved"}
+    docs = {d["path"]: d for d in report["documents"]}
+    assert {r["answer_path"] for r in rows if r["state"] == "published"} == set(published)
+    for row in rows:
+        question = row["question"]
+        if question == run.paths.get("privacy"):
+            assert row["state"] == "unresolved"
+            continue
+        assert row["state"] == "published"
+        assert row["question_sha256"] == preflight.digest(run.v / question)
+        answer = row["answer_path"]
+        assert row["answer_sha256"] == preflight.digest(run.v / answer)
+        targets = published[answer]["affected_documents"]
+        assert targets and Counter(a["path"] for a in row["adoption"]) == Counter(targets)
+        for adoption in row["adoption"]:
+            path = adoption["path"]
+            assert adoption["state"] == "reflected" and adoption["cited"]
+            assert adoption["sha256"] == saved[path]["sha256"] == preflight.digest(run.v / path)
+            review = adoption["review"]
+            assert review["kind"] == "automated_model_review"
+            assert review["packet_sha256"] == saved[path]["grounding_review"]["packet_sha256"]
+            (unit,) = (u for u in docs[path]["assessment"] if u[0] == review["unit_id"])
+            assert unit[1] == "supported" and row["question_id"] in unit[3]
+            assert any(pin[0] == answer for pin in unit[2])
+        report["questions"][question]["reflected"] = targets
 
 
 def audit(run):
@@ -189,6 +245,8 @@ def audit(run):
                     assert ("舊單缺號可重印" in text) == (doc["version"] == 2)
             if d["status"] == "published":
                 p = d["document"]["path"]
+                # Outside the model, bind one durable receipt to the exact public projection.
+                d = publication_receipt(run, d)
                 publications.append(p)
                 asset = (run.v / p).read_text()
                 assert {k for item in proposed for k in item["answer_refs"]} == set(
@@ -216,6 +274,7 @@ def audit(run):
         state = properties(text)["workflow_status"]
         assert state == ("open" if k == "privacy" else "resolved")
         report["questions"][p] = dict(state=state, sha256=sha(text))
+    check_adoption(run, report)
     for path, text in docs.items():
         assert preflight.digest(run.v / path) == sha(text)
         for pin in properties(text)["evidence_ranges"]:
