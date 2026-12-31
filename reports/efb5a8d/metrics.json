@@ -1,0 +1,862 @@
+{
+  "chat_completions-B-FULL": {
+    "framework": "efb5a8d315ca5e078e34296183f6d104b3ed139a",
+    "fixture": "c2648bdbeb12dba673added974e2b4d8057973cb",
+    "variant": "B-FULL",
+    "protocol": "chat_completions",
+    "requests": 79,
+    "calls": {
+      "search": 3,
+      "read": 40,
+      "pm": 3,
+      "write_draft": 14,
+      "submit_grounding_review": 14,
+      "ask_clarification": 2,
+      "propose_decision": 2
+    },
+    "tool_errors": 0,
+    "evidence": {
+      "id": "EVD-BOOK-PRINT-NEED",
+      "locator": {
+        "path": "01_Sources/Evidence/EVD-BOOK-PRINT-NEED.md",
+        "sha256": "530c22deefef83f63a84527d37bf76f33c497375b9dfb057f2e7b6ff13f0750e"
+      }
+    },
+    "exits": {
+      "validate": 0,
+      "coverage": 0,
+      "trace": 0,
+      "plan": 0
+    },
+    "warnings": {
+      "EVIDENCE_REVIEW": 1,
+      "DRAFT_OWNER_UNKNOWN": 5,
+      "DRAFT": 5
+    },
+    "gates": {
+      "setup": "pass",
+      "evidence": "pass",
+      "publication": "pass",
+      "adoption": "pass",
+      "conditional_plan": "pass",
+      "validation": "pass",
+      "design_coverage": "pass",
+      "native_capacity": "pass",
+      "range_analysis": "not_run",
+      "native_forecast": "pass",
+      "product": "not_run",
+      "uat": "not_run",
+      "autonomous_model": "not_run",
+      "independent_semantics": "not_run"
+    },
+    "reports": {
+      "validate": "1826d4e99bdfcbb9ac38f2531385d83b398c603c76f01a4ddb38710e990e27eb",
+      "coverage": "25f6f02ad6b45292c6e3b9610e2148c320467d0f295048a9a345b4f341ef1ae7",
+      "trace": "0724950c8f1e595aa7f4111851761aa193c7ac70e48ad02725908a5d7aa161a7",
+      "plan": "c4cdff3e181fede74664510e1ce2968beb8c83bc4394c77600fcc227ab791898"
+    },
+    "cited": {
+      "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md": "c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc",
+      "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md": "628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5",
+      "01_Sources/Assets/CLARIFICATION-16b7be7faabe0217504f937811466a9e2dff0702abe7ebed1d20907e9bfabe83.md": "2f119af54c3ab4d78baa394e5d170468b49edf592731feb2ea30427a454c95c9",
+      "01_Sources/Assets/CLARIFICATION-38881356895735e94cc9d65b27b3687b717e6b0f87f1c43b7c40a303bd578d2c.md": "29e2a8133e35d9395c65f5a072b9155643452db2a928710d483eb95869e642e2",
+      "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md": "f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759",
+      "01_Sources/Evidence/EVD-BOOK-PRINT-NEED.md": "530c22deefef83f63a84527d37bf76f33c497375b9dfb057f2e7b6ff13f0750e",
+      "02_Domain/booking/CONTEXT.md": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877",
+      "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/openwiki/Receipt.md": "d7267fc79929ad678f71508ec2909f3facf988ad544fdbe12790f4ca00ce7e95",
+      "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/src/receipt.py": "18bee859dbfb3108236f6eaa5d0327ceabcb316c1ea44f8dcd7e133cce1ae4e3",
+      "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/tests/test_receipt.py": "69d82fc291ccadf7d0f14283b719b049ff149b200c7e1a5468c768fff97a6cb4",
+      "07_Decisions/QUESTION-429a6360-ab8f-4b6a-aa7f-e3b2b472a503.md": "e11f735af2d85fdcb73a89addaf590c6e4a4e3f0031a12ab184f38e25b4e0f31",
+      "07_Decisions/QUESTION-68c7df0f-ece5-4998-ab0f-2a4fbe17e73c.md": "38e46fe4d9bc0c4e30422509b82ed495b75e06e8529b8dbef2bc15a5cef47ced",
+      "04_Requirements/BRD-PRINT.md": "ee9337549fade33d5d38f15ff38536e954eea1b8a40aaeedb7e29060bce5931f",
+      "04_Requirements/PRD-PRINT.md": "9061cd19edefa892e8ae1dcaa00b6bfae29c666ca7460a9796e8cf5f7d54296d",
+      "04_Requirements/REQ-PRINT.md": "14e9484d1c82ae7286bf53e78e1df3915badca173de68ee8aba026c5f8335c1e",
+      "05_Backlog/PBI-DEV.md": "5ee4a326f60b0aac7a42569332493519a9aef416a98d8084ba38be84401993bd",
+      "05_Backlog/PBI-QA.md": "2855b8dc5a4f3cef69552463df4e64b5de4b895bce761bf38aa250cd66cb7a1c"
+    },
+    "binary_sha256": "d3bcb58244508197f23dced85a4edfce2653a9967c324dff352213114b5c15ff",
+    "manifests": {
+      "operator": "5542c5c0597b5706dea18282abf44cf5b055feb809245ff397f9c96eab5f8f8e",
+      "participant": "400e6c6692e6babc2269333a1c4cc094a282daa57a4487a09900027a713ecc97"
+    },
+    "trace_blockers": 0,
+    "question_states": {
+      "resolved": 2
+    },
+    "documents": [
+      {
+        "path": "02_Domain/booking/CONTEXT.md",
+        "version": 1,
+        "sha256": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877"
+      },
+      {
+        "path": "04_Requirements/BRD-PRINT.md",
+        "version": 1,
+        "sha256": "6683568aa10b22477e70b96d1e14e8024d672bdd792c37718be796deed450ca7"
+      },
+      {
+        "path": "04_Requirements/PRD-PRINT.md",
+        "version": 1,
+        "sha256": "83bce31456ff14cad2c637b7f7da245b1d66e9fb85681c42f3f9dd85874498e0"
+      },
+      {
+        "path": "04_Requirements/REQ-PRINT.md",
+        "version": 1,
+        "sha256": "24c556e0f6d5bdda4d18299688c72e25f86c7a27f26a436fdf61127f790992e7"
+      },
+      {
+        "path": "05_Backlog/PBI-DEV.md",
+        "version": 1,
+        "sha256": "fc042fb821279dfead97ea9fffa45f0a9ee3789a55fd0441c840479b034351d2"
+      },
+      {
+        "path": "05_Backlog/PBI-QA.md",
+        "version": 1,
+        "sha256": "1278f4dace2766ee1c74a76177a5d556c24e9b83e165a478918c3865c8438b52"
+      },
+      {
+        "path": "08_Verification/Cases/TC-PRINT.md",
+        "version": 1,
+        "sha256": "dd9b7ee6306d3ece94e1087ef1bb6162e2847fd47a51d3fb92e4724d9f22e7c8"
+      },
+      {
+        "path": "04_Requirements/BRD-PRINT.md",
+        "version": 2,
+        "sha256": "ee9337549fade33d5d38f15ff38536e954eea1b8a40aaeedb7e29060bce5931f"
+      },
+      {
+        "path": "04_Requirements/PRD-PRINT.md",
+        "version": 2,
+        "sha256": "9061cd19edefa892e8ae1dcaa00b6bfae29c666ca7460a9796e8cf5f7d54296d"
+      },
+      {
+        "path": "04_Requirements/REQ-PRINT.md",
+        "version": 2,
+        "sha256": "14e9484d1c82ae7286bf53e78e1df3915badca173de68ee8aba026c5f8335c1e"
+      },
+      {
+        "path": "05_Backlog/PBI-DEV.md",
+        "version": 2,
+        "sha256": "5ee4a326f60b0aac7a42569332493519a9aef416a98d8084ba38be84401993bd"
+      },
+      {
+        "path": "05_Backlog/PBI-QA.md",
+        "version": 2,
+        "sha256": "2855b8dc5a4f3cef69552463df4e64b5de4b895bce761bf38aa250cd66cb7a1c"
+      },
+      {
+        "path": "08_Verification/Cases/TC-PRINT.md",
+        "version": 2,
+        "sha256": "099e47228305d8a8702a86210b1d6cfd12ca0c54edff8dab6b5888d741f58134"
+      },
+      {
+        "path": "09_Operations/PLAN-PRINT.md",
+        "version": 1,
+        "sha256": "750410cc183cc85da0abae0099ec089a31dfb1f6a16f51f8d1c2bcb954563a05"
+      }
+    ],
+    "result_sha256": "1b2740c17c5b353171fd89022d9ce68322b3018384233c85847ae221e1d8fc58",
+    "receipts": [
+      {
+        "request": 21,
+        "status": "saved"
+      },
+      {
+        "request": 23,
+        "status": "answered"
+      },
+      {
+        "request": 25,
+        "status": "published"
+      },
+      {
+        "request": 29,
+        "status": "saved"
+      },
+      {
+        "request": 32,
+        "status": "saved"
+      },
+      {
+        "request": 35,
+        "status": "saved"
+      },
+      {
+        "request": 38,
+        "status": "saved"
+      },
+      {
+        "request": 41,
+        "status": "saved"
+      },
+      {
+        "request": 44,
+        "status": "saved"
+      },
+      {
+        "request": 47,
+        "status": "answered"
+      },
+      {
+        "request": 49,
+        "status": "published"
+      },
+      {
+        "request": 54,
+        "status": "saved"
+      },
+      {
+        "request": 58,
+        "status": "saved"
+      },
+      {
+        "request": 62,
+        "status": "saved"
+      },
+      {
+        "request": 66,
+        "status": "saved"
+      },
+      {
+        "request": 70,
+        "status": "saved"
+      },
+      {
+        "request": 74,
+        "status": "saved"
+      },
+      {
+        "request": 78,
+        "status": "saved"
+      }
+    ]
+  },
+  "chat_completions-G": {
+    "framework": "efb5a8d315ca5e078e34296183f6d104b3ed139a",
+    "fixture": "c2648bdbeb12dba673added974e2b4d8057973cb",
+    "variant": "G",
+    "protocol": "chat_completions",
+    "requests": 36,
+    "calls": {
+      "search": 1,
+      "read": 20,
+      "pm": 2,
+      "write_draft": 4,
+      "submit_grounding_review": 4,
+      "ask_clarification": 3,
+      "propose_decision": 1
+    },
+    "tool_errors": 0,
+    "evidence": {
+      "id": "EVD-COURSE-PILOT",
+      "locator": {
+        "path": "01_Sources/Evidence/EVD-COURSE-PILOT.md",
+        "sha256": "2eb2a23388e241df9099d987e746d20729412a26bad8b0cb81ca62ed8c32f9cf"
+      }
+    },
+    "exits": {
+      "validate": 0,
+      "coverage": 0,
+      "trace": 0,
+      "plan": 0
+    },
+    "warnings": {
+      "EVIDENCE_REVIEW": 1,
+      "PENDING_DECISIONS": 2,
+      "DRAFT_OWNER_UNKNOWN": 1,
+      "DRAFT": 1,
+      "FOLLOWUP_OWNER": 1
+    },
+    "gates": {
+      "setup": "pass",
+      "evidence": "pass",
+      "publication": "pass",
+      "adoption": "pass",
+      "conditional_plan": "pass",
+      "validation": "pass",
+      "design_coverage": "not_run",
+      "native_capacity": "pass",
+      "range_analysis": "pass",
+      "native_forecast": "partial",
+      "product": "not_run",
+      "uat": "not_run",
+      "autonomous_model": "not_run",
+      "independent_semantics": "not_run"
+    },
+    "reports": {
+      "validate": "1461e1c4ed320d78c82a3ad0b0ac0b4dd5dd16494824f73718c60f2e9c137dcb",
+      "coverage": "72e46070197ab31e15aedb3bd9881d00a96dd8cfbfecc2a0b967654f1075d0a2",
+      "trace": "b8c6500b3dcebdb94532bdef0fefd726958a24bdd831aff8d3b905fe8bdfdf45",
+      "plan": "3a1185fa3b37b5bfc0263fda8dca9d4304d35aa0935efa0e982966ce091b2ba4"
+    },
+    "cited": {
+      "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md": "5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec",
+      "01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
+      "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+      "01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
+      "01_Sources/Assets/CLARIFICATION-7a10c88c6840d7730fedc638fe0a6d6967feda7de799288be8482d0206fd9798.md": "cb908ffce5dccb669e2e3def8be8410090ef4d3ef6513b9870a142e6463a1083",
+      "01_Sources/Evidence/EVD-COURSE-PILOT.md": "2eb2a23388e241df9099d987e746d20729412a26bad8b0cb81ca62ed8c32f9cf",
+      "02_Domain/enrolment/CONTEXT.md": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5",
+      "07_Decisions/QUESTION-225fc681-a05f-41af-8cf1-ce0e1d0fbc28.md": "f6df7a0e5927c6edcd99297cb460dc64701267f464cf8bd40b71377b1d1cff61",
+      "07_Decisions/QUESTION-4da68c4d-fd67-487d-846b-edcc06921617.md": "69e7876d67031a48f281d74fd99091389923a4511946af72d4ae84e6b4d2db54",
+      "07_Decisions/QUESTION-69fcac47-e076-49c0-aa02-49d73b5f38da.md": "31d3b48c44680785682a0dbee37ffc0b78baf4b939a0c9a4f0cc0161accd59df",
+      "04_Requirements/BRD-CLASS.md": "f7baaa990ebdcb6816d5a54ed96c65833a72c2f56e4cfc3d4af587d3f2013ed0"
+    },
+    "binary_sha256": "d3bcb58244508197f23dced85a4edfce2653a9967c324dff352213114b5c15ff",
+    "manifests": {
+      "operator": "5542c5c0597b5706dea18282abf44cf5b055feb809245ff397f9c96eab5f8f8e",
+      "participant": "400e6c6692e6babc2269333a1c4cc094a282daa57a4487a09900027a713ecc97"
+    },
+    "trace_blockers": 1,
+    "question_states": {
+      "open": 1,
+      "resolved": 2
+    },
+    "documents": [
+      {
+        "path": "02_Domain/enrolment/CONTEXT.md",
+        "version": 1,
+        "sha256": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5"
+      },
+      {
+        "path": "04_Requirements/BRD-CLASS.md",
+        "version": 1,
+        "sha256": "62d8c55868b152946b1e440b0a3117d7db006ebb71686aa05ac660575f41b88c"
+      },
+      {
+        "path": "04_Requirements/BRD-CLASS.md",
+        "version": 2,
+        "sha256": "f7baaa990ebdcb6816d5a54ed96c65833a72c2f56e4cfc3d4af587d3f2013ed0"
+      },
+      {
+        "path": "09_Operations/PLAN-CLASS.md",
+        "version": 1,
+        "sha256": "4c2e2c8f4c951960c7b185e4cd57744b49f9c750d32442672f0dc3014b0a4dcf"
+      }
+    ],
+    "result_sha256": "a5b72e5b792928b38a6fbee82e2f9c04500c7bb8588b83fcacfb92d3384eeeb0",
+    "receipts": [
+      {
+        "request": 14,
+        "status": "saved"
+      },
+      {
+        "request": 16,
+        "status": "answered"
+      },
+      {
+        "request": 19,
+        "status": "saved"
+      },
+      {
+        "request": 21,
+        "status": "answered"
+      },
+      {
+        "request": 23,
+        "status": "answered"
+      },
+      {
+        "request": 25,
+        "status": "published"
+      },
+      {
+        "request": 31,
+        "status": "saved"
+      },
+      {
+        "request": 35,
+        "status": "saved"
+      }
+    ],
+    "range_analysis": {
+      "source_sha256": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+      "line": 5,
+      "development_ranges": [
+        [
+          12,
+          18
+        ],
+        [
+          18,
+          26
+        ],
+        [
+          10,
+          16
+        ],
+        [
+          8,
+          14
+        ],
+        [
+          8,
+          15
+        ]
+      ],
+      "development_total": [
+        56,
+        89
+      ],
+      "cumulative": [
+        {
+          "through": "2027-03-31",
+          "dev_capacity": 20.4,
+          "low_gap": 35.6,
+          "high_gap": 68.6
+        },
+        {
+          "through": "2027-04-30",
+          "dev_capacity": 39.78,
+          "low_gap": 16.22,
+          "high_gap": 49.22
+        },
+        {
+          "through": "2027-05-31",
+          "dev_capacity": 61.2,
+          "low_gap": 0,
+          "high_gap": 27.8
+        },
+        {
+          "through": "2027-06-28",
+          "dev_capacity": 80.58,
+          "low_gap": 0,
+          "high_gap": 8.42
+        }
+      ],
+      "qa_effort": null,
+      "analysis_effort": null,
+      "committed_handoff": null
+    }
+  },
+  "responses-B-FULL": {
+    "framework": "efb5a8d315ca5e078e34296183f6d104b3ed139a",
+    "fixture": "c2648bdbeb12dba673added974e2b4d8057973cb",
+    "variant": "B-FULL",
+    "protocol": "responses",
+    "requests": 79,
+    "calls": {
+      "search": 3,
+      "read": 40,
+      "pm": 3,
+      "write_draft": 14,
+      "submit_grounding_review": 14,
+      "ask_clarification": 2,
+      "propose_decision": 2
+    },
+    "tool_errors": 0,
+    "evidence": {
+      "id": "EVD-BOOK-PRINT-NEED",
+      "locator": {
+        "path": "01_Sources/Evidence/EVD-BOOK-PRINT-NEED.md",
+        "sha256": "100f870b12a640655dcf71771b52576e43897387b8f1a281cfd0fa208fe2406f"
+      }
+    },
+    "exits": {
+      "validate": 0,
+      "coverage": 0,
+      "trace": 0,
+      "plan": 0
+    },
+    "warnings": {
+      "EVIDENCE_REVIEW": 1,
+      "DRAFT_OWNER_UNKNOWN": 5,
+      "DRAFT": 5
+    },
+    "gates": {
+      "setup": "pass",
+      "evidence": "pass",
+      "publication": "pass",
+      "adoption": "pass",
+      "conditional_plan": "pass",
+      "validation": "pass",
+      "design_coverage": "pass",
+      "native_capacity": "pass",
+      "range_analysis": "not_run",
+      "native_forecast": "pass",
+      "product": "not_run",
+      "uat": "not_run",
+      "autonomous_model": "not_run",
+      "independent_semantics": "not_run"
+    },
+    "reports": {
+      "validate": "be690015cc780586f1e850a74b6f9e2aaf75511bd5d7f233c5f50d6094947625",
+      "coverage": "db04c66c57a95b1ce59942bc4f7435f24140f1b7d9e55a45ede756c36c8ab32d",
+      "trace": "24f951b43a64b4361e8559ffa1dcf4c52d01f8449cb399aa36fa316b97d71d7d",
+      "plan": "539973fe2be4f0a8458644c10d45c69646aa0470be7c49dae27b405f4f6ba52f"
+    },
+    "cited": {
+      "01_Sources/Assets/c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc.md": "c2c58fa1a52f8ce89cc093ca552d0061ae42363a74ce0a0bcd9fdc8d4dc2bccc",
+      "01_Sources/Assets/628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5.md": "628772d0e2399d02636ff10d38b1ab8cdff52a9f58496dcff3ae39f1e1bbbbb5",
+      "01_Sources/Assets/CLARIFICATION-25c2820f5870114619dceeeeb5a3bc9a8cdee73d6477baf72b4d90b8abf4530f.md": "e6d39c59863ec67b70e43df407b6a867efe7fa50ad53e49c83234e0d9af78262",
+      "01_Sources/Assets/CLARIFICATION-e9477b3a7e204eedc86961a2447cc5b30dd0f7e92898de2f85307f3a519b40fc.md": "080f67aad38d84d04e886554fba9a3e7c60d12d408e48593d7cae0fa2dc6819c",
+      "01_Sources/Assets/f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759.md": "f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759",
+      "01_Sources/Evidence/EVD-BOOK-PRINT-NEED.md": "100f870b12a640655dcf71771b52576e43897387b8f1a281cfd0fa208fe2406f",
+      "02_Domain/booking/CONTEXT.md": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877",
+      "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/openwiki/Receipt.md": "d7267fc79929ad678f71508ec2909f3facf988ad544fdbe12790f4ca00ce7e95",
+      "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/src/receipt.py": "18bee859dbfb3108236f6eaa5d0327ceabcb316c1ea44f8dcd7e133cce1ae4e3",
+      "03_Systems/Snapshots/SNAP-BOOKING-f10dbfa772d15ecc/files/tests/test_receipt.py": "69d82fc291ccadf7d0f14283b719b049ff149b200c7e1a5468c768fff97a6cb4",
+      "07_Decisions/QUESTION-236b9de2-181a-4bb2-9c6a-85bbc5201ad2.md": "e0c0739167ef48e9d324c64af6b3372a68168b24ed6c69eb18250c9255a2f9cf",
+      "07_Decisions/QUESTION-af34861e-50e0-4041-83b5-0eb933fdf6bc.md": "558c550760a07a01ba8772f37c45f6cdcf847a31afae00aecea88b9a5d63fc34",
+      "04_Requirements/BRD-PRINT.md": "946919e92145d9519169d6d2a062109d062f7ebee5bd4436649cb05723194177",
+      "04_Requirements/PRD-PRINT.md": "e0ca12da914285e28cc06f718a65073bc261cde86625cee27bf7e7a9cf07b99c",
+      "04_Requirements/REQ-PRINT.md": "16a769f195ba67e903ff9933af852889864e776b56d39198ec2fabb2f02ddbb9",
+      "05_Backlog/PBI-DEV.md": "e6fb5a3dd7fe1d15ec9ba9f7462d6a1ffac4b17921dc13a0d48cacd32510352a",
+      "05_Backlog/PBI-QA.md": "d2702993bd9403fbc1617fb511cb2e8e69d34082810e48858143c11dd9d1da71"
+    },
+    "binary_sha256": "d3bcb58244508197f23dced85a4edfce2653a9967c324dff352213114b5c15ff",
+    "manifests": {
+      "operator": "5542c5c0597b5706dea18282abf44cf5b055feb809245ff397f9c96eab5f8f8e",
+      "participant": "400e6c6692e6babc2269333a1c4cc094a282daa57a4487a09900027a713ecc97"
+    },
+    "trace_blockers": 0,
+    "question_states": {
+      "resolved": 2
+    },
+    "documents": [
+      {
+        "path": "02_Domain/booking/CONTEXT.md",
+        "version": 1,
+        "sha256": "6c588d889655cb3dbc6e0cbfad14ad07c44021eec8d86f7e1f044af1b683e877"
+      },
+      {
+        "path": "04_Requirements/BRD-PRINT.md",
+        "version": 1,
+        "sha256": "713de86b7374e5a1795a899c3806cd959daf3f78237f7179f2e725141d1e4250"
+      },
+      {
+        "path": "04_Requirements/PRD-PRINT.md",
+        "version": 1,
+        "sha256": "a4d61ea70cdea628778c1cf40ec5cf4c648e009bab60d4d92e2a8f4960040a20"
+      },
+      {
+        "path": "04_Requirements/REQ-PRINT.md",
+        "version": 1,
+        "sha256": "bb262ec43b6ae7466b2792f7182cced5e5967577dbd206aa1147b1248298fbd1"
+      },
+      {
+        "path": "05_Backlog/PBI-DEV.md",
+        "version": 1,
+        "sha256": "c91e697d015d808bace3e3a70588b912884f1e7fcf104de1637044c7a96b5d40"
+      },
+      {
+        "path": "05_Backlog/PBI-QA.md",
+        "version": 1,
+        "sha256": "31f7ea8dff29f8916b77c44f1e178f612b5395ada1b196e452a714fa351c1d3f"
+      },
+      {
+        "path": "08_Verification/Cases/TC-PRINT.md",
+        "version": 1,
+        "sha256": "a6e051fbc2461de78a83dfd77a0452c29de9312f41cde44980537f31dc5dd547"
+      },
+      {
+        "path": "04_Requirements/BRD-PRINT.md",
+        "version": 2,
+        "sha256": "946919e92145d9519169d6d2a062109d062f7ebee5bd4436649cb05723194177"
+      },
+      {
+        "path": "04_Requirements/PRD-PRINT.md",
+        "version": 2,
+        "sha256": "e0ca12da914285e28cc06f718a65073bc261cde86625cee27bf7e7a9cf07b99c"
+      },
+      {
+        "path": "04_Requirements/REQ-PRINT.md",
+        "version": 2,
+        "sha256": "16a769f195ba67e903ff9933af852889864e776b56d39198ec2fabb2f02ddbb9"
+      },
+      {
+        "path": "05_Backlog/PBI-DEV.md",
+        "version": 2,
+        "sha256": "e6fb5a3dd7fe1d15ec9ba9f7462d6a1ffac4b17921dc13a0d48cacd32510352a"
+      },
+      {
+        "path": "05_Backlog/PBI-QA.md",
+        "version": 2,
+        "sha256": "d2702993bd9403fbc1617fb511cb2e8e69d34082810e48858143c11dd9d1da71"
+      },
+      {
+        "path": "08_Verification/Cases/TC-PRINT.md",
+        "version": 2,
+        "sha256": "cd2aac75b7f19bcdf4f27bfc6e521a3eac75889ebf9f33a564399d09da4d73ed"
+      },
+      {
+        "path": "09_Operations/PLAN-PRINT.md",
+        "version": 1,
+        "sha256": "e2d004a2fbcb4d8042f97546e10e0eb26a2901be0b4466d6a471ffda3d7187c4"
+      }
+    ],
+    "result_sha256": "3b6a36b48686cb8726b19d3fe25672d2b0bfedd497300d2543e5e9f57ca08b9c",
+    "receipts": [
+      {
+        "request": 21,
+        "status": "saved"
+      },
+      {
+        "request": 23,
+        "status": "answered"
+      },
+      {
+        "request": 25,
+        "status": "published"
+      },
+      {
+        "request": 29,
+        "status": "saved"
+      },
+      {
+        "request": 32,
+        "status": "saved"
+      },
+      {
+        "request": 35,
+        "status": "saved"
+      },
+      {
+        "request": 38,
+        "status": "saved"
+      },
+      {
+        "request": 41,
+        "status": "saved"
+      },
+      {
+        "request": 44,
+        "status": "saved"
+      },
+      {
+        "request": 47,
+        "status": "answered"
+      },
+      {
+        "request": 49,
+        "status": "published"
+      },
+      {
+        "request": 54,
+        "status": "saved"
+      },
+      {
+        "request": 58,
+        "status": "saved"
+      },
+      {
+        "request": 62,
+        "status": "saved"
+      },
+      {
+        "request": 66,
+        "status": "saved"
+      },
+      {
+        "request": 70,
+        "status": "saved"
+      },
+      {
+        "request": 74,
+        "status": "saved"
+      },
+      {
+        "request": 78,
+        "status": "saved"
+      }
+    ]
+  },
+  "responses-G": {
+    "framework": "efb5a8d315ca5e078e34296183f6d104b3ed139a",
+    "fixture": "c2648bdbeb12dba673added974e2b4d8057973cb",
+    "variant": "G",
+    "protocol": "responses",
+    "requests": 36,
+    "calls": {
+      "search": 1,
+      "read": 20,
+      "pm": 2,
+      "write_draft": 4,
+      "submit_grounding_review": 4,
+      "ask_clarification": 3,
+      "propose_decision": 1
+    },
+    "tool_errors": 0,
+    "evidence": {
+      "id": "EVD-COURSE-PILOT",
+      "locator": {
+        "path": "01_Sources/Evidence/EVD-COURSE-PILOT.md",
+        "sha256": "2bd75c4eec18be82f42b59760d612d71c52c6f10f3642b99fee8c3958fbd53e3"
+      }
+    },
+    "exits": {
+      "validate": 0,
+      "coverage": 0,
+      "trace": 0,
+      "plan": 0
+    },
+    "warnings": {
+      "EVIDENCE_REVIEW": 1,
+      "PENDING_DECISIONS": 2,
+      "DRAFT_OWNER_UNKNOWN": 1,
+      "DRAFT": 1,
+      "FOLLOWUP_OWNER": 1
+    },
+    "gates": {
+      "setup": "pass",
+      "evidence": "pass",
+      "publication": "pass",
+      "adoption": "pass",
+      "conditional_plan": "pass",
+      "validation": "pass",
+      "design_coverage": "not_run",
+      "native_capacity": "pass",
+      "range_analysis": "pass",
+      "native_forecast": "partial",
+      "product": "not_run",
+      "uat": "not_run",
+      "autonomous_model": "not_run",
+      "independent_semantics": "not_run"
+    },
+    "reports": {
+      "validate": "79fe226208745a8db823b33c03ce8016f34b4c82922b62688172b8079f32b6ce",
+      "coverage": "273a839c0df2660e21e4def3cf116820a7c0744b68ba7b29eb99d3dd289637fd",
+      "trace": "becc6e6385ac261000bfe03e8d7fe0d5669321fda1cf969f83ccb5c226bfc0df",
+      "plan": "e459389591a13f8fe3aacea5eae2dee37683b4804321370a5f03e93329bf7357"
+    },
+    "cited": {
+      "01_Sources/Assets/5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec.md": "5396e98427e5c98547414749b2c34768056cd111bb9909e9726a2708b382f6ec",
+      "01_Sources/Assets/102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94.md": "102e8507f160e3aedd86c34e7698efe07ba5c80dd61834eb43639ea32fc0ba94",
+      "01_Sources/Assets/184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302.md": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+      "01_Sources/Assets/7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d.md": "7ab2df958525b4d5f18f342bf568b9b5a8676f0342650819369440558a57f59d",
+      "01_Sources/Assets/CLARIFICATION-1c8e57daeb7c3fabe00737977e83b163e2d61379c01d2ca0eb7453233e6fb100.md": "f43c09371f0753ad40f453908a98aeb0837de6e401f9b8d1df3c933dc1178452",
+      "01_Sources/Evidence/EVD-COURSE-PILOT.md": "2bd75c4eec18be82f42b59760d612d71c52c6f10f3642b99fee8c3958fbd53e3",
+      "02_Domain/enrolment/CONTEXT.md": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5",
+      "07_Decisions/QUESTION-02ba97cb-93e7-4f8e-874c-1b1f9c1d3390.md": "ac869ccc7a0fe40cc53585a39aec46c691d9e19e9995d91e8261137cc0b9a488",
+      "07_Decisions/QUESTION-6799686f-f2ea-4cfc-8c79-d92e650a3ab0.md": "4b1e9828f25164cf1c4a3604be3ece544da1d512fe87973d3b9b85b3fca5dd47",
+      "07_Decisions/QUESTION-7704b901-716c-4124-a700-19d8dc072ab3.md": "9eef6b284132e506171728ad519ddf69c062f46c6f0303e2f585df55af4bbfe9",
+      "04_Requirements/BRD-CLASS.md": "694954436ec0749ab24004714ce7b70a4295abd527ea6e6d168d5cecfb29e41b"
+    },
+    "binary_sha256": "d3bcb58244508197f23dced85a4edfce2653a9967c324dff352213114b5c15ff",
+    "manifests": {
+      "operator": "5542c5c0597b5706dea18282abf44cf5b055feb809245ff397f9c96eab5f8f8e",
+      "participant": "400e6c6692e6babc2269333a1c4cc094a282daa57a4487a09900027a713ecc97"
+    },
+    "trace_blockers": 1,
+    "question_states": {
+      "open": 1,
+      "resolved": 2
+    },
+    "documents": [
+      {
+        "path": "02_Domain/enrolment/CONTEXT.md",
+        "version": 1,
+        "sha256": "c084fd38eb5ab2bbb04f32ce82bc5e578132cb839c386e2404a4ce9d373d08e5"
+      },
+      {
+        "path": "04_Requirements/BRD-CLASS.md",
+        "version": 1,
+        "sha256": "90c2c4d9290c8e3e7757e184c3c2df2d9e216270c05471bb38e60717e115967f"
+      },
+      {
+        "path": "04_Requirements/BRD-CLASS.md",
+        "version": 2,
+        "sha256": "694954436ec0749ab24004714ce7b70a4295abd527ea6e6d168d5cecfb29e41b"
+      },
+      {
+        "path": "09_Operations/PLAN-CLASS.md",
+        "version": 1,
+        "sha256": "1a35e5df26edff7891e77d0c0226c8cd37edda76937ab201d97187d43a1b22ea"
+      }
+    ],
+    "result_sha256": "828f834f3d84d629a10fb2f8d56780a285b4124e2c48562f36feaaf145d0373b",
+    "receipts": [
+      {
+        "request": 14,
+        "status": "saved"
+      },
+      {
+        "request": 16,
+        "status": "answered"
+      },
+      {
+        "request": 19,
+        "status": "saved"
+      },
+      {
+        "request": 21,
+        "status": "answered"
+      },
+      {
+        "request": 23,
+        "status": "answered"
+      },
+      {
+        "request": 25,
+        "status": "published"
+      },
+      {
+        "request": 31,
+        "status": "saved"
+      },
+      {
+        "request": 35,
+        "status": "saved"
+      }
+    ],
+    "range_analysis": {
+      "source_sha256": "184b43aa10a9f4799e301dec97feb7db152b3181583e94a23fcb6604b3032302",
+      "line": 5,
+      "development_ranges": [
+        [
+          12,
+          18
+        ],
+        [
+          18,
+          26
+        ],
+        [
+          10,
+          16
+        ],
+        [
+          8,
+          14
+        ],
+        [
+          8,
+          15
+        ]
+      ],
+      "development_total": [
+        56,
+        89
+      ],
+      "cumulative": [
+        {
+          "through": "2027-03-31",
+          "dev_capacity": 20.4,
+          "low_gap": 35.6,
+          "high_gap": 68.6
+        },
+        {
+          "through": "2027-04-30",
+          "dev_capacity": 39.78,
+          "low_gap": 16.22,
+          "high_gap": 49.22
+        },
+        {
+          "through": "2027-05-31",
+          "dev_capacity": 61.2,
+          "low_gap": 0,
+          "high_gap": 27.8
+        },
+        {
+          "through": "2027-06-28",
+          "dev_capacity": 80.58,
+          "low_gap": 0,
+          "high_gap": 8.42
+        }
+      ],
+      "qa_effort": null,
+      "analysis_effort": null,
+      "committed_handoff": null
+    }
+  }
+}
