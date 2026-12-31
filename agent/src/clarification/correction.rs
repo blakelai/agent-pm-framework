@@ -9,6 +9,8 @@ pub(crate) struct Review {
     pub question_sha256: String,
     pub previous: String,
     transcript_len: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_ref: Option<String>,
     pub replacement: String,
     pub impacted: BTreeMap<String, String>,
 }
@@ -22,8 +24,10 @@ impl Review {
             "Resume the originating session and select an open question"
         );
         let mut stale = BTreeSet::from([(d.path.clone(), d.hash.clone())]);
+        let mut previous_ref = None;
         let previous = if s.is_chat() {
-            let (_, a) = s.private_answer(&d).context("No current captured answer")?;
+            let (key, a) = s.private_answer(&d).context("No current captured answer")?;
+            previous_ref = Some(key.to_owned());
             a["answer"].as_str().unwrap_or("(deferred)").to_owned()
         } else {
             stale.insert((
@@ -67,6 +71,7 @@ impl Review {
             question_sha256: d.hash,
             previous,
             transcript_len: s.history.len(),
+            previous_ref,
             replacement: replacement.into(),
             impacted,
         })

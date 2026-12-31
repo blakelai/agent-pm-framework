@@ -394,6 +394,27 @@ async fn ordinary_chat_capture_review_publish() {
         let answer = &answers[0]["answers"]["print"];
         assert_eq!(answer["answer"], "No, only for reprint");
         assert_eq!(answer["scope"], "Allow missing numbers on reprint?");
+        let check_capture = |request: &Value| {
+            let wire = request.to_string();
+            assert!(!wire.contains("resolve_clarification"));
+            assert_eq!(wire.matches("No, only for reprint").count(), 1);
+            let context = instructions(request);
+            assert!(context.contains("captured_unpublished"));
+            assert!(context.contains(answer["answer_ref"].as_str().unwrap()));
+            assert!(context.contains(answer["question_ref"].as_str().unwrap()));
+            assert!(context.contains("04_Requirements/PRD-GROUND.md"));
+        };
+        check_capture(requests.lock().unwrap().last().unwrap());
+        q.lock().unwrap().extend([
+            reply("pm", json!({"command":"questions","args":{}})),
+            fixture_reply(&protocol, "Still captured", vec![]),
+        ]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Check project questions"])
+            .output()
+            .await
+            .unwrap();
+        check_capture(requests.lock().unwrap().last().unwrap());
         for (refs, targets) in [
             (json!(["unknown"]), json!(["04_Requirements/PRD-GROUND.md"])),
             (
@@ -412,6 +433,7 @@ async fn ordinary_chat_capture_review_publish() {
                 .await
                 .unwrap();
             assert_eq!(chat_receipts(&load()).last().unwrap()["status"], "rejected");
+            check_capture(requests.lock().unwrap().last().unwrap());
         }
         let mut stale = None;
         for deny in [true, false] {
@@ -502,6 +524,13 @@ async fn ordinary_chat_capture_review_publish() {
                 .await
                 .unwrap();
             assert!(out.status.success(), "{out:?}");
+            if deny {
+                check_capture(requests.lock().unwrap().last().unwrap());
+            } else {
+                let context = instructions(requests.lock().unwrap().last().unwrap()).to_owned();
+                assert!(context.contains("published_pending_adoption"));
+                assert!(context.contains("Require a number and audit each reprint"));
+            }
             assert_eq!(
                 workspace::parse_note(&w.read(&question).unwrap())
                     .unwrap()
@@ -691,6 +720,123 @@ async fn ordinary_chat_stops_repeated_rejections_and_uncertain_operations() {
             Status::NeedsReconciliation
         );
         assert_eq!(requests.lock().unwrap().len(), 3);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_private_decisions_survive_compaction_and_expire_on_drift() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let target = "04_Requirements/BRD-NEW.md";
+        let ask = json!({"questions":[
+            {"id":"access","header":"Pilot","question":"Who may enrol?","affected":[target]},
+            {"id":"queue","header":"Waitlist","question":"Allow automation?"},
+            {"id":"audit","header":"Logs","question":"Keep event logs?"}
+        ]});
+        let done = || fixture_reply(&protocol, "Recorded", vec![]);
+        let (url, _, requests, server) = server(vec![
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "input", "ask_clarification", ask)],
+            ),
+            done(),
+            done(),
+            done(),
+            done(),
+        ])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        assert!(
+            json_chat(&w)
+                .arg("Check pilot access")
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let id = store.sessions().unwrap()[0].0.clone();
+        let paths = store.load::<Session>(&id).unwrap().clarification_round;
+        let secret = "Only enrolled residents (private-4206)";
+        for action in [
+            json!({"action":"text","question":paths[0],"text":secret}),
+            json!({"action":"defer","question":paths[1]}),
+            json!({"action":"decline","question":paths[2]}),
+        ] {
+            let out = respond(&w, &id, action).output().await.unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        let mut saved = store.load::<Session>(&id).unwrap();
+        let answer = chat_receipts(&saved)[0]["answers"]["access"]["answer_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for path in paths.iter().chain([&saved.run_path()]) {
+            assert!(!w.read(path).unwrap().contains(secret));
+        }
+        for _ in 0..12 {
+            saved
+                .history
+                .push(json!({"role":"assistant","content":"x".repeat(62000)}));
+        }
+        store.save(&id, &saved).unwrap();
+        assert!(
+            json_chat(&w)
+                .args(["--session", &id, "Continue"])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(store.load::<Value>(&id).unwrap()["context_checkpoint"].is_object());
+        atomic_write(
+            &w.path(target).unwrap(),
+            note(
+                json!({"type":"brd","id":"BRD-NEW","title":"Changed","doc_status":"draft"}),
+                "# Changed",
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            json_chat(&w)
+                .args(["--session", &id, "Recheck"])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            json_chat(&w)
+                .arg("Another conversation")
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 5);
+        for req in &seen[1..=2] {
+            let context = instructions(req);
+            assert!(
+                context.contains("deferred")
+                    && context.contains("declined")
+                    && context.contains(&answer)
+            );
+            assert_eq!(req.to_string().matches(secret).count(), 1);
+        }
+        assert!(instructions(&seen[3]).contains("stale_or_changed"));
+        for req in &seen[3..] {
+            assert!(!instructions(req).contains(&answer));
+            assert!(!req.to_string().contains(secret));
+        }
         server.abort();
     }
 }
@@ -1291,7 +1437,7 @@ async fn ordinary_chat_split_adoption_is_per_declared_target() {
         atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
         let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
         let done = || fixture_reply(&protocol, "done", vec![]);
-        let (url, q, _, server) = server(vec![reply("ask_clarification",json!({"questions":[{"id":"q","header":"Access","question":"Eligibility and waitlist?","affected":targets}]})),done()]).await;
+        let (url, q, requests, server) = server(vec![reply("ask_clarification",json!({"questions":[{"id":"q","header":"Access","question":"Eligibility and waitlist?","affected":targets}]})),done()]).await;
         configure_chat(&w, url, &protocol);
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let _ = json_chat(&w)
@@ -1424,6 +1570,11 @@ async fn ordinary_chat_split_adoption_is_per_declared_target() {
                     .output()
                     .await
                     .unwrap();
+                let context = instructions(requests.lock().unwrap().last().unwrap()).to_owned();
+                assert!(context.contains("held") && context.contains("Automatic waitlist?"));
+                assert!(
+                    context.contains("reflected") && context.contains("published_pending_adoption")
+                );
                 let result = chat_receipts(&load()).pop().unwrap();
                 assert_eq!(result["status"], "saved", "{result}");
                 assert_eq!(result["review"], "supported");

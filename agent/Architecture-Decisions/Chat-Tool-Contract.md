@@ -52,6 +52,10 @@ Prefer one material question with two or three exclusive choices, recommended fi
 
 A runtime `question_ref` binds session, call, Question path and revision. A local ID only indexes the answers in that call. A deferral carries a question reference without answer authority. Typed text such as `/defer` or `undecided` remains text. Only legacy recovery interprets prose as a hold.
 
+The completed input tool result carries the operator’s reply once. Never synthesize a user message or use a transcript position to authorize Chat publication. Bind the private capture to the session, input execution, Question revision, typed reply and affected target pins. A confirmed correction replaces the answer reference without rewriting the original receipt. Recheck the previous reference even if the text later returns to its earlier value.
+
+Every author request refreshes decision state from this session’s captures, current Questions and verified publication and adoption receipts. Formal `pm questions` output can show a null answer while a private answer is available. Use `captured_unpublished` references for a new interpretation. Keep deferred, declined, held and stale scope distinct. Published decisions identify their confirmed section and each pending or reflected target. Recheck evidence after changes. Historical tool errors and model prose confer no authority. If compaction removed the original reply, include the current answer once in the snapshot. Forks inherit no private answer authority.
+
 When resuming a partially answered call, bind the whole batch to its original pending execution. For older open captures without references, verify the saved Question revision and session, then match the original answer or deferral to one completed input in the session ledger. A correction retains the original Question identity. Missing or ambiguous evidence requires renewed clarification before preview. Never infer an execution from the current proposal or drop a deferral from the publication receipt.
 
 ### propose_decision

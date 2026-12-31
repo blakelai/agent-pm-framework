@@ -3269,13 +3269,27 @@ mod tests {
         crate::workspace::atomic_write(&path, toml::to_string(&cfg).unwrap().as_bytes()).unwrap();
         let ask = json!({"questions":[{"id":"print","header":"Reprint","question":"Require a number?","options":[{"label":"Yes","description":"Require number"},{"label":"No","description":"Allow missing"}]}]});
         let response = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"ask","function":{"name":"ask_clarification","arguments":ask.to_string()}}]},"finish_reason":"tool_calls"}]});
+        let (sent, mut requests) = mpsc::unbounded_channel();
         let routes = Router::new().route(
             "/v1/chat/completions",
-            post(move || async move {
-                (
-                    [("content-type", "text/event-stream")],
-                    format!("data: {response}\n\ndata: [DONE]\n\n"),
-                )
+            post(move |axum::Json(request): axum::Json<serde_json::Value>| {
+                let first = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|m| m["role"] != "tool");
+                sent.send(request).unwrap();
+                let response = if first {
+                    response.clone()
+                } else {
+                    json!({"choices":[{"delta":{"content":"Recorded"},"finish_reason":"stop"}]})
+                };
+                async move {
+                    (
+                        [("content-type", "text/event-stream")],
+                        format!("data: {response}\n\ndata: [DONE]\n\n"),
+                    )
+                }
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
@@ -3439,6 +3453,19 @@ mod tests {
         assert_eq!(value["answer"], "Reprints require audit");
         assert_eq!(value["replaces"], answer["answers"]["print"]["answer_ref"]);
         assert_eq!(rt.store.calls(&session.id).unwrap().len(), 1);
+        assert_eq!(saved.history, updated.history);
+        let mut resumed = updated.clone();
+        rt.run(&mut resumed, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        let _ = requests.try_recv().unwrap();
+        let request = requests.try_recv().unwrap();
+        let wire = request.to_string();
+        assert!(!wire.contains("resolve_clarification"));
+        assert_eq!(wire.matches("Reprints require audit").count(), 1);
+        assert!(!wire.contains("Yes — Require number"));
+        let context = request["messages"][0]["content"].as_str().unwrap();
+        assert!(context.contains(new_key) && context.contains("supersedes"));
         server.abort();
     }
 

@@ -180,35 +180,7 @@ impl Execution<'_> {
                         && candidate.current_reply(&d),
                     "Answer no longer current"
                 );
-                for t in answer["affected"]
-                    .as_array()
-                    .context("Missing captured targets")?
-                {
-                    let p = t.as_str().context("Invalid affected path")?;
-                    captured.insert(p.to_owned());
-                    // Older captures pinned only a single PBI. Never substitute
-                    // today's bytes for absent historical evidence.
-                    let pin = answer["pins"]
-                        .get(p)
-                        .or_else(|| {
-                            (answer["pins"].is_null()
-                                && answer["affected"] == json!([p])
-                                && answer["target_hash"].is_string()
-                                && p.starts_with("05_Backlog/"))
-                            .then_some(&answer["target_hash"])
-                        })
-                        .with_context(|| {
-                            format!(
-                                "Missing original target pin for {p}. Ask again before publication."
-                            )
-                        })?;
-                    let current = w
-                        .path(p)?
-                        .try_exists()?
-                        .then(|| w.read(p).map(|s| hash(s.as_bytes())))
-                        .transpose()?;
-                    ensure!(pin == &json!(current), "Affected target changed: {p}");
-                }
+                captured.extend(verified_targets(w, &answer)?);
                 if decision["kind"] == "estimate" {
                     ensure!(
                         targets.len() == 1 && keys.len() == 1,
@@ -309,6 +281,41 @@ impl Execution<'_> {
             json!({"status":"published","answer_refs":refs.keys().collect::<Vec<_>>(),"document":{"id":format!("CLARIFICATION-{token}"),"version":1,"path":file},"affected_documents":affected,"unresolved_questions":unresolved}),
         ))
     }
+}
+
+pub(super) fn verified_targets(
+    w: &Workspace,
+    answer: &Value,
+) -> Result<std::collections::BTreeSet<String>> {
+    let mut captured = std::collections::BTreeSet::new();
+    for t in answer["affected"]
+        .as_array()
+        .context("Missing captured targets")?
+    {
+        let p = t.as_str().context("Invalid affected path")?;
+        captured.insert(p.to_owned());
+        // Older captures pinned only a single PBI. Never substitute
+        // today's bytes for absent historical evidence.
+        let pin = answer["pins"]
+            .get(p)
+            .or_else(|| {
+                (answer["pins"].is_null()
+                    && answer["affected"] == json!([p])
+                    && answer["target_hash"].is_string()
+                    && p.starts_with("05_Backlog/"))
+                .then_some(&answer["target_hash"])
+            })
+            .with_context(|| {
+                format!("Missing original target pin for {p}. Ask again before publication.")
+            })?;
+        let current = w
+            .path(p)?
+            .try_exists()?
+            .then(|| w.read(p).map(|s| hash(s.as_bytes())))
+            .transpose()?;
+        ensure!(pin == &json!(current), "Affected target changed: {p}");
+    }
+    Ok(captured)
 }
 
 fn question_ref(session: &str, execution: &str, path: &str, sha: &str) -> Result<String> {
@@ -432,15 +439,33 @@ impl Session {
         Ok(())
     }
 
+    pub(in crate::runtime) fn capture_digest(&self, key: &str) -> Option<String> {
+        let record = self.chat.as_ref()?.answers.get(key)?;
+        if !record["superseded_by"].is_null()
+            || !record["answer"].is_string()
+            || !record["question_ref"].is_string()
+        {
+            return None;
+        }
+        Some(hash(&serde_json::to_vec(&(&self.id, key, record)).ok()?))
+    }
     pub(crate) fn private_answer(&self, d: &crate::workspace::Document) -> Option<(&str, &Value)> {
-        self.chat
+        if d.metadata["session_id"] != self.id {
+            return None;
+        }
+        let mut captures = self
+            .chat
             .as_ref()?
             .answers
             .iter()
-            .find(|(_, a)| {
-                a["path"] == d.path && a["sha"] == d.hash && a["superseded_by"].is_null()
-            })
-            .map(|(k, v)| (k.as_str(), v))
+            .filter(|(_, a)| a["path"] == d.path && a["superseded_by"].is_null());
+        let (key, a) = captures.next()?;
+        let reference = question_ref(&self.id, a["operation"].as_str()?, &d.path, &d.hash).ok()?;
+        (captures.next().is_none()
+            && a["sha"] == d.hash
+            && a["question"] == d.title
+            && a["question_ref"] == reference)
+            .then_some((key.as_str(), a))
     }
     pub(crate) fn correct_capture(
         &mut self,
@@ -455,20 +480,9 @@ impl Session {
         replacement["kind"] = json!("text");
         replacement["selection"] = Value::Null;
         replacement["replaces"] = json!(key);
-        self.remember_reply(
-            w,
-            d,
-            crate::chat_images::message(
-                format!(
-                    "Updated reply for {} ({new_key}, replaces {key})\n{text}",
-                    d.path
-                ),
-                &[],
-            ),
-        )?;
         self.state().answers.get_mut(&key).unwrap()["superseded_by"] = json!(new_key);
-        self.state().answers.insert(new_key, replacement);
-        Ok(())
+        self.state().answers.insert(new_key.clone(), replacement);
+        self.remember_capture(w, d, &new_key)
     }
     pub fn confirmation_text(&self) -> Option<&str> {
         self.chat.as_ref()?.display.as_deref()
@@ -587,6 +601,8 @@ impl Session {
                     .find(|v| v["path"] == path && v["sha"] == sha && v["superseded_by"].is_null())
                     .context("Missing pending capture")?;
                 capture["question_ref"] = json!(reference);
+                capture["question_id"] = i["id"].clone();
+                capture["operation"] = json!(call.local_id());
                 i["reply"]["question_ref"] = json!(reference);
             }
             answers[tools::string(i, "id")?] = i["reply"].clone();
@@ -603,20 +619,10 @@ impl Session {
                 continue;
             }
             ensure!(doc.hash == i["sha"], "Question changed");
-            if let Some(answer) = i["reply"]["answer"].as_str() {
-                self.remember_reply(
-                    w,
-                    &doc,
-                    crate::chat_images::message(
-                        format!(
-                            include_str!("../../../resources/prompts/task/reply.md"),
-                            input = answer,
-                            target = path,
-                            descriptors = ""
-                        ),
-                        &[],
-                    ),
-                )?;
+            if let Some(key) = i["reply"]["answer_ref"].as_str() {
+                self.remember_capture(w, &doc, key)?;
+            } else if i["reply"]["status"] == "denied" {
+                self.state().declined.insert(path.to_owned(), doc.hash);
             }
         }
         self.state().waiting = None;

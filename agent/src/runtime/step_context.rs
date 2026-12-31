@@ -369,7 +369,8 @@ impl AuthorContext {
             )));
         }
         if let Some(chat) = &s.chat {
-            let task = chat.snapshot()?;
+            let mut task = chat.snapshot()?;
+            task.push_str(&chat.decision_context(s, &runtime.workspace, &mut wire_history)?);
             let terminal = crate::provider::Terminal {
                 context_sha256: hash(&serde_json::to_vec(&(
                     &guidance.stable.core,

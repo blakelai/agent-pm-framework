@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Reply {
     question_hash: String,
-    turn: usize,
-    text_hash: String,
+    #[serde(flatten)]
+    binding: ReplyBinding,
     decision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     partial: Option<PartialDecision>,
@@ -30,6 +30,36 @@ pub(super) struct Reply {
     receipt: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold: Option<Hold>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum ReplyBinding {
+    Capture {
+        answer_ref: String,
+        capture_sha256: String,
+    },
+    Transcript {
+        turn: usize,
+        text_hash: String,
+    },
+}
+
+impl Reply {
+    fn authentic(&self, session: &Session) -> bool {
+        match &self.binding {
+            ReplyBinding::Capture {
+                answer_ref,
+                capture_sha256,
+            } => session.capture_digest(answer_ref).as_ref() == Some(capture_sha256),
+            ReplyBinding::Transcript { turn, text_hash } => {
+                !session.is_chat()
+                    && session.history.get(*turn).is_some_and(|msg| {
+                        msg["role"] == "user" && hash(msg.to_string().as_bytes()) == *text_hash
+                    })
+            }
+        }
+    }
 }
 
 // The original owns the captured reply and stays open. Only digest confirmation
@@ -600,12 +630,32 @@ impl Session {
         Ok(())
     }
     pub(super) fn current_reply(&self, d: &Document) -> bool {
-        self.phase.replies.get(&d.path).is_some_and(|r| {
-            r.question_hash == d.hash
-                && self.history.get(r.turn).is_some_and(|v| {
-                    v["role"] == "user" && hash(v.to_string().as_bytes()) == r.text_hash
-                })
-        })
+        self.phase
+            .replies
+            .get(&d.path)
+            .is_some_and(|r| r.question_hash == d.hash && r.authentic(self))
+    }
+
+    pub(super) fn remember_capture(
+        &mut self,
+        w: &Workspace,
+        d: &Document,
+        key: &str,
+    ) -> Result<()> {
+        let capture_sha256 = self.capture_digest(key).context("Missing current answer")?;
+        ensure!(
+            self.private_answer(d).is_some_and(|(k, _)| k == key),
+            "Answer target changed"
+        );
+        self.bind_reply(
+            w,
+            d,
+            ReplyBinding::Capture {
+                answer_ref: key.into(),
+                capture_sha256,
+            },
+            None,
+        )
     }
 
     pub(crate) fn remember_reply(
@@ -613,6 +663,34 @@ impl Session {
         w: &Workspace,
         d: &Document,
         message: Value,
+    ) -> Result<()> {
+        ensure!(
+            !self.is_chat(),
+            "Chat answers require a captured interaction"
+        );
+        let turn = self.history.len();
+        self.bind_reply(
+            w,
+            d,
+            ReplyBinding::Transcript {
+                turn,
+                text_hash: hash(message.to_string().as_bytes()),
+            },
+            Hold::from_message(&message),
+        )?;
+        let mut rewind = RewindContext::capture(self);
+        rewind.clarification_answer = Some(true);
+        self.rewind_contexts.insert(turn, rewind);
+        self.history.push(message);
+        Ok(())
+    }
+
+    fn bind_reply(
+        &mut self,
+        w: &Workspace,
+        d: &Document,
+        binding: ReplyBinding,
+        hold: Option<Hold>,
     ) -> Result<()> {
         ensure!(
             self.phase.publishing.is_none(),
@@ -632,16 +710,11 @@ impl Session {
             clarification::write_version(w, d, &claimed)?;
             question_hash = hash(claimed.as_bytes());
         }
-        let turn = self.history.len();
-        let mut rewind = RewindContext::capture(self);
-        rewind.clarification_answer = Some(true);
-        self.rewind_contexts.insert(turn, rewind);
         self.phase.replies.insert(
             d.path.clone(),
             Reply {
                 question_hash,
-                turn,
-                text_hash: hash(message.to_string().as_bytes()),
+                binding,
                 decision: None,
                 partial: None,
                 estimate: None,
@@ -649,14 +722,9 @@ impl Session {
                 remaining: None,
                 expected_target: None,
                 receipt: None,
-                hold: if self.is_chat() {
-                    None
-                } else {
-                    Hold::from_message(&message)
-                },
+                hold,
             },
         );
-        self.history.push(message);
         Ok(())
     }
 }
@@ -756,6 +824,13 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn has_held_capture(&self, d: &Document) -> bool {
+        self.phase
+            .held
+            .get(&d.path)
+            .is_some_and(|r| r.question_hash == d.hash && r.authentic(self))
+    }
+
     pub(super) fn held_reply(&self, d: &Document) -> Option<Hold> {
         let r = self
             .phase
@@ -765,18 +840,18 @@ impl Session {
         if r.question_hash != d.hash || d.metadata["workflow_status"] != "open" {
             return None;
         }
-        let message = self.history.get(r.turn)?;
-        if message["role"] != "user" || hash(message.to_string().as_bytes()) != r.text_hash {
+        if !r.authentic(self) {
             return None;
         }
-        // Old Chat snapshots may contain a hold inferred from literal text.
-        // Only an explicitly staged split holds an ordinary captured reply.
         if self.is_chat() {
             return (r.partial.is_some()
                 || (!self.phase.has_reply(&d.path) && self.phase.split(&d.path).is_some()))
             .then_some(Hold::Ambiguous);
         }
-        Hold::from_message(message).or(r.hold)
+        let ReplyBinding::Transcript { turn, .. } = r.binding else {
+            return None;
+        };
+        Hold::from_message(self.history.get(turn)?).or(r.hold)
     }
 
     pub(super) fn hold_reply(&mut self, w: &Workspace, path: &str, kind: Hold) -> Result<()> {
@@ -820,7 +895,7 @@ impl Session {
 
     // A split retains the original open Question. Its narrower sibling
     // proves only the confirmed part, never the outstanding scope.
-    fn verified_sibling(
+    pub(super) fn verified_sibling(
         &self,
         w: &Workspace,
         d: &Document,
@@ -1791,11 +1866,7 @@ impl Session {
                 ensure!(
                     before == expected
                         && (children.contains_key(path) || reply.question_hash == *expected)
-                        && self
-                            .history
-                            .get(reply.turn)
-                            .is_some_and(|msg| msg["role"] == "user"
-                                && hash(msg.to_string().as_bytes()) == reply.text_hash),
+                        && reply.authentic(self),
                     "Question or transcript changed: {path}"
                 );
                 if d.hash != *expected {

@@ -2,6 +2,7 @@
 //! can suspend a tool. Neither model prose nor plan state schedules a turn.
 use super::*;
 pub(super) mod contract;
+mod decisions;
 mod discovery;
 mod draft;
 mod interaction;
@@ -14,6 +15,7 @@ pub(super) struct State {
     pub(super) plan: Vec<Value>,
     pins: BTreeMap<String, discovery::Pin>,
     answers: BTreeMap<String, Value>,
+    declined: BTreeMap<String, String>,
     waiting: Option<Value>,
     #[serde(skip)]
     pub(super) apply_preview: bool,
