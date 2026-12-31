@@ -39,7 +39,6 @@ class Handler(BaseHTTPRequestHandler):
             if names == {"submit_grounding_review"}:
                 action = review(messages)
                 if responses:
-                    action[1]["decision_impact"] = None
                     if (
                         "applies_decisions"
                         in request["tools"][0]["parameters"]["properties"][
@@ -126,6 +125,7 @@ class Handler(BaseHTTPRequestHandler):
 def review(messages):
     packet = json.loads(next(m["content"] for m in messages if m["role"] == "user"))
     rows = []
+    assert packet["contract"] == "document_v2"
     sources = packet["sources"]
     for unit in packet["units"]:
         text = unit["text"]
@@ -167,6 +167,7 @@ def review(messages):
                             hits.append((src["source_id"], int(number)))
                 assert len(hits) == 1, (text, token, hits)
                 sid, n = hits[0]
+                assert any(lo <= n <= hi for lo, hi in sources[sid - 1]["eligible_ranges"])
                 span = dict(source_id=sid, start_line=n, end_line=n)
                 if span not in row["evidence"]:
                     row["evidence"].append(span)
@@ -176,12 +177,9 @@ def review(messages):
             assert row["evidence"]
         rows.append(row)
     return "submit_grounding_review", dict(
-        decision="supported",
         checked_sources=[s["source_id"] for s in sources],
         assessments=rows,
         findings=[],
-        question="",
-        body="",
     )
 
 
