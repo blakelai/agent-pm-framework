@@ -2740,6 +2740,10 @@ async fn ordinary_chat_report_namespace_and_registration_drift() {
 async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         for mode in [
+            "mixed_fields_pin",
+            "mixed_fields_gap",
+            "mixed_fields_empty",
+            "fields_only",
             "mixed_pin",
             "mixed_empty",
             "mixed_rationale",
@@ -2754,7 +2758,8 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
             let path = old["path"].as_str().unwrap();
             let src = old["citations"][0]["path"].as_str().unwrap();
             let mixed = mode.starts_with("mixed");
-            let text = if mixed {
+            let sparse = mixed || mode == "fields_only";
+            let text = if sparse {
                 "Select duration.\nUse integers.\nCheck bounds.\nExcluded."
             } else {
                 "Select duration.\r\nUse integers.\r\nCheck bounds."
@@ -2779,7 +2784,7 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
             let load = || store.load::<Session>(&id).unwrap();
             let r = chat_receipts(&load())[0]["source_ref"].clone();
             let cite = |a, b| json!({"source_ref":r,"start_line":a,"end_line":b});
-            let citations = if mixed {
+            let citations = if sparse {
                 json!([cite(1, 1), cite(3, 3)])
             } else if mode == "partition" {
                 json!([cite(2, 1), cite(2, 3)])
@@ -2788,10 +2793,13 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
             };
             let draft = json!({"target":path,"content":old["content"],"base_ref":null,"citations":citations});
             let span = |a, b| json!({"path":src,"start_line":a,"end_line":b});
-            let review = |e: Value| {
+            let review = |e: Value, extra: bool| {
                 let mut a = assessment_values(old["content"].as_str().unwrap(), src, text);
                 a[1]["evidence"] = e;
-                if mode == "mixed_empty" {
+                if extra {
+                    a[1]["unknown_attribute"] = json!("unexpected");
+                }
+                if matches!(mode, "mixed_empty" | "mixed_fields_empty") {
                     a[0]["classification"] = json!("supported");
                 }
                 if mode == "mixed_rationale" {
@@ -2802,27 +2810,45 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
                     json!({"decision":"supported","checked_sources":[src],"assessments":a,"findings":[],"question":"","body":""}),
                 )
             };
-            let bad = || review(json!([span(1, 8), span(2, 9)]));
+            let bad = || review(json!([span(1, 8), span(2, 9)]), false);
             let valid = || {
-                review(if mode == "disjoint" {
-                    json!([span(1, 1), span(3, 3)])
-                } else {
-                    json!([span(2, 1), span(2, 3)])
-                })
+                review(
+                    if matches!(mode, "disjoint" | "fields_only") {
+                        json!([span(1, 1), span(3, 3)])
+                    } else {
+                        json!([span(2, 1), span(2, 3)])
+                    },
+                    false,
+                )
             };
             q.lock()
                 .unwrap()
                 .push_back(reply("write_draft", draft.clone()));
-            if matches!(mode, "repair" | "exhaust") {
+            if mode == "fields_only" {
+                q.lock()
+                    .unwrap()
+                    .push_back(review(json!([span(1, 1)]), true));
+            } else if matches!(mode, "repair" | "exhaust") {
                 q.lock().unwrap().push_back(bad());
             }
-            q.lock().unwrap().push_back(if mode == "mixed_pin" {
-                review(json!([span(1, 8), span(4, 4)]))
-            } else if mode == "exhaust" || mixed {
-                bad()
-            } else {
-                valid()
-            });
+            q.lock()
+                .unwrap()
+                .push_back(if mode.starts_with("mixed_fields") {
+                    review(
+                        match mode {
+                            "mixed_fields_pin" => json!([span(4, 4)]),
+                            "mixed_fields_gap" => json!([span(1, 1), span(3, 1)]),
+                            _ => json!([span(1, 1)]),
+                        },
+                        true,
+                    )
+                } else if mode == "mixed_pin" {
+                    review(json!([span(1, 8), span(4, 4)]), false)
+                } else if mode == "exhaust" || mixed {
+                    bad()
+                } else {
+                    valid()
+                });
             if mixed || mode == "exhaust" {
                 q.lock()
                     .unwrap()
@@ -2837,7 +2863,7 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
             let s = load();
             assert_eq!(
                 s.draft_reviews.len(),
-                if matches!(mode, "repair" | "exhaust") {
+                if matches!(mode, "repair" | "exhaust" | "fields_only") {
                     2
                 } else {
                     1
@@ -2865,6 +2891,8 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
                 assert!(reason.contains("independent work"), "{reason}");
                 if mixed {
                     assert!(json!(s.draft_reviews[0])["contract_repair"].is_null());
+                }
+                if mixed && !mode.starts_with("mixed_fields") {
                     assert!(reason.contains("1..8"), "{reason}");
                     assert!(
                         reason.contains(match mode {
@@ -2887,7 +2915,7 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
                     .as_ref()
                     .unwrap()
                     .assessments[1];
-                if matches!(mode, "partition" | "disjoint") {
+                if matches!(mode, "partition" | "disjoint" | "fields_only") {
                     assert_eq!(a.evidence.len(), 2);
                 } else {
                     assert_eq!(a.evidence.len(), 1);

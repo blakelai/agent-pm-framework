@@ -86,7 +86,7 @@ impl WireFormat {
                 error
             );
             drop(error);
-            return Err(protocol::diagnose(packet, &validator, value, self)
+            return Err(protocol::diagnose(packet, &validator, value, self, policy)
                 .unwrap_or_else(|| detail.context(location).context(ReviewFailure::Schema)));
         }
         self.canonicalize(packet, &mut value)

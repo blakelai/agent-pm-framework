@@ -2181,7 +2181,7 @@ fn decode_sources(
     packet: &Packet,
     value: &mut Value,
     blanks: &mut Vec<(usize, usize, usize, usize)>,
-) -> Result<Vec<usize>> {
+) -> Result<(Vec<usize>, Vec<String>)> {
     let checked = value["checked_sources"]
         .as_array_mut()
         .context("Missing checked_sources")?;
@@ -2214,7 +2214,10 @@ fn decode_sources(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut issues = Vec::new();
-    let mut coordinates = vec![];
+    // Check the original spans before any diagnostic view can discard,
+    // contain or coalesce them. A damaged endpoint still needs a pinned source.
+    let (meta, _) = parse_note(&packet.candidate)?;
+    let mut outside = Vec::new();
     let mut mechanical = value["decision"] == "supported"
         && value["question"] == ""
         && value["body"] == ""
@@ -2258,7 +2261,21 @@ fn decode_sources(
             mechanical &= !source.requires_decision_span();
             let rows = &offsets[n - 1];
             let invalid = start == 0 || end > rows.len();
-            coordinates.push((unit, n, start, end, invalid));
+            if let Some(pins) = meta.get("evidence_ranges") {
+                let allowed = if invalid {
+                    pins.as_array().is_some_and(|rs| {
+                        rs.iter()
+                            .any(|r| r["path"] == source.path && r["sha256"] == source.sha256)
+                    })
+                } else {
+                    pinned(pins, &source.path, &source.sha256, start, end)
+                };
+                if !allowed {
+                    outside.push(format!(
+                        "unit {unit}: source {n} lines {start}..{end} outside author pins"
+                    ));
+                }
+            }
             if invalid {
                 mechanical &= supported;
                 issues.push(format!(
@@ -2290,7 +2307,8 @@ fn decode_sources(
     }
     if !issues.is_empty() {
         let prior_eligible = mechanical && blanks.is_empty();
-        let isolated = coordinate_only(packet, value, &coordinates, &mut issues)?;
+        let isolated = coordinate_only(packet, value, &mut issues)? && outside.is_empty();
+        issues.extend(outside);
         return Err(protocol::Location::Lines {
             issues,
             prior_eligible,
@@ -2298,41 +2316,14 @@ fn decode_sources(
         }
         .into());
     }
-    Ok(bad)
+    Ok((bad, outside))
 }
 
 // Diagnose only. Remove unreadable locators from the decoded view without
 // substituting evidence. Only missing support caused by this removal is
 // compatible with an isolated coordinate defect. Never return a receipt.
-fn coordinate_only(
-    packet: &Packet,
-    value: &mut Value,
-    coordinates: &[(usize, usize, usize, usize, bool)],
-    issues: &mut Vec<String>,
-) -> Result<bool> {
-    let (meta, _) = parse_note(&packet.candidate)?;
-    let pins = meta.get("evidence_ranges");
+fn coordinate_only(packet: &Packet, value: &mut Value, issues: &mut Vec<String>) -> Result<bool> {
     let before = issues.len();
-    if let Some(pins) = pins {
-        for &(unit, id, lo, hi, invalid) in coordinates {
-            let src = &packet.sources[id - 1];
-            // A broken endpoint can be corrected only on a pinned source.
-            // Every otherwise valid interval must already fit a single pin.
-            let allowed = if invalid {
-                pins.as_array().is_some_and(|rs| {
-                    rs.iter()
-                        .any(|r| r["path"] == src.path && r["sha256"] == src.sha256)
-                })
-            } else {
-                pinned(pins, &src.path, &src.sha256, lo, hi)
-            };
-            if !allowed {
-                issues.push(format!(
-                    "unit {unit}: source {id} lines {lo}..{hi} outside author pins"
-                ));
-            }
-        }
-    }
     let mut stripped = BTreeSet::new();
     for row in value["assessments"]
         .as_array_mut()
@@ -2730,6 +2721,8 @@ fn coalesce(packet: &Packet, review: &mut Review, metadata: &Value) {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interpretation {
+    RepairProbe,
+    PriorRepair,
     PriorOverlap,
     Current,
     CompletedPreview,
@@ -2748,11 +2741,30 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         "Ambiguous source inventory"
     );
     let mut blanks = vec![];
-    let bad_roster = decode_sources(packet, &mut value, &mut blanks).map_err(|e| {
+    let (bad_roster, outside) = decode_sources(packet, &mut value, &mut blanks).map_err(|e| {
         let message = e.to_string();
         e.context(ReviewFailure::Citation).context(message)
     })?;
-    check_decoded(packet, value, policy, bad_roster, blanks)
+    let semantics = match policy {
+        Interpretation::RepairProbe | Interpretation::PriorRepair => Interpretation::Current,
+        other => other,
+    };
+    let result = check_decoded(packet, value, semantics, bad_roster, blanks);
+    // A temporary schema diagnosis and a legacy conflict both seek another
+    // request. Never spend that allowance on an independently unpinned span.
+    // Completed history verifies the first failure under its original rules.
+    if !outside.is_empty()
+        && (policy == Interpretation::RepairProbe
+            || policy == Interpretation::Current && result.as_ref().is_err_and(repairable))
+    {
+        return Err(anyhow::Error::new(protocol::Location::Lines {
+            issues: outside,
+            mechanical: false,
+            prior_eligible: false,
+        })
+        .context(ReviewFailure::Citation));
+    }
+    result
 }
 
 fn check_decoded(
@@ -3800,6 +3812,25 @@ mod first_discussion_replay {
                 matches!(err.downcast_ref::<ContractConflict>(),Some(ContractConflict::HeldPlan(ids)) if ids==&[9,10,11]),
                 "{err}"
             );
+            // A legacy conflict may still be replayed as the failed first
+            // observation, but cannot earn a retry with an unrelated pin.
+            let mut restricted = packet.clone();
+            let (mut meta, body) = parse_note(&restricted.candidate).unwrap();
+            let cited = input["assessments"][1]["evidence"][0]["source_id"]
+                .as_u64()
+                .unwrap();
+            let other = &packet.sources[usize::from(cited == 1)];
+            meta["evidence_ranges"] =
+                json!([{"path":other.path,"sha256":other.sha256,"start_line":1,"end_line":1}]);
+            restricted.candidate = crate::workspace::note(meta, &body).unwrap();
+            restricted.candidate_sha256 = hash(restricted.candidate.as_bytes());
+            let mixed = format.decode(&restricted, input.clone()).unwrap_err();
+            assert!(!repairable(&mixed));
+            assert!(mixed.is::<protocol::Location>());
+            let prior = format
+                .decode_for(&restricted, input.clone(), Interpretation::PriorRepair)
+                .unwrap_err();
+            assert!(prior.is::<ContractConflict>());
             for i in 8..11 {
                 let mut row = json!({"unit_id":i+1,"classification":"unknown","rationale":"Open question.","evidence":[]});
                 if !format.legacy() {

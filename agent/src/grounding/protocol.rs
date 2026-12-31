@@ -84,6 +84,7 @@ pub(super) fn diagnose(
     validator: &jsonschema::Validator,
     mut view: Value,
     format: WireFormat,
+    policy: Interpretation,
 ) -> Option<anyhow::Error> {
     use jsonschema::error::ValidationErrorKind;
     if let Some(error) = malformed_endpoints(packet, validator, &view) {
@@ -129,7 +130,16 @@ pub(super) fn diagnose(
     if view.get("decision_impact").is_some() {
         return None;
     }
-    let diagnostic = check_review(packet, view, Interpretation::Current).ok()?;
+    let probe = if policy == Interpretation::PriorRepair {
+        policy
+    } else {
+        Interpretation::RepairProbe
+    };
+    let diagnostic = match check_review(packet, view, probe) {
+        Ok(review) => review,
+        Err(error) if error.is::<Location>() && !repairable(&error) => return Some(error),
+        Err(_) => return None,
+    };
     if diagnostic
         .assessments
         .iter()
@@ -514,12 +524,15 @@ impl Observation {
     /// validation. Only the original wire response can establish eligibility.
     fn verify_repair(&self, packet: &Packet, replay: bool) -> Result<String> {
         let calls = self.saved_calls()?;
-        let policy = if self
-            .contract_repair
-            .as_deref()
-            .is_some_and(|m| m.starts_with("partial-overlap-v1:"))
+        let policy = if replay
+            && self
+                .contract_repair
+                .as_deref()
+                .is_some_and(|m| m.starts_with("partial-overlap-v1:"))
         {
             Interpretation::PriorOverlap
+        } else if replay {
+            Interpretation::PriorRepair
         } else {
             Interpretation::Current
         };
