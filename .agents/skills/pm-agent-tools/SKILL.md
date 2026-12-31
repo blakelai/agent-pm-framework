@@ -16,4 +16,4 @@ For a lookup, return the cited findings and gaps and stop. Standalone CLI lookup
 
 Use `pm trace ID` for direct dependencies, derived lineage and pin diagnostics. Check `pm delivery` for recorded decisions and `pm coverage` for current applicability.
 
-For a reviewed draft from a coding host, use [native document submission](../../../agent/Editing.md#native-document-submission). Read exact pins, submit complete Markdown and show the returned preview for human confirmation. Never author or edit claim JSON. A read requires no model generation. A write can charge the configured independent reviewer.
+For a reviewed draft from a coding host, use [native document submission](../../../tools/README.md#native-document-submission). Read exact pins, submit complete Markdown and show the returned preview for human confirmation. Never author or edit claim JSON. A read requires no model generation. A write can charge the configured independent reviewer.

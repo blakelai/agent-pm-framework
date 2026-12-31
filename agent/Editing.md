@@ -49,20 +49,3 @@ The editor compares the original document before preview and again before save. 
 A successful save creates an English record under 90_Agent/Runs with before/after hashes, reviewed changes and validation notes. It records local TUI initiation without inventing a human identity. If the document saves but its audit write fails, the UI explicitly reports that partial result and does not present the document save as unexecuted.
 
 F7 opens the [delivery workflows](Delivery-Workflows.md), where N creates a Change, UAT, Release or Benefit draft and E edits supported records. [Automatic refresh](Automatic-Refresh.md) retains form drafts and active input, but invalidates the reviewed preview when project inputs change. Save-time conflict checks still apply between polls. See [interaction controls](Interaction.md), [project schema](../00_Governance/Schema.md) and [planning rules](../06_Delivery/Planning.md). Backup/migration tooling remains a separate milestone.
-
-## Native document submission
-
-Codex, Claude Code and other hosts can use the same draft lifecycle without an Author model turn. Use an initialized Vault and a configured provider. Run a read first and retain the returned session ID. The last JSON event includes `submission`. Pass `--submit -` to read the request from stdin.
-
-```sh
-pm-agent --vault "$VAULT" chat --json --submit '{"name":"read","arguments":{"target":"REQ-PRINT"}}'
-pm-agent --vault "$VAULT" chat --json --session "$ID" --submit - < request.json
-pm-agent --vault "$VAULT" chat --json --session "$ID" --inspect
-pm-agent --vault "$VAULT" chat --json --session "$ID" --respond '{"id":"EXACT_INTERACTION_ID","response":{"action":"approve"}}'
-```
-
-Build request.json from the complete proposed note and actual read output. For example, replace the placeholders in
-`{"name":"write_draft","arguments":{"target":"05_Backlog/PBI-PRINT.md","base_ref":null,"content":"COMPLETE_MARKDOWN","citations":[{"evidence_ref":"E_FROM_READ"},{"source_ref":"R_FROM_READ","start_line":5,"end_line":6}]}}`.
-Use null only for creation. For revision read the target and supply its source_ref. Omit generated version, approval, source pins and pending ledger. Use a current decision_ref citation for the authorized published conclusion. Use the same session as the relevant holds. Reads issue no model request. A changed draft requires configured independent review and explicit preview confirmation, which may incur provider costs. Set top-level `"recheck":true` only to submit identical bytes lacking current proof for review. This preserves the document version.
-
-Show the exact preview before asking the operator to approve or deny. Never approve on the operator's behalf. After interruption inspect the existing session and receipt before acting. Reconcile an uncertain write against the actual files. Never reissue it blindly. A saved document has its own claim history in 01_Sources/Claims. Inspect with `pm trace ID`. Files without a verified local receipt convey no current authority.

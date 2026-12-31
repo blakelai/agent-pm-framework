@@ -190,3 +190,20 @@ Repository snapshots allow up to 2,000 eligible UTF-8 files, 1 MB per file and 2
 Follow the [intake Playbook](../90_Agent/Playbooks/01-Intake.md) for visual review. Multi-context terminology hints apply at passage level.
 
 See [locale catalogs](../90_Agent/Language-Policy.md#deterministic-tools), [OKF bundle checks](../90_Agent/OKF-Profile.md#bundle-production-and-checks), [record fields](../00_Governance/Schema.md#core-record-fields) and [OpenWiki scope](../03_Systems/OpenWiki-Integration.md#scope-and-limitations).
+
+## Native document submission
+
+Codex, Claude Code and other hosts can use the same draft lifecycle without an Author model turn. Use an initialized Vault and a configured provider. Run a read first and retain the returned session ID. The last JSON event includes `submission`. Pass `--submit -` to read the request from stdin.
+
+```sh
+pm-agent --vault "$VAULT" chat --json --submit '{"name":"read","arguments":{"target":"REQ-PRINT"}}'
+pm-agent --vault "$VAULT" chat --json --session "$ID" --submit - < request.json
+pm-agent --vault "$VAULT" chat --json --session "$ID" --inspect
+pm-agent --vault "$VAULT" chat --json --session "$ID" --respond '{"id":"EXACT_INTERACTION_ID","response":{"action":"approve"}}'
+```
+
+Build request.json from the complete proposed note and actual read output. For example, replace the placeholders in
+`{"name":"write_draft","arguments":{"target":"05_Backlog/PBI-PRINT.md","base_ref":null,"content":"COMPLETE_MARKDOWN","citations":[{"evidence_ref":"E_FROM_READ"},{"source_ref":"R_FROM_READ","start_line":5,"end_line":6}]}}`.
+Use null only for creation. For revision read the target and supply its source_ref. Omit generated version, approval, source pins and pending ledger. Use a current decision_ref citation for the authorized published conclusion. Use the same session as the relevant holds. Reads issue no model request. A changed draft requires configured independent review and explicit preview confirmation, which may incur provider costs. Set top-level `"recheck":true` only to submit identical bytes lacking current proof for review. This preserves the document version.
+
+Show the exact preview before asking the operator to approve or deny. Never approve on the operator's behalf. After interruption inspect the existing session and receipt before acting. Reconcile an uncertain write against the actual files. Never reissue it blindly. A saved document has its own claim history in 01_Sources/Claims. Inspect with `pm trace ID`. Files without a verified local receipt convey no current authority.
