@@ -14,34 +14,78 @@ fn root(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// A conditional roadmap carries no scheduled work. Preserve earlier plain
-/// plan drafts without extending this authority to an assigned plan or forecast.
-pub(crate) fn discussion(meta: &Value, path: &str) -> bool {
+/// Structural eligibility only. Confirmed packages and proposals additionally
+/// require their own input receipt or published basis before use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConditionalPlan {
+    Discussion,
+    Proposal,
+    Packages,
+}
+
+pub(crate) fn conditional_plan(meta: &Value, path: &str) -> Option<ConditionalPlan> {
+    use ConditionalPlan::*;
     let empty = |key: &str| meta[key].is_null() || meta[key].as_array().is_some_and(Vec::is_empty);
-    path.starts_with("09_Operations/")
-        && meta["doc_status"] == "draft"
-        && meta["parents"].as_array().is_some_and(|p| p.len() == 1)
-        && [
+    if !path.starts_with("09_Operations/")
+        || meta["doc_status"] != "draft"
+        || [
             "owner",
             "sprint",
             "baseline_id",
             "delivery_status",
-            "forecast_version",
-            "forecast_input",
-            "work_packages",
+            "workflow_status",
         ]
         .iter()
-        .all(|k| meta[*k].is_null())
-        && empty("items")
-        && ((meta["type"] == "delivery_plan" && meta["advisory_only"] == true)
-            || (meta["type"] == "plan" && meta.get("advisory_only").is_none()))
+        .any(|key| !meta[*key].is_null())
+        || !empty("items")
+    {
+        return None;
+    }
+    let parent = meta["parents"].as_array().is_some_and(|p| p.len() == 1);
+    let plain = meta["type"] == "plan" && meta.get("advisory_only").is_none();
+    if ["forecast_version", "forecast_input", "work_packages"]
+        .iter()
+        .any(|k| meta.get(*k).is_some())
+    {
+        return (plain
+            && parent
+            && meta["forecast_version"] == 1
+            && meta["forecast_input"].is_string()
+            && meta["work_packages"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+            && meta["capacity_source"].is_null())
+        .then_some(Packages);
+    }
+    if parent && (plain || (meta["type"] == "delivery_plan" && meta["advisory_only"] == true)) {
+        Some(Discussion)
+    } else if meta["type"] == "plan"
+        && meta["advisory_only"] == true
+        && empty("parents")
+        && meta["capacity_source"].is_null()
+    {
+        Some(Proposal)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn discussion(meta: &Value, path: &str) -> bool {
+    conditional_plan(meta, path) == Some(ConditionalPlan::Discussion)
 }
 
 pub(crate) fn check_plan(w: &Workspace, path: &str, meta: &Value) -> Result<()> {
     if !matches!(meta["type"].as_str(), Some("plan" | "delivery_plan")) {
         return Ok(());
     }
-    let current = discussion(meta, path);
+    let purpose = conditional_plan(meta, path);
+    if meta["advisory_only"] == true || meta.get("forecast_version").is_some() {
+        ensure!(
+            purpose.is_some(),
+            "An advisory plan or package forecast requires a valid unassigned draft and matching inputs"
+        );
+    }
+    let current = purpose == Some(ConditionalPlan::Discussion);
     let prior = if w.path(path)?.try_exists()? {
         Some(parse_note(&w.read(path)?)?.0)
     } else {

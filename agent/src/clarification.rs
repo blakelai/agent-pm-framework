@@ -1160,7 +1160,8 @@ pub(crate) fn provisional_questions(
         {
             continue;
         }
-        let advisory = meta["type"] == "plan" && meta["advisory_only"] == true;
+        let advisory = crate::draft_lifecycle::conditional_plan(&meta, path)
+            == Some(crate::draft_lifecycle::ConditionalPlan::Proposal);
         if let Discussion::Independent(session) = discussion
             && session.ordinary_chat()
             && !advisory
@@ -1193,45 +1194,11 @@ pub(crate) fn provisional_questions(
                     .iter()
                     .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
             };
-            let targets = list(&q.metadata, "affected_paths")?;
-            let future = targets
-                .iter()
-                .find(|p| p.starts_with("05_Backlog/"))
-                .context("Expected a scoped future work item")?;
             ensure!(
-                questions.is_empty()
-                    && pins(q)
-                    && q.metadata["workflow_status"] == "open"
-                    && q.metadata["blocking_scope"] == "records"
-                    && list(&q.metadata, "affected_ids")?.is_empty()
-                    && targets.len() == 2
-                    && targets.iter().any(|p| p == path)
-                    && !w.path(future)?.exists()
-                    && intersections.iter().all(|p| p.as_str() == path),
+                questions.is_empty() && intersections.iter().all(|p| p.as_str() == path),
                 "Only the proposal itself may intersect this pinned open scope"
             );
-            let session = records::string(&q.metadata, "session_id")?;
-            advisory_pins.extend(
-                records
-                    .active
-                    .iter()
-                    .filter(|r| {
-                        r.kind == "question"
-                            && pins(r)
-                            && r.metadata["session_id"] == session
-                            && r.metadata["workflow_status"] == "resolved"
-                            && list(&r.metadata, "affected_paths")
-                                .is_ok_and(|paths| paths.contains(future))
-                            && cleared(&records, r)
-                            && crate::runtime::Session::verify_published_source(w, &records, r)
-                                .is_ok()
-                    })
-                    .map(|r| (r.path.clone(), r.hash.clone())),
-            );
-            ensure!(
-                !advisory_pins.is_empty(),
-                "Pin the published decision for the same proposed work. This does not settle the open question."
-            );
+            advisory_pins.extend(proposal_basis(&records, q, path, pins)?);
         } else if let Discussion::First(pair) = discussion {
             let pinned = |path: &str, digest: &str| {
                 citations
@@ -1538,4 +1505,48 @@ impl<'a> VerifiedDecisionContext<'a> {
             || !self.direct.is_disjoint(closure)
             || !self.dependencies.is_disjoint(targets)
     }
+}
+
+pub(crate) fn proposal_basis(
+    records: &Records,
+    q: &Document,
+    path: &str,
+    pins: impl Fn(&Document) -> bool,
+) -> Result<BTreeMap<String, String>> {
+    let targets = list(&q.metadata, "affected_paths")?;
+    let future = targets
+        .iter()
+        .find(|p| p.starts_with("05_Backlog/"))
+        .context("Expected a scoped future work item")?;
+    ensure!(
+        pins(q)
+            && q.metadata["workflow_status"] == "open"
+            && q.metadata["blocking_scope"] == "records"
+            && list(&q.metadata, "affected_ids")?.is_empty()
+            && targets.len() == 2
+            && targets.iter().any(|p| p == path)
+            && !records.workspace.path(future)?.exists(),
+        "Only the proposal itself may intersect this pinned open scope"
+    );
+    let session = records::string(&q.metadata, "session_id")?;
+    let advisory_pins: BTreeMap<_, _> = records
+        .active
+        .iter()
+        .filter(|r| {
+            r.kind == "question"
+                && pins(r)
+                && r.metadata["session_id"] == session
+                && r.metadata["workflow_status"] == "resolved"
+                && list(&r.metadata, "affected_paths").is_ok_and(|paths| paths.contains(future))
+                && cleared(records, r)
+                && crate::runtime::Session::verify_published_source(&records.workspace, records, r)
+                    .is_ok()
+        })
+        .map(|r| (r.path.clone(), r.hash.clone()))
+        .collect();
+    ensure!(
+        !advisory_pins.is_empty(),
+        "Pin the published decision for the same proposed work. This does not settle the open question."
+    );
+    Ok(advisory_pins)
 }

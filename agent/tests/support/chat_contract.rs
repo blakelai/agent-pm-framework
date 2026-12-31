@@ -2272,6 +2272,38 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 }
             }
         }
+        for path in [plan, old_plan] {
+            let original = w.read(path).unwrap();
+            let (meta, body) = workspace::parse_note(&original).unwrap();
+            for change in [
+                json!({}),
+                json!({"owner":"A"}),
+                json!({"sprint":1}),
+                json!({"forecast_version":1}),
+                json!({"work_packages":[]}),
+                json!({"owner":"A","advisory_only":true}),
+                json!({"sprint":1,"forecast_version":1}),
+            ] {
+                let mut edited = meta.clone();
+                edited
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(change.as_object().unwrap().clone());
+                atomic_write(
+                    &w.path(path).unwrap(),
+                    note(edited, &body).unwrap().as_bytes(),
+                )
+                .unwrap();
+                let findings = pm_agent::validation::inspect(&w).unwrap();
+                assert!(
+                    findings.iter().any(|f| f.file == path
+                        && f.code == "PENDING_DECISIONS"
+                        && f.level == if change == json!({}) { "WARN" } else { "ERROR" }),
+                    "{path} {change} {findings:?}"
+                );
+            }
+            atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+        }
         // Two inherited holds and a new local one coexist on the same draft.
         let evidence = fixture_evidence(&w, src, fact).await;
         let prd = "04_Requirements/PRD-CLASS.md";
@@ -3182,8 +3214,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
+            assert_eq!(packet.authoring_version, Some(2));
+            let mut stale = packet.clone();
+            stale.authoring_version = None;
+            assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v1"));
+            assert!(policy.contains("Document Authoring Standard v2"));
             server.abort();
         }
     }

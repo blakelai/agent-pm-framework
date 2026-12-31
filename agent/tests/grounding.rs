@@ -16,6 +16,7 @@ fn fixture() -> (Packet, Value) {
     let packet = Packet {
         contract: Default::default(),
         authoring_sha256: None,
+        authoring_version: None,
         plan_holds: vec![],
         reviewed_ac_lines: Default::default(),
         archive_pins: Default::default(),

@@ -118,6 +118,8 @@ pub struct Packet {
     pub contract: Contract,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authoring_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authoring_version: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_holds: Vec<PlanHold>,
     /// Populated only after checking the answer against the live Question and session.
@@ -970,12 +972,19 @@ impl Packet {
         let path = tools::string(args, "path")?;
         let citations = args["citations"].as_array().context("Missing citations")?;
         let (mut meta, mut body) = parse_note(&candidate)?;
+        use crate::draft_lifecycle::{ConditionalPlan, conditional_plan};
+        let purpose = conditional_plan(&meta, path);
         let standalone = if questions.ordinary_chat() {
-            crate::draft_lifecycle::discussion(&meta, path)
+            purpose == Some(ConditionalPlan::Discussion)
         } else {
             standalone_discussion(&meta, path)
         };
-        let advisory = identity.1 == "plan" && meta["advisory_only"] == true;
+        let advisory = purpose == Some(ConditionalPlan::Proposal);
+        if identity.1 == "plan"
+            && (meta["advisory_only"] == true || meta.get("forecast_version").is_some())
+        {
+            ensure!(purpose.is_some(), "Expected an unassigned scoped plan");
+        }
         if advisory || standalone {
             ensure!(
                 path.starts_with("09_Operations/")
@@ -1039,7 +1048,7 @@ impl Packet {
             );
         }
         let pinned = |p: &str| citations.iter().any(|c| c["path"] == p);
-        let package_plan = identity.1 == "plan" && meta.get("forecast_version").is_some();
+        let package_plan = purpose == Some(ConditionalPlan::Packages);
         let mut pair = None;
         if let Some(pair) = first {
             let expected_kind = if path == pair.brd {
@@ -1537,6 +1546,7 @@ impl Packet {
         let packet = Self {
             contract: Contract::Original,
             authoring_sha256: None,
+            authoring_version: None,
             plan_holds: vec![],
             resolved_answers,
             delivery_focused: w.delivery_focused()?,
@@ -1817,7 +1827,7 @@ impl Packet {
             .collect();
         if !decisions.is_empty() {
             schema.parameters["properties"]["assessments"]["items"]["properties"]["applies_decisions"] = json!({
-                "description":tool_text!(review.applies_decisions),
+                "description":if self.frozen_standard() { document::v1().adoption.as_str() } else {tool_text!(review.applies_decisions)},
                 "type":"array","uniqueItems":true,"maxItems":64,"items":{"type":"string","enum":decisions}
             });
         }
@@ -1827,6 +1837,9 @@ impl Packet {
     // Adoption annotations cannot authorize a save. Keep them out of the
     // authorization schema digest. Policy and packet changes require fresh review.
     fn authorization_spec(&self) -> ToolSpec {
+        if self.frozen_standard() {
+            return document::v1().schema.clone();
+        }
         let mut schema = spec();
         if self.contract == Contract::DocumentV2 {
             return document::schema(schema);
@@ -1901,7 +1914,11 @@ impl Packet {
         });
         if !bodies.is_empty() {
             packet["decision_bodies"] = json!(bodies);
-            packet["decision_citation_rule"] = json!(text.decision_citation);
+            packet["decision_citation_rule"] = json!(if self.frozen_standard() {
+                document::v1().decision_citation.as_str()
+            } else {
+                text.decision_citation
+            });
         }
         let capacity_source = meta["capacity_source"].as_str();
         for (i, source) in packet["sources"]
@@ -1942,7 +1959,7 @@ impl Packet {
                 .context("Missing capacity scenario")?;
             let (_, _, lo, hi) =
                 crate::planning::discussion_input(&meta, &src.content, &self.document_language)?;
-            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"required_range":{"source_id":i+1,"start_line":lo,"end_line":hi},"instruction":text.capacity_review});
+            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"required_range":{"source_id":i+1,"start_line":lo,"end_line":hi},"instruction":if self.authoring_version.is_some() {"Use required_range verbatim for the final unit."} else if self.frozen_standard(){document::v1().capacity_review.as_str()}else {text.capacity_review}});
         }
         if self.partial_line.is_some() {
             let (heading, expected, pending, source, line) = self.risk_suffix()?;
@@ -2002,6 +2019,7 @@ impl Packet {
 
     fn digest_with(&self, text: &PolicyText) -> Result<String> {
         if self.contract == Contract::DocumentV2 {
+            self.verify_standard()?;
             let spec = self.spec();
             return Ok(hash(&serde_json::to_vec(
                 &json!({"policy":self.policy(),"packet":self.wire()?,"schema":spec.parameters,"description":spec.description}),
@@ -3004,8 +3022,12 @@ fn check_decoded(
         }
     }
     let advisory = provisional
-        && metadata["type"] == "plan"
-        && metadata["advisory_only"] == true
+        && (if packet.authoring_version.is_some() {
+            crate::draft_lifecycle::conditional_plan(&metadata, &packet.path)
+                == Some(crate::draft_lifecycle::ConditionalPlan::Proposal)
+        } else {
+            metadata["type"] == "plan" && metadata["advisory_only"] == true
+        })
         && matches!(review.decision, Decision::Supported);
     let mut risk_errors = Vec::new();
     if let Some((path, line, text)) = &packet.partial_line

@@ -1194,11 +1194,24 @@ fn pending_inventory(
         _ => return Ok(declared),
     };
 
+    use crate::draft_lifecycle::{ConditionalPlan, conditional_plan};
+    let purpose = conditional_plan(m, &d.path);
     let mut expected = BTreeMap::new();
     for q in open {
         let path = &q.path;
         let context = crate::clarification::VerifiedDecisionContext::resolve(records, q)?;
-        let Some(root) = context.pending_root(&d.path, &parents)? else {
+        let root = if purpose == Some(ConditionalPlan::Packages) {
+            // The operator confirmed the BRD bytes, including the full pending
+            // ledger. Earlier BRDs did not also list Questions as sources.
+            let parent = parents.first().context("Missing package BRD")?;
+            ensure!(
+                context.direct.contains(&parent.path),
+                "Package hold is outside its BRD"
+            );
+            parent.path.clone()
+        } else if let Some(root) = context.pending_root(&d.path, &parents)? {
+            root
+        } else {
             continue;
         };
         let id = q.id.as_deref().context("Missing pending Question ID")?;
@@ -1216,13 +1229,10 @@ fn pending_inventory(
     if expected.is_empty() && !declared {
         return Ok(false);
     }
-    if matches!(d.kind.as_str(), "plan" | "delivery_plan")
-        && m.get("forecast_version").is_none()
-        && m["advisory_only"] != true
-    {
+    if matches!(d.kind.as_str(), "plan" | "delivery_plan") {
         ensure!(
-            crate::draft_lifecycle::discussion(m, &d.path),
-            "An open discussion requires one BRD parent and no scheduled work"
+            purpose.is_some(),
+            "Open decisions require an unassigned discussion, scoped proposal or confirmed package forecast"
         );
     }
     let rows = m["pending_decisions"]
@@ -1251,7 +1261,43 @@ fn pending_inventory(
         "Missing pending Questions: {:?}",
         expected.keys()
     );
-    crate::grounding::audit_holds(records, d, &questions)?;
+    match purpose {
+        Some(ConditionalPlan::Packages) => {
+            let pending = questions
+                .iter()
+                .map(|q| {
+                    Ok((
+                        records::string(&q.metadata, "id")?,
+                        q.title.clone(),
+                        q.hash.clone(),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let parent = parents
+                .first()
+                .context("Expected a BRD for package forecast")?;
+            let rendered = crate::grounding::package_forecast::render(
+                &records.workspace,
+                m,
+                &parent.path,
+                &pending,
+            )?;
+            ensure!(
+                rendered.trim() == d.body.trim(),
+                "Package forecast differs from the confirmed inputs"
+            );
+        }
+        Some(ConditionalPlan::Proposal) => {
+            ensure!(questions.len() == 1, "Expected a single scoped proposal");
+            crate::clarification::proposal_basis(records, questions[0], &d.path, |doc| {
+                m["sources"].as_array().is_some_and(|pins| {
+                    pins.iter()
+                        .any(|pin| pin["resource"] == doc.path && pin["sha256"] == doc.hash)
+                })
+            })?;
+        }
+        _ => crate::grounding::audit_holds(records, d, &questions)?,
+    }
     Ok(true)
 }
 

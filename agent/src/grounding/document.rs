@@ -16,16 +16,40 @@ impl Contract {
 }
 pub(crate) const STANDARD: &str = include_str!("../../resources/prompts/document-standard.md");
 
-fn standard(meta: &Value) -> String {
+// Exact completed v1 inputs, including the pre-transport tool contract.
+// Only historical verification calls this. New reviews always bind v2.
+#[derive(Deserialize)]
+pub(super) struct Frozen {
+    standard: String,
+    reviewer: String,
+    capacity: String,
+    packages: String,
+    testcase: String,
+    pub(super) schema: ToolSpec,
+    pub(super) adoption: String,
+    pub(super) decision_citation: String,
+    pub(super) capacity_review: String,
+}
+
+pub(super) fn v1() -> &'static Frozen {
+    static V1: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("document-v1.json")).expect("frozen v1 review contract")
+    });
+    &V1
+}
+
+fn standard(text: &str, meta: &Value) -> String {
     let kind = match meta["type"].as_str() {
         Some("delivery_plan") => "plan",
         Some(kind) => kind,
         None => "",
     };
-    STANDARD
-        .lines()
+    text.lines()
         .filter(
             |line| match line.strip_prefix("- ").and_then(|s| s.split_once(':')) {
+                Some((key @ ("capacity_source" | "forecast_version"), _)) => {
+                    meta.get(key).is_some()
+                }
                 Some((target, _)) => target == kind,
                 None => true,
             },
@@ -35,10 +59,32 @@ fn standard(meta: &Value) -> String {
 }
 
 impl Packet {
+    pub(super) fn frozen_standard(&self) -> bool {
+        self.contract == Contract::DocumentV2
+            && self.authoring_version.is_none()
+            && self.authoring_sha256.is_some()
+    }
+
+    pub(super) fn verify_standard(&self) -> Result<()> {
+        let text = match self.authoring_version {
+            None if self.authoring_sha256.is_none() => return Ok(()),
+            None => v1().standard.as_str(),
+            Some(2) => STANDARD,
+            _ => anyhow::bail!("Unknown Document Authoring Standard"),
+        };
+        let (meta, _) = parse_note(&self.candidate)?;
+        ensure!(
+            self.authoring_sha256 == Some(hash(standard(text, &meta).as_bytes())),
+            "Document Authoring Standard changed. Resubmit for current review."
+        );
+        Ok(())
+    }
+
     pub(crate) fn bind_standard(&mut self) -> Result<()> {
         let (meta, _) = parse_note(&self.candidate)?;
         self.contract = Contract::DocumentV2;
-        self.authoring_sha256 = Some(hash(standard(&meta).as_bytes()));
+        self.authoring_version = Some(2);
+        self.authoring_sha256 = Some(hash(standard(STANDARD, &meta).as_bytes()));
         Ok(())
     }
 }
@@ -47,26 +93,26 @@ pub(super) fn policy(packet: &Packet) -> String {
     let m = parse_note(&packet.candidate)
         .map(|v| v.0)
         .unwrap_or_default();
-    let mut p = if packet.authoring_sha256.is_some() {
-        format!(
+    if packet.authoring_version.is_some() {
+        return format!(
             "{}\n{}\n",
-            standard(&m),
+            standard(STANDARD, &m),
             include_str!("../../resources/prompts/reviewer/document.md")
-        )
-    } else {
-        // Frozen decoder input for immutable completed v2 receipts.
-        include_str!("../../resources/prompts/reviewer/document-v2-original.md").to_owned()
+        );
+    }
+    let frozen = packet.frozen_standard().then(v1);
+    let mut p = match frozen {
+        Some(f) => format!("{}\n{}\n", standard(&f.standard, &m), f.reviewer),
+        None => include_str!("../../resources/prompts/reviewer/document-v2-original.md").to_owned(),
     };
-    if m["type"] == "testcase" && packet.authoring_sha256.is_some() {
-        p.push_str("\nFor provisional observations use only reviewed_ac_lines and cite the exact declaration.");
-    } else if m["type"] == "testcase" {
-        p.push_str("\nVerify each covers_ac against the owning PBI criterion and mapped requirement. For provisional cases use only reviewed_ac_lines for derived observations and cite the exact declaration. Check before and after states and audit history separately. Equal totals can hide changes.");
+    if m["type"] == "testcase" {
+        p.push_str(frozen.map_or("\nVerify each covers_ac against the owning PBI criterion and mapped requirement. For provisional cases use only reviewed_ac_lines for derived observations and cite the exact declaration. Check before and after states and audit history separately. Equal totals can hide changes.", |f| f.testcase.as_str()));
     }
     if m.get("forecast_version").is_some() {
-        p.push_str(CURRENT.packages);
+        p.push_str(frozen.map_or(CURRENT.packages, |f| f.packages.as_str()));
     }
     if m.get("capacity_source").is_some() {
-        p.push_str(CURRENT.capacity);
+        p.push_str(frozen.map_or(CURRENT.capacity, |f| f.capacity.as_str()));
     }
     p
 }
@@ -168,5 +214,51 @@ impl Packet {
             }
         }
         ranges.into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_clauses_follow_candidate_inputs() {
+        for meta in [
+            json!({"type":"brd"}),
+            json!({"type":"testcase"}),
+            json!({"type":"delivery_plan","capacity_source":"asset"}),
+            json!({"type":"plan","forecast_version":1}),
+        ] {
+            let selected = standard(STANDARD, &meta);
+            for key in ["capacity_source", "forecast_version"] {
+                assert_eq!(
+                    selected.contains(&format!("- {key}:")),
+                    meta.get(key).is_some()
+                );
+            }
+            assert_eq!(
+                selected.contains("reviewed_ac_lines"),
+                meta["type"] == "testcase"
+            );
+            assert_eq!(
+                selected.contains("- plan:"),
+                matches!(meta["type"].as_str(), Some("delivery_plan" | "plan"))
+            );
+            assert!(
+                selected
+                    .lines()
+                    .all(|l| STANDARD.lines().any(|line| l == line))
+            );
+        }
+    }
+
+    #[test]
+    fn completed_standard_v1_is_immutable() {
+        assert_eq!(
+            hash(include_bytes!("document-v1.json")),
+            "d67810ffc3829a395021537ff9a4aa31fd435fefb2b2c55b1ff4c0831faac6ee"
+        );
+        assert!(v1().standard.starts_with("Document Authoring Standard v1"));
+        assert_eq!(v1().schema.name, "submit_grounding_review");
     }
 }

@@ -7618,6 +7618,16 @@ async fn reopened_brd_with_pending_second_approver_only_publishes_supported_cont
         preview.id,
     ])
     .await;
+    let pending = pm_agent::validation::inspect(&w)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.file == plan_path && f.code == "PENDING_DECISIONS")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pending.iter().map(|f| f.level).collect::<Vec<_>>(),
+        ["WARN"],
+        "{pending:?}"
+    );
     assert_eq!(w.read(plan_path).unwrap(), packet.candidate);
     assert!(
         packet
@@ -11398,6 +11408,16 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
     assert_eq!(
         w.read(plan).unwrap(),
         s.draft_reviews.last().unwrap().packet.candidate
+    );
+    let pending = pm_agent::validation::inspect(&w)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.file == plan && f.code == "PENDING_DECISIONS")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pending.iter().map(|f| f.level).collect::<Vec<_>>(),
+        ["WARN"],
+        "{pending:?}"
     );
     assert_eq!(w.read(&open).unwrap(), before);
     assert_eq!(load().questions.len(), 3);

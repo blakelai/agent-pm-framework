@@ -618,6 +618,9 @@ fn offline_previous_baseline_upgrades_without_rewriting_unchanged_files() {
             plan["plan_sha256"].as_str().unwrap(),
         ],
     ));
+    let policy =
+        fs::read_to_string(vault.join("90_Agent/Evidence-and-Clarification-Policy.md")).unwrap();
+    assert!(policy.contains("Before dependent work, after each answer and at handoff"));
     for (path, mtime) in unchanged {
         assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), mtime);
     }
