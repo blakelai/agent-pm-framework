@@ -170,8 +170,8 @@ struct RewindContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clarification_answer: Option<bool>,
     skills: Vec<String>,
-    #[serde(default)]
-    methods: chat::Selection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    methods: Option<chat::Selection>,
     goal: Option<crate::goals::Criteria>,
 }
 
@@ -180,11 +180,7 @@ impl RewindContext {
         Self {
             clarification_answer: Some(false),
             skills: session.selected_skills.clone(),
-            methods: session
-                .chat
-                .as_ref()
-                .map(|c| c.selection.clone())
-                .unwrap_or_default(),
+            methods: session.chat.as_ref().map(|c| c.selection.clone()),
             goal: session
                 .goal
                 .as_ref()
@@ -749,7 +745,7 @@ impl Session {
         if let Some(context) = self.rewind_contexts.get(&index) {
             branch.selected_skills.clone_from(&context.skills);
             if let Some(chat) = &mut branch.chat {
-                chat.selection = context.methods.clone();
+                chat.selection = context.methods.clone().unwrap_or_default();
             }
             branch.goal = context.goal.clone().map(Goal::new);
         } else {

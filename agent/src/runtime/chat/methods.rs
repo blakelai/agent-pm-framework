@@ -102,7 +102,7 @@ impl Session {
             // Flags belong to the checkpoint. Re-parse leading tokens in edited text.
             if !flags.is_empty() {
                 rewind.skills = flags.to_vec();
-                rewind.methods = Selection::default();
+                rewind.methods = Some(Selection::default());
             }
         }
         Ok(self.selected_skills.clone())
