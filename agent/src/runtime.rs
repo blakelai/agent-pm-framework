@@ -2920,6 +2920,52 @@ impl Runtime {
 }
 
 impl Runtime {
+    pub(crate) fn prepare_document(
+        &self,
+        s: &Session,
+        args: &Value,
+    ) -> Result<(grounding::Packet, bool, crate::validation::ValidationReport)> {
+        let w = &self.workspace;
+        let (mut packet, scoped) = grounding::Packet::document(w, args, s)?;
+        packet.contract = grounding::Contract::DocumentV2;
+        if scoped {
+            if parse_note(&packet.candidate)?.0["type"] == "testcase" {
+                s.bind_reviewed_criteria(w, &mut packet)?;
+            }
+            s.bind_pending_dependencies(w, &mut packet, &args["citations"])?;
+        }
+        let report = crate::validation::ValidationReport::draft(w, &packet, args)?;
+        Ok((packet, scoped, report))
+    }
+
+    pub(crate) fn recheck_document(
+        &self,
+        s: &Session,
+        args: &Value,
+        scoped: bool,
+    ) -> Result<grounding::Packet> {
+        if s.is_chat() {
+            let (packet, current, _) = self.prepare_document(s, args)?;
+            ensure!(scoped == current, "Decision scope changed");
+            return Ok(packet);
+        }
+        if !scoped {
+            return grounding::Packet::prepare(&self.workspace, args);
+        }
+        if estimate_command(args) {
+            return s.estimate_packet(&self.workspace, args);
+        }
+        let (m, _) = parse_note(tools::string(args, "content")?)?;
+        self.scoped_packet(
+            s,
+            args,
+            &(
+                tools::string(&m, "id")?.into(),
+                tools::string(&m, "type")?.into(),
+            ),
+        )
+    }
+
     pub(crate) fn scoped_packet(
         &self,
         session: &Session,

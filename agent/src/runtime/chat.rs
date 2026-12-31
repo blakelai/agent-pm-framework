@@ -19,6 +19,8 @@ pub(super) struct State {
     pub(super) plan: Vec<Value>,
     pins: BTreeMap<String, discovery::Pin>,
     answers: BTreeMap<String, Value>,
+    // Acknowledging an open issue grants no authority to settle it.
+    open_captures: BTreeMap<String, String>,
     declined: BTreeMap<String, String>,
     waiting: Option<Value>,
     #[serde(skip)]

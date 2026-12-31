@@ -70,6 +70,9 @@ fn malformed_endpoints(
         // gather all other bad ranges using the same digest and bounds checks.
         probe["assessments"][i]["evidence"][j][key] = json!(0);
     }
+    if packet.contract == Contract::DocumentV2 {
+        document::disposition(&mut probe).ok()?;
+    }
     let err = decode_sources(packet, &mut probe, &mut vec![]).err()?;
     let detail = format!(
         "Malformed endpoints (assessment index, evidence index, field) {bad:?}. Zero marks an invalid endpoint. {err}"
@@ -91,8 +94,11 @@ pub(super) fn diagnose(
         return Some(error);
     }
     let meta = parse_note(&packet.candidate).ok()?.0;
-    if view["decision"] != "supported"
-        || packet.partial_line.is_some()
+    if (if packet.contract == Contract::DocumentV2 {
+        !view["findings"].as_array().is_some_and(Vec::is_empty)
+    } else {
+        view["decision"] != "supported"
+    }) || packet.partial_line.is_some()
         || meta.get("pending_decisions").is_some()
         || meta.get("capacity_source").is_some()
         || scoped_packages(&meta).is_some()

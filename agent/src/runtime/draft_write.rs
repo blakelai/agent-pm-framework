@@ -210,11 +210,7 @@ impl Reviewed<'_> {
                     self.baseline == Some(baseline(w, packet)?.as_str()),
                     "Applicable baseline changed before write"
                 );
-                if let Some(identity) = self.identity {
-                    rt.scoped_packet(s, args, identity)?
-                } else {
-                    grounding::Packet::prepare(w, args)?
-                }
+                rt.recheck_document(s, args, self.identity.is_some())?
             };
             ensure!(
                 current.fingerprint()? == packet.fingerprint()?

@@ -16,22 +16,24 @@ The review packet’s `decision_scope` identifies the target, published Question
 
 Link the exact immediate parent and pin its current bytes. A REQ can inherit evidence from a PRD through a complete pinned chain to a BRD and verified original claims. Use explicit EVD and original citations for new assertions. A missing branch, changed digest or unverified original requires review. Use `pm trace ID` to diagnose the affected path. Preserve typed technical origins without inventing a requirement.
 
-The runtime follows versioned `sources` links through upstream documents to their original evidence, and includes captured user answers when a cited clarification record has valid answer provenance. Upstream generated prose is a claim to review, not independent authorization. The packet pins the candidate, source versions, document language, review policy and response schema. At most 64 sources, 256 KiB of candidate plus source content and 256 nonempty body lines are accepted; oversized packets fail without truncation.
+The runtime follows versioned `sources` links through upstream documents to their original evidence, and includes the verified published conclusion for a cited resolved Question. Upstream generated prose is a claim to review, not independent authorization. The packet pins the candidate, source versions, document language, review policy and response schema. At most 64 sources, 256 KiB of candidate plus source content and 256 nonempty body lines are accepted; oversized packets fail without truncation.
 
 ## Review vocabulary
+
+Ordinary Chat sends `document_v2`. Inspect every source and return its numeric ID in `checked_sources`. For each unit give a classification, rationale and evidence array. Cite only within one `eligible_ranges` interval at a time. A missing interval means context only. The response has three fields, `checked_sources`, `assessments` and `findings`. The runtime derives the recorded decision.
 
 The Author supplies `write_draft.citations` using pinned paths or a `source_ref` from a read. The Reviewer receives numbered sources and cites physical line ranges in `evidence`. The application extracts and records the quotations. Check every supplied source, every nonempty Markdown body line and each additional package unit. Frontmatter stays visible for review and separate draft checks.
 
 | Field | Values and meaning |
 |---|---|
-| Assessment `classification` | `supported` covers every claim with independent evidence. `unknown` explicitly leaves a premise open. `structural` carries no assertion. `needs_clarification` marks a defect requiring a finding, including a removable claim. |
-| Finding `decision_impact` | `wording` preserves the authorized outcome through correction. `decision` identifies a material missing choice needed now. Delivery-focused review also allows `incidental_management` for administrative details that can remain unknown. |
-| Overall `decision` → recorded outcome | `supported` → `supported` with no findings. `revise_draft` → `revision_required` for corrections alone. `needs_clarification` → `human_decision` for a material choice, retaining separate corrections. Only delivery-focused review exposes top-level `decision_impact`. |
+| Assessment `classification` | `supported` covers every claim with independent evidence. `unknown` explicitly leaves a premise open. `structural` carries no assertion. `unsupported` marks a defect requiring a finding, including a removable claim. |
+| Finding `action` | `revision_required` for a correctable claim. `decision_required` for a material choice needed now. Include the unit ID and reason. |
+| Derived decision | No defects yields `supported`. Corrections alone yield `revise_draft`. Any required material choice yields `needs_clarification`. |
 | Other recorded outcomes | `invalid_response` records a failed response contract. `provider_failure` and `cancelled` track request failure and cancellation. None supplies a semantic verdict. |
 
 Every unresolved unit needs at least one finding. Each finding refers to exactly one such unit. The application attaches the candidate line. A verified answer is Published. Adoption pending continues until a current reviewed draft shows application of the decision (Reflected). Held Questions remain open. Continue independent work within those limits. Only actual confirmation satisfies a confirmation gate.
 
-In ordinary Chat, a new or revised BRD can retain a scoped, explicitly deferred Question. Cite its current read alongside original evidence. Put the exact open question or verified remainder on a separate unresolved line outside a visible wiki link to its exact Question path. The reviewer must classify that unit as `unknown` with empty evidence and no applied decision. Omit `pending_decisions` from author input. The application derives the pending pins and reports partial readiness.
+In ordinary Chat, a new or revised BRD can retain a scoped Question explicitly deferred or retained through an unresolved-only proposal. Cite its current read alongside original evidence. Put the exact open question or verified remainder on a separate unresolved line outside a visible wiki link to its exact Question path. The reviewer must classify that unit as `unknown` with empty evidence and no applied decision. Omit `pending_decisions` from author input. The application derives the pending pins and reports partial readiness.
 
 For a first BRD or conditional plan with deferred decisions, a supported review requires original evidence and an explicit `unknown` assessment. When a line links directly to a deferred Question, at least one line linked to that Question must be assessed as unknown. The diagnostic lists the linked candidate unit IDs. Separate mixed claims before resubmitting. A rationale alone cannot change a classification. Without an explicit mapping, the reviewer remains responsible for matching the unknown to the decision. The application never manufactures an unknown assessment or publishes an answer from the review.
 
@@ -41,7 +43,7 @@ For BRD, PRD, requirement, PBI, testcase, plan, delivery_plan, glossary, design 
 
 A `draft_unchanged` response creates no save receipt. A `draft_revalidation_required` response means matching text lacks current review proof in this session. Inspect the file and supporting evidence independently. Neither response approves manual edits. Recheck downstream freshness after an upstream change. Update each affected draft only when its own content or evidence changes. Computed `REPORT-PLAN` snapshots remain under `pm plan`.
 
-The application records the selected candidate line for each finding. A review requiring an operator decision supplies an actual question and material request in the project language. Ordinary Chat returns the finding to the author, who can ask a scoped Question or revise the draft. Legacy guided sessions can create a scoped Question and pause. No answer, owner, date or approval is invented. The user can supply the answer or explicitly continue independent work through the existing clarification workflow.
+The application attaches the affected line. The author chooses whether to ask or revise. Only the legacy guided protocol asks the reviewer for question wording.
 
 ## Upgrading reviewer guidance
 
@@ -61,7 +63,7 @@ Before retrying, reusing a receipt, previewing or saving, Chat checks the origin
 
 An otherwise supported ordinary review may have unexpected fields directly on an assessment. An isolated malformed endpoint on otherwise eligible support can also receive one reassessment. The application checks a temporary copy without those fields solely to determine eligibility. Every other check must pass, including every evidence locator. The original response remains rejected and recorded. A valid citation cannot excuse a second citation that includes a decision marker.
 
-The same allowance covers eligible contradictions such as findings exclusively on unknown units, a question-free revision mislabeled with a decision finding, an incorrect source ID inventory or an isolated decision citation that includes its delimiters. These cases retain their own evidence and prerequisite checks. Combining a citation defect with unexpected assessment fields stops the write.
+The legacy guided contract also handles disposition conflicts. The same allowance covers eligible contradictions such as findings exclusively on unknown units, a question-free revision mislabeled with a decision finding, an incorrect source ID inventory or an isolated decision citation that includes its delimiters. These cases retain their own evidence and prerequisite checks. Combining a citation defect with unexpected assessment fields stops the write.
 
 The new response must pass the full review. A second failure stops the write. Ordinary Chat records the candidate, returns a review failure for the author and allows independent work. An unchanged completed review can be reused after a budget pause and explicit continuation. A supported source review produces a preview only. The operator must confirm its exact token with `--accept-source` before replacement. Neither the retry nor the preview grants project approval.
 
@@ -91,7 +93,7 @@ Separate supported scope from undecided behavior. For example, an intake note ca
 
 ### Routing a gap
 
-Use a wording finding for a removable assertion such as “no prerequisite exists” when the source merely omits it. Return revise_draft with empty question and body for wording alone. Leave downstream-only choices open until needed. For an actual decision, explain the effect on this draft and unit, and ask a concrete question or identify its ready prerequisite. In mixed reviews return needs_clarification. Only the material questions enter the scoped interview. All unresolved claims still prevent this write. Neither revision nor contract repair supplies business evidence.
+Request revision to remove a claim such as “no prerequisite exists” when the source merely omits it. Require a decision when the missing choice changes the current acceptance standard.
 
 ### Reusing a read and checking freshness
 

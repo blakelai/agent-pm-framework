@@ -1097,6 +1097,9 @@ fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result
 
 /// Live facts for a pinned Question, rechecked on review and confirmation.
 pub(crate) trait PlanQuestions {
+    fn ordinary_chat(&self) -> bool {
+        false
+    }
     fn unanswered(&self, question: &Document) -> bool;
     fn held_remainder(&self, path: &str) -> Option<String>;
     fn split_targets(
@@ -1154,7 +1157,28 @@ pub(crate) fn provisional_questions(
         {
             continue;
         }
-        if meta["type"] == "plan" && meta["advisory_only"] == true {
+        let advisory = meta["type"] == "plan" && meta["advisory_only"] == true;
+        if let Discussion::Independent(session) = discussion
+            && session.ordinary_chat()
+            && !advisory
+        {
+            let context = VerifiedDecisionContext::resolve(&records, q)?;
+            ensure!(
+                intersections.iter().all(|p| p.as_str() == affected_path
+                    || lineage.contains(p.as_str())
+                    || p.as_str() == path && context.direct.contains(path)),
+                "Unresolved dependency outside the draft lineage: {}",
+                q.path
+            );
+            context.admit(&records, session, affected_path, citations)?;
+            if crate::grounding::standalone_discussion(&meta, path) {
+                advisory_pins.extend(context.published_basis(
+                    &records,
+                    affected_path,
+                    citations,
+                )?);
+            }
+        } else if advisory {
             let pins = |d: &Document| {
                 citations
                     .iter()
@@ -1357,4 +1381,122 @@ pub fn has_open(w: &Workspace) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Direct scope includes declared future paths. Only a current, unique record
+/// can resolve an ID. Dependency scope can block work but never grants adoption.
+pub(crate) struct VerifiedDecisionContext<'a> {
+    pub question: &'a Document,
+    pub direct: BTreeSet<String>,
+    dependencies: BTreeSet<String>,
+}
+impl<'a> VerifiedDecisionContext<'a> {
+    pub fn resolve(records: &Records, question: &'a Document) -> Result<Self> {
+        let meta = &question.metadata;
+        scope(records, meta)?;
+        ensure!(
+            question.kind == "question"
+                && records
+                    .by_id(question.id.as_deref().context("Missing Question ID")?)?
+                    .path
+                    == question.path,
+            "Invalid Question identity"
+        );
+        let mut direct = BTreeSet::new();
+        if meta["blocking_scope"] == "project" {
+            direct.insert("*".into());
+        }
+        for id in list(meta, "affected_ids")? {
+            direct.insert(records.by_id(&id)?.path.clone());
+        }
+        for path in list(meta, "affected_paths")? {
+            direct.insert(records.scope_path(&path)?);
+        }
+        let dependencies = if direct.contains("*") {
+            BTreeSet::new()
+        } else {
+            dependency_closure(records, direct.clone())?
+        };
+        Ok(Self {
+            question,
+            direct,
+            dependencies,
+        })
+    }
+    fn admit(
+        &self,
+        records: &Records,
+        session: &dyn PlanQuestions,
+        root: &str,
+        citations: &[Value],
+    ) -> Result<()> {
+        let q = self.question;
+        ensure!(
+            q.metadata["workflow_status"] == "open"
+                && q.metadata["blocking_scope"] == "records"
+                && self.direct.contains(root),
+            "Unresolved dependency blocks this draft: {}",
+            q.path
+        );
+        ensure!(
+            citations
+                .iter()
+                .any(|c| c["path"] == q.path && c["sha256"] == q.hash),
+            "Read and cite the current pending Question {}",
+            q.path
+        );
+        match session.split_targets(records, q, citations)? {
+            Some(targets) => ensure!(
+                targets == self.direct,
+                "Partial decision scope changed for {}",
+                q.path
+            ),
+            None => ensure!(
+                session.unanswered(q),
+                "An explicit deferral or unresolved-only proposal for the current Question is required: {}",
+                q.path
+            ),
+        }
+        Ok(())
+    }
+
+    fn published_basis(
+        &self,
+        records: &'a Records,
+        root: &str,
+        citations: &[Value],
+    ) -> Result<BTreeMap<String, String>> {
+        let mut basis = BTreeMap::new();
+        let mut relevant = false;
+        for d in records.active.iter().filter(|d| {
+            d.kind == "question"
+                && d.metadata["session_id"] == self.question.metadata["session_id"]
+                && d.metadata["workflow_status"] == "resolved"
+        }) {
+            if !Self::resolve(records, d)?.direct.contains(root) {
+                continue;
+            }
+            relevant = true;
+            if citations
+                .iter()
+                .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
+            {
+                ensure!(cleared(records, d), "Stale published premise {}", d.path);
+                crate::runtime::Session::verify_published_source(&records.workspace, records, d)?;
+                basis.insert(d.path.clone(), d.hash.clone());
+            }
+        }
+        ensure!(
+            !relevant || !basis.is_empty(),
+            "Pin a published decision on this same BRD"
+        );
+        Ok(basis)
+    }
+    // Check both directions. Sharing a glossary alone does not make
+    // either record an upstream dependency of the other.
+    pub fn intersects(&self, targets: &BTreeSet<String>, closure: &BTreeSet<String>) -> bool {
+        self.direct.contains("*")
+            || !self.direct.is_disjoint(closure)
+            || !self.dependencies.is_disjoint(targets)
+    }
 }

@@ -1,0 +1,132 @@
+//! Document review v2. Retain explicit source inspection, derive the disposition
+//! from unit findings and use the same bounds for display and authorization.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Contract {
+    #[default]
+    Original,
+    DocumentV2,
+}
+impl Contract {
+    pub(super) fn original(&self) -> bool {
+        *self == Self::Original
+    }
+}
+pub(super) fn policy(packet: &Packet) -> String {
+    let mut p = include_str!("../../resources/prompts/reviewer/document.md").to_owned();
+    let m = parse_note(&packet.candidate)
+        .map(|v| v.0)
+        .unwrap_or_default();
+    if m["type"] == "testcase" {
+        p.push_str("\nVerify each covers_ac against the owning PBI criterion and mapped requirement. For provisional cases use only reviewed_ac_lines for derived observations and cite the exact declaration. Check before and after states and audit history separately. Equal totals can hide changes.");
+    }
+    if m.get("forecast_version").is_some() {
+        p.push_str(CURRENT.packages);
+    }
+    if m.get("capacity_source").is_some() {
+        p.push_str(CURRENT.capacity);
+    }
+    p
+}
+
+pub(super) fn schema(mut spec: ToolSpec) -> ToolSpec {
+    spec.description =
+        "Assess all units and identify each unsupported claim by unit and required action.".into();
+    let p = &mut spec.parameters;
+    p["required"] = json!(["checked_sources", "assessments", "findings"]);
+    p["properties"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|k, _| matches!(k.as_str(), "checked_sources" | "assessments" | "findings"));
+    let a = &mut p["properties"]["assessments"];
+    a["description"] = json!("Assess every unit once against eligible source ranges.");
+    a["items"]["properties"]["classification"]["enum"] =
+        json!(["supported", "unknown", "structural", "unsupported"]);
+    p["properties"]["findings"]["items"] = json!({"type":"object","additionalProperties":false,"required":["unit_id","action","reason"],"properties":{
+        "unit_id":{"type":"integer","minimum":1,"maximum":256},
+        "action":{"type":"string","enum":["revision_required","decision_required"]},
+        "reason":{"type":"string","minLength":1,"maxLength":3000}
+    }});
+    spec
+}
+
+// The internal checked review retains the same durable vocabulary. No
+// user-facing question, answer or authorization is produced by this adapter.
+pub(super) fn disposition(value: &mut Value) -> Result<()> {
+    let mut decision = false;
+    let findings = value["findings"]
+        .as_array_mut()
+        .context("Missing findings")?;
+    for f in findings.iter_mut() {
+        let action = f
+            .as_object_mut()
+            .unwrap()
+            .remove("action")
+            .context("Missing action")?;
+        if action == "decision_required" {
+            f["decision_impact"] = json!("decision");
+            decision = true;
+        } else {
+            ensure!(action == "revision_required", "Invalid repair action");
+            f["decision_impact"] = json!("wording");
+        }
+    }
+    let empty = findings.is_empty();
+    for r in value["assessments"]
+        .as_array_mut()
+        .context("Missing assessments")?
+    {
+        if r["classification"] == "unsupported" {
+            r["classification"] = json!("needs_clarification");
+        }
+    }
+    value["decision"] = json!(if decision {
+        "needs_clarification"
+    } else if empty {
+        "supported"
+    } else {
+        "revise_draft"
+    });
+    value["body"] = json!("");
+    value["question"] = json!("");
+    Ok(())
+}
+
+impl Packet {
+    pub(super) fn eligible_ranges(&self, index: usize, meta: &Value) -> Vec<[usize; 2]> {
+        let s = &self.sources[index];
+        let mut ranges = BTreeSet::new();
+        for pin in meta["evidence_ranges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["path"] == s.path && r["sha256"] == s.sha256)
+        {
+            let (Some(lo), Some(hi)) = (pin["start_line"].as_u64(), pin["end_line"].as_u64())
+            else {
+                continue;
+            };
+            let (lo, hi) = (lo as usize, hi as usize);
+            if lo == 0 || lo > hi || hi > s.content.lines().count() {
+                continue;
+            }
+            if s.requires_decision_span() {
+                for body in self
+                    .decision_bodies()
+                    .into_iter()
+                    .filter(|d| d.source_id == index + 1)
+                {
+                    let range = [lo.max(body.start_line), hi.min(body.end_line)];
+                    if range[0] <= range[1] {
+                        ranges.insert(range);
+                    }
+                }
+            } else {
+                ranges.insert([lo, hi]);
+            }
+        }
+        ranges.into_iter().collect()
+    }
+}

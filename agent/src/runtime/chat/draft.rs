@@ -87,28 +87,26 @@ impl Execution<'_> {
             tools::string(&meta, "id")?.to_owned(),
             tools::string(&meta, "type")?.to_owned(),
         );
-        let prepare = |s: &Session| -> Result<_> {
-            Ok(match grounding::Packet::prepare(w, &args) {
-                Ok(packet) => (packet, false),
-                Err(error) if grounding::provisional_target(&meta, path) => {
-                    let packet = self
-                        .rt
-                        .scoped_packet(s, &args, &identity)
-                        .map_err(|e| error.context(e))?;
-                    (packet, true)
+        let prepare = |s: &Session| self.rt.prepare_document(s, &args);
+        let (packet, scoped, report) = match prepare(self.s) {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                if let Some(missing) = e.downcast_ref::<grounding::MissingScopes>() {
+                    let mut finding = missing.feedback(path);
+                    finding["reason"] = json!(missing.to_string());
+                    return Ok(Some(
+                        json!({"status":"rejected","outcome":"not_applied","findings":[finding]}),
+                    ));
                 }
-                Err(e) => return Err(e),
-            })
+                return Err(e);
+            }
         };
-        let (packet, scoped) = prepare(self.s)?;
         let (m, _) = parse_note(&packet.candidate)?;
         ensure!(
             !crate::draft_lifecycle::controlled_status(&m) || m.get("workflow_status").is_none(),
             "Remove workflow_status. Use doc_status for controlled documents and delivery_status for PBI execution."
         );
-        let mut readiness = json!({});
-        source_refs::report_readiness(w, &packet, &mut readiness, None);
-        let mut result = json!({"status":"unchanged","document":{"id":m["id"],"path":path,"version":m["version"],"sha256":packet.candidate_sha256,"ref":wire["base_ref"]},"findings":readiness["readiness"].get("gaps").cloned().unwrap_or(json!([])),"readiness":if readiness["readiness"].is_null(){"ready"}else{"partial"},"affected_documents":[],"review":"unverified"});
+        let mut result = json!({"status":"unchanged","document":{"id":m["id"],"path":path,"version":m["version"],"sha256":packet.candidate_sha256,"ref":wire["base_ref"]},"findings":report.gaps,"readiness":report.readiness(),"validation":report,"affected_documents":[],"review":"unverified"});
         if args["expected_hash"] == packet.candidate_sha256 {
             if self
                 .s
@@ -117,6 +115,7 @@ impl Execution<'_> {
             {
                 result["review"] = json!("supported");
             } else {
+                result["readiness"] = json!("partial");
                 result["findings"].as_array_mut().unwrap().push(json!({"code":"unverified_basis","path":path,"reason":"No current verified save for these bytes."}));
             }
             return Ok(Some(result));
@@ -125,12 +124,7 @@ impl Execution<'_> {
             return Ok(Some(json!({"status":"rejected","findings":[feedback]})));
         }
         let baseline = draft_write::baseline(w, &packet)?;
-        let repair = crate::draft_lifecycle::status_repair(
-            w,
-            path,
-            args["expected_hash"].as_str(),
-            &packet.candidate,
-        )?;
+        let repair = !report.requires_review;
         if !repair {
             let review = loop {
                 match self
@@ -160,7 +154,7 @@ impl Execution<'_> {
                             if self.steering.is_cancelled() {
                                 return Ok(None);
                             }
-                            let (current, scope) = prepare(self.s)?;
+                            let (current, scope, _) = prepare(self.s)?;
                             ensure!(
                                 scope == scoped
                                     && current.fingerprint()? == packet.fingerprint()?,
@@ -181,8 +175,9 @@ impl Execution<'_> {
                 }
             };
             if !matches!(review.decision, grounding::Decision::Supported) {
+                let findings=review.findings.iter().map(|f|json!({"unit_id":f.unit_id,"claim":f.claim,"reason":f.reason,"action":if f.decision_impact.as_deref()==Some("decision"){"decision_required"}else{"revision_required"}})).collect::<Vec<_>>();
                 return Ok(Some(
-                    json!({"status":"rejected","review":review.decision,"findings":review.findings,"question":review.question}),
+                    json!({"status":"rejected","review":review.decision,"findings":findings,"target":path,"outcome":"not_applied"}),
                 ));
             }
             review.check_ranges(&meta["evidence_ranges"])?;
@@ -198,16 +193,7 @@ impl Execution<'_> {
             ensure!(preview.confirmed_at.is_some(), "Confirm preview");
             preview.ensure_current(self.rt, self.call, &args, self.s)?;
         }
-        let affected = crate::records::Records::for_edit(w)?
-            .active
-            .into_iter()
-            .filter(|d| {
-                d.metadata["sources"]
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|r| r["resource"] == path))
-            })
-            .map(|d| d.path)
-            .collect::<Vec<_>>();
+        let affected = report.affected_documents;
         let fingerprint = packet.fingerprint()?;
         self.begin()?;
         draft_write::Reviewed {

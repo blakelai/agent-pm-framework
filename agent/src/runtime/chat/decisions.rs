@@ -179,6 +179,9 @@ impl State {
                 return None;
             }
             row["state"] = json!("captured_unpublished");
+            if s.recorded_open(&d) {
+                row["explicitly_open"] = json!(true);
+            }
             row["answer_ref"] = json!(key);
             row["kind"] = capture["kind"].clone();
             row["answer"] = capture["answer"].clone();
@@ -269,5 +272,97 @@ impl State {
                 item[field] = json!(result.to_string());
             }
         }
+    }
+}
+
+impl Session {
+    // Select once per preflight, including the repeat under the publication lock.
+    // A separate answer is still available for its own proposal after this one.
+    pub(in crate::runtime) fn publication_members(
+        &self,
+        records: &records::Records,
+    ) -> Result<Option<BTreeSet<String>>> {
+        let Some(chat) = &self.chat else {
+            return Ok(None);
+        };
+        let call = self
+            .pending
+            .first()
+            .filter(|c| c.name == "propose_decision")
+            .context("Missing decision proposal")?;
+        let proposal: Value = serde_json::from_str(&call.arguments)?;
+        let mut selected = BTreeSet::new();
+        let mut targets = BTreeSet::new();
+        for key in proposal["decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|d| d["answer_refs"].as_array().into_iter().flatten())
+        {
+            let answer = chat
+                .answers
+                .get(key.as_str().context("Invalid answer reference")?)
+                .context("Unknown answer reference")?;
+            targets.extend(interaction::verified_targets(&records.workspace, answer)?);
+            selected.insert(tools::string(answer, "path")?.to_owned());
+        }
+        for open in proposal["unresolved"].as_array().into_iter().flatten() {
+            let reference = tools::string(open, "question_ref")?;
+            if let Some(c) = chat
+                .answers
+                .values()
+                .find(|c| c["question_ref"] == reference && c["superseded_by"].is_null())
+            {
+                selected.insert(tools::string(c, "path")?.to_owned());
+                targets.extend(
+                    c["affected"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned),
+                );
+            }
+        }
+        let scope = clarification::dependency_closure(records, targets.clone())?;
+        for q in self.questions.iter().filter(|q| q.is_pending()) {
+            let Some(capture) = chat
+                .answers
+                .values()
+                .find(|v| v["path"] == q.path && v["superseded_by"].is_null())
+            else {
+                continue;
+            };
+            let d = records::read(&records.workspace, &q.path)?;
+            let context = clarification::VerifiedDecisionContext::resolve(records, &d)?;
+            let original: BTreeSet<_> = capture["affected"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            let related = selected.contains(&q.path)
+                || context.intersects(&targets, &scope)
+                || !original.is_disjoint(&scope)
+                || !clarification::dependency_closure(records, original.clone())?
+                    .is_disjoint(&targets);
+            if selected.contains(&q.path) && d.metadata["blocking_scope"] == "records" {
+                ensure!(
+                    context
+                        .direct
+                        .iter()
+                        .filter(|p| *p != &q.path)
+                        .eq(original.iter()),
+                    "Question impact changed: {}",
+                    q.path
+                );
+            }
+            let retained = capture["kind"] == "deferred" || self.held_remainder(&q.path).is_some();
+            if related || (retained && capture["sha"] == context.question.hash) {
+                selected.insert(q.path.clone());
+            }
+        }
+        Ok(Some(selected))
     }
 }

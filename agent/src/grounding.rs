@@ -1,6 +1,8 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
+mod document;
 pub mod package_forecast;
 mod protocol;
+pub use document::Contract;
 mod test_design;
 mod wire;
 use crate::{
@@ -111,6 +113,8 @@ pub struct PlanHold {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Packet {
+    #[serde(default, skip_serializing_if = "Contract::original")]
+    pub contract: Contract,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_holds: Vec<PlanHold>,
     /// Populated only after checking the answer against the live Question and session.
@@ -649,7 +653,7 @@ fn package_lines(w: &Workspace, meta: &Value, citations: &[Value]) -> Result<()>
     Ok(())
 }
 
-fn design_lineage(
+pub(crate) fn design_lineage(
     records: &crate::records::Records,
     meta: &Value,
     citations: &[Value],
@@ -874,6 +878,15 @@ impl Packet {
             args["expected_hash"].as_str(),
             args["citations"].as_array().context("Missing citations")?,
         )?;
+        Self::ordinary_candidate(w, args, candidate)
+    }
+
+    fn ordinary_candidate(w: &Workspace, args: &Value, candidate: String) -> Result<Self> {
+        let (meta, _) = parse_note(&candidate)?;
+        ensure!(
+            meta.get("forecast_version").is_none() || meta["type"] != "plan",
+            "A package forecast requires an affected BRD"
+        );
         // Also recheck when applying previews created before this contract.
         // A byte-identical retry cannot commit and keeps its recorded basis.
         if matches!(
@@ -906,13 +919,59 @@ impl Packet {
             args["expected_hash"].as_str(),
             citations,
         )?;
+        Self::provisional_candidate(w, args, candidate, identity, first, questions)
+    }
+
+    // Structural preparation is final. An error here is never a reason
+    // to try a different authority or a less restrictive review contract.
+    pub(crate) fn document(
+        w: &Workspace,
+        args: &Value,
+        session: &crate::runtime::Session,
+    ) -> Result<(Self, bool)> {
+        let path = tools::string(args, "path")?;
+        let citations = args["citations"].as_array().context("Missing citations")?;
+        let candidate = w.prepare_review_candidate(
+            path,
+            tools::string(args, "content")?,
+            args["expected_hash"].as_str(),
+            citations,
+        )?;
+        let blockers = crate::clarification::blockers(w, path, Some(&candidate), citations)?;
+        if blockers.is_empty() {
+            return Ok((Self::ordinary_candidate(w, args, candidate)?, false));
+        }
+        let (m, _) = parse_note(&candidate)?;
+        let identity = (
+            tools::string(&m, "id")?.to_owned(),
+            tools::string(&m, "type")?.to_owned(),
+        );
+        ensure!(
+            provisional_target(&m, path) || design_parent(&identity.1).is_some(),
+            "Unresolved clarification blocks this draft: {}",
+            blockers[0].path
+        );
+        let packet = Self::provisional_candidate(w, args, candidate, &identity, None, session)?;
+        Ok((packet, true))
+    }
+
+    fn provisional_candidate(
+        w: &Workspace,
+        args: &Value,
+        candidate: String,
+        identity: &(String, String),
+        first: Option<&crate::runtime::FirstDiscussion>,
+        questions: &dyn crate::clarification::PlanQuestions,
+    ) -> Result<Self> {
+        let path = tools::string(args, "path")?;
+        let citations = args["citations"].as_array().context("Missing citations")?;
         let (mut meta, mut body) = parse_note(&candidate)?;
         let standalone = standalone_discussion(&meta, path);
         let advisory = identity.1 == "plan" && meta["advisory_only"] == true;
         if advisory || standalone {
             ensure!(
                 path.starts_with("09_Operations/")
-                    && !w.path(path)?.exists()
+                    && (!w.path(path)?.exists() || (standalone && questions.ordinary_chat()))
                     && meta["doc_status"] == "draft"
                     && meta["workflow_status"].is_null()
                     && meta.get("forecast_version").is_none()
@@ -922,19 +981,20 @@ impl Packet {
             );
             crate::records::positive_version(&meta)?;
         }
-        let discussion = (discussion_pair(&meta, path) && w.path(path)?.exists())
-            || (identity.1 == "brd"
-                && citations.iter().any(|c| {
-                    c["path"].as_str().is_some_and(|p| {
-                        p.starts_with("07_Decisions/QUESTION-")
-                            && crate::records::read(w, p).is_ok_and(|q| {
-                                q.metadata["workflow_status"] == "open"
-                                    && q.metadata["affected_ids"].as_array().is_some_and(|ids| {
-                                        ids.len() == 2 && ids.contains(&meta["id"])
-                                    })
-                            })
-                    })
-                }));
+        let discussion = !questions.ordinary_chat()
+            && ((discussion_pair(&meta, path) && w.path(path)?.exists())
+                || (identity.1 == "brd"
+                    && citations.iter().any(|c| {
+                        c["path"].as_str().is_some_and(|p| {
+                            p.starts_with("07_Decisions/QUESTION-")
+                                && crate::records::read(w, p).is_ok_and(|q| {
+                                    q.metadata["workflow_status"] == "open"
+                                        && q.metadata["affected_ids"].as_array().is_some_and(
+                                            |ids| ids.len() == 2 && ids.contains(&meta["id"]),
+                                        )
+                                })
+                        })
+                    })));
         ensure!(
             meta["id"] == identity.0
                 && meta["type"] == identity.1
@@ -946,7 +1006,7 @@ impl Packet {
                             "testcase" => "08_Verification/Cases/",
                             _ => "04_Requirements/",
                         })
-                        && !w.path(path)?.exists())
+                        && (questions.ordinary_chat() || !w.path(path)?.exists()))
                     || (identity.1 == "plan"
                         && (path.starts_with("09_Operations/")
                             || discussion && path.starts_with("04_Requirements/")))),
@@ -1460,6 +1520,7 @@ impl Packet {
         }
         let text = check_question_links(w, path, &body, &sources)?;
         let packet = Self {
+            contract: Contract::Original,
             plan_holds: vec![],
             resolved_answers,
             delivery_focused: w.delivery_focused()?,
@@ -1675,6 +1736,9 @@ impl Packet {
     }
 
     fn render_policy(&self, text: &PolicyText) -> String {
+        if self.contract == Contract::DocumentV2 {
+            return document::policy(self);
+        }
         let metadata = parse_note(&self.candidate).ok().map(|(m, _)| m);
         let meta = metadata.as_ref().unwrap_or(&Value::Null);
         let kind = meta["type"].as_str();
@@ -1748,6 +1812,9 @@ impl Packet {
     // authorization schema digest. Policy and packet changes require fresh review.
     fn authorization_spec(&self) -> ToolSpec {
         let mut schema = spec();
+        if self.contract == Contract::DocumentV2 {
+            return document::schema(schema);
+        }
         if self.delivery_focused {
             schema.parameters["properties"]["decision_impact"] =
                 crate::clarification::impact_schema();
@@ -1828,6 +1895,9 @@ impl Packet {
             .enumerate()
         {
             source["source_id"] = json!(i + 1);
+            if self.contract == Contract::DocumentV2 {
+                source["eligible_ranges"] = json!(self.eligible_ranges(i, &meta));
+            }
             source.as_object_mut().unwrap().remove("content");
             source["numbered_lines"] = json!(
                 self.sources[i]
@@ -1884,6 +1954,9 @@ impl Packet {
     // Recognition and replay share one registry. Policies predating reviewed
     // ACs cannot authenticate a packet containing those bindings.
     fn previous_policy(&self, digest: &str) -> Result<Option<historical::Family>> {
+        if self.contract == Contract::DocumentV2 {
+            return Ok(None);
+        }
         use historical::Family::*;
         let metadata = parse_note(&self.candidate).ok().map(|(m, _)| m);
         let kind = metadata.as_ref().and_then(|m| m["type"].as_str());
@@ -1912,6 +1985,12 @@ impl Packet {
     }
 
     fn digest_with(&self, text: &PolicyText) -> Result<String> {
+        if self.contract == Contract::DocumentV2 {
+            let spec = self.spec();
+            return Ok(hash(&serde_json::to_vec(
+                &json!({"policy":self.policy(),"packet":self.wire()?,"schema":spec.parameters,"description":spec.description}),
+            )?));
+        }
         Ok(hash(
             serde_json::to_vec(
                 &json!({"policy":self.render_policy(text),"packet":self.wire_for(text)?,"schema":self.authorization_spec().parameters}),
@@ -2260,7 +2339,12 @@ fn decode_sources(
             let rows = &offsets[n - 1];
             let invalid = start == 0 || end > rows.len();
             if let Some(pins) = meta.get("evidence_ranges") {
-                let allowed = if invalid {
+                let allowed = if packet.contract == Contract::DocumentV2 {
+                    packet
+                        .eligible_ranges(n - 1, &meta)
+                        .iter()
+                        .any(|[lo, hi]| invalid || (*lo <= start && end <= *hi))
+                } else if invalid {
                     pins.as_array().is_some_and(|rs| {
                         rs.iter()
                             .any(|r| r["path"] == source.path && r["sha256"] == source.sha256)
@@ -2752,7 +2836,8 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
     // request. Never spend that allowance on an independently unpinned span.
     // Completed history verifies the first failure under its original rules.
     if !outside.is_empty()
-        && (policy == Interpretation::RepairProbe
+        && (packet.contract == Contract::DocumentV2
+            || policy == Interpretation::RepairProbe
             || policy == Interpretation::Current && result.as_ref().is_err_and(repairable))
     {
         return Err(anyhow::Error::new(protocol::Location::Lines {
@@ -3163,7 +3248,12 @@ fn check_decoded(
                     "Unsupported candidate unit requires a matching finding"
                 );
             }
-            Classification::Unknown | Classification::Structural => {}
+            Classification::Unknown | Classification::Structural => {
+                ensure!(
+                    packet.contract.original() || assessment.evidence.is_empty(),
+                    "Unknown and structural units carry no evidence"
+                );
+            }
         }
     }
     ensure!(
@@ -3185,7 +3275,9 @@ fn check_decoded(
     );
     // Defer only the disposition mismatch. Never mutate an assessment to
     // manufacture a valid review, or short-circuit the other contract checks.
-    let unknown_conflict = !unresolved && matches!(review.decision, Decision::NeedsClarification);
+    let unknown_conflict = packet.contract.original()
+        && !unresolved
+        && matches!(review.decision, Decision::NeedsClarification);
     ensure!(
         unknown_conflict || unresolved != matches!(review.decision, Decision::Supported),
         "Grounding decision must agree with unresolved candidate units"
@@ -3197,6 +3289,9 @@ fn check_decoded(
         ),
         Decision::NeedsClarification | Decision::ReviseDraft => {
             let fields_valid = match review.decision {
+                _ if packet.contract == Contract::DocumentV2 => {
+                    review.question.is_empty() && review.body.is_empty()
+                }
                 Decision::ReviseDraft => review.question.is_empty() && review.body.is_empty(),
                 _ => !review.question.trim().is_empty() && !review.body.trim().is_empty(),
             };
@@ -3284,6 +3379,9 @@ fn check_decoded(
     // All authority and exact-range predicates have run on the original
     // spans. Canonicalize the audit record for every disposition.
     coalesce(packet, &mut review, &metadata);
+    if packet.contract == Contract::DocumentV2 && !review.findings.is_empty() {
+        return Ok(review);
+    }
     // A concrete, material question takes precedence over a revision label.
     // Keep it on the normal scope/prerequisite validation path.
     let explicit_decision = review

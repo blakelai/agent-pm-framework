@@ -589,7 +589,7 @@ impl Runtime {
                             &packet,
                             &mut result,
                             revision_feedback,
-                        );
+                        )?;
                         record_tool(&mut s.history, &call, &result.to_string());
                         s.pending.remove(0);
                         self.save(s)?;
@@ -1112,7 +1112,7 @@ impl Runtime {
                         value["sizing_check"] = check;
                     }
                     if let Some(packet) = &reviewed_write {
-                        source_refs::report_readiness(&self.workspace, packet, &mut value, None);
+                        source_refs::report_readiness(&self.workspace, packet, &mut value, None)?;
                     }
                     value["native_revision"] = json!(true);
                     value["arguments_sha256"] = json!(hash(&serde_json::to_vec(&args)?));

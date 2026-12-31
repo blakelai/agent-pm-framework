@@ -486,8 +486,113 @@ pub(crate) fn glossary_pinned(doc: &Document, pins: &[Value]) -> Result<bool> {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DraftField {
     Contexts,
+    Owner,
+    Parents,
     Evidence,
     PendingDecisions,
+}
+
+/// Only construct a saveable report after the complete candidate passed the
+/// scoped overlay. Invalid structure or proof returns an error, never "ready".
+#[derive(Serialize)]
+pub(crate) struct ValidationReport {
+    subject: String,
+    candidate_sha256: String,
+    can_save: bool,
+    pub requires_review: bool,
+    pub gaps: Vec<DraftGap>,
+    findings: Vec<Finding>,
+    related_records: BTreeSet<String>,
+    proof: &'static str,
+    blocked_operations: Vec<&'static str>,
+    pub affected_documents: Vec<String>,
+}
+impl ValidationReport {
+    pub fn readiness(&self) -> &'static str {
+        if self.gaps.is_empty() {
+            "ready"
+        } else {
+            "partial"
+        }
+    }
+    pub fn draft(w: &Workspace, packet: &crate::grounding::Packet, args: &Value) -> Result<Self> {
+        let mut records = Records::for_edit(w)?;
+        let doc = crate::records::parse_document(&packet.path, &packet.candidate)?;
+        records.overlay(&doc);
+        let mut checks = Findings::default();
+        let related_records = change_references(&records, &doc, &mut checks);
+        let policy = DraftPolicy {
+            delivery_focused: w.delivery_focused()?,
+            allow_partial: true,
+        };
+        let language = crate::locale::language_tag(&w.language()?)?;
+        inspect_record(
+            &records,
+            ProofUse::Current,
+            policy,
+            &doc,
+            Some(&language),
+            &glossaries(&records),
+            &mut checks,
+        );
+        let findings = checks.0;
+        for finding in findings.iter().filter(|f| f.level == "ERROR") {
+            ensure!(
+                provisional_draft(&doc)
+                    && matches!(
+                        finding.code,
+                        "OWNERSHIP" | "EVIDENCE_REQUIRED" | "TRACEABILITY"
+                    ),
+                "{}: {}: {}",
+                finding.file,
+                finding.code,
+                finding.message
+            );
+        }
+        let expected = args["expected_hash"].as_str();
+        let requires_review = expected != Some(&packet.candidate_sha256)
+            && !crate::draft_lifecycle::status_repair(w, &doc.path, expected, &packet.candidate)?;
+        let mut gaps = draft_gaps(&records, &doc);
+        for f in &findings {
+            if f.level == "ERROR" && !gaps.iter().any(|g| g.code == f.code) {
+                gaps.push(DraftGap {
+                    code: f.code,
+                    field: if f.code == "OWNERSHIP" {
+                        DraftField::Owner
+                    } else {
+                        DraftField::Parents
+                    },
+                    repair: f.message.clone(),
+                });
+            }
+        }
+        let affected_documents = records
+            .active
+            .iter()
+            .filter(|d| {
+                d.path != doc.path
+                    && change_references(&records, d, &mut Findings::default()).contains(&doc.path)
+            })
+            .map(|d| d.path.clone())
+            .collect();
+        let blocked_operations = if gaps.is_empty() {
+            vec![]
+        } else {
+            vec!["rely_on_incomplete_scope", "promote"]
+        };
+        Ok(Self {
+            subject: doc.path,
+            candidate_sha256: packet.candidate_sha256.clone(),
+            can_save: true,
+            findings,
+            related_records,
+            proof: "current_candidate_and_pins",
+            requires_review,
+            gaps,
+            blocked_operations,
+            affected_documents,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -1024,10 +1129,47 @@ fn provisional_draft(d: &Document) -> bool {
     }
 }
 // A pending reference describes an open dependency, never an answer.
-// Audit direct BRD pins separately from inherited downstream dependencies.
-fn pending_brd(records: &Records, d: &Document) -> Result<bool> {
+// New managed drafts retain both the pinned Question and its direct
+// root. Audit the saved lineage without using a session or private answer.
+fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
     let m = &d.metadata;
-    let targets = BTreeSet::from([d.path.clone()]);
+    let managed = m.get("evidence_ranges").is_some();
+    if d.kind != "brd"
+        && (!managed
+            || !(crate::grounding::standalone_discussion(m, &d.path)
+                || crate::grounding::design_parent(&d.kind).is_some()))
+    {
+        return Ok(m.get("pending_decisions").is_some());
+    }
+    let mut root = d.path.clone();
+    if d.kind != "brd" {
+        if m.get("pending_decisions").is_none()
+            && !m["sources"].as_array().into_iter().flatten().any(|s| {
+                s["resource"].as_str().is_some_and(|p| {
+                    p.starts_with("07_Decisions/QUESTION-")
+                        && records
+                            .active
+                            .iter()
+                            .any(|q| q.path == p && q.metadata["workflow_status"] == "open")
+                })
+            })
+        {
+            return Ok(false);
+        }
+        let parents = if d.kind == "delivery_plan" {
+            records.targets(m.get("parents"), &["brd"])?
+        } else {
+            let pins = m["sources"]
+                .as_array()
+                .context("Missing inherited pins")?
+                .iter()
+                .map(|s| json!({"path":s["resource"],"sha256":s["sha256"]}))
+                .collect::<Vec<_>>();
+            crate::grounding::design_lineage(records, m, &pins)?
+        };
+        root = parents.last().context("Missing pending root")?.path.clone();
+    }
+    let targets = BTreeSet::from([root.clone()]);
     let mut expected = BTreeMap::new();
     for pin in m["sources"].as_array().into_iter().flatten() {
         let Some(path) = pin["resource"]
@@ -1045,7 +1187,10 @@ fn pending_brd(records: &Records, d: &Document) -> Result<bool> {
         };
         if q.metadata["workflow_status"] != "open"
             || q.metadata.get("clarification_schema").is_none()
-            || !crate::clarification::affected_for_work(records, q, &targets)?.contains_key(&d.path)
+            || !crate::clarification::affected_for_work(records, q, &targets)?.contains_key(&root)
+            || !crate::clarification::VerifiedDecisionContext::resolve(records, q)?
+                .direct
+                .contains(&root)
         {
             continue;
         }
@@ -1064,7 +1209,7 @@ fn pending_brd(records: &Records, d: &Document) -> Result<bool> {
         .context("Expected pending Question references")?;
     ensure!(
         !rows.is_empty() && m["doc_status"] == "draft",
-        "Expected a provisional BRD"
+        "Expected a provisional document"
     );
     for row in rows {
         let id = records::string(row, "id")?;
@@ -1072,7 +1217,7 @@ fn pending_brd(records: &Records, d: &Document) -> Result<bool> {
             .remove(id.as_str())
             .with_context(|| format!("Unexpected, repeated or unpinned pending Question {id}"))?;
         ensure!(
-            row["affected_path"] == d.path
+            row["affected_path"] == root
                 && row["question_sha256"] == q.hash
                 && row["question"] == q.title,
             "Pending Question {id} changed. Review the current decision and revise the draft."
@@ -1110,11 +1255,8 @@ fn inspect_record(
     let delivery_focused = policy.delivery_focused;
     let m = &d.metadata;
     let kind = d.kind.as_str();
-    let pending = if kind == "brd" {
-        findings.check("PENDING_DECISIONS", &d.path, pending_brd(records, d)) == Some(true)
-    } else {
-        m.get("pending_decisions").is_some()
-    };
+    let pending =
+        findings.check("PENDING_DECISIONS", &d.path, pending_inventory(records, d)) == Some(true);
     if pending {
         findings.warn("PENDING_DECISIONS",&d.path,"Dependent claims remain provisional until the referenced decisions are resolved and adopted.");
     }
@@ -1633,7 +1775,7 @@ pub(crate) fn inspect_candidate(
     mut records: Records,
     candidate: &Document,
 ) -> Result<Vec<Finding>> {
-    inspect_change(&mut records, candidate, true)
+    inspect_change(&mut records, candidate, ChangeIntent::FormalEdit)
 }
 
 pub(crate) fn inspect_draft_links(
@@ -1642,7 +1784,7 @@ pub(crate) fn inspect_draft_links(
     output: &str,
     citations: &[Value],
 ) -> Result<()> {
-    for finding in inspect_change(records, candidate, false)? {
+    for finding in inspect_change(records, candidate, ChangeIntent::Draft)? {
         ensure!(
             finding.level != "ERROR",
             "{}: {}: {}",
@@ -1771,11 +1913,17 @@ pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTre
     Ok(paths)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ChangeIntent {
+    FormalEdit,
+    Draft,
+}
 fn inspect_change(
     records: &mut Records,
     candidate: &Document,
-    readiness: bool,
+    intent: ChangeIntent,
 ) -> Result<Vec<Finding>> {
+    let readiness = intent == ChangeIntent::FormalEdit;
     // A formal edit must also retain ownership checks on the records it depends on.
     let focused =
         records.workspace.delivery_focused()? && (!readiness || provisional_draft(candidate));

@@ -305,12 +305,15 @@ pub(super) enum DecisionPreview {
 
 impl Publication {
     fn digest(&self, session: &Session) -> Result<String> {
-        let fields = (
-            &session.id,
-            &self.questions,
-            &self.text,
-            &session.phase.replies,
-        );
+        let replies = session
+            .phase
+            .replies
+            .iter()
+            .filter(|(path, _)| {
+                !session.is_chat() || self.questions.iter().any(|(q, _)| q == *path)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let fields = (&session.id, &self.questions, &self.text, &replies);
         // Keep the original digest for normal and interrupted legacy rounds.
         Ok(hash(&if self.refresh.is_empty() {
             serde_json::to_vec(&fields)?
@@ -734,7 +737,22 @@ impl Session {
 }
 
 impl PlanQuestions for Session {
+    fn ordinary_chat(&self) -> bool {
+        self.is_chat()
+    }
     fn unanswered(&self, d: &Document) -> bool {
+        if self.recorded_open(d) {
+            return d.metadata["workflow_status"] == "open"
+                && d.metadata["answer_path"].is_null()
+                && self
+                    .questions
+                    .iter()
+                    .any(|q| q.path == d.path && q.is_pending())
+                && !self.unverified_answer_paths.contains(&d.path)
+                && self.pending_round_answer.is_none()
+                && !self.phase.publishing()
+                && self.phase.split(&d.path).is_none();
+        }
         d.metadata["session_id"] == self.id
             && (!self.is_chat()
                 || self
@@ -797,33 +815,28 @@ impl Session {
         if !matches!(meta["type"].as_str(), Some("brd" | "delivery_plan")) {
             return Ok(());
         }
-        let deferred = self.is_chat() && meta["type"] == "brd";
-        for row in meta["pending_decisions"].as_array().into_iter().flatten() {
-            let path = format!("07_Decisions/{}.md", tools::string(row, "id")?);
-            let q = records::read(w, &path)?;
-            if deferred {
-                ensure!(
-                    citations.as_array().is_some_and(|pins| pins
-                        .iter()
-                        .any(|p| p["path"] == path && p["sha256"] == q.hash)),
-                    "Read and cite the current pending Question {path}"
-                );
+        if self.is_chat() {
+            // Admission already checked every exact Question and published
+            // sibling. Bind each open scope to its own review unit.
+            if meta["type"] == "brd" {
+                packet.bind_deferred_units(w, &meta, &body, |p| self.held_remainder(p))?;
             }
-            if let Some(split) = self.phase.split(&path) {
-                ensure!(
-                    self.pinned_sibling(w, &q, citations.as_array().context("Missing citations")?),
-                    "Pin the verified partial decision {} for the held remainder of {path}",
-                    split.path()
-                );
-            } else if deferred {
-                ensure!(
-                    self.unanswered(&q),
-                    "An explicit deferral of the current Question is required: {path}"
-                );
+        } else {
+            for row in meta["pending_decisions"].as_array().into_iter().flatten() {
+                let path = format!("07_Decisions/{}.md", tools::string(row, "id")?);
+                if let Some(split) = self.phase.split(&path) {
+                    let q = records::read(w, &path)?;
+                    ensure!(
+                        self.pinned_sibling(
+                            w,
+                            &q,
+                            citations.as_array().context("Missing citations")?
+                        ),
+                        "Pin the verified partial decision {} for the held remainder of {path}",
+                        split.path()
+                    );
+                }
             }
-        }
-        if deferred {
-            packet.bind_deferred_units(w, &meta, &body, |p| self.held_remainder(p))?;
         }
         Ok(())
     }
@@ -1459,7 +1472,12 @@ impl Session {
         let mut excluded = BTreeSet::new();
         let mut notes = Vec::new();
         let mut questions = Vec::new();
-        for q in &self.questions {
+        let members = self.publication_members(&records)?;
+        for q in self
+            .questions
+            .iter()
+            .filter(|q| members.as_ref().is_none_or(|set| set.contains(&q.path)))
+        {
             let d = records::read(w, &q.path)?;
             if clarification::withdrawn(&d) || d.metadata["workflow_status"] == "resolved" {
                 continue;
@@ -2032,6 +2050,10 @@ impl Session {
 
     fn complete_publication(&mut self, p: &Publication, digest: &str) {
         for (path, mut reply) in std::mem::take(&mut self.phase.replies) {
+            if self.is_chat() && !p.questions.iter().any(|(q, _)| q == &path) {
+                self.phase.replies.insert(path, reply);
+                continue;
+            }
             if let Some(scope) = reply.estimate.as_ref().or(reply.ranges.as_ref()) {
                 self.phase.sizing.insert(
                     path.clone(),

@@ -415,17 +415,15 @@ pub(super) fn report_readiness(
     packet: &grounding::Packet,
     value: &mut Value,
     feedback: Option<Value>,
-) {
+) -> Result<()> {
     // Preserve all repair details. Only the operation envelope changes
     // when preflight describes downstream readiness on an unchanged save.
     let mut readiness = feedback.unwrap_or_else(|| json!({}));
-    if let Ok(d) = crate::records::parse_document(&packet.path, &packet.candidate)
-        && let Ok(records) = crate::records::Records::for_edit(w)
-    {
-        let gaps = crate::validation::draft_gaps(&records, &d);
-        if !gaps.is_empty() {
-            readiness["gaps"] = json!(gaps);
-        }
+    let d = crate::records::parse_document(&packet.path, &packet.candidate)?;
+    let records = crate::records::Records::for_edit(w)?;
+    let gaps = crate::validation::draft_gaps(&records, &d);
+    if !gaps.is_empty() {
+        readiness["gaps"] = json!(gaps);
     }
     if readiness != json!({}) {
         readiness["stage"] = json!("downstream");
@@ -433,4 +431,5 @@ pub(super) fn report_readiness(
         readiness["path"] = json!(packet.path);
         value["readiness"] = readiness;
     }
+    Ok(())
 }

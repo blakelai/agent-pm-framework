@@ -235,6 +235,18 @@ impl Execution<'_> {
                     !self.authorized && refs.is_empty() && !pending.is_empty(),
                     "No current decision to publish"
                 );
+                let mut stamps = BTreeMap::new();
+                for path in open.keys() {
+                    let d = records::read(w, path)?;
+                    if let Some((key, capture)) = self.s.private_answer(&d)
+                        && let Some(stamp) = self.s.capture_digest(key)
+                        && self.s.held_remainder(path).is_none()
+                    {
+                        verified_targets(w, capture)?;
+                        stamps.insert(path.clone(), stamp);
+                    }
+                }
+                self.s.state().open_captures.extend(stamps);
                 return Ok(Some(
                     json!({"status":"unresolved","published":false,"unresolved_questions":pending}),
                 ));
@@ -391,9 +403,16 @@ impl Session {
     // Resolve identity before preview and again before dispatch. Build the
     // receipt without fallible reads after the publication has committed.
     fn bind_open_captures(&mut self, w: &Workspace, store: &Store) -> Result<()> {
+        let members = self
+            .publication_members(&records::Records::load(w)?)?
+            .context("Missing publication scope")?;
         let mut calls = None;
         let answers = &mut self.chat.as_mut().context("Missing Chat")?.answers;
-        for q in self.questions.iter().filter(|q| q.is_pending()) {
+        for q in self
+            .questions
+            .iter()
+            .filter(|q| q.is_pending() && members.contains(&q.path))
+        {
             let d = records::read(w, &q.path)?;
             if d.metadata["workflow_status"] != "open" {
                 continue;
@@ -439,6 +458,16 @@ impl Session {
         Ok(())
     }
 
+    pub(in crate::runtime) fn recorded_open(&self, d: &crate::workspace::Document) -> bool {
+        self.private_answer(d).is_some_and(|(key, _)| {
+            self.capture_digest(key).is_some_and(|stamp| {
+                self.chat
+                    .as_ref()
+                    .and_then(|s| s.open_captures.get(&d.path))
+                    == Some(&stamp)
+            })
+        })
+    }
     pub(in crate::runtime) fn capture_digest(&self, key: &str) -> Option<String> {
         let record = self.chat.as_ref()?.answers.get(key)?;
         if !record["superseded_by"].is_null()
