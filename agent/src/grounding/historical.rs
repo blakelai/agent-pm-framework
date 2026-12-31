@@ -9,6 +9,7 @@ pub(super) enum Family {
     StageOne,
     StageTwo,
     StageTwoFinal,
+    BeforeOpenChoice,
 }
 
 impl Family {
@@ -17,6 +18,7 @@ impl Family {
             Self::Released029 => &V029,
             Self::StageOne => &STAGE_ONE,
             Self::StageTwoFinal => &STAGE_TWO_FINAL,
+            Self::BeforeOpenChoice => &BEFORE_OPEN_CHOICE,
             Self::StageTwo => &STAGE_TWO,
         }
     }
@@ -24,17 +26,26 @@ impl Family {
     pub(super) fn interpretation(self) -> super::Interpretation {
         match self {
             Self::Released029 | Self::StageOne => super::Interpretation::CompletedBeforeAc,
-            Self::StageTwoFinal => super::Interpretation::Current,
+            Self::StageTwoFinal | Self::BeforeOpenChoice => super::Interpretation::Current,
             Self::StageTwo => super::Interpretation::CompletedPreview,
         }
     }
 }
 
+// Preserve completed BRD and delivery plan receipts from 8693949.
+const BEFORE_OPEN_CHOICE: PolicyText = PolicyText {
+    independent: r#"
+### BRD and delivery plan
+Check that independent work remains valid under either answer. Separate rehearsal, live-data access, pilot and launch gates. If a line combines a supported claim with an open decision that needs its own assessment, classify the mixed unit needs_clarification. Request a wording split preserving the claim and the exact Question link.
+"#,
+    ..super::CURRENT
+};
+
 /// Completed stage-two previews shared a reviewer policy. Never used to
 /// authorize a current dispatch.
 pub(super) const STAGE_TWO_FINAL: PolicyText = PolicyText {
     lineage: "",
-    ..super::CURRENT
+    ..BEFORE_OPEN_CHOICE
 };
 
 pub(super) const STAGE_TWO: PolicyText = PolicyText {

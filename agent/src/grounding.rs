@@ -1887,9 +1887,21 @@ impl Packet {
     // ACs cannot authenticate a packet containing those bindings.
     fn previous_policy(&self, digest: &str) -> Result<Option<historical::Family>> {
         use historical::Family::*;
-        let tc = parse_note(&self.candidate).is_ok_and(|(m, _)| m["type"] == "testcase");
-        for family in [StageTwoFinal, StageTwo, StageOne, Released029] {
+        let metadata = parse_note(&self.candidate).ok().map(|(m, _)| m);
+        let kind = metadata.as_ref().and_then(|m| m["type"].as_str());
+        let tc = kind == Some("testcase");
+        for family in [
+            BeforeOpenChoice,
+            StageTwoFinal,
+            StageTwo,
+            StageOne,
+            Released029,
+        ] {
             let applicable = match family {
+                BeforeOpenChoice => {
+                    matches!(kind, Some("brd" | "delivery_plan"))
+                        && self.reviewed_ac_lines.is_empty()
+                }
                 StageTwoFinal => tc || self.reviewed_ac_lines.is_empty(),
                 StageTwo => tc,
                 StageOne | Released029 => self.reviewed_ac_lines.is_empty(),

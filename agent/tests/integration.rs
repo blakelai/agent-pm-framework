@@ -1517,7 +1517,15 @@ async fn server_with_hook(
             .pop_front()
             .expect("Unexpected provider request");
         hook(&data);
-        ([("content-type", "text/event-stream")], data)
+        if let Some(failure) = data.strip_prefix("fixture-http:") {
+            let (code, body) = failure.split_once(':').unwrap();
+            return (
+                StatusCode::from_bytes(code.as_bytes()).unwrap(),
+                Json(serde_json::from_str::<Value>(body).unwrap()),
+            )
+                .into_response();
+        }
+        ([("content-type", "text/event-stream")], data).into_response()
     }
     let app = Router::new()
         .route("/v1/chat/completions", post(handler))

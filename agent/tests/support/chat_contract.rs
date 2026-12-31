@@ -2213,3 +2213,207 @@ async fn ordinary_chat_recovers_deferred_question_from_legacy_call() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn ordinary_chat_transport_after_save_requires_explicit_resume() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let old = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let src = old["citations"][0]["path"].as_str().unwrap();
+        let path = w.path(old["path"].as_str().unwrap()).unwrap();
+        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "step", name, args)]);
+        let done = || fixture_reply(&protocol, "Done", vec![]);
+        let (url, q, requests, server) =
+            server(vec![reply("read", json!({"target":src})), done()]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        assert!(
+            json_chat(&w)
+                .arg("Read source")
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let read = chat_receipts(&load()).remove(0);
+        let failure = |status, message| {
+            format!(
+                "fixture-http:{status}:{}",
+                json!({"error":{"type":"server_error","code":"internal_server_error","message":message}})
+            )
+        };
+        q.lock().unwrap().extend([
+            reply("write_draft",json!({"target":old["path"],"base_ref":null,"content":old["content"],"citations":[{"source_ref":read["source_ref"],"start_line":1,"end_line":read["range"]["end_line"]}]})),
+            reply("submit_grounding_review",json!({"decision":"supported","checked_sources":[src],"assessments":assessment_values(old["content"].as_str().unwrap(),src,&w.read(src).unwrap()),"findings":[],"question":"","body":""})),
+            failure(500,"Post private-value: stream error: stream ID 1; PROTOCOL_ERROR; received from peer"),
+            failure(503,"auth_unavailable: no auth available (private-value; last upstream error: PROTOCOL_ERROR)"),
+            done()
+        ]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "--preview-drafts", "Save"])
+            .output()
+            .await
+            .unwrap();
+        let approval = respond(&w, &id, json!({"action":"approve"}))
+            .output()
+            .await
+            .unwrap();
+        assert!(!approval.status.success());
+        let stamp = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let saved = stamp();
+        let check = |count, finish| {
+            let s = load();
+            assert_eq!(s.status, Status::Failed);
+            assert_eq!(requests.lock().unwrap().len(), count);
+            assert_eq!(chat_receipts(&s)[1]["status"], "saved");
+            assert_eq!(s.draft_reviews.len(), 1);
+            assert!(!serde_json::to_string(&s).unwrap().contains("private-value"));
+            let ledger = s.request_ledger.unwrap();
+            assert_eq!(ledger.requests.len(), count);
+            assert_eq!(
+                ledger
+                    .requests
+                    .last()
+                    .unwrap()
+                    .terminal
+                    .as_ref()
+                    .unwrap()
+                    .finish,
+                finish
+            );
+        };
+        check(5, "gateway_protocol");
+        let resume = || {
+            let mut c = json_chat(&w);
+            c.args(["--session", &id]);
+            c
+        };
+        let failed = resume().output().await.unwrap();
+        assert!(!failed.status.success());
+        check(6, "auth_unavailable");
+        assert!(!String::from_utf8_lossy(&failed.stdout).contains("private-value"));
+        assert!(resume().output().await.unwrap().status.success());
+        assert_eq!(stamp(), saved);
+        assert_eq!(chat_receipts(&load()).len(), 2);
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 7);
+        for body in &seen[4..] {
+            assert!(body.to_string().contains("applied_preview"));
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for (fact, choice, unsupported) in [
+            (
+                "The request came from Operations.",
+                "Ownership remains open.",
+                "Operations will own the rollout.",
+            ),
+            (
+                "Print the existing booking number.",
+                "How to display a missing number remains open.",
+                "Printing is prohibited for missing numbers.",
+            ),
+            (
+                "Record waitlist entries.",
+                "Whether promotion is automatic remains open.",
+                "Automation is excluded from the pilot.",
+            ),
+        ] {
+            let (_dir, w) = fixture();
+            let brd = "04_Requirements/BRD-CHOICE.md";
+            let src = "01_Sources/Assets/brief.md";
+            atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+            let reply =
+                |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+            let done = || fixture_reply(&protocol, "Done", vec![]);
+            let (url, q, requests, server) =
+                server(vec![reply("read", json!({"target":src})), done()]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            assert!(
+                json_chat(&w)
+                    .arg("Read original")
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let pin = chat_receipts(&load())[0]["source_ref"].clone();
+            for line in [unsupported, choice] {
+                let open = line == choice;
+                let content=note(json!({"id":"BRD-CHOICE","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion"}),&format!("# Discussion\n\n{fact}\n\n{line}")).unwrap();
+                let mut assessments = assessment_values(&content, src, fact);
+                let mut findings = vec![];
+                let (decision, class) = if open {
+                    ("supported", "unknown")
+                } else {
+                    findings.push(json!({"unit_id":3,"decision_impact":"wording","reason":"The source does not establish this rule. Leave the choice open.","question":null,"suggestion":null,"deferred_until":null}));
+                    if protocol == Protocol::ChatCompletions {
+                        findings[0]
+                            .as_object_mut()
+                            .unwrap()
+                            .retain(|_, v| !v.is_null());
+                    }
+                    ("revise_draft", "needs_clarification")
+                };
+                assessments[2] = json!({"unit_id":3,"classification":class,"evidence":[],"rationale":"No decision is authorized."});
+                q.lock().unwrap().extend([
+                    reply("write_draft",json!({"target":brd,"base_ref":null,"content":content,"citations":[{"source_ref":pin,"start_line":1,"end_line":1}]})),
+                    reply("submit_grounding_review",json!({"decision":decision,"checked_sources":[src],"assessments":assessments,"findings":findings,"question":"","body":""})),done()]);
+                let _ = json_chat(&w)
+                    .args([
+                        "--session",
+                        &id,
+                        "--preview-drafts",
+                        "Draft the supported scope",
+                    ])
+                    .output()
+                    .await
+                    .unwrap();
+                if open {
+                    assert!(load().draft_preview.is_some(), "{:?}", load().error);
+                    assert!(
+                        respond(&w, &id, json!({"action":"approve"}))
+                            .output()
+                            .await
+                            .unwrap()
+                            .status
+                            .success()
+                    );
+                }
+                let result = chat_receipts(&load()).pop().unwrap();
+                assert_eq!(w.path(brd).unwrap().exists(), open, "{result}");
+                if open {
+                    assert_eq!(result["status"], "saved", "{result}");
+                    assert_eq!(result["review"], "supported");
+                    assert!(w.read(brd).unwrap().contains(choice));
+                } else {
+                    assert_eq!(result["status"], "rejected", "{result}");
+                    assert!(
+                        result.to_string().contains("Leave the choice open"),
+                        "{result}"
+                    );
+                }
+                assert_eq!(result["review"], decision);
+                assert!(load().questions.is_empty());
+            }
+            let wire = requests.lock().unwrap();
+            assert!(
+                instructions(&wire[3])
+                    .contains("Do not require an answer just to record an open choice")
+            );
+            server.abort();
+        }
+    }
+}

@@ -114,8 +114,72 @@ impl Completion {
     }
 }
 
+// Only bounded, local labels cross the provider boundary. Never persist
+// gateway text (which can include credentials, prompts and earlier errors).
+#[derive(Debug, Clone, Copy)]
+enum HttpFailure {
+    Authentication,
+    GatewayProtocol,
+    Other,
+}
+
+impl HttpFailure {
+    fn finish(self) -> &'static str {
+        match self {
+            Self::Authentication => "auth_unavailable",
+            Self::GatewayProtocol => "gateway_protocol",
+            Self::Other => "http_error",
+        }
+    }
+
+    fn classify(status: StatusCode, body: &[u8]) -> Self {
+        let Ok(value) = serde_json::from_slice::<Value>(body) else {
+            return Self::Other;
+        };
+        let error = &value["error"];
+        let message = error["message"].as_str().unwrap_or_default();
+        // A gateway can quote its last upstream error inside an auth failure.
+        if error["code"] == "auth_unavailable" || message.starts_with("auth_unavailable:") {
+            Self::Authentication
+        } else if status == StatusCode::INTERNAL_SERVER_ERROR
+            && message.contains("stream error: stream ID ")
+            && message.ends_with("PROTOCOL_ERROR; received from peer")
+        {
+            Self::GatewayProtocol
+        } else {
+            Self::Other
+        }
+    }
+
+    async fn from_response(mut response: reqwest::Response) -> Self {
+        const LIMIT: usize = 8192;
+        let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            return Self::Authentication;
+        }
+        if !matches!(
+            status,
+            StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE
+        ) || response.content_length().is_some_and(|n| n > LIMIT as u64)
+        {
+            return Self::Other;
+        }
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if body.len() + chunk.len() <= LIMIT => {
+                    body.extend_from_slice(&chunk)
+                }
+                Ok(None) => return Self::classify(status, &body),
+                _ => return Self::Other,
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct HttpRejection {
+    failure: HttpFailure,
     status: StatusCode,
     reasoning_effort_configured: bool,
 }
@@ -129,11 +193,18 @@ impl HttpRejection {
 }
 impl fmt::Display for HttpRejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Provider HTTP {}. Check the endpoint, model, API key and provider logs.",
-            self.status
-        )?;
+        write!(f, "Provider HTTP {}. ", self.status)?;
+        match self.failure {
+            HttpFailure::Authentication => f.write_str(
+                "Authentication unavailable. Restore provider access before continuing.",
+            )?,
+            HttpFailure::GatewayProtocol => {
+                f.write_str("Upstream stream protocol error. Check the gateway before continuing.")?
+            }
+            HttpFailure::Other => {
+                f.write_str("Check the endpoint, model, API key and provider logs.")?
+            }
+        }
         if self.reasoning_effort_configured && self.invalid_request() {
             f.write_str(
                 " Check whether the model and endpoint support the profile's reasoning_effort.",
@@ -154,6 +225,7 @@ impl Provider {
         config.validate_reasoning_effort()?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(config.timeout_seconds))
             .build()?;
         Ok(Self { config, client })
@@ -264,8 +336,15 @@ impl Provider {
         let response = tokio::select! { _=cancel.cancelled()=>bail!("Cancelled"), r=req.send()=>r.context("Provider connection failed")? };
         // Do not persist server error bodies: a gateway may echo credentials or prompts.
         if !response.status().is_success() {
+            let status = response.status();
+            let failure = tokio::select! {
+                _=cancel.cancelled()=>bail!("Cancelled"),
+                value=tokio::time::timeout(Duration::from_secs(1),HttpFailure::from_response(response))=>value.unwrap_or(HttpFailure::Other),
+            };
+            t.finish = failure.finish().into();
             return Err(HttpRejection {
-                status: response.status(),
+                status,
+                failure,
                 reasoning_effort_configured: self.config.reasoning_effort.is_some(),
             }
             .into());
