@@ -84,7 +84,7 @@ fn candidates_explain_cycles_contexts_and_source_provenance_without_writes() {
     for (path, meta, body) in [
         (
             "03_Systems/Repositories/REPO-test.md",
-            json!({"id":"REPO-test","type":"repository"}),
+            json!({"id":"REPO-test","type":"repository","repo_id":"test"}),
             "# Synthetic repo",
         ),
         (

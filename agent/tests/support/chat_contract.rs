@@ -2635,3 +2635,98 @@ async fn ordinary_chat_evidence_identity_is_not_a_source_or_operation() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn ordinary_chat_report_namespace_and_registration_drift() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for view_first in [false, true] {
+            let (_dir, w) = fixture();
+            let _repo = capture_handler_evidence(&w).await;
+            let src = "01_Sources/Assets/brief.md";
+            atomic_write(&w.path(src).unwrap(), b"Observed").unwrap();
+            register_fixture_source(&w, src);
+            let report = "90_Agent/Reports/Status-Report.md";
+            let managed = "01_Sources/Evidence/REPORT-STATUS.md";
+            let id = "REPORT-STATUS";
+            for view in [view_first, !view_first] {
+                let args = [
+                    "--id",
+                    id,
+                    "--source",
+                    "SRC-REG",
+                    "--locator",
+                    "line 1",
+                    "--claim",
+                    "Observed",
+                ]
+                .map(String::from);
+                let result = if view {
+                    tools::run_pm(&w, "status", &[]).await
+                } else {
+                    tools::run_pm(&w, "evidence", &args).await
+                }
+                .unwrap();
+                assert_eq!(result["exit_code"], 0, "{result}");
+            }
+            let reply =
+                |key, name, args| fixture_reply(&protocol, "", vec![call(0, key, name, args)]);
+            let done = || fixture_reply(&protocol, "done", vec![]);
+            let (url, q, requests, server) = server(vec![
+                reply("find", "search", json!({"scope":"current","query":id})),
+                done(),
+            ])
+            .await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            assert!(
+                json_chat(&w)
+                    .arg("Find records")
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let sid = store.sessions().unwrap()[0].0.clone();
+            let results = || chat_receipts(&store.load::<Session>(&sid).unwrap());
+            let rows = results()[0]["items"].as_array().unwrap().clone();
+            assert_eq!(rows.iter().filter(|r| r["id"] == id).count(), 1);
+            let view = rows.iter().find(|r| r["path"] == report).unwrap();
+            assert!(view["id"].is_null());
+            assert_eq!(view["view_id"], id);
+            let reg = w
+                .path("03_Systems/Repositories/REPO-fixture-service.md")
+                .unwrap();
+            let (mut m, b) =
+                pm_agent::workspace::parse_note(&std::fs::read_to_string(&reg).unwrap()).unwrap();
+            m["repo_id"] = json!("other");
+            atomic_write(&reg, note(m, &b).unwrap().as_bytes()).unwrap();
+            q.lock().unwrap().extend([
+                reply("view","read",json!({"target":view["locator"]})),
+                reply("managed","read",json!({"target":id})),
+                reply("ev","pm",json!({"command":"evidence","args":{"mnemonic":"DRIFT","claim":"Returns true.","repo":"fixture-service","path":"src/handler.rs","start":1,"end":1}})),
+                reply("repo","search",json!({"scope":"repository","query":"process","filters":{"repo":"fixture-service"}})),
+                done()]);
+            assert!(
+                json_chat(&w)
+                    .args(["--session", &sid, "Inspect"])
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let r = results();
+            assert_eq!(r[1]["document"]["path"], report);
+            assert!(r[1]["document"]["id"].is_null());
+            assert_eq!(r[1]["document"]["view_id"], id);
+            assert_eq!(r[2]["document"]["path"], managed);
+            assert_eq!(r[2]["document"]["id"], id);
+            assert_eq!(r[3]["result"]["exit_code"], 2);
+            assert_eq!(r[4]["status"], "rejected");
+            assert!(!w.path("01_Sources/Evidence/EVD-DRIFT.md").unwrap().exists());
+            assert_eq!(requests.lock().unwrap().len(), 7);
+            server.abort();
+        }
+    }
+}

@@ -67,6 +67,21 @@ pub(crate) fn lookup_id(id: &str) -> Result<()> {
     }
     identifier(id)
 }
+/// A registration is identified by its properties, never by its filename.
+pub(crate) fn repository_key(doc: &Document) -> Result<&str> {
+    let key = doc.metadata["repo_id"]
+        .as_str()
+        .context("Missing repository key")?;
+    identifier(key)?;
+    ensure!(
+        doc.kind == "repository"
+            && doc.id.as_deref().and_then(|id| id.strip_prefix("REPO-")) == Some(key),
+        "Repository record identity mismatch at {}",
+        doc.path
+    );
+    Ok(key)
+}
+
 pub fn link(d: &Document) -> String {
     format!("[[{}]]", d.path.strip_suffix(".md").unwrap_or(&d.path))
 }
@@ -429,6 +444,12 @@ impl Records {
         }
         Ok(())
     }
+    pub(crate) fn repository(&self, key: &str) -> Result<&Document> {
+        let d = self.by_id(&format!("REPO-{key}"))?;
+        repository_key(d)?;
+        Ok(d)
+    }
+
     pub fn by_id(&self, id: &str) -> Result<&Document> {
         if let Some((_, error)) = self
             .invalid

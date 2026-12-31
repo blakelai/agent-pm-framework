@@ -246,7 +246,7 @@ pub(crate) fn provenance<'a>(
         .as_str()
         .context("Evidence dependency must be a string")?;
     let target = if relation == Relation::Repository {
-        r.by_id(&format!("REPO-{id}"))?
+        r.repository(id)?
     } else {
         r.by_id(id)?
     };

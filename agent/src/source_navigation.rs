@@ -132,13 +132,8 @@ pub(crate) fn repository_capture(r: &Records, claim: &Document) -> Result<Reposi
         "Conflicting evidence origins"
     );
     let repo = records::string(m, "repo_id")?;
-    let registration = r.by_id(&format!("REPO-{repo}"))?;
-    ensure!(
-        registration.kind == "repository"
-            && registration.metadata["repo_id"] == repo
-            && visible(&registration.path),
-        "Invalid repository"
-    );
+    let registration = r.repository(&repo)?;
+    ensure!(visible(&registration.path), "Invalid repository");
     let snapshot = records::string(m, "snapshot_id")?;
     let capture = sources::manifest_index(w, &repo, &snapshot)?;
     let pins = sources::capture_pins(m, &capture)?;
@@ -282,7 +277,7 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
             snapshot.is_none() && prefix.is_empty(),
             "Choose source_id before snapshot_id or prefix"
         );
-        return Ok(page(r.active.iter().filter(|d|matches!(d.kind.as_str(),"source"|"repository"))
+        return Ok(page(r.active.iter().filter(|d|d.kind=="source" || records::repository_key(d).is_ok())
             .map(|d|json!({"id":d.id,"kind":d.kind,"path":d.path,"title":d.title,"latest_snapshot":d.metadata.get("latest_snapshot"),"content_read":false})).collect(),offset as usize,limit as usize,"sources"));
     };
     records::lookup_id(id)?;
@@ -314,13 +309,7 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
             }
         }
         "repository" => {
-            let rid = d.metadata["repo_id"]
-                .as_str()
-                .context("Repository has no repo_id")?;
-            ensure!(
-                id == format!("REPO-{rid}"),
-                "Repository record identity mismatch"
-            );
+            let rid = records::repository_key(d)?;
             let sid = snapshot
                 .or_else(|| d.metadata["latest_snapshot"].as_str())
                 .context("No captured snapshot; run pm sync with the registered repo_id first")?;

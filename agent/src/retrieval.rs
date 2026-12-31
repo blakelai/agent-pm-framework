@@ -70,7 +70,7 @@ impl Entry {
             )
             .to_lowercase(),
             path: document.path.to_lowercase(),
-            id: document.id.as_deref().unwrap_or("").to_lowercase(),
+            id: m["id"].as_str().unwrap_or("").to_lowercase(),
             title: document.title.to_lowercase(),
             run: is_run(&document),
             historical: m["doc_status"] == "retired"
@@ -399,6 +399,9 @@ fn page(w: &Workspace, catalog: &Snapshot, options: &Query) -> Result<Value> {
     for d in matches.into_iter().skip(options.offset).take(limit) {
         verify(w, d)?;
         let mut row = json!({"path":d.path,"id":d.id,"type":d.kind,"title":d.title,"version":d.metadata["version"],"sha256":d.hash});
+        if crate::workspace::report_view(&d.path, &d.metadata) {
+            row["view_id"] = d.metadata["id"].clone();
+        }
         if crate::draft_lifecycle::editable(&d.metadata)
             && let Some(index) = records.get_or_init(|| crate::records::Records::for_edit(w).ok())
             && let Ok((kind, id)) = index.draft_target(&d.path)

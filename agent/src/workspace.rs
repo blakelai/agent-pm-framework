@@ -110,6 +110,12 @@ pub struct Document {
     pub metadata: Value,
     pub body: String,
 }
+/// Generated report labels are searchable, but only paths address these views.
+/// The managed plan report under 06_Delivery retains its record identity.
+pub(crate) fn report_view(path: &str, meta: &Value) -> bool {
+    path.starts_with("90_Agent/Reports/") && meta["type"] == "report"
+}
+
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -397,7 +403,11 @@ impl Workspace {
                 .unwrap_or(&relative)
                 .into(),
             kind: metadata["type"].as_str().unwrap_or("Skill").into(),
-            id: metadata["id"].as_str().map(String::from),
+            id: if report_view(&relative, &metadata) {
+                None
+            } else {
+                metadata["id"].as_str().map(String::from)
+            },
             hash: hash(text.as_bytes()),
             metadata,
             body,

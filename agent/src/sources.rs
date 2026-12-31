@@ -592,8 +592,7 @@ pub(crate) fn manifest(workspace: &Workspace, repo_id: &str, snapshot: &str) -> 
 }
 pub fn sync(records: &Records, id: &str) -> Result<Value> {
     records::identifier(id)?;
-    let d = records.by_id(&format!("REPO-{id}"))?;
-    ensure!(d.kind == "repository", "Expected repository record");
+    let d = records.repository(id)?;
     let workspace = &records.workspace;
     let path = string(&d.metadata, "repo_path")?;
     let repo = if path == "." {
@@ -860,8 +859,7 @@ pub fn evidence(records: &Records, input: Evidence<'_>) -> Result<Value> {
             .repo
             .context("Repository or material source is required")?;
         records::identifier(repo)?;
-        let d = records.by_id(&format!("REPO-{repo}"))?;
-        ensure!(d.kind == "repository", "Expected repository record");
+        let d = records.repository(repo)?;
         let snapshot = d.metadata["latest_snapshot"]
             .as_str()
             .context("Sync repository before capturing evidence")?;

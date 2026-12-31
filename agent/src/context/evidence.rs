@@ -87,7 +87,7 @@ impl<'a> Captures<'a> {
             self.manifest(&repo, snap)?["files"].get(file) == Some(sha),
             "Citation differs from snapshot manifest"
         );
-        let registration = self.records.by_id(&format!("REPO-{repo}"))?;
+        let registration = self.records.repository(&repo)?;
         let latest = records::string(&registration.metadata, "latest_snapshot")?;
         let matches = self.manifest(&repo, &latest)?["files"].get(file) == Some(sha);
         if matches && latest != snap {
@@ -101,7 +101,7 @@ impl<'a> Captures<'a> {
     pub(super) fn repository_evidence(&mut self, d: &Document) -> Result<Value> {
         let m = &d.metadata;
         let repo = records::string(m, "repo_id")?;
-        let registered = self.records.by_id(&format!("REPO-{repo}"))?;
+        let registered = self.records.repository(&repo)?;
         let latest = records::string(&registered.metadata, "latest_snapshot")?;
         let snap = records::string(m, "snapshot_id")?;
         let file = records::string(m, "source_path")?;

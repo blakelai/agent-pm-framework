@@ -914,7 +914,7 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
     if truth(&m["repo_id"]) {
         let checked = (|| -> Result<()> {
             let repo_id = records::string(m, "repo_id")?;
-            let repo = records.by_id(&format!("REPO-{repo_id}"))?;
+            let repo = records.repository(&repo_id)?;
             let root = repository_root(w, repo)?;
             let relative = records::string(m, "source_path")?;
             let current = Workspace::at(root).path(&relative)?;
@@ -1499,6 +1499,12 @@ pub(crate) fn inspect_inventory(
     let paths = profile::inventory(workspace)?;
     let records = scan(workspace, &paths, &mut findings);
     for d in &records.active {
+        if d.kind == "repository"
+            || (d.metadata["repo_path"].is_string()
+                && d.id.as_deref().is_some_and(|id| id.starts_with("REPO-")))
+        {
+            findings.check("REPOSITORY_IDENTITY", &d.path, records::repository_key(d));
+        }
         check_links(&records, d, &mut findings);
     }
     let contexts = glossaries(&records);

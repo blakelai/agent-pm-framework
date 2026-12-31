@@ -77,6 +77,11 @@ impl<'a> Documents<'a> {
             .copied()
             .with_context(|| format!("Unknown record ID: {id}"))
     }
+    fn repository(&self, key: &str) -> Result<&'a Document> {
+        let d = self.by_id(&format!("REPO-{key}"))?;
+        records::repository_key(d)?;
+        Ok(d)
+    }
     fn resolve(&self, reference: &str) -> Result<&'a Document> {
         if let Ok(d) = self.by_id(reference) {
             return Ok(d);
@@ -140,6 +145,9 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
     for d in roots.into_iter().skip(options.offset).take(6) {
         queue.push_back((d, "query".to_string()));
     }
+    if let Some(key) = &options.repo {
+        records.repository(key)?;
+    }
     // A document-only query reads Markdown payloads. Code search is explicit.
     // Limit returned records together with authored hits. A repository may have no capture.
     for repo in records.active.values().copied().filter(|d| {
@@ -149,6 +157,10 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
                 .as_ref()
                 .is_none_or(|r| d.metadata["repo_id"] == *r)
     }) {
+        if let Err(e) = records::repository_key(repo) {
+            gaps.push(format!("{}: {e:#}", repo.path));
+            continue;
+        }
         let mut repository = json!({"repo_id":repo.metadata["repo_id"],"latest_snapshot":repo.metadata["latest_snapshot"]});
         if direct && options.repo.is_none() {
             repositories.push(repository);
@@ -205,12 +217,6 @@ pub fn lookup(w: &Workspace, options: &Lookup) -> Result<Value> {
             gaps.push(format!("{}: {e:#}", repo.path));
         }
         repositories.push(repository);
-    }
-    if let Some(id) = &options.repo {
-        ensure!(
-            records.by_id(&format!("REPO-{id}"))?.kind == "repository",
-            "Unknown repository"
-        );
     }
     // Registered manuals and interview extractions may precede any authored Evidence.
     for source in records

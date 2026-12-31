@@ -250,6 +250,9 @@ pub fn load(w: &Workspace, request: &Request) -> Result<Snapshot> {
 pub(crate) fn from_records(records: &Records, request: &Request) -> Result<Snapshot> {
     let w = &records.workspace;
     let d = records.by_id(&request.id)?;
+    if d.kind == "repository" {
+        records::repository_key(d)?;
+    }
     let (candidates, mut unresolved) = graph(records, &request.id)?;
     let mut baselines = vec![];
     let directory = w.path("00_Governance/Baselines")?;
@@ -372,11 +375,7 @@ fn source(records: &Records, d: &Document) -> Result<Comparison> {
         old["revision"] == d.metadata["revision"] && old["dirty"] == d.metadata["dirty"],
         "Evidence revision does not match pinned snapshot"
     );
-    let repo = records.by_id(&format!("REPO-{repo_id}"))?;
-    ensure!(
-        repo.kind == "repository",
-        "Evidence repository registration has the wrong type"
-    );
+    let repo = records.repository(&repo_id)?;
     let new_id = string(&repo.metadata, "latest_snapshot")?;
     let new = if old_id == new_id {
         old.clone()

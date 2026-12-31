@@ -41,11 +41,7 @@ pub(super) fn expand(records: &Documents<'_>, opts: &Lookup, expected: &str) -> 
             .split_once("/files/")
             .context("Expected a snapshot file")?;
         let repo = sources::snapshot_repository(snap)?;
-        let registration = records.by_id(&format!("REPO-{repo}"))?;
-        ensure!(
-            registration.kind == "repository" && registration.metadata["repo_id"] == repo,
-            "Unknown repository"
-        );
+        records.repository(repo)?;
         let manifest = sources::manifest_index(w, repo, snap)?;
         let pin = manifest["files"]
             .get(file)

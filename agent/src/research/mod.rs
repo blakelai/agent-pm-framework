@@ -84,11 +84,7 @@ pub fn packet(w: &Workspace, plan: &Plan) -> Result<Value> {
         "Line ranges must name a selected file"
     );
     let records = Records::load(w)?;
-    let repo = records.by_id(&format!("REPO-{}", plan.repo_id))?;
-    ensure!(
-        repo.kind == "repository" && repo.metadata["repo_id"] == plan.repo_id,
-        "Repository identity mismatch"
-    );
+    let repo = records.repository(&plan.repo_id)?;
     let manifest = sources::manifest_index(w, &plan.repo_id, &plan.snapshot_id)?;
     let mut files = vec![];
     let mut size = 0;

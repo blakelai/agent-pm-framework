@@ -1169,3 +1169,98 @@ async fn native_creation_reserves_ids_before_writing_sources_or_registering_repo
     );
     assert_eq!(w.read(&canonical).unwrap(), text);
 }
+
+#[test]
+fn registration_drift_cannot_publish_captures_or_evidence() {
+    let dir = fixture();
+    let w = Workspace::open(&dir.path().join("native")).unwrap();
+    let pm = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("pm")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        pm(&[
+            "repo-add",
+            "--id",
+            "demo",
+            "--path",
+            "01_Sources/Assets/repository"
+        ])
+        .status
+        .success()
+    );
+    let path = w.path("03_Systems/Repositories/moved.md").unwrap();
+    fs::rename(
+        w.path("03_Systems/Repositories/REPO-demo.md").unwrap(),
+        &path,
+    )
+    .unwrap();
+    let sync = ["sync", "--repo", "demo"];
+    let ev = [
+        "evidence",
+        "--mnemonic",
+        "DEMO",
+        "--repo",
+        "demo",
+        "--path",
+        "src/handler.rs",
+        "--start",
+        "1",
+        "--end",
+        "1",
+        "--claim",
+        "handler",
+    ];
+    let snapshots = || {
+        fs::read_dir(w.path("03_Systems/Snapshots").unwrap())
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for synced in [false, true] {
+        let original = fs::read_to_string(&path).unwrap();
+        if synced {
+            fs::write(
+                w.path("01_Sources/Assets/repository/src/new.rs").unwrap(),
+                "changed",
+            )
+            .unwrap();
+        }
+        let before = snapshots();
+        for (key, value) in [
+            ("repo_id", "other"),
+            ("type", "reference"),
+            ("id", "REPO-other"),
+        ] {
+            let (mut m, b) = parse_note(&original).unwrap();
+            m[key] = json!(value);
+            let drift = note(m, &b).unwrap();
+            fs::write(&path, &drift).unwrap();
+            for args in [&sync[..], &ev[..]] {
+                let out = pm(args);
+                assert!(!out.status.success(), "{synced} {key} {args:?}");
+                assert_eq!(fs::read_to_string(&path).unwrap(), drift);
+                assert_eq!(snapshots(), before);
+                assert!(!w.path("01_Sources/Evidence/EVD-DEMO.md").unwrap().exists());
+            }
+            if key == "repo_id" {
+                let audit = pm(&["validate"]);
+                assert!(!audit.status.success());
+                assert!(
+                    String::from_utf8_lossy(&audit.stdout).contains("REPOSITORY_IDENTITY"),
+                    "{audit:?}"
+                );
+            }
+        }
+        fs::write(&path, original).unwrap();
+        assert!(pm(&sync).status.success());
+    }
+    let out = pm(&ev);
+    assert!(out.status.success(), "{out:?}");
+}

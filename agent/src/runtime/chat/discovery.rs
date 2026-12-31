@@ -155,7 +155,11 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
                 .as_bytes()
         )[..20]
     );
-    let result = json!({"status":"ok","document":{"id":meta["id"],"version":meta["version"],"path":path,"sha256":sha256,"review_state":data["review_state"]},"source_ref":handle,"range":{"start_line":first,"end_line":end},"content":content,"next_line":(end<text.lines().count() as u64).then_some(end+1)});
+    let mut result = json!({"status":"ok","document":{"id":meta["id"],"version":meta["version"],"path":path,"sha256":sha256,"review_state":data["review_state"]},"source_ref":handle,"range":{"start_line":first,"end_line":end},"content":content,"next_line":(end<text.lines().count() as u64).then_some(end+1)});
+    if crate::workspace::report_view(&path, &meta) {
+        result["document"]["id"] = Value::Null;
+        result["document"]["view_id"] = meta["id"].clone();
+    }
     s.state().pins.insert(
         handle,
         Pin {
