@@ -1038,14 +1038,25 @@ async fn ordinary_chat_expected_only_is_bound_to_one_pbi() {
                 json!([])
             };
             if !partial {
-                // Before per-path pins, the exact one-PBI digest was already durable.
-                let mut legacy = store.load::<Value>(&id).unwrap();
-                let record = legacy["chat"]["answers"][key.as_str().unwrap()]
+                // The PBI digest alone cannot authenticate a stripped capture.
+                let original = store.load::<Value>(&id).unwrap();
+                let mut stripped = original.clone();
+                let record = stripped["chat"]["answers"][key.as_str().unwrap()]
                     .as_object_mut()
                     .unwrap();
                 record.remove("pins");
                 record.remove("question_ref");
-                store.save(&id, &legacy).unwrap();
+                store.save(&id, &stripped).unwrap();
+                q.lock().unwrap().push_back(reply("propose_decision",json!({"title":"Sizing","decisions":[{"kind":"estimate","affected":[pbi],"answer_refs":[key],"scope":"Print","conclusion":"3 expected days only","expected_days":3}],"unresolved":[]})));
+                q.lock().unwrap().push_back(done());
+                let _ = json_chat(&w)
+                    .args(["--session", &id, "Review estimate"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert_eq!(chat_receipts(&load()).last().unwrap()["status"], "rejected");
+                assert!(load().interaction().is_none());
+                store.save(&id, &original).unwrap();
             }
             for (days, scope, text) in [
                 (5, "PBI-PRINT", "5 expected days only"),
@@ -1087,7 +1098,9 @@ async fn ordinary_chat_expected_only_is_bound_to_one_pbi() {
                 .unwrap();
             assert!(
                 text.contains("PBI-PRINT")
-                    && text.contains("3 expected days, QA and range unknown")
+                    && text.contains("3 expected days only")
+                    && text.contains("QA and range unknown")
+                    && !text.contains("3 expected days, QA and range unknown")
             );
             assert!(text.contains(
                 "Expected effort for documentation only, excluding implementation and QA?"

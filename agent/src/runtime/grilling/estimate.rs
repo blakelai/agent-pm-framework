@@ -257,7 +257,13 @@ impl Session {
             !asked.contains("<!--") && !asked.chars().any(char::is_control),
             "Use a plain single-line question"
         );
-        let line = format!("{id} — {asked} — {raw}");
+        // Publish the typed quantity and any validated exclusions, not the
+        // private input (which may contain an operator command).
+        let mut line = format!("{id} — {asked} — {days} expected days only");
+        if let Some((_, unknown)) = raw.split_once(", ") {
+            line.push_str(" — ");
+            line.push_str(unknown);
+        }
         if let Some(scope) = remainder {
             self.stage_partial(w, question, &line, scope)?;
         } else {
