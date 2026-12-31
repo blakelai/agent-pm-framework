@@ -862,6 +862,10 @@ mod tests {
             let (archive, sha, text) = crate::session_contract::import_docx(w, "EVD-ROUND").await;
             let archive_path = w.path(&archive).unwrap();
             let original = std::fs::read(&archive_path).unwrap();
+            // One existing target named by both ID and path, plus a
+            // planned document. Recovery must preserve both declarations.
+            meta["affected_paths"] =
+                json!(["04_Requirements/SCOPE.md", "09_Operations/PLAN-NEW.md"]);
             meta["reviewed_sources"] = json!({(src):hash(b"Input"),(text.clone()):hash(w.read(&text).unwrap().as_bytes())});
             meta["reviewed_archives"] = json!({(archive):sha});
             let updated = note(meta, &body).unwrap();
@@ -893,6 +897,14 @@ mod tests {
                 reopened.finish_grilling(w, store, Some(token)).unwrap();
                 assert_eq!(reopened.questions.len(), 3);
                 assert!(reopened.questions[2].resolved);
+                let sibling = records::read(w, &reopened.questions[2].path).unwrap();
+                assert!(
+                    clarification::same_question_scope(
+                        &sibling.metadata,
+                        &records::read(w, q).unwrap().metadata
+                    )
+                    .unwrap()
+                );
                 assert_eq!(w.read(q).unwrap(), before);
             }
         }

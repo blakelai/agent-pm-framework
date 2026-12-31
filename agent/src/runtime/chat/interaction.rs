@@ -253,12 +253,29 @@ impl Execution<'_> {
             );
             affected.extend(captured);
         }
-        ensure!(!refs.is_empty(), "Empty proposal");
-        let grilling::DecisionPreview {
-            text: document,
-            token,
-            unresolved,
-        } = candidate.decision_preview(w, &self.rt.store)?;
+        ensure!(
+            !refs.is_empty() || !open.is_empty(),
+            "Supply decisions or unresolved question references"
+        );
+        let (document, token, unresolved) = match candidate.decision_preview(w, &self.rt.store)? {
+            grilling::DecisionPreview::Unresolved(pending) => {
+                ensure!(
+                    !self.authorized && refs.is_empty() && !pending.is_empty(),
+                    "No current decision to publish"
+                );
+                return Ok(Some(
+                    json!({"status":"unresolved","published":false,"unresolved_questions":pending}),
+                ));
+            }
+            grilling::DecisionPreview::Publish {
+                text,
+                token,
+                unresolved,
+            } => {
+                ensure!(!refs.is_empty(), "Missing confirmation sources");
+                (text, token, unresolved)
+            }
+        };
         let display = format!(
             "Review this interpretation. Approve only the supported scope. Deny to revise.\nModel proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
             serde_json::to_string_pretty(a)?,

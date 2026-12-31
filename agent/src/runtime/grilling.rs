@@ -255,13 +255,22 @@ struct Publication {
 // ordered inventory produced while rendering the exact publication.
 struct PublicationPlan {
     journal: Publication,
-    pending: Vec<Value>,
+    pending: Vec<OpenScope>,
 }
 
-pub(super) struct DecisionPreview {
-    pub text: String,
-    pub token: String,
-    pub unresolved: Vec<Value>,
+#[derive(Serialize)]
+pub(super) struct OpenScope {
+    pub question_ref: String,
+    scope: String,
+}
+
+pub(super) enum DecisionPreview {
+    Unresolved(Vec<OpenScope>),
+    Publish {
+        text: String,
+        token: String,
+        unresolved: Vec<OpenScope>,
+    },
 }
 
 impl Publication {
@@ -849,21 +858,19 @@ impl Session {
     ) -> Result<()> {
         let d = records::read(w, path)?;
         let m = &d.metadata;
+        // Split the answer, never the set of impacted records. Validate the
+        // full declaration (including ID aliases and planned paths) before
+        // cloning it into the resolved sibling.
+        let records = records::Records::load(w)?;
+        clarification::scope(&records, m)?;
         ensure!(
-            m["clarification_schema"] == clarification::PROFILE
-                && m["session_id"] == self.id
+            m["session_id"] == self.id
                 && m["blocking_scope"] == "records"
-                && ["affected_ids", "affected_paths"]
-                    .iter()
-                    .filter_map(|k| m[*k].as_array())
-                    .map(Vec::len)
-                    .sum::<usize>()
-                    == 1
                 && m["answer_path"].is_null()
                 && m["previous_answers"].is_null()
                 && self.phase.split(path).is_none()
                 && m["partial_of"].is_null()
-                && !records::Records::load(w)?
+                && !records
                     .active
                     .iter()
                     .any(|q| q.kind == "question" && q.metadata["partial_of"]["path"] == path),
@@ -1288,7 +1295,18 @@ impl Session {
         let mut pins = BTreeMap::new();
         let calls = store.calls(&self.id)?;
         let mut decisions = String::new();
+        // Each Question retains its own verifiable locator, even when a
+        // single conclusion draws on both full and partial replies.
         let mut summaries = BTreeMap::new();
+        let mut summary = |id: &str, decision: &str, reply: &Reply| {
+            if self.is_chat() && reply.expected_target.is_none() {
+                if let Some(first) = summaries.get(decision) {
+                    return format!("<!-- consolidated:{first} -->");
+                }
+                summaries.insert(decision.to_owned(), id.to_owned());
+            }
+            decision.to_owned()
+        };
         let mut unresolved = String::new();
         let mut refresh = BTreeSet::new();
         let mut excluded = BTreeSet::new();
@@ -1409,8 +1427,9 @@ impl Session {
                         publication::Purpose::Current,
                     )?;
                     let child_id = &partial.id;
+                    let body = summary(child_id, decision, reply);
                     decisions += &format!(
-                        "{section_child}<!-- decision:{child_id} -->\n{decision}\n<!-- end:{child_id} -->\n\n"
+                        "{section_child}<!-- decision:{child_id} -->\n{body}\n<!-- end:{child_id} -->\n\n"
                     );
                     questions.push((child.path.clone(), child.hash.clone()));
                     notes.push((child.path, child.hash, decision.to_owned()));
@@ -1446,18 +1465,7 @@ impl Session {
                         !decision.contains("<!-- decision:") && !decision.contains("<!-- end:"),
                         "Invalid decision section marker"
                     );
-                    // Each Question still owns a verified locator. Shared text appears
-                    // once and every locator resolves to those same physical lines.
-                    let body = if self.is_chat() && reply.expected_target.is_none() {
-                        if let Some(first) = summaries.get(decision) {
-                            format!("<!-- consolidated:{first} -->")
-                        } else {
-                            summaries.insert(decision, id.clone());
-                            decision.clone()
-                        }
-                    } else {
-                        decision.clone()
-                    };
+                    let body = summary(id, decision, reply);
                     decisions += &section;
                     decisions += &format!("<!-- decision:{id} -->\n{body}\n<!-- end:{id} -->\n\n");
                     notes.push((q.path.clone(), d.hash.clone(), decision.clone()));
@@ -1474,7 +1482,10 @@ impl Session {
                     d.title
                 };
                 if let Some(reference) = reference {
-                    pending_scopes.push(json!({"question_ref":reference,"scope":scope}));
+                    pending_scopes.push(OpenScope {
+                        question_ref: reference.to_owned(),
+                        scope,
+                    });
                 }
             }
             questions.push((q.path.clone(), d.hash));
@@ -1528,8 +1539,13 @@ impl Session {
             "Handle the pending operation first"
         );
         let PublicationPlan { journal, pending } = self.publication(w, store)?;
+        // Only actual resolution notes warrant a confirmation. The inventory
+        // still verifies current captures and previously published siblings.
+        if journal.notes.is_empty() {
+            return Ok(DecisionPreview::Unresolved(pending));
+        }
         let token = journal.digest(self)?;
-        Ok(DecisionPreview {
+        Ok(DecisionPreview::Publish {
             text: journal.text,
             token,
             unresolved: pending,

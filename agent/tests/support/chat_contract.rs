@@ -1158,7 +1158,19 @@ async fn ordinary_chat_open_scope_survives_consecutive_publications() {
                 ("Export?", target, "CSV", ""),
                 ("Encoding?", target, "UTF-8", ""),
             ] {
-                q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"q","header":"Registration","question":title,"affected":[path]}]})),done()]);
+                let affected = if title == "Waitlist?" {
+                    json!([
+                        brd,
+                        "04_Requirements/PRD-CLASS.md",
+                        "05_Backlog/PBI-CLASS.md",
+                        "05_Backlog/PBI-QA.md",
+                        "08_Verification/Cases/TC-CLASS.md",
+                        "09_Operations/PLAN-CLASS.md"
+                    ])
+                } else {
+                    json!([path])
+                };
+                q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"q","header":"Registration","question":title,"affected":affected}]})),done()]);
                 let _ = json_chat(&w)
                     .args(["--session", &id, title])
                     .output()
@@ -1182,7 +1194,7 @@ async fn ordinary_chat_open_scope_survives_consecutive_publications() {
                 if answer.is_empty() {
                     continue;
                 }
-                let decision = json!({"kind":"decision","scope":"Registration","conclusion":answer,"answer_refs":[capture["answer_ref"]],"affected":[path]});
+                let decision = json!({"kind":"decision","scope":"Registration","conclusion":answer,"answer_refs":[capture["answer_ref"]],"affected":affected});
                 q.lock().unwrap().extend([reply("propose_decision",json!({"title":"Registration","decisions":[decision],"unresolved":unresolved})),done()]);
                 let _ = json_chat(&w)
                     .args(["--session", &id, "Publish"])
@@ -1244,7 +1256,7 @@ async fn ordinary_chat_open_scope_survives_consecutive_publications() {
                 let receipt = chat_receipts(&load()).pop().unwrap();
                 assert_eq!(receipt["status"], "published", "{receipt}");
                 assert_eq!(receipt["unresolved_questions"], json!(pending));
-                assert_eq!(receipt["affected_documents"], json!([path]));
+                assert_eq!(receipt["affected_documents"], affected);
                 let saved = w
                     .read(receipt["document"]["path"].as_str().unwrap())
                     .unwrap();
@@ -2935,6 +2947,156 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
                 assert!(w.path(path).unwrap().exists());
             }
             task.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_pending_only_keeps_the_actual_question_without_publication() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let targets = json!([
+            "04_Requirements/BRD-PILOT.md",
+            "09_Operations/PLAN-PILOT.md"
+        ]);
+        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+        let done = || fixture_reply(&protocol, "done", vec![]);
+        let (url,q,_,server)=server(vec![reply("ask_clarification",json!({"questions":[{"id":"q","header":"Pilot","question":"Require eligibility review?","affected":targets}]})),done()]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let _ = json_chat(&w).arg("Plan pilot").output().await.unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let path = load().clarification_round[0].clone();
+        let original = w.read(&path).unwrap();
+        let _ = respond(
+            &w,
+            &id,
+            json!({"action":"text","question":path,"text":"Still undecided. Document the risk."}),
+        )
+        .output()
+        .await
+        .unwrap();
+        let capture = chat_receipts(&load()).pop().unwrap()["answers"]["q"].clone();
+        for (reference, status) in [
+            (json!("q"), "rejected"),
+            (capture["question_ref"].clone(), "unresolved"),
+            (capture["question_ref"].clone(), "unresolved"),
+        ] {
+            q.lock().unwrap().extend([reply("propose_decision",json!({"title":"Pilot","decisions":[],"unresolved":[{"question_ref":reference,"scope":"Eligibility"}]})),done()]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Review open issues"])
+                .output()
+                .await
+                .unwrap();
+            let s = load();
+            let receipt = chat_receipts(&s).pop().unwrap();
+            assert_eq!(receipt["status"], status, "{receipt}");
+            assert!(s.confirmation_text().is_none());
+            assert_eq!(w.read(&path).unwrap(), original);
+            assert!(receipt.get("document").is_none());
+            if status == "unresolved" {
+                assert_eq!(
+                    receipt["unresolved_questions"],
+                    json!([{"question_ref":reference,"scope":"Require eligibility review?"}])
+                );
+                assert_eq!(receipt["published"], false);
+            }
+        }
+        assert_eq!(load().questions.len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_partial_and_full_share_one_summary_and_recheck_all_targets() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for drift in [false, true] {
+            let (_dir, w) = fixture();
+            let brd = "04_Requirements/BRD-PILOT.md";
+            let plan = "09_Operations/PLAN-PILOT.md";
+            let reply =
+                |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+            let done = || fixture_reply(&protocol, "done", vec![]);
+            let ask = json!({"questions":[
+                {"id":"scope","header":"Scope","question":"Pilot and rollout?","affected":[brd,plan]},
+                {"id":"data","header":"Data","question":"What data?","affected":[brd]}
+            ]});
+            let (url, q, _, server) = server(vec![reply("ask_clarification", ask), done()]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let _ = json_chat(&w).arg("Plan pilot").output().await.unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let paths = load().clarification_round.clone();
+            for (path, text) in paths
+                .iter()
+                .zip(["Two courses only. Rollout is open.", "Synthetic data."])
+            {
+                let _ = respond(
+                    &w,
+                    &id,
+                    json!({"action":"text","question":path,"text":text}),
+                )
+                .output()
+                .await
+                .unwrap();
+            }
+            let a = chat_receipts(&load()).pop().unwrap()["answers"].clone();
+            let unresolved = json!([{"question_ref":a["scope"]["question_ref"],"scope":"Rollout"}]);
+            let summary = "Rehearse two courses with synthetic data.";
+            let proposal = json!({"title":"Pilot","decisions":[{"kind":"decision","scope":"Pilot","conclusion":summary,"affected":[plan,brd],"answer_refs":[a["scope"]["answer_ref"],a["data"]["answer_ref"]]}],"unresolved":unresolved});
+            q.lock()
+                .unwrap()
+                .extend([reply("propose_decision", proposal), done()]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Review"])
+                .output()
+                .await
+                .unwrap();
+            let preview = load().confirmation_text().unwrap().to_owned();
+            if drift {
+                atomic_write(&w.path(plan).unwrap(), b"New after preview").unwrap();
+            }
+            let _ = respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap();
+            let s = load();
+            let receipt = chat_receipts(&s).pop().unwrap();
+            assert_eq!(
+                workspace::parse_note(&w.read(&paths[0]).unwrap())
+                    .unwrap()
+                    .0["workflow_status"],
+                "open"
+            );
+            if drift {
+                assert_eq!(receipt["status"], "rejected", "{receipt}");
+                assert_eq!(s.questions.len(), 2);
+            } else {
+                assert_eq!(receipt["status"], "published", "{receipt}");
+                assert_eq!(receipt["affected_documents"], json!([brd, plan]));
+                assert_eq!(receipt["unresolved_questions"], unresolved);
+                let asset = w
+                    .read(receipt["document"]["path"].as_str().unwrap())
+                    .unwrap();
+                assert!(preview.ends_with(&asset));
+                assert_eq!(asset.matches(summary).count(), 1);
+                assert_eq!(s.questions.len(), 3);
+                let receipts = serde_json::to_value(s.clarification_receipts(&w).unwrap()).unwrap();
+                let rows = receipts.as_array().unwrap();
+                assert_eq!(
+                    rows.iter().filter(|r| r["state"] == "published").count(),
+                    2,
+                    "{rows:?}"
+                );
+                assert!(rows.iter().any(|r| {
+                    r["adoption"].as_array().is_some_and(|items| {
+                        items.len() == 2 && items.iter().all(|item| item["state"] != "reflected")
+                    })
+                }));
+            }
+            server.abort();
         }
     }
 }
