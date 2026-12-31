@@ -522,6 +522,7 @@ impl ValidationReport {
         let mut checks = Findings::default();
         let related_records = change_references(&records, &doc, &mut checks);
         let policy = DraftPolicy {
+            recorded_holds: None,
             delivery_focused: w.delivery_focused()?,
             allow_partial: true,
         };
@@ -1128,34 +1129,46 @@ fn provisional_draft(d: &Document) -> bool {
             && records::positive_version(m).is_ok()
     }
 }
-// A pending reference describes an open dependency, never an answer.
-// New managed drafts retain both the pinned Question and its direct
-// root. Audit the saved lineage without using a session or private answer.
-fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
+// Public provenance and recorded holds identify Questions to check. Only a
+// unique current source pin can satisfy the check. Coordinates are optional.
+fn pending_inventory(
+    records: &Records,
+    d: &Document,
+    recorded: Option<&BTreeSet<String>>,
+) -> Result<bool> {
     let m = &d.metadata;
-    let managed = m.get("evidence_ranges").is_some();
-    if d.kind != "brd"
-        && (!managed
-            || !(crate::grounding::standalone_discussion(m, &d.path)
-                || crate::grounding::design_parent(&d.kind).is_some()))
+    let declared = m.get("pending_decisions").is_some();
+    if !(matches!(d.kind.as_str(), "brd" | "delivery_plan")
+        || crate::grounding::design_parent(&d.kind).is_some())
     {
-        return Ok(m.get("pending_decisions").is_some());
+        return Ok(declared);
+    }
+    let references: BTreeSet<_> = traceability::recorded_paths(m)
+        .chain(recorded.into_iter().flatten().map(String::as_str))
+        .chain(
+            m["evidence_ranges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["path"].as_str()),
+        )
+        .filter(|p| p.starts_with("07_Decisions/"))
+        .collect();
+    let open = records
+        .active
+        .iter()
+        .filter(|q| {
+            q.kind == "question"
+                && q.metadata["workflow_status"] == "open"
+                && q.metadata.get("clarification_schema").is_some()
+                && references.contains(q.path.as_str())
+        })
+        .collect::<Vec<_>>();
+    if open.is_empty() && !declared {
+        return Ok(false);
     }
     let mut parents = Vec::new();
     if d.kind != "brd" {
-        if m.get("pending_decisions").is_none()
-            && !m["sources"].as_array().into_iter().flatten().any(|s| {
-                s["resource"].as_str().is_some_and(|p| {
-                    p.starts_with("07_Decisions/QUESTION-")
-                        && records
-                            .active
-                            .iter()
-                            .any(|q| q.path == p && q.metadata["workflow_status"] == "open")
-                })
-            })
-        {
-            return Ok(false);
-        }
         parents = if d.kind == "delivery_plan" {
             records.targets(m.get("parents"), &["brd"])?
         } else {
@@ -1177,37 +1190,25 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
     }
 
     let mut expected = BTreeMap::new();
-    for pin in m["sources"].as_array().into_iter().flatten() {
-        let Some(path) = pin["resource"]
-            .as_str()
-            .filter(|p| p.starts_with("07_Decisions/"))
-        else {
-            continue;
-        };
-        let Some(q) = records
-            .active
-            .iter()
-            .find(|q| q.path == path && q.kind == "question")
-        else {
-            continue;
-        };
-        if q.metadata["workflow_status"] != "open"
-            || q.metadata.get("clarification_schema").is_none()
-        {
-            continue;
-        }
+    for q in open {
+        let path = &q.path;
         let context = crate::clarification::VerifiedDecisionContext::resolve(records, q)?;
         let Some(root) = context.pending_root(&d.path, &parents)? else {
             continue;
         };
         let id = q.id.as_deref().context("Missing pending Question ID")?;
         ensure!(
-            path == format!("07_Decisions/{id}.md") && pin["sha256"] == q.hash,
+            *path == format!("07_Decisions/{id}.md")
+                && m["sources"].as_array().is_some_and(|pins| {
+                    let mut matching = pins.iter().filter(|pin| pin["resource"] == *path);
+                    matching.next().is_some_and(|pin| pin["sha256"] == q.hash)
+                        && matching.next().is_none()
+                }),
             "Invalid or stale pending Question pin for {id}"
         );
         expected.insert(id, (q, root));
     }
-    if expected.is_empty() && m.get("pending_decisions").is_none() {
+    if expected.is_empty() && !declared {
         return Ok(false);
     }
     let rows = m["pending_decisions"]
@@ -1236,19 +1237,19 @@ fn pending_inventory(records: &Records, d: &Document) -> Result<bool> {
         "Missing pending Questions: {:?}",
         expected.keys()
     );
-    if managed {
-        crate::grounding::audit_holds(records, d, &questions)?;
-    }
+    crate::grounding::audit_holds(records, d, &questions)?;
     Ok(true)
 }
 
 #[derive(Clone, Copy)]
-struct DraftPolicy {
+struct DraftPolicy<'a> {
+    recorded_holds: Option<&'a BTreeSet<String>>,
     delivery_focused: bool,
     allow_partial: bool,
 }
-impl DraftPolicy {
+impl DraftPolicy<'_> {
     const STRICT: Self = Self {
+        recorded_holds: None,
         delivery_focused: false,
         allow_partial: false,
     };
@@ -1266,8 +1267,11 @@ fn inspect_record(
     let delivery_focused = policy.delivery_focused;
     let m = &d.metadata;
     let kind = d.kind.as_str();
-    let pending =
-        findings.check("PENDING_DECISIONS", &d.path, pending_inventory(records, d)) == Some(true);
+    let pending = findings.check(
+        "PENDING_DECISIONS",
+        &d.path,
+        pending_inventory(records, d, policy.recorded_holds),
+    ) == Some(true);
     if pending {
         findings.warn("PENDING_DECISIONS",&d.path,"Dependent claims remain provisional until the referenced decisions are resolved and adopted.");
     }
@@ -1693,6 +1697,7 @@ pub(crate) fn inspect_inventory(
         check_links(&records, d, &mut findings);
     }
     let contexts = glossaries(&records);
+    let recorded = crate::runtime::Session::recorded_holds(&records);
     let focused = language
         .as_ref()
         .is_some_and(|settings| settings["clarification_mode"] == "delivery-focused");
@@ -1730,6 +1735,7 @@ pub(crate) fn inspect_inventory(
             &records,
             ProofUse::Recorded,
             DraftPolicy {
+                recorded_holds: recorded.get(&d.path),
                 delivery_focused: focused,
                 allow_partial: true,
             },
@@ -1939,6 +1945,7 @@ fn inspect_change(
     let focused =
         records.workspace.delivery_focused()? && (!readiness || provisional_draft(candidate));
     let policy = DraftPolicy {
+        recorded_holds: None,
         delivery_focused: focused,
         allow_partial: !readiness || provisional_draft(candidate),
     };

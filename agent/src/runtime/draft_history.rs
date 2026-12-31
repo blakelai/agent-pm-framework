@@ -6,7 +6,7 @@ use super::*;
 use crate::{records, store::CallRecord};
 use continuation::ArchivedSelection;
 use decision_draft::Selection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Source renewals have no ledger row. Distinguish an empty path at
 // confirmation from an old session with no checkpoint at all.
@@ -312,6 +312,88 @@ impl Session {
             }
         }
         Ok(saved)
+    }
+
+    // An available completed receipt can reveal stripped provenance in a
+    // same-version external edit. Return only public Question paths. Never
+    // reconstruct an answer, authorize a write or apply a prior revision.
+    pub(crate) fn recorded_holds(records: &records::Records) -> BTreeMap<String, BTreeSet<String>> {
+        let mut index = BTreeMap::<String, BTreeSet<String>>::new();
+        let open = records
+            .active
+            .iter()
+            .filter(|q| {
+                q.kind == "question"
+                    && q.metadata["workflow_status"] == "open"
+                    && q.metadata.get("clarification_schema").is_some()
+            })
+            .filter_map(|q| {
+                Some((
+                    q.path.as_str(),
+                    (q.metadata["session_id"].as_str()?, q.hash.as_str()),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if open.is_empty() {
+            return index;
+        }
+        let Some(store) = records
+            .workspace
+            .path(".pm-agent/runtime.sqlite3")
+            .ok()
+            .and_then(|p| Store::read_only(&p).ok())
+        else {
+            return index;
+        };
+        for id in open.values().map(|(id, _)| *id).collect::<BTreeSet<_>>() {
+            let Ok(session) = store.load::<Self>(id) else {
+                continue;
+            };
+            if session.id != id || !session.is_chat() {
+                continue;
+            }
+            let Ok(saves) = session.reviewed_saves(&records.workspace) else {
+                continue;
+            };
+            for (path, review) in saves {
+                if review.packet.contract != grounding::Contract::DocumentV2
+                    || review.packet.plan_holds.is_empty()
+                {
+                    continue;
+                }
+                let Some(current) = records
+                    .active
+                    .iter()
+                    .find(|d| d.path == path && d.hash != review.candidate_sha256)
+                else {
+                    continue;
+                };
+                let Ok((prior, _)) = parse_note(&review.packet.candidate) else {
+                    continue;
+                };
+                if prior["id"] != current.metadata["id"]
+                    || prior["type"] != current.kind
+                    || prior["version"] != current.metadata["version"]
+                {
+                    continue;
+                }
+                for source in &review.packet.sources {
+                    if open.get(source.path.as_str()) == Some(&(id, source.sha256.as_str()))
+                        && review
+                            .packet
+                            .plan_holds
+                            .iter()
+                            .any(|h| h.path == source.path)
+                    {
+                        index
+                            .entry(path.clone())
+                            .or_default()
+                            .insert(source.path.clone());
+                    }
+                }
+            }
+        }
+        index
     }
 
     // A later review can have an identical packet but a different judgment.

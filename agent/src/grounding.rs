@@ -101,7 +101,7 @@ impl Source {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlanHold {
     id: String,
-    path: String,
+    pub(crate) path: String,
     scope: String,
     linked_scope_units: Vec<usize>,
     required_classification: Classification,

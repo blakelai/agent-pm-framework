@@ -2288,6 +2288,59 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                     .any(|f| f.file == prd && f.code == "PENDING_DECISIONS" && f.level == "ERROR")
             );
         }
+        // Coordinates may be unknown without losing the Question pin. Exercise
+        // external edits against actual reviewed documents, including descendants.
+        for path in [brd, prd, plan] {
+            let raw = w.read(path).unwrap();
+            let (mut meta, body) = workspace::parse_note(&raw).unwrap();
+            let hold = body.lines().find(|l| l.contains(&paths[0])).unwrap();
+            let audit = |m: &Value, b: &str, expected: &str| {
+                atomic_write(
+                    &w.path(path).unwrap(),
+                    note(m.clone(), b).unwrap().as_bytes(),
+                )
+                .unwrap();
+                let findings = pm_agent::validation::inspect(&w).unwrap();
+                let levels: Vec<_> = findings
+                    .iter()
+                    .filter(|f| f.file == path && f.code == "PENDING_DECISIONS")
+                    .map(|f| f.level)
+                    .collect();
+                assert_eq!(levels, [expected], "{path} {findings:?}");
+            };
+            meta.as_object_mut().unwrap().remove("evidence_ranges");
+            audit(&meta, &body, "WARN");
+            audit(&meta, &body.replace(hold, ""), "ERROR");
+            audit(
+                &meta,
+                &body.replace(hold, &format!("{hold}\n{hold}")),
+                "ERROR",
+            );
+            let mut changed = meta.clone();
+            changed["pending_decisions"][0]["affected_path"] =
+                json!("04_Requirements/BRD-OTHER.md");
+            audit(&changed, &body, "ERROR");
+            meta.as_object_mut().unwrap().remove("pending_decisions");
+            audit(&meta, &body, "ERROR");
+            meta.as_object_mut().unwrap().remove("sources");
+            audit(&meta, &body.replace(hold, ""), "ERROR");
+            meta.as_object_mut().unwrap().remove("evidence_paths");
+            audit(&meta, "# Discussion", "ERROR");
+            // Same path with no recorded proof for this revision is not enough.
+            meta["version"] = json!(90);
+            atomic_write(
+                &w.path(path).unwrap(),
+                note(meta, "# Discussion").unwrap().as_bytes(),
+            )
+            .unwrap();
+            assert!(
+                !pm_agent::validation::inspect(&w)
+                    .unwrap()
+                    .iter()
+                    .any(|f| f.file == path && f.code == "PENDING_DECISIONS")
+            );
+            atomic_write(&w.path(path).unwrap(), raw.as_bytes()).unwrap();
+        }
         let audit = || {
             pm_agent::validation::inspect(&w)
                 .unwrap()
