@@ -243,7 +243,7 @@ pub(crate) fn dependency_graph(
 }
 
 pub fn load(w: &Workspace, request: &Request) -> Result<Snapshot> {
-    records::identifier(&request.id)?;
+    records::lookup_id(&request.id)?;
     from_records(&Records::load(w)?, request)
 }
 
@@ -259,7 +259,7 @@ pub(crate) fn from_records(records: &Records, request: &Request) -> Result<Snaps
             let Some(id) = entry.file_name().to_str().map(String::from) else {
                 continue;
             };
-            if records::identifier(&id).is_err() {
+            if records::lookup_id(&id).is_err() {
                 continue;
             }
             match w.path(&format!("00_Governance/Baselines/{id}/manifest.json")) {

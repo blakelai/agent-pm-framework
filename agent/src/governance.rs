@@ -274,6 +274,7 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
         Command::Sync { repo } => crate::sources::sync(&records, &repo),
         Command::Evidence {
             id,
+            mnemonic,
             claim,
             source,
             locator,
@@ -284,7 +285,13 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
         } => crate::sources::evidence(
             &records,
             crate::sources::Evidence {
-                id: &id,
+                id: &match id {
+                    Some(id) => id,
+                    None => crate::sources::allocate_evidence(
+                        workspace,
+                        mnemonic.as_deref().context("Missing mnemonic")?,
+                    )?,
+                },
                 claim: &claim,
                 source: source.as_deref(),
                 locator: locator.as_deref(),
@@ -331,7 +338,7 @@ fn execute(workspace: &Workspace, command: Command) -> Result<Value> {
             } else {
                 Target::Impact
             };
-            records::identifier(&id)?;
+            records::lookup_id(&id)?;
             let snapshot = inspection::from_records(&records, &Request { id, target })?;
             if let Some(error) = &snapshot.comparison_error {
                 anyhow::bail!("Comparison unavailable: {error}");

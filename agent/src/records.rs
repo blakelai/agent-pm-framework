@@ -58,6 +58,15 @@ pub fn identifier(id: &str) -> Result<()> {
     );
     Ok(())
 }
+/// Only lookup accepts a full repository ID with an 80-byte bare key.
+pub(crate) fn lookup_id(id: &str) -> Result<()> {
+    if id.len() > 80
+        && let Some(key) = id.strip_prefix("REPO-")
+    {
+        return identifier(key);
+    }
+    identifier(id)
+}
 pub fn link(d: &Document) -> String {
     format!("[[{}]]", d.path.strip_suffix(".md").unwrap_or(&d.path))
 }

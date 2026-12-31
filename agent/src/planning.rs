@@ -1065,7 +1065,10 @@ fn run_at(workspace: &Workspace, now: chrono::DateTime<Utc>) -> Result<Value> {
     let generated_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
     let dest = workspace.path(REPORT)?;
     let previous = read_report(&dest)?;
-    let inputs = match PinnedInputs::capture(workspace) {
+    let inputs = match workspace
+        .check_document_id("REPORT-PLAN", Some(REPORT))
+        .and_then(|_| PinnedInputs::capture(workspace))
+    {
         Ok(p) => p,
         Err(error) => {
             // Locale problems are hard failures as before. Without a safe

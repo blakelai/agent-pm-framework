@@ -275,6 +275,43 @@ impl Workspace {
         );
         fs::read_to_string(&path).with_context(|| format!("Cannot read UTF-8 text\nPath: {}\nRequest a reviewed extraction for binary source material, or restore the correct text file.", path.display()))
     }
+    /// Use the same Vault inventory for new native records and authored drafts.
+    /// Only a revision can reserve the identity already at its own path.
+    pub(crate) fn document_ids_except(
+        &self,
+        revision: Option<&str>,
+    ) -> Result<std::collections::HashSet<String>> {
+        let mut ids = std::collections::HashSet::new();
+        self.visit_documents(crate::records::MANAGED, |path, _| {
+            if revision == Some(path.as_str()) {
+                return Ok(());
+            }
+            // Preserve the flat record parser's ID semantics (including numeric-looking
+            // strings). Identifiable invalid notes still reserve their YAML identity.
+            let id = if crate::records::MANAGED
+                .iter()
+                .any(|root| Path::new(&path).starts_with(root))
+            {
+                crate::records::read(self, &path)
+                    .or_else(|_| self.load_document(path))?
+                    .id
+            } else {
+                self.load_document(path)?.id
+            };
+            ids.extend(id);
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
+    pub(crate) fn check_document_id(&self, id: &str, revision: Option<&str>) -> Result<()> {
+        ensure!(
+            !self.document_ids_except(revision)?.contains(id),
+            "Duplicate document ID: {id}"
+        );
+        Ok(())
+    }
+
     pub fn documents(&self) -> Result<Vec<Document>> {
         let mut documents = vec![];
         self.visit_documents(&[], |path, _| {
@@ -598,13 +635,7 @@ impl Workspace {
             );
         }
         let id = m["id"].as_str().unwrap();
-        ensure!(
-            !self
-                .documents()?
-                .iter()
-                .any(|d| d.path != relative && d.id.as_deref() == Some(id)),
-            "Duplicate document ID: {id}"
-        );
+        self.check_document_id(id, Some(relative))?;
         let mut body = body;
         ensure!(
             m.get("capacity_observation").is_none() || m["capacity_source"].is_string(),

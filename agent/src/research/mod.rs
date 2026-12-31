@@ -204,13 +204,7 @@ pub fn record(w: &Workspace, plan: &Plan, finding: &Finding) -> Result<Value> {
             "Evidence ID already used. Choose a new ID for a changed finding"
         );
     } else {
-        ensure!(
-            !Records::load(w)?
-                .active
-                .iter()
-                .any(|d| d.id.as_ref() == Some(&plan.id)),
-            "Duplicate research ID"
-        );
+        w.check_document_id(&plan.id, None)?;
         atomic_create(&dest, content.as_bytes())?;
     }
     Ok(

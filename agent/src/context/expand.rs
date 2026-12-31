@@ -40,16 +40,13 @@ pub(super) fn expand(records: &Documents<'_>, opts: &Lookup, expected: &str) -> 
         let (snap, file) = relative
             .split_once("/files/")
             .context("Expected a snapshot file")?;
-        records::identifier(snap)?;
-        let meta: Value =
-            serde_json::from_str(&w.read(&format!("03_Systems/Snapshots/{snap}/manifest.json"))?)?;
-        let repo = records::string(&meta, "repo_id")?;
+        let repo = sources::snapshot_repository(snap)?;
         let registration = records.by_id(&format!("REPO-{repo}"))?;
         ensure!(
             registration.kind == "repository" && registration.metadata["repo_id"] == repo,
             "Unknown repository"
         );
-        let manifest = sources::manifest_index(w, &repo, snap)?;
+        let manifest = sources::manifest_index(w, repo, snap)?;
         let pin = manifest["files"]
             .get(file)
             .context("File outside captured scope")?;

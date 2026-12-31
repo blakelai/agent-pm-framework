@@ -78,10 +78,19 @@ pub(super) async fn search(w: &Workspace, a: &Value) -> Result<Value> {
         } else {
             item["snippet"] = item["excerpt"].clone();
         }
+        if let (Some(snap), Some(path)) = (item["snapshot_id"].as_str(), item["path"].as_str())
+            && let Some(relative) =
+                path.strip_prefix(&format!("03_Systems/Snapshots/{snap}/files/"))
+        {
+            item["source_path"] = json!(relative);
+        }
         if item["kind"].is_null() {
             item["kind"] = item["type"].clone();
         }
-        if item["sha256"].is_string() {
+        if name == "list_source_files" && item["sha256"].is_null() {
+            item["sha256"] = json!(hash(w.read(tools::string(item, "path")?)?.as_bytes()));
+        }
+        if item["sha256"].is_string() && item["can_read_document"] != false {
             item["locator"] = json!({"path":item["path"],"sha256":item["sha256"]});
         }
     }

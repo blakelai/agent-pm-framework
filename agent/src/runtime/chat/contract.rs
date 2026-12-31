@@ -36,7 +36,12 @@ fn operations() -> Vec<(String, Vec<clap::Arg>)> {
             (
                 op.name.into(),
                 cli.find_subcommand(op.name)
-                    .map(|cmd| cmd.get_arguments().cloned().collect())
+                    .map(|cmd| {
+                        cmd.get_arguments()
+                            .filter(|arg| !(op.name == "evidence" && arg.get_id() == "id"))
+                            .cloned()
+                            .collect()
+                    })
                     .unwrap_or_default(),
             )
         })
@@ -60,12 +65,30 @@ fn pm() -> ToolSpec {
                     required.push(key)
                 }
                 fields[key] = match arg.get_action() {
+                    _ if key == "mnemonic" => json!({"type":"string","pattern":crate::sources::MNEMONIC_PATTERN,"maxLength":crate::sources::MNEMONIC_MAX,"not":{"pattern":"^EVD-"}}),
+                    _ if matches!(key, "start" | "end") => json!({"type":"integer","minimum":1}),
                     clap::ArgAction::SetTrue => json!({"type":"boolean"}),
                     clap::ArgAction::Append => list(text()),
                     _ => text(),
                 };
             }
-            json!({"properties":{"command":{"const":name},"args":object(fields,&required)}})
+            let mut shape = object(fields, &required);
+            if name == "evidence" {
+                // Only the operator can select an existing CLI naming convention.
+                // Each locator is complete, with no ignored fields from the other form.
+                let variants = [["source","locator"].as_slice(), &["repo","path","start","end"]]
+                    .map(|basis| {
+                        let mut keys = vec!["mnemonic","claim"];
+                        keys.extend_from_slice(basis);
+                        let mut fields=shape["properties"].clone();
+                        fields.as_object_mut().unwrap().retain(|key,_|keys.contains(&key.as_str()));
+                        object(fields,&keys)
+                    });
+                shape=json!({"oneOf":variants});
+            } else if name=="inspect" {
+                shape["not"]=json!({"required":["baseline","source"],"properties":{"source":{"const":true}}});
+            }
+            json!({"properties":{"command":{"const":name},"args":shape}})
         })
         .collect::<Vec<_>>();
     spec.parameters["oneOf"] = json!(variants);
@@ -93,7 +116,9 @@ pub(in crate::runtime) fn native_args(a: &Value) -> Result<Value> {
             if let Some(flag) = arg.get_long() {
                 argv.push(format!("--{flag}"))
             }
-            if item != true {
+            if let Some(n) = item.as_u64() {
+                argv.push(n.to_string());
+            } else if item != true {
                 let raw = item.as_str().context("Expected string")?;
                 ensure!(!raw.starts_with('-'), "Unexpected option");
                 argv.push(raw.to_string());
@@ -110,6 +135,29 @@ pub(in crate::runtime) fn native_args(a: &Value) -> Result<Value> {
     }
     Ok(json!({"command":command,"args":argv}))
 }
+fn search() -> ToolSpec {
+    let mut spec = tools::spec(
+        "search",
+        tool_text!(chat.search),
+        json!({"query":{"type":"string"},"scope":{"type":"string"},"filters":{"type":"object"},"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":text()}),
+        &["query", "scope"],
+    );
+    let documents = object(json!({"kind":text(),"context":text()}), &[]);
+    let context = object(json!({"repo":text(),"context":text()}), &[]);
+    let source = object(json!({"source_id":text()}), &["source_id"]);
+    let snapshot = object(
+        json!({"source_id":{"type":"string","pattern":"^REPO-[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"},"snapshot_id":text()}),
+        &["source_id", "snapshot_id"],
+    );
+    spec.parameters["oneOf"] = json!([
+        {"properties":{"scope":{"enum":["current","history","runs"]},"filters":documents}},
+        {"properties":{"scope":{"enum":["repository","openwiki"]},"query":text(),"filters":context}},
+        {"properties":{"scope":{"const":"source"},"query":{"const":""},"filters":object(json!({}),&[])}},
+        {"required":["filters"],"properties":{"scope":{"const":"source"},"filters":{"oneOf":[source,snapshot]}}}
+    ]);
+    spec
+}
+
 impl State {
     pub(in crate::runtime) fn specs(&self) -> Vec<ToolSpec> {
         let line = json!({"type":"integer","minimum":1});
@@ -138,12 +186,7 @@ impl State {
             &["source_ref", "start_line", "end_line"],
         );
         vec![
-            tools::spec(
-                "search",
-                tool_text!(chat.search),
-                json!({"query":{"type":"string"},"scope":{"enum":["current","history","runs","source","repository","openwiki"]},"filters":object(json!({"kind":text(),"source_id":text(),"snapshot_id":text(),"repo":text(),"context":text()}),&[]),"limit":{"type":"integer","minimum":1,"maximum":100},"cursor":text()}),
-                &["query", "scope"],
-            ),
+            search(),
             tools::spec(
                 "read",
                 tool_text!(chat.read),

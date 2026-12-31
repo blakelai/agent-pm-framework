@@ -285,7 +285,7 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
         return Ok(page(r.active.iter().filter(|d|matches!(d.kind.as_str(),"source"|"repository"))
             .map(|d|json!({"id":d.id,"kind":d.kind,"path":d.path,"title":d.title,"latest_snapshot":d.metadata.get("latest_snapshot"),"content_read":false})).collect(),offset as usize,limit as usize,"sources"));
     };
-    records::identifier(id)?;
+    records::lookup_id(id)?;
     let d = r.by_id(id)?;
     let mut files = vec![];
     let mut problems = vec![];

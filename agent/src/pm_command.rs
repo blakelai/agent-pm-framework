@@ -159,21 +159,23 @@ pm_commands! {
         repo: String,
     });
     "evidence", msg!(pm_command.capture_source_evidence), None => Governance(Evidence {
-        #[arg(long)]
-        id: String,
+        #[arg(long, required_unless_present="mnemonic", conflicts_with="mnemonic")]
+        id: Option<String>,
+        #[arg(long, value_parser = crate::sources::mnemonic)]
+        mnemonic: Option<String>,
         #[arg(long)]
         claim: String,
-        #[arg(long, required_unless_present = "repo", conflicts_with = "repo")]
+        #[arg(long, required_unless_present = "repo", conflicts_with = "repo", requires="locator")]
         source: Option<String>,
-        #[arg(long)]
+        #[arg(long, requires="source")]
         locator: Option<String>,
-        #[arg(long, required_unless_present = "source")]
+        #[arg(long, required_unless_present = "source", requires_all=["path","start","end"])]
         repo: Option<String>,
-        #[arg(long)]
+        #[arg(long, requires="repo")]
         path: Option<String>,
-        #[arg(long)]
+        #[arg(long, requires="repo")]
         start: Option<usize>,
-        #[arg(long)]
+        #[arg(long, requires="repo")]
         end: Option<usize>,
     });
     "prepare", msg!(pm_command.prepare_an_unexecuted_work_packet), None => Governance(Prepare {

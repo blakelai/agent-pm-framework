@@ -187,6 +187,24 @@ pub(crate) fn citation_digest(w: &Workspace, path: &str) -> Result<String> {
     Ok(hash(w.read(path)?.as_bytes()))
 }
 
+fn verify_source(w: &Workspace, d: &crate::workspace::Document, sha: &str) -> Result<()> {
+    let id = format!("SRC-{}", &sha[..16]);
+    ensure!(
+        d.kind == "source"
+            && d.id.as_deref() == Some(&id)
+            && d.path == format!("01_Sources/Notes/{id}.md")
+            && d.metadata["sha256"] == sha,
+        "Unexpected source identity"
+    );
+    let asset = string(&d.metadata, "asset")?;
+    ensure!(
+        asset.starts_with("01_Sources/Assets/")
+            && hash(&bytes(&w.path(&asset)?, 50_000_000)?) == sha,
+        "Existing source asset hash mismatch"
+    );
+    Ok(())
+}
+
 fn ingest_asset(
     workspace: &Workspace,
     catalog: &Catalog,
@@ -198,27 +216,21 @@ fn ingest_asset(
     let id = format!("SRC-{}", &sha[..16]);
     let target = format!("01_Sources/Notes/{id}.md");
     let target_path = workspace.path(&target)?;
-    if target_path.exists() {
-        let old = records::read(workspace, &target)?;
-        ensure!(
-            old.kind == "source" && old.metadata["sha256"] == sha,
-            "Source ID collision or invalid existing source"
-        );
-        let asset = string(&old.metadata, "asset")?;
-        ensure!(
-            asset.starts_with("01_Sources/Assets/"),
-            "Source asset outside Assets"
-        );
-        ensure!(
-            hash(&bytes(&workspace.path(&asset)?, 50_000_000)?) == sha,
-            "Existing source asset hash mismatch"
-        );
-        return Ok(target);
-    }
     let ext = match origin {
         AssetOrigin::Original(file) => extraction::extension(file),
         AssetOrigin::NormalizedPng { .. } => "png".into(),
     };
+    workspace.check_document_id(&id, Some(&target))?;
+    if target_path.exists() {
+        let old = records::read(workspace, &target)?;
+        verify_source(workspace, &old, &sha)?;
+        let asset = string(&old.metadata, "asset")?;
+        ensure!(
+            extraction::extension(Path::new(&asset)) == ext,
+            "Identical bytes already registered with a different file format: {target}"
+        );
+        return Ok(target);
+    }
     let asset = format!(
         "01_Sources/Assets/{sha}{}",
         if ext.is_empty() {
@@ -324,6 +336,7 @@ pub fn add_repo(
         .to_str()
         .context("Repository path must be UTF-8")?;
     let stored = if stored.is_empty() { "." } else { stored };
+    workspace.check_document_id(&format!("REPO-{id}"), None)?;
     let target = format!("03_Systems/Repositories/REPO-{id}.md");
     let body = format!(
         "# {}\n\n{}",
@@ -516,18 +529,27 @@ pub(crate) fn changed_capture_files(
     Ok(changed)
 }
 
+pub(crate) fn snapshot_repository(snapshot: &str) -> Result<&str> {
+    let (repo_id, suffix) = snapshot
+        .strip_prefix("SNAP-")
+        .and_then(|s| s.rsplit_once('-'))
+        .context("Invalid snapshot ID")?;
+    records::identifier(repo_id)?;
+    ensure!(
+        suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid snapshot fingerprint"
+    );
+    Ok(repo_id)
+}
+
 pub(crate) fn manifest_index(
     workspace: &Workspace,
     repo_id: &str,
     snapshot: &str,
 ) -> Result<Value> {
-    records::identifier(repo_id)?;
-    let suffix = snapshot
-        .strip_prefix(&format!("SNAP-{repo_id}-"))
-        .context("Invalid snapshot ID")?;
     ensure!(
-        suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()),
-        "Invalid snapshot fingerprint"
+        snapshot_repository(snapshot)? == repo_id,
+        "Invalid snapshot ID"
     );
     let base = format!("03_Systems/Snapshots/{snapshot}");
     let m: Value = serde_json::from_slice(&bytes(
@@ -722,6 +744,38 @@ pub(crate) fn capture_lines(text: &str) -> impl Iterator<Item = &str> {
     ])
 }
 
+pub(crate) const MNEMONIC_PATTERN: &str = "^[A-Z0-9]+(-[A-Z0-9]+)*$";
+pub(crate) const MNEMONIC_MAX: usize = 60;
+
+pub(crate) fn mnemonic(raw: &str) -> Result<String, String> {
+    if raw.len() > MNEMONIC_MAX
+        || raw.starts_with("EVD-")
+        || !regex::Regex::new(MNEMONIC_PATTERN).unwrap().is_match(raw)
+    {
+        return Err("Use a short uppercase mnemonic such as BOOK-PRINT-NEED, without EVD-".into());
+    }
+    Ok(raw.to_owned())
+}
+
+pub(crate) fn allocate_evidence(w: &Workspace, mnemonic: &str) -> Result<String> {
+    let ids = w.document_ids_except(None)?;
+    for n in 1..=u32::MAX {
+        let id = if n == 1 {
+            format!("EVD-{mnemonic}")
+        } else {
+            format!("EVD-{mnemonic}-{n:02}")
+        };
+        if !ids.contains(&id)
+            && !w
+                .path(&format!("01_Sources/Evidence/{id}.md"))?
+                .try_exists()?
+        {
+            return Ok(id);
+        }
+    }
+    bail!("Evidence ID space exhausted")
+}
+
 pub struct Evidence<'a> {
     pub id: &'a str,
     pub claim: &'a str,
@@ -735,11 +789,27 @@ pub struct Evidence<'a> {
 pub fn evidence(records: &Records, input: Evidence<'_>) -> Result<Value> {
     records::identifier(input.id)?;
     ensure!(
+        matches!(
+            (
+                input.source,
+                input.locator,
+                input.repo,
+                input.path,
+                input.start,
+                input.end
+            ),
+            (Some(_), Some(_), None, None, None, None)
+                | (None, None, Some(_), Some(_), Some(_), Some(_))
+        ),
+        "Provide either source and locator or repo, path, start and end"
+    );
+    ensure!(
         !input.claim.trim().is_empty(),
         "Evidence claim must be provided"
     );
     let workspace = &records.workspace;
     let catalog = Catalog::load(workspace)?;
+    workspace.check_document_id(input.id, None)?;
     let target = format!("01_Sources/Evidence/{}.md", input.id);
     let target_path = workspace.path(&target)?;
     ensure!(
@@ -846,5 +916,8 @@ pub fn evidence(records: &Records, input: Evidence<'_>) -> Result<Value> {
         catalog.text("excerpt")?
     );
     create(&target_path, note(meta, &body)?.as_bytes())?;
-    saved(workspace, &target)
+    let mut receipt = saved(workspace, &target)?;
+    receipt["id"] = json!(input.id);
+    receipt["locator"] = json!({"path":target,"sha256":receipt["report"]["sha256"]});
+    Ok(receipt)
 }

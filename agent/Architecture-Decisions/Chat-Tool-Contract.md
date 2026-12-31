@@ -24,6 +24,8 @@ Examples pair a request with a result. Paths and handles illustrate values suppl
 `{"status":"ok","items":[{"id":"BRD-1","kind":"BRD","path":"BRD-1.md","title":"Print","snippet":"..."}],"next_cursor":null}`.
 Discover current documents, history, sources, authorized repository files and OpenWiki. Continue with cursor and unchanged query. Return typed locators for sources. Empty items succeeds. Snippets confer no evidence. Require exact selection on ambiguity.
 
+Document filters are kind and context. Repository and OpenWiki filters are repo (bare key) and context. For source discovery use an empty query, then select source_id and an optional path prefix in query. Only a registered REPO- source accepts snapshot_id. Pass the returned item.locator directly as read.target. A locator contains the exact Vault path and SHA-256. A repository source_path is relative to its capture and is for pm evidence, never a substitute for the read locator. Binary originals that need an extraction have no text locator.
+
 ### read
 
 `{"target":"BRD-1","start_line":10,"end_line":12}` →
@@ -76,6 +78,29 @@ Estimates retain their narrower contract. Bind one PBI revision, the question wi
 Expose only `intake` for Inbox processing, `evidence` for source capture, `validate`, `coverage`, `plan`, `trace`, `impact`, `status`, `delivery`, `questions`, `materials`, `inspect` and `fingerprint` for checks, reports and forecasts. The same positive list controls schema and dispatch. New commands default to operator-only. Keep repository registration and sync, external imports, settings, exports, preparation, execution and baseline authority with the operator. Configured MCP tools cannot replace built-ins.
 
 A completed audit can fail validation. Derive operation-specific argument and permission checks from the native registry. Preserve separate rights for reports, imports, settings and export. Never accept shell commands. Keep direct /pm and distinguish computed plan from commitment.
+
+### Record identity and replay
+
+`{"command":"evidence","args":{"mnemonic":"BOOK-PRINT-NEED","source":"SRC-17","locator":"page 3","claim":"Print receipts."}}` →
+`{"status":"completed","result":{"exit_code":0,"id":"EVD-BOOK-PRINT-NEED","locator":{"path":"01_Sources/Evidence/EVD-BOOK-PRINT-NEED.md","sha256":"…"}}}`.
+
+Use either a material source ID and locator or a bare repository key, relative path and positive integer start and end lines. The capture operation assigns the ID under the Vault writer lock. A mnemonic contains 1–60 uppercase ASCII letters, digits and separating hyphens, without the EVD- prefix. Use the unsuffixed ID when available, then -02, -03 and so on. Reserve occupied IDs even at different paths, and never overwrite an existing destination. Direct CLI --id remains available to existing scripts with the same ownership check. Ordinary Chat cannot choose a full Evidence ID, including via a new draft.
+
+The source locator describes where a claim came from. Multiple claims may cite the same place. Only a persisted session execution identifies a replay. Return its recorded result even when a later allocation would differ. After an interrupted dispatch without a receipt, reconcile before proceeding. A new call or a new CLI invocation is a new operation. Existing valid record names, source digests, repository keys, baseline identities and links stay intact.
+
+### Identity checks by entry point
+
+Use a disposable Vault. These examples describe attempts to make two records own one ID.
+
+| Entry point | Reproduction and boundary |
+| --- | --- |
+| Native evidence in `sources.rs` and `pm_command.rs` | Supply an existing SRC ID as --id, or move an Evidence note and repeat its --id. Both fail. With a mnemonic the allocator skips a cross-folder owner and an occupied destination. |
+| Ingest and Inbox in `sources.rs` and `sources/inbox.rs` | Move a source note then reimport its bytes, or change only the ID at the original path. Both fail before reuse. A matching canonical note, asset digest and format retain the content-derived ID. Inbox also checks its receipt and extraction. |
+| Registration and sync in `sources.rs` | Preoccupy REPO-demo and register demo. Registration fails. Sync revises the registered owner, with snapshot membership checked by `manifest_index`. Look up the full generated ID even for an 80-byte bare key. |
+| Drafts in `workspace.rs` and `runtime/chat/draft.rs` | Copy the ID into another draft or change it during revision. Both fail. An ordinary Chat draft cannot create an Evidence record in another folder. Structured editing in `validation.rs` checks active and identifiable invalid records. |
+| Legacy research in `research/mod.rs` | Occupy its ID at a different path. New materialization fails. Existing identical bytes can be reused. This tool is outside ordinary Chat. |
+| Forecast in `planning.rs` | Occupy REPORT-PLAN at another path. Calculation cannot publish a second owner. Reports under 90_Agent in `records.rs` are generated views outside the managed record index, with fixed output paths. |
+| Other identifiers | Baseline folders in `baselines.rs`, scenario files in `scenarios.rs`, Question and publication records in `runtime/chat/interaction.rs` and `runtime/grilling.rs` retain their own identity and recovery rules. Trace, inspection, materials and coverage consume existing record identities. A checklist or local question key cannot allocate a Vault record. |
 
 ## Interaction and recovery
 

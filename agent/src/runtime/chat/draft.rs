@@ -29,6 +29,15 @@ impl Session {
             Some(&base.sha256)
         };
         let (mut meta, body) = parse_note(tools::string(wire, "content")?)?;
+        if expected.is_none() {
+            ensure!(
+                !matches!(
+                    meta["type"].as_str(),
+                    Some("source" | "repository" | "evidence")
+                ) && !meta["id"].as_str().is_some_and(|id| id.starts_with("EVD-")),
+                "Use pm intake for sources, operator registration for repositories or pm evidence with a mnemonic for new evidence"
+            );
+        }
         for k in [
             "version",
             "approved",

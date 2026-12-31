@@ -2417,3 +2417,221 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
         }
     }
 }
+
+#[tokio::test]
+async fn ordinary_chat_evidence_identity_is_not_a_source_or_operation() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let src = "01_Sources/Assets/request.md";
+        atomic_write(
+            &w.path(src).unwrap(),
+            b"Print receipts and preserve bookings.",
+        )
+        .unwrap();
+        register_fixture_source(&w, src);
+        let legacy = |id: &str| {
+            [
+                "--id",
+                id,
+                "--claim",
+                "Print",
+                "--source",
+                "SRC-REG",
+                "--locator",
+                "line 1",
+            ]
+            .map(String::from)
+        };
+        let bad = tools::run_pm(&w, "evidence", &legacy("SRC-REG"))
+            .await
+            .unwrap();
+        assert_eq!(bad["exit_code"], 2, "{bad}");
+        assert!(!w.path("01_Sources/Evidence/SRC-REG.md").unwrap().exists());
+        let other = "02_Domain/Moved.md";
+        atomic_write(
+            &w.path(other).unwrap(),
+            note(
+                json!({"id":"EVD-BOOK-PRINT-NEED","type":"reference","title":"Existing"}),
+                "Existing",
+            )
+            .unwrap()
+            .as_bytes(),
+        )
+        .unwrap();
+        let captured = capture_handler_evidence(&w).await;
+        let material = json!({"command":"evidence","args":{"mnemonic":"BOOK-PRINT-NEED","source":"SRC-REG","locator":"line 1","claim":"Print receipts."}});
+        let mut second = material.clone();
+        second["args"]["claim"] = json!("Preserve bookings.");
+        let repo = json!({"command":"evidence","args":{"mnemonic":"TEST","repo":"fixture-service","path":"src/handler.rs","start":1,"end":1,"claim":"Returns true."}});
+        let search =
+            json!({"scope":"repository","query":"process","filters":{"repo":"fixture-service"}});
+        let reply = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
+        let done = || fixture_reply(&protocol, "done", vec![]);
+        let (url, q, requests, server) = server(vec![
+            reply("first", "pm", material.clone()),
+            reply("other", "pm", second),
+            reply("repo", "pm", repo.clone()),
+            reply("find", "search", search.clone()),
+            reply("list", "search", json!({"scope":"source","query":""})),
+            done(),
+        ])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        assert!(
+            json_chat(&w)
+                .arg("Capture claims")
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let receipts = chat_receipts(&load());
+        let wire = requests.lock().unwrap()[0].clone();
+        let schema = |name: &str| {
+            wire["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.get("function").unwrap_or(t))
+                .find(|t| t["name"] == name)
+                .unwrap()["parameters"]
+                .clone()
+        };
+        let pm = schema("pm");
+        for valid in [&material, &repo] {
+            tools::validate_arguments(&pm, valid).unwrap();
+        }
+        for (key, val) in [("id", "SRC-REG"), ("mnemonic", "EVD-BOOK"), ("path", "bad")] {
+            let mut bad = material.clone();
+            bad["args"][key] = json!(val);
+            assert!(tools::validate_arguments(&pm, &bad).is_err());
+        }
+        let mut incomplete = repo.clone();
+        incomplete["args"].as_object_mut().unwrap().remove("start");
+        assert!(tools::validate_arguments(&pm, &incomplete).is_err());
+        let mut invalid = search.clone();
+        invalid["filters"] = json!({"snapshot_id":"snap"});
+        let find = schema("search");
+        assert!(tools::validate_arguments(&find, &invalid).is_err());
+        let capture = &receipts[3]["items"][0];
+        assert_eq!(capture["source_path"], repo["args"]["path"]);
+        for (scope, filters) in [
+            ("current", json!({"repo":"x"})),
+            ("openwiki", json!({"kind":"x"})),
+            (
+                "source",
+                json!({"source_id":"SRC-REG","snapshot_id":"snap"}),
+            ),
+        ] {
+            assert!(
+                tools::validate_arguments(
+                    &find,
+                    &json!({"scope":scope,"query":"a","filters":filters})
+                )
+                .is_err()
+            );
+        }
+        let mut forbidden = material.clone();
+        forbidden["args"]["id"] = json!("SRC-REG");
+        let mut stale = capture["locator"].clone();
+        stale["sha256"] = json!("0".repeat(64));
+        let files = json!({"scope":"source","query":"src/","filters":{"source_id":"REPO-fixture-service","snapshot_id":capture["snapshot_id"]}});
+        tools::validate_arguments(&find, &files).unwrap();
+        for (i, expected) in [
+            "EVD-BOOK-PRINT-NEED-02",
+            "EVD-BOOK-PRINT-NEED-03",
+            "EVD-TEST-02",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let r = &receipts[i]["result"];
+            assert_eq!(r["id"], *expected, "{r}");
+            assert_eq!(
+                r["locator"]["path"],
+                format!("01_Sources/Evidence/{expected}.md")
+            );
+        }
+        for (i, item) in [&receipts[0]["result"], capture, &receipts[4]["items"][0]]
+            .into_iter()
+            .enumerate()
+        {
+            let args = json!({"target":item["locator"]});
+            tools::validate_arguments(&schema("read"), &args).unwrap();
+            q.lock()
+                .unwrap()
+                .push_back(reply(["evidence", "code", "registered"][i], "read", args));
+        }
+        q.lock().unwrap().extend([
+            reply("files", "search", files),
+            reply("wrong", "search", invalid),
+            reply("forged","pm",forbidden),
+            reply("stale","read",json!({"target":stale})),
+            reply("draft","write_draft",json!({"target":"02_Domain/Bypass.md","base_ref":null,"content":note(json!({"type":"evidence","id":"EVD-X","language":"en","doc_status":"draft","title":"Bypass"}),"# Bypass").unwrap(),"citations":[]})),
+            done(),
+        ]);
+        assert!(
+            json_chat(&w)
+                .args(["--session", &id, "Read exact results"])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let results = chat_receipts(&load());
+        for r in &results[5..8] {
+            assert_eq!(r["status"], "ok", "{r}");
+        }
+        assert_eq!(results[8]["items"][0]["locator"], capture["locator"]);
+        for r in &results[9..13] {
+            assert_eq!(r["status"], "rejected", "{r}");
+        }
+        assert!(
+            results[12].to_string().contains("mnemonic"),
+            "{}",
+            results[12]
+        );
+        assert!(!w.path("02_Domain/Bypass.md").unwrap().exists());
+        assert!(!w.path("01_Sources/Evidence/SRC-REG.md").unwrap().exists());
+        let mut session = load();
+        let original = &store.calls(&id).unwrap()[0];
+        session.pending.push(Call {
+            id: "first".into(),
+            execution_id: Some(original.call_id.clone()),
+            name: "pm".into(),
+            arguments: original.arguments.clone(),
+        });
+        session.status = Status::Running;
+        store.save(&id, &session).unwrap();
+        q.lock().unwrap().push_back(done());
+        let out = json_chat(&w)
+            .args(["--session", &id])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(chat_receipts(&load()).last(), Some(&receipts[0]));
+        assert!(
+            !w.path("01_Sources/Evidence/EVD-BOOK-PRINT-NEED-04.md")
+                .unwrap()
+                .exists()
+        );
+        assert_eq!(
+            tools::run_pm(&w, "coverage", &[]).await.unwrap()["exit_code"],
+            0
+        );
+        assert_eq!(
+            tools::run_pm(&w, "trace", &["SRC-REG".into()])
+                .await
+                .unwrap()["exit_code"],
+            0
+        );
+        drop(captured);
+        server.abort();
+    }
+}
