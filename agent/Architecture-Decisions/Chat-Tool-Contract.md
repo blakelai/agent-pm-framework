@@ -34,6 +34,8 @@ Accept exact ID, path or typed locator. Bound and number physical lines, support
 
 ### write_draft
 
+Use the [shared rules for inclusive endpoints, replay and context readiness](Document-Lifecycle-and-Validation.md#evidence-coordinates-and-replay). An invalid reviewer response with no write returns `review_failed` and the candidate digest. The author may proceed on independent work. Provider failure and unknown effects retain their recovery boundaries.
+
 `{"target":"PRD-1.md","base_ref":null,"content":"<complete Markdown including domain properties>","citations":[{"source_ref":"R1","start_line":10,"end_line":11}]}` →
 `{"status":"saved","document":{"id":"PRD-1","path":"PRD-1.md","version":1,"ref":"R2"},"review":"supported","readiness":"ready","findings":[],"affected_documents":[]}`.
 For revision use the current target read as base_ref. Never cite the target as independent support. Null is for creation only. The application owns hashes, version, approval and reviewer arguments. Resolve inclusive intervals to canonical path, source version, hash and coordinates. Persist reviewed unit-to-range evidence. Legacy unknown coordinates stay unknown. Reordering or rotating handles alone returns unchanged with stale findings visible. Material content or basis changes increment once.

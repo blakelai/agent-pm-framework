@@ -39,6 +39,16 @@ For a BRD with an empty evidence list, preflight returns possible EVD records wh
 
 For a conditional delivery plan based on an existing BRD, keep each outstanding scope visibly separate from its Question link and from supported decisions. A `PLAN_HOLD_SCOPE` result gives the verified scope and path to use before review. In a reviewed packet, `plan_holds` identifies linked candidate units. If the reviewer incorrectly accepts an unresolved scope, the existing single contract repair allowance applies to the same pinned packet.
 
+### Evidence coordinates and replay
+
+For author citations and reviewer evidence the two endpoints denote an inclusive set of one-based physical lines. Prefer ascending wire order. Normalize reversed endpoints against the same immutable source. Check each original quote, digest, length, scope and authority before using it. In one assessment and one source, 19–23 plus 22–26 denotes exactly 19–26. Keep disjoint spans separate. Never use a union to acquire decision authority, satisfy an exact marker or bridge two pinned intervals. Keep valid components when a joint quote would exceed a pin or length limit. Retain the original reviewer response and reproduce the canonical result during replay. A completed historical repair chain still requires its original conflict marker and matching bytes.
+
+An invalid coordinate is a failed review contract. Report the affected coordinates together. One eligible mechanical reassessment can use the existing operation allowance after checking evidence, execution, authorization, steering and remaining budget again. No repairs for transport failures or to overturn a valid verdict. On exhaustion keep the candidate and diagnostic in the private observation. Return a rejected, unapplied result to the author for independent work. Identical repeated submissions remain bounded. A valid revision request goes directly to the author even if the reviewer sent its endpoints in reverse order.
+
+### Domain context readiness
+
+A versioned draft BRD, PRD, requirement or unscheduled proposed PBI can lack a defined context. Both clarification modes expose this as a partial draft and a CONTEXT warning during inventory. Strict validation still counts warnings. Owner checks remain mode-specific. Missing context blocks formal readiness, promotion and checks on required dependencies. A declared context must resolve uniquely, and the author must pin the actual glossary. Invalid list shape, unknown or ambiguous references and unapproved terminology on an approved record remain errors. No placeholder glossary or automatic context selection follows from the diagnostic. Inspect the context map and sources, establish clear domain terms with evidence and ask only when a meaningful ambiguity affects the work.
+
 ## Migration and acceptance matrix
 
 | Routes | Scope | Proof |

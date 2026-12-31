@@ -54,6 +54,7 @@ impl Session {
             ensure!(p.first != 0, "Read the document before citing it");
             let first = item["start_line"].as_u64().context("start_line")?;
             let last = item["end_line"].as_u64().context("end_line")?;
+            let (first, last) = grounding::endpoints(first, last);
             ensure!(
                 p.first <= first && first <= last && last <= p.last,
                 "Citation outside read range {}:{}-{}",
@@ -86,17 +87,20 @@ impl Execution<'_> {
             tools::string(&meta, "id")?.to_owned(),
             tools::string(&meta, "type")?.to_owned(),
         );
-        let (packet, scoped) = match grounding::Packet::prepare(w, &args) {
-            Ok(packet) => (packet, false),
-            Err(error) if grounding::provisional_target(&meta, path) => {
-                let packet = self
-                    .rt
-                    .scoped_packet(self.s, &args, &identity)
-                    .map_err(|e| error.context(e))?;
-                (packet, true)
-            }
-            Err(e) => return Err(e),
+        let prepare = |s: &Session| -> Result<_> {
+            Ok(match grounding::Packet::prepare(w, &args) {
+                Ok(packet) => (packet, false),
+                Err(error) if grounding::provisional_target(&meta, path) => {
+                    let packet = self
+                        .rt
+                        .scoped_packet(s, &args, &identity)
+                        .map_err(|e| error.context(e))?;
+                    (packet, true)
+                }
+                Err(e) => return Err(e),
+            })
         };
+        let (packet, scoped) = prepare(self.s)?;
         let (m, _) = parse_note(&packet.candidate)?;
         ensure!(
             !crate::draft_lifecycle::controlled_status(&m) || m.get("workflow_status").is_none(),
@@ -128,24 +132,52 @@ impl Execution<'_> {
             &packet.candidate,
         )?;
         if !repair {
-            let review = match self
-                .rt
-                .review_draft(
-                    self.s,
-                    self.call,
-                    &packet,
-                    self.events,
-                    self.cancel,
-                    self.steering,
-                )
-                .await
-            {
-                Ok(Some(review)) => review,
-                Ok(None) => return Ok(None),
-                Err(e) => {
-                    return Ok(Some(
-                        json!({"status":"failed","outcome":"not_applied","code":"review_failed","reason":format!("{e:#}")}),
-                    ));
+            let review = loop {
+                match self
+                    .rt
+                    .review_draft(
+                        self.s,
+                        self.call,
+                        &packet,
+                        self.events,
+                        self.cancel,
+                        self.steering,
+                    )
+                    .await
+                {
+                    Ok(Some(review)) => break review,
+                    Ok(None) => return Ok(None),
+                    Err(e) => {
+                        let chain = self.s.review_chain(self.call.local_id())?;
+                        if chain.len() == 1
+                            && grounding::mechanical_repair(&e)
+                            && chain[0].contract_repair.is_some()
+                        {
+                            ensure!(
+                                !self.cancel.is_cancelled(),
+                                "Cancelled before review repair"
+                            );
+                            if self.steering.is_cancelled() {
+                                return Ok(None);
+                            }
+                            let (current, scope) = prepare(self.s)?;
+                            ensure!(
+                                scope == scoped
+                                    && current.fingerprint()? == packet.fingerprint()?,
+                                "Draft or evidence changed before review repair"
+                            );
+                            // review_draft verifies the original wire response, execution, budget
+                            // and live authority again before spending the sole repair allowance.
+                            continue;
+                        }
+                        let invalid = chain.last().is_some_and(|r| {
+                            r.outcome == Some(grounding::ReviewOutcome::InvalidResponse)
+                                && r.response.is_some()
+                        });
+                        return Ok(Some(
+                            json!({"status":if invalid {"rejected"} else {"failed"},"outcome":"not_applied","code":"review_failed","reason":format!("{e:#}"),"target":path,"candidate_sha256":packet.candidate_sha256,"attempts":chain.len()}),
+                        ));
+                    }
                 }
             };
             if !matches!(review.decision, grounding::Decision::Supported) {
@@ -153,23 +185,7 @@ impl Execution<'_> {
                     json!({"status":"rejected","review":review.decision,"findings":review.findings,"question":review.question}),
                 ));
             }
-            for span in review.assessments.iter().flat_map(|u| &u.evidence) {
-                ensure!(
-                    meta["evidence_ranges"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|range| range["path"] == span.path
-                            && span
-                                .start_line
-                                .is_some_and(|n| Some(n as u64) >= range["start_line"].as_u64())
-                            && span
-                                .end_line
-                                .is_some_and(|n| Some(n as u64) <= range["end_line"].as_u64())),
-                    "Reviewer evidence outside cited lines for {}. Read and cite the supporting range.",
-                    span.path
-                );
-            }
+            review.check_ranges(&meta["evidence_ranges"])?;
         }
         self.rt.verify_reviewed_draft(self.s, self.call, &packet)?;
         if self.s.draft_preview.is_none() && self.s.requires_draft_preview(w, &args, &packet)? {

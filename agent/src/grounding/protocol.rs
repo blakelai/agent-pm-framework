@@ -16,8 +16,68 @@ impl std::fmt::Display for AssessmentFields {
 }
 impl std::error::Error for AssessmentFields {}
 
+pub(crate) fn mechanical_repair(error: &anyhow::Error) -> bool {
+    error.is::<AssessmentFields>()
+        || matches!(
+            error.downcast_ref::<Location>(),
+            Some(Location::Lines {
+                mechanical: true,
+                ..
+            })
+        )
+}
+
 pub(crate) fn repairable(error: &anyhow::Error) -> bool {
-    error.is::<ContractConflict>() || error.is::<AssessmentFields>()
+    error.is::<ContractConflict>() || mechanical_repair(error)
+}
+
+// A malformed endpoint can hide other coordinates behind schema validation.
+// Diagnose only an otherwise schema-valid packet. The temporary schema probe
+// never enters the review parser or produces a positive assessment.
+fn malformed_endpoints(
+    packet: &Packet,
+    validator: &jsonschema::Validator,
+    original: &Value,
+) -> Option<anyhow::Error> {
+    let mut probe = original.clone();
+    let mut bad = Vec::new();
+    for (i, a) in probe
+        .get_mut("assessments")?
+        .as_array_mut()?
+        .iter_mut()
+        .enumerate()
+    {
+        for (j, q) in a
+            .get_mut("evidence")?
+            .as_array_mut()?
+            .iter_mut()
+            .enumerate()
+        {
+            let obj = q.as_object_mut()?;
+            for key in ["start_line", "end_line"] {
+                if !obj
+                    .get(key)
+                    .is_some_and(|v| v.as_u64().is_some_and(|n| n > 0))
+                {
+                    bad.push((i, j, key));
+                    obj.insert(key.into(), json!(1));
+                }
+            }
+        }
+    }
+    if bad.is_empty() || !validator.is_valid(&probe) {
+        return None;
+    }
+    for &(i, j, key) in &bad {
+        // Zero is never a valid physical row. Include the failing field and
+        // gather all other bad ranges using the same digest and bounds checks.
+        probe["assessments"][i]["evidence"][j][key] = json!(0);
+    }
+    let err = decode_sources(packet, &mut probe, &mut vec![]).err()?;
+    let detail = format!(
+        "Malformed endpoints (assessment index, evidence index, field) {bad:?}. Zero marks an invalid endpoint. {err}"
+    );
+    Some(err.context(ReviewFailure::Citation).context(detail))
 }
 
 // Only an isolated shape defect qualifies. The temporary view can disqualify
@@ -29,6 +89,9 @@ pub(super) fn diagnose(
     format: WireFormat,
 ) -> Option<anyhow::Error> {
     use jsonschema::error::ValidationErrorKind;
+    if let Some(error) = malformed_endpoints(packet, validator, &view) {
+        return Some(error);
+    }
     let meta = parse_note(&packet.candidate).ok()?.0;
     if view["decision"] != "supported"
         || packet.partial_line.is_some()
@@ -216,10 +279,8 @@ pub(super) enum Location {
     Prerequisite,
     Deferred(Vec<usize>),
     Lines {
-        source: usize,
-        start: usize,
-        end: usize,
-        total: usize,
+        issues: Vec<String>,
+        mechanical: bool,
     },
 }
 
@@ -229,7 +290,7 @@ impl std::fmt::Display for Location {
             Self::Prerequisite=>f.write_str("deferred_until must match the exact text of a ready material question in this review. Restate an open prerequisite in the same scope, keep the independent questions, and resubmit the corrected review."),
             Self::Schema(path)=>write!(f,"schema {path}"),
             Self::Deferred(units)=>write!(f,"Explicitly retain the outstanding decision as unknown. Check candidate units {units:?}"),
-            Self::Lines{source,start,end,total}=>write!(f,"Invalid source {source} lines {start}..{end} ({total} lines)"),
+            Self::Lines{issues,..}=>f.write_str(&issues.join("; ")),
         }
     }
 }
@@ -369,6 +430,12 @@ impl Observation {
                 hash(self.response.as_ref()?.to_string().as_bytes())
             ));
         }
+        if error.is::<Location>() && repairable(error) {
+            return Some(format!(
+                "coordinates-v1:{}",
+                hash(self.response.as_ref()?.to_string().as_bytes())
+            ));
+        }
         if error.is::<AssessmentFields>() {
             return Some(format!(
                 "assessment-fields-v1:{}",
@@ -429,7 +496,16 @@ impl Observation {
     /// validation. Only the original wire response can establish eligibility.
     fn verify_repair(&self, packet: &Packet) -> Result<String> {
         let calls = self.saved_calls()?;
-        let error = parse_calls(packet, &calls, self.wire_format)
+        let policy = if self
+            .contract_repair
+            .as_deref()
+            .is_some_and(|m| m.starts_with("partial-overlap-v1:"))
+        {
+            Interpretation::PriorOverlap
+        } else {
+            Interpretation::Current
+        };
+        let error = parse_for(packet, &calls, self.wire_format, policy)
             .err()
             .context("Expected a contradictory review")?;
         ensure!(

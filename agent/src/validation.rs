@@ -427,8 +427,29 @@ fn agent_document(path: &str) -> bool {
         ]
         .contains(&path)
 }
-fn missing_context(m: &Value) -> bool {
-    !truth(&m["contexts"])
+fn context_gap(records: &Records, d: &Document) -> Option<DraftGap> {
+    if d.metadata
+        .get("contexts")
+        .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+    {
+        return None; // Invalid types and declared references use strict validation.
+    }
+    let mut available = records
+        .active
+        .iter()
+        .filter(|doc| doc.kind == "glossary")
+        .filter_map(|doc| doc.metadata["context"].as_str())
+        .filter(|name| name.len() <= 128 && glossary_for(records, name).is_ok_and(|g| g.is_some()))
+        .take(12)
+        .collect::<Vec<_>>();
+    available.sort_unstable();
+    Some(DraftGap {
+        code: "CONTEXT",
+        field: DraftField::Contexts,
+        repair: format!(
+            "Read CONTEXT-MAP.md and inspect project glossary contexts (up to 12): {available:?}. Cite the applicable current glossary and set contexts to its context ID. If absent, draft an evidence-supported glossary from project sources first. Ask only about material ambiguity. Required before promotion."
+        ),
+    })
 }
 
 pub(crate) fn glossary_for<'a>(records: &'a Records, name: &str) -> Result<Option<&'a Document>> {
@@ -489,12 +510,8 @@ pub(crate) fn draft_gaps(records: &Records, d: &Document) -> Vec<DraftGap> {
     if !matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
         return gaps;
     }
-    if missing_context(&d.metadata) {
-        gaps.push(DraftGap {
-            code:"CONTEXT",
-            field:DraftField::Contexts,
-            repair:"Read CONTEXT-MAP.md. Use write_draft to establish a glossary from verified project terminology if absent, then revise contexts with its context ID and cite the glossary. Leave unknown contexts unset until supported.".into(),
-        });
+    if let Some(gap) = context_gap(records, d) {
+        gaps.push(gap);
     }
     if let Err(e) = traceability::evidence_links(records, d) {
         gaps.push(DraftGap {
@@ -986,9 +1003,8 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
     }
 }
 
-/// Only the document's administrative owner can be deferred. A recorded
-/// assignment, readiness or baseline keeps the ordinary ownership requirement.
-fn provisional_ownership_draft(d: &Document) -> bool {
+/// Assignment, readiness or baseline ends provisional treatment.
+fn provisional_draft(d: &Document) -> bool {
     let m = &d.metadata;
     if !m["sprint"].is_null()
         || !m["workflow_status"].is_null()
@@ -1070,15 +1086,28 @@ fn pending_brd(records: &Records, d: &Document) -> Result<bool> {
     Ok(true)
 }
 
+#[derive(Clone, Copy)]
+struct DraftPolicy {
+    delivery_focused: bool,
+    allow_partial: bool,
+}
+impl DraftPolicy {
+    const STRICT: Self = Self {
+        delivery_focused: false,
+        allow_partial: false,
+    };
+}
+
 fn inspect_record(
     records: &Records,
     usage: ProofUse,
-    delivery_focused: bool,
+    policy: DraftPolicy,
     d: &Document,
     language: Option<&str>,
     contexts: &BTreeMap<String, Glossary<'_>>,
     findings: &mut Findings,
 ) {
+    let delivery_focused = policy.delivery_focused;
     let m = &d.metadata;
     let kind = d.kind.as_str();
     let pending = if kind == "brd" {
@@ -1203,23 +1232,26 @@ fn inspect_record(
                 .as_str()
                 .is_none_or(|owner| owner.trim().is_empty())
             {
-                if provisional_ownership_draft(d)
-                    && (m["owner"].is_null() || m["owner"].is_string())
-                {
+                if provisional_draft(d) && (m["owner"].is_null() || m["owner"].is_string()) {
                     findings.warn("DRAFT_OWNER_UNKNOWN", &d.path, "Draft owner is unspecified. Record the actual owner before review, sprint assignment or readiness.");
                 } else {
                     findings.error("OWNERSHIP", &d.path, "Specify the actual owner");
                 }
             }
-            if missing_context(m) {
+        } else if !truth(&m["owner"]) {
+            findings.error("OWNERSHIP", &d.path, "Specify owner and contexts");
+        }
+        if let Some(gap) = context_gap(records, d) {
+            if policy.allow_partial && provisional_draft(d) && records::positive_version(m).is_ok()
+            {
+                findings.warn(gap.code, &d.path, gap.repair);
+            } else {
                 findings.error(
-                    "CONTEXT",
+                    gap.code,
                     &d.path,
                     "Specify the applicable domain contexts using actual project glossary records",
                 );
             }
-        } else if !truth(&m["owner"]) || missing_context(m) {
-            findings.error("OWNERSHIP", &d.path, "Specify owner and contexts");
         }
         let evidence = findings
             .check(
@@ -1544,7 +1576,10 @@ pub(crate) fn inspect_inventory(
         inspect_record(
             &records,
             ProofUse::Recorded,
-            focused,
+            DraftPolicy {
+                delivery_focused: focused,
+                allow_partial: true,
+            },
             d,
             language,
             &contexts,
@@ -1576,7 +1611,7 @@ pub(crate) fn completed_item(records: &Records, item: &Document, usage: ProofUse
     inspect_record(
         records,
         usage,
-        false,
+        DraftPolicy::STRICT,
         item,
         None,
         &glossaries(records),
@@ -1742,8 +1777,12 @@ fn inspect_change(
     readiness: bool,
 ) -> Result<Vec<Finding>> {
     // A formal edit must also retain ownership checks on the records it depends on.
-    let focused = records.workspace.delivery_focused()?
-        && (!readiness || provisional_ownership_draft(candidate));
+    let focused =
+        records.workspace.delivery_focused()? && (!readiness || provisional_draft(candidate));
+    let policy = DraftPolicy {
+        delivery_focused: focused,
+        allow_partial: !readiness || provisional_draft(candidate),
+    };
     records.require_usable(&candidate.path)?;
     let language = crate::locale::language_tag(&records.workspace.language()?)?;
     if let Some(id) = &candidate.id {
@@ -1816,7 +1855,7 @@ fn inspect_change(
             inspect_record(
                 records,
                 ProofUse::Recorded,
-                focused,
+                policy,
                 d,
                 Some(&language),
                 &before_contexts,
@@ -1854,7 +1893,7 @@ fn inspect_change(
         inspect_record(
             records,
             ProofUse::Current,
-            focused,
+            policy,
             candidate,
             Some(&language),
             &contexts,
@@ -1872,7 +1911,7 @@ fn inspect_change(
             inspect_record(
                 records,
                 ProofUse::Recorded,
-                focused,
+                policy,
                 d,
                 Some(&language),
                 &contexts,
@@ -1946,7 +1985,7 @@ pub(crate) fn candidate_findings(
     inspect_record(
         records,
         ProofUse::Current,
-        false,
+        DraftPolicy::STRICT,
         candidate,
         Some(language),
         &contexts,

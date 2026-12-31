@@ -3890,9 +3890,8 @@ async fn classroom_booking(focused: bool) {
     };
     assert_eq!(has("DRAFT_OWNER_UNKNOWN", "WARN"), focused);
     assert_eq!(has("OWNERSHIP", "ERROR"), !focused);
-    if focused {
-        assert!(has("CONTEXT", "ERROR"));
-    }
+    assert!(has("CONTEXT", "WARN"));
+    assert!(!has("CONTEXT", "ERROR"));
     let records = pm_agent::records::Records::load(&w).unwrap();
     let coverage =
         pm_agent::traceability::evidence_for(&records, records.by_id("REQ-SMALL").unwrap())
@@ -10233,21 +10232,21 @@ async fn review_discussion(mode: Discussion, capacity: bool, ordinary: bool, nar
                 assert_ne!(mixed, args);
                 let mut missing = review.clone();
                 missing["assessments"].as_array_mut().unwrap().pop();
-                let mut reversed = missing.clone();
-                reversed["assessments"][1]["evidence"][0] =
-                    json!({"path":src,"start_line":36,"end_line":34});
+                let mut invalid_span = missing.clone();
+                invalid_span["assessments"][1]["evidence"][0] =
+                    json!({"path":src,"start_line":36,"end_line":99999});
                 queue.lock().unwrap().extend([
                     chat("", vec![call(0, "mixed", "write_draft", mixed)]),
                     chat(
                         "",
-                        vec![call(0, "reversed", "submit_grounding_review", reversed)],
+                        vec![call(0, "invalid", "submit_grounding_review", invalid_span)],
                     ),
                     chat(
                         "",
                         vec![call(0, "missing", "submit_grounding_review", missing)],
                     ),
                 ]);
-                for (i, diagnostic) in ["36..34", "Attempts exhausted", "attempts exhausted"]
+                for (i, diagnostic) in ["36..99999", "Attempts exhausted", "attempts exhausted"]
                     .iter()
                     .enumerate()
                 {
@@ -23433,6 +23432,7 @@ async fn native_contract(protocol: Protocol) {
         "wrong",
         "revision",
         "partial",
+        "exact_union",
         "repaired",
         "corrected",
         "decision",
@@ -23489,8 +23489,10 @@ async fn native_contract(protocol: Protocol) {
                     .retain(|_, v| !v.is_null());
             }
         }
-        if matches!(case, "partial" | "repaired") {
-            review["assessments"][1]["evidence"] = json!([span(1, 2), span(2, 3)]);
+        if case == "exact_union" {
+            review["assessments"][1]["evidence"] = json!([span(2, 1), span(2, 3)]);
+        } else if matches!(case, "partial" | "repaired") {
+            review["assessments"][1]["evidence"] = json!([span(1, 8), span(2, 9)]);
         }
         let reply = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
         let mut script = vec![reply("draft", "write_draft", args.clone())];
@@ -23565,7 +23567,7 @@ async fn native_contract(protocol: Protocol) {
         );
         assert_eq!(
             w.path(path).unwrap().exists(),
-            matches!(case, "contained" | "repaired"),
+            matches!(case, "contained" | "exact_union" | "repaired"),
             "{case} {:?} {:?}",
             s.error,
             s.draft_reviews.iter().map(|r| &r.error).collect::<Vec<_>>()
@@ -23610,9 +23612,32 @@ async fn native_contract(protocol: Protocol) {
                 assert_eq!(a[1].evidence[0].quote, facts);
                 assert_eq!(a[2].evidence.len(), 1);
             }
+            "exact_union" => {
+                assert_eq!(s.draft_reviews.len(), 1);
+                let r = &s.draft_reviews[0];
+                let wire: Value = serde_json::from_str(
+                    r.response.as_ref().unwrap()["calls"][0]["arguments"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    wire["assessments"][1]["evidence"],
+                    json!([span(2, 1), span(2, 3)])
+                );
+                let a = &r.review.as_ref().unwrap().assessments;
+                assert_eq!(a[1].evidence.len(), 1);
+                assert_eq!(a[1].evidence[0].quote, facts);
+                assert_eq!(a[2].evidence[0].start_line, Some(3));
+            }
             "partial" | "repaired" => {
+                if case == "partial" {
+                    assert!(s.draft_reviews.iter().all(|r| r.review.is_none()));
+                }
                 assert_eq!(s.draft_reviews.len(), 2);
-                assert!(req[2].to_string().contains("Partial overlap"));
+                for range in ["1..8", "2..9"] {
+                    assert!(req[2].to_string().contains(range));
+                }
             }
             _ => {
                 let wire = req[1].to_string();
@@ -25692,12 +25717,15 @@ async fn isolated_review_diagnostics_and_retry_preflight_are_local() {
    };
         let function = |id: &str, arguments: &str| json!({"index":if id=="one"{0}else{1},"id":id,"function":{"name":"submit_grounding_review","arguments":arguments}});
         let bad = json!({"decision":"supported","checked_sources":[1],"assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading.","evidence":[]},{"unit_id":2,"classification":"supported","rationale":"Direct.","evidence":[{"source_id":1,"start_line":39,"end_line":37}]}],"findings":[],"question":"","body":""});
+        let mut unknown = bad.clone();
+        unknown["assessments"][1]["evidence"][0]["source_id"] = json!(2);
         let one = |value: &str| fixture_reply(&protocol, "", vec![function("one", value)]);
         for (kind, wire) in [
             ("refusal", refusal),
             ("json", one("{private-sentinel")),
             ("schema", one("{}")),
-            ("citation", one(&bad.to_string())),
+            ("citation", one(&unknown.to_string())),
+            ("repairable_lines", one(&bad.to_string())),
             (
                 "multiple_calls",
                 fixture_reply(
@@ -25729,6 +25757,22 @@ async fn isolated_review_diagnostics_and_retry_preflight_are_local() {
             let mut saved: Session = rt.store.load(&s.id).unwrap();
             let terminal =
                 serde_json::to_value(&saved.draft_reviews[0]).unwrap()["terminal"].clone();
+            if kind == "repairable_lines" {
+                assert_eq!(terminal["failure"], "citation");
+                assert_eq!(saved.draft_reviews.len(), 2);
+                assert_eq!(
+                    saved.draft_reviews[0].execution_id,
+                    saved.draft_reviews[1].execution_id
+                );
+                assert!(saved.draft_reviews[0].review.is_none());
+                assert_eq!(saved.status, Status::Completed, "{:?}", saved.error);
+                let wire = requests.lock().unwrap();
+                assert_eq!(wire.len(), 4);
+                assert!(wire[2].to_string().contains("37..39"));
+                assert!(w.path(args["path"].as_str().unwrap()).unwrap().exists());
+                server.abort();
+                continue;
+            }
             assert_eq!(terminal["failure"], kind, "{protocol:?} {:?}", saved.error);
             assert!(!terminal.to_string().contains("private-sentinel"));
             assert_eq!(requests.lock().unwrap().len(), 2);
@@ -26030,4 +26074,86 @@ async fn first_print_revision_keeps_unrelated_reprint_open() {
         assert_eq!(data["coverage"][0]["passed_runs"], json!([]));
         task.abort();
     }
+}
+
+#[test]
+fn review_intervals_preserve_exact_sets_verdict_and_source_identity() {
+    use pm_agent::{
+        grounding::{self, Decision},
+        provider::{Call, Completion},
+    };
+    let (_dir, w) = fixture();
+    let mut args = grounding_args(&w, "Check the measured interval.\nKeep the schedule open.");
+    let original = "01_Sources/Assets/grounding.txt";
+    let alias = "01_Sources/Assets/second.txt";
+    let body = (1..=46)
+        .map(|i| format!("Source row {i}"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let digest = hash(body.as_bytes());
+    for path in [original, alias] {
+        atomic_write(&w.path(path).unwrap(), body.as_bytes()).unwrap();
+    }
+    args["citations"] = json!([{"path":original,"sha256":digest},{"path":alias,"sha256":digest}]);
+    let mut packet = grounding::Packet::prepare(&w, &args).unwrap();
+    let span = |s, l, h| json!({"source_id":s,"start_line":l,"end_line":h});
+    let mut input = json!({"decision":"supported","checked_sources":[1,2],"question":"","body":"","findings":[],
+        "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},
+        {"unit_id":2,"classification":"supported","rationale":"Original","evidence":[span(1,19,23),span(1,22,26),span(2,22,26),span(1,28,28)]},
+        {"unit_id":3,"classification":"supported","rationale":"Separate claim","evidence":[span(1,44,38),span(2,5,3),span(1,40,38),span(1,44,42),span(2,5,3),span(2,24,23),span(2,24,23),span(1,44,38)]}]});
+    let parse = |p: &grounding::Packet, v: &Value| {
+        grounding::parse(
+            p,
+            &Completion {
+                reasoning: String::new(),
+                text: String::new(),
+                calls: vec![Call {
+                    execution_id: None,
+                    id: "review".into(),
+                    name: "submit_grounding_review".into(),
+                    arguments: v.to_string(),
+                }],
+                items: vec![],
+                usage: None,
+            },
+        )
+    };
+    let review = parse(&packet, &input).unwrap();
+    let spans = |i: usize| {
+        review.assessments[i]
+            .evidence
+            .iter()
+            .map(|s| (s.path.as_str(), s.start_line.unwrap(), s.end_line.unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        spans(1),
+        [(original, 19, 26), (alias, 22, 26), (original, 28, 28)]
+    );
+    assert_eq!(
+        spans(2),
+        [(original, 38, 44), (alias, 3, 5), (alias, 23, 24)]
+    );
+    assert_eq!(
+        review.assessments[1].evidence[0].quote,
+        body.lines()
+            .skip(18)
+            .take(8)
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    );
+    input["decision"] = json!("revise_draft");
+    input["assessments"][1]["classification"] = json!("needs_clarification");
+    input["findings"] = json!([{"unit_id":2,"decision_impact":"wording","reason":"Execution has no supporting source."}]);
+    assert!(matches!(
+        parse(&packet, &input).unwrap().decision,
+        Decision::ReviseDraft
+    ));
+    input["assessments"][1]["evidence"] = json!([span(1, 47, 1), span(2, 0, 9), span(2, 50, 4)]);
+    let err = format!("{:#}", parse(&packet, &input).unwrap_err());
+    for s in ["1..47", "0..9", "4..50"] {
+        assert!(err.contains(s), "{err}");
+    }
+    packet.sources[0].content.push('!');
+    assert!(format!("{:#}", parse(&packet, &input).unwrap_err()).contains("digest mismatch"));
 }

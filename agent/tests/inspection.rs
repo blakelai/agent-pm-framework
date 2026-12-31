@@ -2135,3 +2135,74 @@ fn direct_plan_adoption_preserves_approved_content_and_sources() {
             .all(|row| row["state"] == "cycle_or_downstream")
     );
 }
+
+#[test]
+fn context_readiness_distinguishes_missing_from_unusable_and_promoted() {
+    for mode in ["full", "delivery-focused"] {
+        let (_dir, w) = fixture();
+        put(
+            &w,
+            "00_Governance/Settings.md",
+            json!({"type":"project_settings","title":"Settings","language":"en","document_language":"en","agent_language":"en","clarification_mode":mode}),
+            "# Settings",
+        );
+        let path = "04_Requirements/REQ-1.md";
+        let verify = |status: &str, contexts: Value, expected: Option<(&str, &str)>| {
+            put(
+                &w,
+                path,
+                json!({"type":"requirement","id":"REQ-1","owner":"Fixture","title":"Synthetic","language":"en","version":1,"doc_status":status,"contexts":contexts}),
+                "# Scoped draft",
+            );
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+                .arg("--vault")
+                .arg(&w.root)
+                .args(["pm", "validate"])
+                .output()
+                .unwrap();
+            let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let actual: Vec<_> = result["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| {
+                    f["file"] == path
+                        && matches!(
+                            f["code"].as_str(),
+                            Some("CONTEXT" | "GLOSSARY_UNCONFIRMED" | "PROPERTY_TYPE")
+                        )
+                })
+                .map(|f| (f["code"].as_str().unwrap(), f["level"].as_str().unwrap()))
+                .collect();
+            assert_eq!(
+                actual,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{mode} {contexts} {status}"
+            );
+        };
+        let error = Some(("CONTEXT", "ERROR"));
+        verify("draft", json!([]), Some(("CONTEXT", "WARN")));
+        verify("draft", json!([false]), Some(("PROPERTY_TYPE", "ERROR")));
+        verify("approved", json!([]), error);
+        verify("draft", json!(["enrollment"]), error);
+        let glossary = |id: &str, status: &str| {
+            put(
+                &w,
+                &format!("02_Domain/{id}.md"),
+                json!({"type":"glossary","context":"enrollment","id":id,"version":1,"doc_status":status,"title":"Enrollment","language":"en"}),
+                "# Enrollment",
+            )
+        };
+        glossary("LANG-A", "draft");
+        verify("draft", json!(["enrollment"]), None);
+        verify(
+            "approved",
+            json!(["enrollment"]),
+            Some(("GLOSSARY_UNCONFIRMED", "ERROR")),
+        );
+        glossary("LANG-A", "approved");
+        verify("approved", json!(["enrollment"]), None);
+        glossary("LANG-B", "draft");
+        verify("draft", json!(["enrollment"]), error);
+    }
+}

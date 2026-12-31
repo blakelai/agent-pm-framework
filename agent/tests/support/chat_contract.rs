@@ -1577,9 +1577,7 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                     .unwrap()
                     .push_back(reply("submit_grounding_review", review));
             }
-            if mode != "fabricated" {
-                q.lock().unwrap().push_back(done());
-            }
+            q.lock().unwrap().push_back(done());
             let _ = json_chat(&w)
                 .args(["--session", &id, "--preview-drafts", mode])
                 .output()
@@ -2398,6 +2396,13 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                     assert_eq!(result["status"], "saved", "{result}");
                     assert_eq!(result["review"], "supported");
                     assert!(w.read(brd).unwrap().contains(choice));
+                    assert_eq!(result["readiness"], "partial");
+                    assert!(result["findings"].as_array().unwrap().iter().any(|f| {
+                        f["code"] == "CONTEXT"
+                            && f["repair"]
+                                .as_str()
+                                .is_some_and(|r| r.contains("CONTEXT-MAP.md"))
+                    }));
                 } else {
                     assert_eq!(result["status"], "rejected", "{result}");
                     assert!(
@@ -2727,6 +2732,129 @@ async fn ordinary_chat_report_namespace_and_registration_drift() {
             assert!(!w.path("01_Sources/Evidence/EVD-DRIFT.md").unwrap().exists());
             assert_eq!(requests.lock().unwrap().len(), 7);
             server.abort();
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for mode in ["repair", "exhaust", "partition", "merged", "disjoint"] {
+            let (_dir, w) = fixture();
+            let old = grounding_args(&w, "A duration is required.");
+            let path = old["path"].as_str().unwrap();
+            let src = old["citations"][0]["path"].as_str().unwrap();
+            let text = "Select duration.\r\nUse integers.\r\nCheck bounds.";
+            atomic_write(&w.path(src).unwrap(), text.as_bytes()).unwrap();
+            let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, name, name, args)]);
+            let done = || fixture_reply(&protocol, "Done.", vec![]);
+            let (url, q, requests, task) =
+                server(vec![reply("read", json!({"target":src})), done()]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            assert!(
+                json_chat(&w)
+                    .arg("read")
+                    .output()
+                    .await
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let r = chat_receipts(&load())[0]["source_ref"].clone();
+            let cite = |a, b| json!({"source_ref":r,"start_line":a,"end_line":b});
+            let citations = if mode == "partition" {
+                json!([cite(2, 1), cite(2, 3)])
+            } else {
+                json!([cite(3, 1)])
+            };
+            let draft = json!({"target":path,"content":old["content"],"base_ref":null,"citations":citations});
+            let span = |a, b| json!({"path":src,"start_line":a,"end_line":b});
+            let review = |e: Value| {
+                let mut a = assessment_values(old["content"].as_str().unwrap(), src, text);
+                a[1]["evidence"] = e;
+                reply(
+                    "submit_grounding_review",
+                    json!({"decision":"supported","checked_sources":[src],"assessments":a,"findings":[],"question":"","body":""}),
+                )
+            };
+            let bad = || review(json!([span(1, 8), span(2, 9)]));
+            let valid = || {
+                review(if mode == "disjoint" {
+                    json!([span(1, 1), span(3, 3)])
+                } else {
+                    json!([span(2, 1), span(2, 3)])
+                })
+            };
+            q.lock()
+                .unwrap()
+                .push_back(reply("write_draft", draft.clone()));
+            if matches!(mode, "repair" | "exhaust") {
+                q.lock().unwrap().push_back(bad());
+            }
+            q.lock()
+                .unwrap()
+                .push_back(if mode == "exhaust" { bad() } else { valid() });
+            if mode == "exhaust" {
+                q.lock()
+                    .unwrap()
+                    .push_back(reply("pm", json!({"command":"validate","args":{}})));
+            }
+            q.lock().unwrap().push_back(done());
+            let output = json_chat(&w)
+                .args(["--session", &id, "--preview-drafts", "Draft."])
+                .output()
+                .await
+                .unwrap();
+            let s = load();
+            assert_eq!(
+                s.draft_reviews.len(),
+                if matches!(mode, "repair" | "exhaust") {
+                    2
+                } else {
+                    1
+                },
+                "{mode}: {:?}",
+                s.error
+            );
+            assert!(output.status.success(), "{mode}: {:?}", s.error);
+            if mode == "exhaust" {
+                let results = chat_receipts(&s);
+                assert_eq!(results[1]["code"], "review_failed");
+                assert_eq!(results[1]["attempts"], 2);
+                assert_eq!(results[2]["status"], "completed");
+                assert!(!w.path(path).unwrap().exists());
+            } else {
+                let a = &s
+                    .draft_reviews
+                    .last()
+                    .unwrap()
+                    .review
+                    .as_ref()
+                    .unwrap()
+                    .assessments[1];
+                if matches!(mode, "partition" | "disjoint") {
+                    assert_eq!(a.evidence.len(), 2);
+                } else {
+                    assert_eq!(a.evidence.len(), 1);
+                    assert_eq!(a.evidence[0].quote, text);
+                }
+                assert!(s.draft_preview.is_some(), "{mode}: {:?}", s.error);
+                let before = requests.lock().unwrap().len();
+                assert!(
+                    respond(&w, &id, json!({"action":"approve"}))
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert_eq!(requests.lock().unwrap().len(), before + 1);
+                assert!(w.path(path).unwrap().exists());
+            }
+            task.abort();
         }
     }
 }

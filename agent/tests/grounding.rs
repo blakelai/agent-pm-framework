@@ -107,15 +107,45 @@ fn pinned_ranges_preserve_original_bytes_and_legacy_readability() {
     ] {
         assert_eq!(run(valid).unwrap().assessments[1].evidence.len(), 1);
     }
+    // Wire order and partial overlaps change representation only. The open
+    // finding and its requested human decision must survive without a repair.
+    for (spans, lo, expected) in [
+        (
+            json!([span(1, 3), span(3, 4), span(1, 4)]),
+            1,
+            "首行\r\n\r\n“中文”\n尾行",
+        ),
+        (
+            json!([span(1, 3), span(3, 4)]),
+            1,
+            "首行\r\n\r\n“中文”\n尾行",
+        ),
+        (json!([span(4, 3)]), 3, "“中文”\n尾行"),
+    ] {
+        let actual = run(spans).unwrap();
+        assert!(matches!(
+            actual.decision,
+            grounding::Decision::NeedsClarification
+        ));
+        assert_eq!(actual.findings.len(), 1);
+        let spans = &actual.assessments[1].evidence;
+        assert_eq!(spans.len(), 1);
+        assert_eq!(
+            (spans[0].start_line, spans[0].end_line),
+            (Some(lo), Some(4))
+        );
+        assert_eq!(spans[0].quote, expected);
+        assert_eq!(spans[0].sha256.as_ref(), Some(&packet.sources[0].sha256));
+    }
     for bad in [
         json!([span(1, 3), span(2, 2)]),
-        json!([span(1, 3), span(3, 4), span(1, 4)]),
+        json!([span(1, 3), span(3, 5), span(1, 4)]),
         json!(vec![span(1, 1); 17]),
-        json!([span(1, 3), span(3, 4)]),
+        json!([span(1, 3), span(5, 3)]),
         json!([span(2, 2)]),
         json!([span(4, 5)]),
         json!([span(0, 1)]),
-        json!([span(4, 3)]),
+        json!([span(4, 0)]),
         json!([{"source_id":1,"quote":"首行"}]),
     ] {
         assert!(run(bad).is_err());

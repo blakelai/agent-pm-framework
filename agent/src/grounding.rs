@@ -9,7 +9,7 @@ use crate::{
     workspace::{Workspace, hash, parse_note},
 };
 use anyhow::{Context, Result, ensure};
-pub(crate) use protocol::{ReviewStep, repairable};
+pub(crate) use protocol::{ReviewStep, mechanical_repair, repairable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -2172,6 +2172,11 @@ impl std::fmt::Display for RejectedWording {
     }
 }
 impl std::error::Error for RejectedWording {}
+/// Reviewer and author wire coordinates identify two inclusive physical rows.
+pub(crate) fn endpoints<T: Ord>(a: T, b: T) -> (T, T) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
 fn decode_sources(
     packet: &Packet,
     value: &mut Value,
@@ -2208,47 +2213,84 @@ fn decode_sources(
             Ok(line_offsets(&src.content))
         })
         .collect::<Result<Vec<_>>>()?;
+    let mut issues = Vec::new();
+    let mut mechanical = value["decision"] == "supported"
+        && value["question"] == ""
+        && value["body"] == ""
+        && value["decision_impact"].is_null()
+        && value["assessments"].as_array().is_some_and(|rows| {
+            rows.len() == packet.units.len()
+                && rows
+                    .iter()
+                    .map(|r| r["unit_id"].as_u64())
+                    .collect::<BTreeSet<_>>()
+                    == packet.units.iter().map(|u| Some(u.id as u64)).collect()
+        })
+        && bad.is_empty()
+        && packet.plan_holds.is_empty()
+        && packet.partial_line.is_none()
+        && packet.resolved_answers.is_empty()
+        && value["findings"].as_array().is_some_and(Vec::is_empty);
     for a in value["assessments"]
         .as_array_mut()
         .context("Expected assessments")?
     {
         let unit = a["unit_id"].as_u64().context("Missing unit ID")? as usize;
-
+        let supported = a["classification"] == "supported";
+        mechanical &= a
+            .get("applies_decisions")
+            .is_none_or(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
+            && a["classification"] != "needs_clarification";
         for q in a["evidence"].as_array_mut().context("Expected evidence")? {
             let n = q["source_id"].as_u64().context("Invalid quote source")? as usize;
-            let source = packet
-                .sources
-                .get(n - 1)
-                .context("Unknown evidence source_id")?;
-            let start = q["start_line"].as_u64().context("Invalid start_line")? as usize;
-            let end = q["end_line"].as_u64().context("Invalid end_line")? as usize;
+            let (start, end) = endpoints(
+                q["start_line"].as_u64().context("Invalid start_line")? as usize,
+                q["end_line"].as_u64().context("Invalid end_line")? as usize,
+            );
+            let Some(source) = n.checked_sub(1).and_then(|i| packet.sources.get(i)) else {
+                mechanical = false;
+                issues.push(format!(
+                    "unit {unit}: unknown source {n} lines {start}..{end}"
+                ));
+                continue;
+            };
+            mechanical &= !source.requires_decision_span();
             let rows = &offsets[n - 1];
-            ensure!(
-                start > 0 && start <= end && end <= rows.len(),
-                protocol::Location::Lines {
-                    source: n,
-                    start,
-                    end,
-                    total: rows.len()
-                }
-            );
+            if start == 0 || end > rows.len() {
+                mechanical &= supported;
+                issues.push(format!(
+                    "unit {unit}: Invalid source {n} lines {start}..{end} ({} lines)",
+                    rows.len()
+                ));
+                continue;
+            }
             let quote = &source.content[rows[start - 1].start..rows[end - 1].end];
-            ensure!(
-                quote.chars().count() <= 16000,
-                "Empty or oversized evidence in source {n} lines {start}..{end}"
-            );
+            if quote.chars().count() > 16000
+                || quote.trim().is_empty() && (start != end || source.requires_decision_span())
+            {
+                mechanical = false;
+                issues.push(format!(
+                    "unit {unit}: Empty or oversized evidence in source {n} lines {start}..{end}"
+                ));
+                continue;
+            }
             if quote.trim().is_empty() {
-                ensure!(
-                    start == end && !source.requires_decision_span(),
-                    "Empty or oversized evidence in source {n} lines {start}..{end}"
-                );
                 blanks.push((unit, n, start, end));
             }
             q.as_object_mut().unwrap().remove("source_id");
+            q["start_line"] = json!(start);
+            q["end_line"] = json!(end);
             q["quote"] = json!(quote);
             q["sha256"] = json!(source.sha256);
             q["path"] = json!(source.path);
         }
+    }
+    if !issues.is_empty() {
+        return Err(protocol::Location::Lines {
+            issues,
+            mechanical: mechanical && blanks.is_empty(),
+        }
+        .into());
     }
     Ok(bad)
 }
@@ -2485,7 +2527,11 @@ fn deferred_units(
 // Every raw locator has already been resolved against the pinned bytes.
 // Only overlapping pairs need an additional authority check. Context on
 // other units or sources keeps its role under the ordinary review rules.
-fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<ContractConflict>> {
+fn normalize_evidence(
+    packet: &Packet,
+    review: &mut Review,
+    historical: bool,
+) -> Result<Option<ContractConflict>> {
     let mut partial = None;
     for assessment in &mut review.assessments {
         let evidence = &mut assessment.evidence;
@@ -2506,7 +2552,7 @@ fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<Con
                     remove.insert(i);
                 } else if b.start_line >= a.start_line && b.end_line <= a.end_line {
                     remove.insert(j);
-                } else {
+                } else if historical {
                     let source = packet
                         .sources
                         .iter()
@@ -2517,7 +2563,7 @@ fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<Con
                 }
             }
         }
-        // Compare all original pairs before removing anything. Never form a union.
+        // Validate original pairs before dropping duplicate or contained intervals.
         for i in remove.into_iter().rev() {
             evidence.remove(i);
         }
@@ -2531,8 +2577,90 @@ fn normalize_evidence(packet: &Packet, review: &mut Review) -> Result<Option<Con
     Ok(partial)
 }
 
+fn pinned(rows: &Value, path: &str, sha: &str, lo: usize, hi: usize) -> bool {
+    rows.as_array().is_some_and(|ranges| {
+        ranges.iter().any(|r| {
+            r["path"] == path
+                && r["sha256"] == sha
+                && r["start_line"].as_u64().is_some_and(|n| n <= lo as u64)
+                && r["end_line"].as_u64().is_some_and(|n| n >= hi as u64)
+        })
+    })
+}
+
+impl Review {
+    pub(crate) fn check_ranges(&self, ranges: &Value) -> Result<()> {
+        let mut issues = Vec::new();
+        for unit in &self.assessments {
+            for span in &unit.evidence {
+                let (Some(sha), Some(lo), Some(hi)) =
+                    (&span.sha256, span.start_line, span.end_line)
+                else {
+                    anyhow::bail!("Missing evidence coordinates");
+                };
+                if !pinned(ranges, &span.path, sha, lo, hi) {
+                    issues.push(format!("unit {} {}:{lo}-{hi}", unit.unit_id, span.path));
+                }
+            }
+        }
+        ensure!(
+            issues.is_empty(),
+            "Reviewer evidence outside cited lines for {}. Read and cite the supporting range.",
+            issues.join(", ")
+        );
+        Ok(())
+    }
+}
+
+// Keep the original order of historical, already disjoint receipts. Merge
+// overlapping originals only after the full semantic checks, never as a
+// means to satisfy a decision marker or a required exact support range.
+fn coalesce(packet: &Packet, review: &mut Review, metadata: &Value) {
+    let pins = metadata.get("evidence_ranges");
+    for a in &mut review.assessments {
+        let spans = &mut a.evidence;
+        let mut i = 0;
+        while i < spans.len() {
+            let mut j = i + 1;
+            while j < spans.len() {
+                let (left, right) = (&spans[i], &spans[j]);
+                if left.path != right.path
+                    || left.start_line > right.end_line
+                    || right.start_line > left.end_line
+                {
+                    j += 1;
+                    continue;
+                }
+                let source = packet.sources.iter().find(|s| s.path == left.path).unwrap();
+                let lo = left.start_line.min(right.start_line).unwrap();
+                let hi = left.end_line.max(right.end_line).unwrap();
+                // Never join distinct grants, even if their line sets intersect.
+                if source.requires_decision_span()
+                    || pins.is_some_and(|p| !pinned(p, &source.path, &source.sha256, lo, hi))
+                {
+                    j += 1;
+                    continue;
+                }
+                let lines = line_offsets(&source.content);
+                let quote = &source.content[lines[lo - 1].start..lines[hi - 1].end];
+                if quote.chars().count() > 16000 {
+                    j += 1;
+                    continue;
+                }
+                spans[i].quote = quote.into();
+                spans[i].start_line = Some(lo);
+                spans[i].end_line = Some(hi);
+                spans.remove(j);
+                j = i + 1;
+            }
+            i += 1;
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interpretation {
+    PriorOverlap,
     Current,
     CompletedPreview,
     CompletedBeforeAc,
@@ -2581,7 +2709,13 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
             && assessed == packet.units.iter().map(|u| u.id).collect(),
         "Grounding review did not assess every candidate unit exactly once"
     );
-    let partial_overlap = normalize_evidence(packet, &mut review)?;
+    let historical = policy == Interpretation::PriorOverlap;
+    let policy = if historical {
+        Interpretation::Current
+    } else {
+        policy
+    };
+    let partial_overlap = normalize_evidence(packet, &mut review, historical)?;
     let (metadata, body) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
     if provisional
@@ -3057,6 +3191,9 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         );
         return Err(ContractConflict::Roster(bad_roster).into());
     }
+    // All authority and exact-range predicates have run on the original
+    // spans. Canonicalize the audit record for every disposition.
+    coalesce(packet, &mut review, &metadata);
     // A concrete, material question takes precedence over a revision label.
     // Keep it on the normal scope/prerequisite validation path.
     let explicit_decision = review
