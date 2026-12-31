@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 #[serde(default)]
 pub(super) struct State {
     pub(super) selection: Selection,
+    request_selection: Selection,
     pub(super) instructions: Vec<String>,
     pub(super) plan: Vec<Value>,
     pins: BTreeMap<String, discovery::Pin>,
@@ -242,6 +243,9 @@ impl Runtime {
                     .insert(s.history.len(), completion.reasoning.clone());
             }
             self.provider.append_completion(&mut s.history, &completion);
+            // All siblings share the methods the author saw, even after a Skill read.
+            let chat = s.state();
+            chat.request_selection.clone_from(&chat.selection);
             s.pending = completion.calls;
             if s.pending.is_empty() {
                 s.status = Status::Completed;

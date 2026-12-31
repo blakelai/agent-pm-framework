@@ -42,18 +42,25 @@ impl Selection {
 }
 
 impl Session {
+    fn effective_methods(&self) -> Option<&Selection> {
+        let chat = self.chat.as_ref()?;
+        Some(if self.pending.is_empty() {
+            &chat.selection
+        } else {
+            &chat.request_selection
+        })
+    }
+
     pub(crate) fn active_skill_names(&self) -> Vec<String> {
-        self.chat.as_ref().map_or_else(
+        self.effective_methods().map_or_else(
             || self.selected_skills.clone(),
-            |chat| chat.selection.roots(&self.selected_skills),
+            |selection| selection.roots(&self.selected_skills),
         )
     }
 
     pub(in crate::runtime) fn method_context(&self, w: &Workspace) -> Result<skills::Guidance> {
-        self.chat
-            .as_ref()
+        self.effective_methods()
             .context("Missing Chat")?
-            .selection
             .context(w, &self.selected_skills)
     }
 
@@ -130,16 +137,8 @@ impl Session {
         };
         let active = next.context(w, &self.selected_skills)?;
         let response = json!({"status":"ok","kind":"skill","name":name,"skills":active.stamps});
-        if !self
-            .skill_history
-            .last()
-            .is_some_and(|a| a.skills == active.stamps)
-        {
-            self.skill_history.push(Activation {
-                at: chrono::Utc::now().to_rfc3339(),
-                skills: active.stamps,
-            });
-        }
+        // Only preparing a model request records an activation. The read receipt
+        // identifies the requested methods, not authority for remaining calls.
         chat.selection = next;
         Ok(response)
     }

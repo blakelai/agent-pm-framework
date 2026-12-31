@@ -4019,3 +4019,116 @@ async fn ordinary_chat_skill_registration_is_bounded_and_separate_from_evidence(
         server.abort()
     }
 }
+
+#[tokio::test]
+async fn ordinary_chat_skill_batch_keeps_the_request_methods_until_approval() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for (switches, drift) in [(1, true), (0, true), (2, true), (1, false)] {
+            let (_dir, w) = fixture();
+            let method = |i, name: &str| {
+                call(
+                    i,
+                    if i == 0 { "method" } else { "second" },
+                    "read",
+                    json!({"target":{"kind":"skill","name":name}}),
+                )
+            };
+            let (url,q,requests,server)=server(vec![
+                fixture_reply(&protocol,"",vec![method(0,"pm-brd")]),
+                fixture_reply(&protocol,"",vec![call(0,"ask","ask_clarification",json!({"questions":[{"id":"print","header":"Print","question":"Require a number?","affected":["04_Requirements/PRD-GROUND.md"]}]}))]),
+                fixture_reply(&protocol,"Captured",vec![]),
+            ]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let out = json_chat(&w)
+                .arg("Resolve printing")
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let question = load().questions[0].path.clone();
+            let out = respond(
+                &w,
+                &id,
+                json!({"action":"text","question":question,"text":"Yes"}),
+            )
+            .output()
+            .await
+            .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let answers = chat_receipts(&load());
+            let answer = &answers.last().unwrap()["answers"]["print"]["answer_ref"];
+            let mut batch = vec![];
+            if switches > 0 {
+                batch.push(method(0, "pm-prd"));
+            }
+            if switches == 2 {
+                batch.push(call(1, "lookup", "read", json!({"target":question})));
+                batch.push(method(2, "pm-language"));
+            }
+            batch.push(call(batch.len(),"proposal","propose_decision",json!({"title":"Printing","decisions":[{"kind":"decision","scope":"Printing","conclusion":"Require a number","answer_refs":[answer],"affected":["04_Requirements/PRD-GROUND.md"]}],"unresolved":[]})));
+            q.lock().unwrap().extend([
+                fixture_reply(&protocol, "", batch),
+                fixture_reply(&protocol, "Published", vec![]),
+            ]);
+            let out = json_chat(&w)
+                .args(["--session", &id, "Publish"])
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(load().status, Status::WaitingApproval, "{out:?}");
+            let preview = load().interaction().unwrap().id;
+            let approve = || respond(&w, &id, json!({"action":"approve"}));
+            let mut duplicate = approve();
+            let count = requests.lock().unwrap().len();
+            assert!(
+                instructions(requests.lock().unwrap().last().unwrap())
+                    .contains("Start with reviewed claims")
+            );
+            let assets = || {
+                std::fs::read_dir(w.path("01_Sources/Assets").unwrap())
+                    .unwrap()
+                    .filter(|e| {
+                        e.as_ref()
+                            .unwrap()
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("CLARIFICATION-")
+                    })
+                    .count()
+            };
+            assert_eq!(assets(), 0);
+            let receipts = chat_receipts(&load());
+            let reads = &receipts[2..];
+            assert_eq!(reads.len(), if switches == 2 { 3 } else { switches });
+            assert!(reads.iter().all(|r| r["status"] == "ok"), "{reads:?}");
+            if drift {
+                let file = w.path("90_Agent/Playbooks/04-BRD.md").unwrap();
+                let original = std::fs::read(&file).unwrap();
+                atomic_write(&file, b"Changed method").unwrap();
+                let refused = approve().output().await.unwrap();
+                assert!(!refused.status.success(), "{switches}: {refused:?}");
+                assert_eq!(load().interaction().unwrap().id, preview);
+                assert_eq!(requests.lock().unwrap().len(), count);
+                assert_eq!(assets(), 0);
+                atomic_write(&file, &original).unwrap();
+            }
+            let out = approve().output().await.unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert!(!duplicate.output().await.unwrap().status.success());
+            assert_eq!(assets(), 1);
+            let reqs = requests.lock().unwrap();
+            assert_eq!(reqs.len(), count + 1);
+            let prompt = instructions(reqs.last().unwrap());
+            assert_eq!(prompt.contains("Start with reviewed claims"), switches == 0);
+            assert_eq!(prompt.contains("Hand off a linked PRD"), switches == 1);
+            assert_eq!(
+                prompt.contains("Identify the context, source terminology"),
+                switches == 2
+            );
+            server.abort()
+        }
+    }
+}
