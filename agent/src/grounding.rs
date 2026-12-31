@@ -1827,7 +1827,7 @@ impl Packet {
             .collect();
         if !decisions.is_empty() {
             schema.parameters["properties"]["assessments"]["items"]["properties"]["applies_decisions"] = json!({
-                "description":if self.frozen_standard() { document::v1().adoption.as_str() } else {tool_text!(review.applies_decisions)},
+                "description":self.frozen_standard().map_or(tool_text!(review.applies_decisions),|f|f.adoption.as_str()),
                 "type":"array","uniqueItems":true,"maxItems":64,"items":{"type":"string","enum":decisions}
             });
         }
@@ -1837,8 +1837,8 @@ impl Packet {
     // Adoption annotations cannot authorize a save. Keep them out of the
     // authorization schema digest. Policy and packet changes require fresh review.
     fn authorization_spec(&self) -> ToolSpec {
-        if self.frozen_standard() {
-            return document::v1().schema.clone();
+        if let Some(frozen) = self.frozen_standard() {
+            return frozen.schema.clone();
         }
         let mut schema = spec();
         if self.contract == Contract::DocumentV2 {
@@ -1914,11 +1914,12 @@ impl Packet {
         });
         if !bodies.is_empty() {
             packet["decision_bodies"] = json!(bodies);
-            packet["decision_citation_rule"] = json!(if self.frozen_standard() {
-                document::v1().decision_citation.as_str()
-            } else {
-                text.decision_citation
-            });
+            packet["decision_citation_rule"] =
+                json!(if let Some(frozen) = self.frozen_standard() {
+                    frozen.decision_citation.as_str()
+                } else {
+                    text.decision_citation
+                });
         }
         let capacity_source = meta["capacity_source"].as_str();
         for (i, source) in packet["sources"]
@@ -1959,7 +1960,14 @@ impl Packet {
                 .context("Missing capacity scenario")?;
             let (_, _, lo, hi) =
                 crate::planning::discussion_input(&meta, &src.content, &self.document_language)?;
-            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"required_range":{"source_id":i+1,"start_line":lo,"end_line":hi},"instruction":if self.authoring_version.is_some() {"Use required_range verbatim for the final unit."} else if self.frozen_standard(){document::v1().capacity_review.as_str()}else {text.capacity_review}});
+            let instruction = match self.frozen_standard() {
+                Some(frozen) => frozen.capacity_review.as_str(),
+                None if self.authoring_version.is_some() => {
+                    "Use required_range verbatim for the final unit."
+                }
+                None => text.capacity_review,
+            };
+            packet["capacity_review"] = json!({"unit_id":self.units.len(),"source":path,"source_id":i+1,"start_line":lo,"end_line":hi,"required_range":{"source_id":i+1,"start_line":lo,"end_line":hi},"instruction":instruction});
         }
         if self.partial_line.is_some() {
             let (heading, expected, pending, source, line) = self.risk_suffix()?;

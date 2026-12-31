@@ -16,9 +16,9 @@ impl Contract {
 }
 pub(crate) const STANDARD: &str = include_str!("../../resources/prompts/document-standard.md");
 
-// Exact completed v1 inputs, including the pre-transport tool contract.
-// Only historical verification calls this. New reviews always bind v2.
-#[derive(Deserialize)]
+// Completed reviews only. Freeze effective inputs, including the tool contract
+// before transport conversion. Never select a snapshot for a new submission.
+#[derive(Clone, Deserialize)]
 pub(super) struct Frozen {
     standard: String,
     reviewer: String,
@@ -31,11 +31,25 @@ pub(super) struct Frozen {
     pub(super) capacity_review: String,
 }
 
-pub(super) fn v1() -> &'static Frozen {
+fn v1() -> &'static Frozen {
     static V1: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| {
         serde_json::from_str(include_str!("document-v1.json")).expect("frozen v1 review contract")
     });
     &V1
+}
+
+fn v2() -> &'static Frozen {
+    // v2 kept the v1 reviewer and schema verbatim. It moved all subtype
+    // clauses into the selected standard and shortened the capacity instruction.
+    static V2: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v2.md").into(),
+        capacity_review: "Use required_range verbatim for the final unit.".into(),
+        capacity: String::new(),
+        packages: String::new(),
+        testcase: String::new(),
+        ..v1().clone()
+    });
+    &V2
 }
 
 fn standard(text: &str, meta: &Value) -> String {
@@ -59,17 +73,23 @@ fn standard(text: &str, meta: &Value) -> String {
 }
 
 impl Packet {
-    pub(super) fn frozen_standard(&self) -> bool {
-        self.contract == Contract::DocumentV2
-            && self.authoring_version.is_none()
-            && self.authoring_sha256.is_some()
+    pub(super) fn frozen_standard(&self) -> Option<&'static Frozen> {
+        match (
+            self.contract,
+            self.authoring_version,
+            self.authoring_sha256.is_some(),
+        ) {
+            (Contract::DocumentV2, None, true) => Some(v1()),
+            (Contract::DocumentV2, Some(2), _) => Some(v2()),
+            _ => None,
+        }
     }
 
     pub(super) fn verify_standard(&self) -> Result<()> {
-        let text = match self.authoring_version {
-            None if self.authoring_sha256.is_none() => return Ok(()),
-            None => v1().standard.as_str(),
-            Some(2) => STANDARD,
+        let text = match (self.frozen_standard(), self.authoring_version) {
+            (Some(snapshot), _) => snapshot.standard.as_str(),
+            (None, None) => return Ok(()),
+            (None, Some(3)) => STANDARD,
             _ => anyhow::bail!("Unknown Document Authoring Standard"),
         };
         let (meta, _) = parse_note(&self.candidate)?;
@@ -83,7 +103,7 @@ impl Packet {
     pub(crate) fn bind_standard(&mut self) -> Result<()> {
         let (meta, _) = parse_note(&self.candidate)?;
         self.contract = Contract::DocumentV2;
-        self.authoring_version = Some(2);
+        self.authoring_version = Some(3);
         self.authoring_sha256 = Some(hash(standard(STANDARD, &meta).as_bytes()));
         Ok(())
     }
@@ -93,14 +113,14 @@ pub(super) fn policy(packet: &Packet) -> String {
     let m = parse_note(&packet.candidate)
         .map(|v| v.0)
         .unwrap_or_default();
-    if packet.authoring_version.is_some() {
+    if packet.authoring_version == Some(3) {
         return format!(
             "{}\n{}\n",
             standard(STANDARD, &m),
             include_str!("../../resources/prompts/reviewer/document.md")
         );
     }
-    let frozen = packet.frozen_standard().then(v1);
+    let frozen = packet.frozen_standard();
     let mut p = match frozen {
         Some(f) => format!("{}\n{}\n", standard(&f.standard, &m), f.reviewer),
         None => include_str!("../../resources/prompts/reviewer/document-v2-original.md").to_owned(),
@@ -250,6 +270,24 @@ mod tests {
                     .all(|l| STANDARD.lines().any(|line| l == line))
             );
         }
+    }
+
+    #[test]
+    fn generated_packages_and_editable_holds_have_distinct_instructions() {
+        let editable = standard(
+            STANDARD,
+            &json!({"type":"delivery_plan","advisory_only":true}),
+        );
+        let generated = standard(STANDARD, &json!({"type":"plan","forecast_version":1}));
+        assert!(editable.contains("In editable drafts") && editable.contains("visible [[path]]"));
+        assert!(!editable.contains(package_forecast::REQUEST));
+        assert!(generated.contains(package_forecast::REQUEST));
+        assert!(generated.contains("application renders the verified pending ledger"));
+        assert!(generated.contains("No authored hold lines"));
+        assert_eq!(
+            hash(v2().standard.as_bytes()),
+            "23b6724105d36ae4ad03c47cf59c31b4918a03d4cb59dd51a03a8bdf0dde06e4"
+        );
     }
 
     #[test]
