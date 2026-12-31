@@ -231,7 +231,7 @@ impl Packet {
                     && first.review.is_none(),
                 "Invalid repair observation"
             );
-            Some(first.verify_repair(self)?)
+            Some(first.verify_repair(self, retry.is_some())?)
         } else {
             None
         };
@@ -278,6 +278,7 @@ pub(super) enum Location {
     Lines {
         issues: Vec<String>,
         mechanical: bool,
+        prior_eligible: bool,
     },
 }
 
@@ -293,15 +294,27 @@ impl std::fmt::Display for Location {
 }
 impl std::error::Error for Location {}
 
+pub(crate) enum ReviewRecovery {
+    Unwritten,
+    PendingDraft,
+    PendingSource,
+}
+
 impl ReviewTerminal {
-    pub(crate) fn failure_message(&mut self, error: &anyhow::Error, source_review: bool) -> String {
+    pub(crate) fn failure_message(
+        &mut self,
+        error: &anyhow::Error,
+        recovery: ReviewRecovery,
+    ) -> String {
         let reason = self.failure.get_or_insert_with(|| {
             error
                 .downcast_ref::<ReviewFailure>()
                 .copied()
                 .unwrap_or(ReviewFailure::Contract)
         });
-        let choices = if source_review {
+        let choices = if matches!(recovery, ReviewRecovery::Unwritten) {
+            "Correct the submission or continue independent work."
+        } else if matches!(recovery, ReviewRecovery::PendingSource) {
             if self.attempt >= 2 {
                 "Attempts exhausted. Inspect the error or cancel with --accept-source cancel before replanning."
             } else {
@@ -417,7 +430,7 @@ impl Observation {
 
     // Existing evidence-specific markers retain their wire representation.
     // A shape diagnosis alone cannot distinguish two different bad responses.
-    fn repair_marker(&self, error: &anyhow::Error) -> Option<String> {
+    fn repair_marker(&self, error: &anyhow::Error, replay: bool) -> Option<String> {
         if matches!(
             error.downcast_ref::<ContractConflict>(),
             Some(ContractConflict::PartialOverlap(..))
@@ -427,7 +440,15 @@ impl Observation {
                 hash(self.response.as_ref()?.to_string().as_bytes())
             ));
         }
-        if error.is::<Location>() && repairable(error) {
+        // A historical correction must match the exact original bytes and
+        // replay a completed second review. Never dispatch under old rules.
+        if let Some(Location::Lines {
+            mechanical,
+            prior_eligible,
+            ..
+        }) = error.downcast_ref::<Location>()
+            && (*mechanical || replay && *prior_eligible)
+        {
             return Some(format!(
                 "coordinates-v1:{}",
                 hash(self.response.as_ref()?.to_string().as_bytes())
@@ -454,7 +475,7 @@ impl Observation {
                 Ok(review)
             }
             Err(error) => {
-                self.contract_repair = self.repair_marker(&error);
+                self.contract_repair = self.repair_marker(&error, false);
                 Err(error)
             }
         }
@@ -491,7 +512,7 @@ impl Observation {
 
     /// Older sessions may carry a repair marker from before prerequisite
     /// validation. Only the original wire response can establish eligibility.
-    fn verify_repair(&self, packet: &Packet) -> Result<String> {
+    fn verify_repair(&self, packet: &Packet, replay: bool) -> Result<String> {
         let calls = self.saved_calls()?;
         let policy = if self
             .contract_repair
@@ -506,7 +527,8 @@ impl Observation {
             .err()
             .context("Expected a contradictory review")?;
         ensure!(
-            self.contract_repair.is_some() && self.contract_repair == self.repair_marker(&error),
+            self.contract_repair.is_some()
+                && self.contract_repair == self.repair_marker(&error, replay),
             "Saved review is ineligible for repair: {error}"
         );
         let mut feedback = error.to_string();

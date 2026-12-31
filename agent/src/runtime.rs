@@ -2376,7 +2376,13 @@ impl Runtime {
         let reviewed = reviewed.map_err(|error| {
             let message = terminal.failure_message(
                 &error,
-                call.execution_id.is_none() && call.id.starts_with("source-review-"),
+                if s.chat.is_some() {
+                    grounding::ReviewRecovery::Unwritten
+                } else if call.execution_id.is_none() && call.id.starts_with("source-review-") {
+                    grounding::ReviewRecovery::PendingSource
+                } else {
+                    grounding::ReviewRecovery::PendingDraft
+                },
             );
             observation.state = if failure == ReviewOutcome::Cancelled {
                 "cancelled"

@@ -9,7 +9,7 @@ use crate::{
     workspace::{Workspace, hash, parse_note},
 };
 use anyhow::{Context, Result, ensure};
-pub(crate) use protocol::{ReviewStep, mechanical_repair, repairable};
+pub(crate) use protocol::{ReviewRecovery, ReviewStep, mechanical_repair, repairable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -2214,6 +2214,7 @@ fn decode_sources(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut issues = Vec::new();
+    let mut coordinates = vec![];
     let mut mechanical = value["decision"] == "supported"
         && value["question"] == ""
         && value["body"] == ""
@@ -2256,7 +2257,9 @@ fn decode_sources(
             };
             mechanical &= !source.requires_decision_span();
             let rows = &offsets[n - 1];
-            if start == 0 || end > rows.len() {
+            let invalid = start == 0 || end > rows.len();
+            coordinates.push((unit, n, start, end, invalid));
+            if invalid {
                 mechanical &= supported;
                 issues.push(format!(
                     "unit {unit}: Invalid source {n} lines {start}..{end} ({} lines)",
@@ -2286,13 +2289,80 @@ fn decode_sources(
         }
     }
     if !issues.is_empty() {
+        let prior_eligible = mechanical && blanks.is_empty();
+        let isolated = coordinate_only(packet, value, &coordinates, &mut issues)?;
         return Err(protocol::Location::Lines {
             issues,
-            mechanical: mechanical && blanks.is_empty(),
+            prior_eligible,
+            mechanical: prior_eligible && isolated,
         }
         .into());
     }
     Ok(bad)
+}
+
+// Diagnose only. Remove unreadable locators from the decoded view without
+// substituting evidence. Only missing support caused by this removal is
+// compatible with an isolated coordinate defect. Never return a receipt.
+fn coordinate_only(
+    packet: &Packet,
+    value: &mut Value,
+    coordinates: &[(usize, usize, usize, usize, bool)],
+    issues: &mut Vec<String>,
+) -> Result<bool> {
+    let (meta, _) = parse_note(&packet.candidate)?;
+    let pins = meta.get("evidence_ranges");
+    let before = issues.len();
+    if let Some(pins) = pins {
+        for &(unit, id, lo, hi, invalid) in coordinates {
+            let src = &packet.sources[id - 1];
+            // A broken endpoint can be corrected only on a pinned source.
+            // Every otherwise valid interval must already fit a single pin.
+            let allowed = if invalid {
+                pins.as_array().is_some_and(|rs| {
+                    rs.iter()
+                        .any(|r| r["path"] == src.path && r["sha256"] == src.sha256)
+                })
+            } else {
+                pinned(pins, &src.path, &src.sha256, lo, hi)
+            };
+            if !allowed {
+                issues.push(format!(
+                    "unit {unit}: source {id} lines {lo}..{hi} outside author pins"
+                ));
+            }
+        }
+    }
+    let mut stripped = BTreeSet::new();
+    for row in value["assessments"]
+        .as_array_mut()
+        .context("Missing assessments")?
+    {
+        let unit = row["unit_id"].as_u64().context("Missing unit")? as usize;
+        let supported = row["classification"] == "supported";
+        let spans = row["evidence"].as_array_mut().context("Missing evidence")?;
+        if supported && spans.is_empty() {
+            issues.push(format!("unit {unit}: empty support"));
+        }
+        spans.retain(|q| q.get("source_id").is_none());
+        if supported && spans.is_empty() {
+            stripped.insert(unit);
+        }
+    }
+    if let Err(error) = check_decoded(
+        packet,
+        value.take(),
+        Interpretation::Current,
+        vec![],
+        vec![],
+    ) {
+        let removed_only = matches!(error.downcast_ref::<ContractConflict>(),
+            Some(ContractConflict::EmptySupport(ids)) if ids.iter().copied().collect::<BTreeSet<_>>() == stripped);
+        if !removed_only {
+            issues.push("Additional assessment contract violation".into());
+        }
+    }
+    Ok(before == issues.len())
 }
 
 pub fn parse(packet: &Packet, completion: &Completion) -> Result<Review> {
@@ -2682,6 +2752,16 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         let message = e.to_string();
         e.context(ReviewFailure::Citation).context(message)
     })?;
+    check_decoded(packet, value, policy, bad_roster, blanks)
+}
+
+fn check_decoded(
+    packet: &Packet,
+    mut value: Value,
+    policy: Interpretation,
+    bad_roster: Vec<usize>,
+    blanks: Vec<(usize, usize, usize, usize)>,
+) -> Result<Review> {
     // Only the validated wire format crosses this boundary. Historical observations
     // carry the derived claim; it is never accepted from the reviewer.
     for finding in value["findings"]

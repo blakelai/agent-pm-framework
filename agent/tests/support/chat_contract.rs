@@ -2739,12 +2739,26 @@ async fn ordinary_chat_report_namespace_and_registration_drift() {
 #[tokio::test]
 async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
-        for mode in ["repair", "exhaust", "partition", "merged", "disjoint"] {
+        for mode in [
+            "mixed_pin",
+            "mixed_empty",
+            "mixed_rationale",
+            "repair",
+            "exhaust",
+            "partition",
+            "merged",
+            "disjoint",
+        ] {
             let (_dir, w) = fixture();
             let old = grounding_args(&w, "A duration is required.");
             let path = old["path"].as_str().unwrap();
             let src = old["citations"][0]["path"].as_str().unwrap();
-            let text = "Select duration.\r\nUse integers.\r\nCheck bounds.";
+            let mixed = mode.starts_with("mixed");
+            let text = if mixed {
+                "Select duration.\nUse integers.\nCheck bounds.\nExcluded."
+            } else {
+                "Select duration.\r\nUse integers.\r\nCheck bounds."
+            };
             atomic_write(&w.path(src).unwrap(), text.as_bytes()).unwrap();
             let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, name, name, args)]);
             let done = || fixture_reply(&protocol, "Done.", vec![]);
@@ -2765,7 +2779,9 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
             let load = || store.load::<Session>(&id).unwrap();
             let r = chat_receipts(&load())[0]["source_ref"].clone();
             let cite = |a, b| json!({"source_ref":r,"start_line":a,"end_line":b});
-            let citations = if mode == "partition" {
+            let citations = if mixed {
+                json!([cite(1, 1), cite(3, 3)])
+            } else if mode == "partition" {
                 json!([cite(2, 1), cite(2, 3)])
             } else {
                 json!([cite(3, 1)])
@@ -2775,6 +2791,12 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
             let review = |e: Value| {
                 let mut a = assessment_values(old["content"].as_str().unwrap(), src, text);
                 a[1]["evidence"] = e;
+                if mode == "mixed_empty" {
+                    a[0]["classification"] = json!("supported");
+                }
+                if mode == "mixed_rationale" {
+                    a[0]["rationale"] = json!(" ");
+                }
                 reply(
                     "submit_grounding_review",
                     json!({"decision":"supported","checked_sources":[src],"assessments":a,"findings":[],"question":"","body":""}),
@@ -2794,10 +2816,14 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
             if matches!(mode, "repair" | "exhaust") {
                 q.lock().unwrap().push_back(bad());
             }
-            q.lock()
-                .unwrap()
-                .push_back(if mode == "exhaust" { bad() } else { valid() });
-            if mode == "exhaust" {
+            q.lock().unwrap().push_back(if mode == "mixed_pin" {
+                review(json!([span(1, 8), span(4, 4)]))
+            } else if mode == "exhaust" || mixed {
+                bad()
+            } else {
+                valid()
+            });
+            if mixed || mode == "exhaust" {
                 q.lock()
                     .unwrap()
                     .push_back(reply("pm", json!({"command":"validate","args":{}})));
@@ -2820,10 +2846,36 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
                 s.error
             );
             assert!(output.status.success(), "{mode}: {:?}", s.error);
-            if mode == "exhaust" {
+            if mixed || mode == "exhaust" {
                 let results = chat_receipts(&s);
                 assert_eq!(results[1]["code"], "review_failed");
-                assert_eq!(results[1]["attempts"], 2);
+                let result = &results[1];
+                assert_eq!(result["attempts"], if mixed { 1 } else { 2 });
+                assert_eq!(result["status"], "rejected");
+                assert_eq!(result["outcome"], "not_applied");
+                assert_eq!(
+                    result["candidate_sha256"],
+                    s.draft_reviews[0].candidate_sha256
+                );
+                let reason = result["reason"].as_str().unwrap();
+                assert!(
+                    !reason.contains("/continue") && !reason.contains("discard-pending"),
+                    "{reason}"
+                );
+                assert!(reason.contains("independent work"), "{reason}");
+                if mixed {
+                    assert!(json!(s.draft_reviews[0])["contract_repair"].is_null());
+                    assert!(reason.contains("1..8"), "{reason}");
+                    assert!(
+                        reason.contains(match mode {
+                            "mixed_pin" => "4..4",
+                            "mixed_empty" => "empty support",
+                            _ => "assessment contract",
+                        }),
+                        "{reason}"
+                    );
+                }
+                assert!(s.draft_preview.is_none());
                 assert_eq!(results[2]["status"], "completed");
                 assert!(!w.path(path).unwrap().exists());
             } else {
