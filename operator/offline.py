@@ -374,23 +374,32 @@ def sources(r):
         if row["kind"] != "source":
             continue
         code = row["title"].split(": ")[-1][:2]
-        ref = yield from read(row["path"])
+        ref = yield from read(row["locator"])
+        assert ref["document"]["id"] == row["id"]
         path = re.search(r'asset: "([^"]+)"', ref["content"])[1]
         r.docs[code] = yield from read(path)
         assert r.docs[code]["document"]["sha256"] == Path(path).stem
         if code.endswith("1"):
+            mnemonic = {"B1": "BOOK-PRINT-NEED", "G1": "COURSE-PILOT"}[code]
             ev = yield from tool(
                 "pm",
                 command="evidence",
                 args=dict(
-                    id="EVD-" + code,
+                    mnemonic=mnemonic,
                     source=row["id"],
                     locator="text:3",
                     claim=r.docs[code]["content"].splitlines()[2][2:],
                 ),
             )
             assert ev["result"]["exit_code"] == 0
-            r.docs["ev"] = yield from read("EVD-" + code)
+            record = ev["result"]
+            assert record["id"] == "EVD-" + mnemonic
+            r.docs["ev"] = yield from read(record["locator"])
+            document = r.docs["ev"]["document"]
+            assert document["id"] == record["id"]
+            assert document["path"] == record["locator"]["path"]
+            assert document["sha256"] == record["locator"]["sha256"]
+            assert f'source_id: "{row["id"]}"' in r.docs["ev"]["content"]
 
 
 def draft(r, kind, ident, title, lines, refs, **meta):
@@ -506,7 +515,7 @@ def green(r):
         unknown: [],
     }
     refs = ["G1", "G2", "G3", "G4", "ev", "privacy", "terms"]
-    meta = dict(evidence=["EVD-G1"], contexts=["enrolment"])
+    meta = dict(evidence=[r.docs["ev"]["document"]["id"]], contexts=["enrolment"])
     yield from draft(
         r,
         "brd",
@@ -606,7 +615,7 @@ def brown(r):
         "test_receipt.py",
         "Receipt.md",
     ]
-    meta = dict(evidence=["EVD-B1"], contexts=["booking"])
+    meta = dict(evidence=[r.docs["ev"]["document"]["id"]], contexts=["booking"])
     b1 = "上週有兩位"
     b2 = "以已成立預約"
     dev = "開發列印調整"

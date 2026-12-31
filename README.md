@@ -1,6 +1,6 @@
 # PM Agent offline scenarios
 
-Fixture 4 exercises ordinary Chat with the packaged pm-agent 0.2.10 from [8693949](https://github.com/blakelai/agent-pm-framework/commit/86939497959618c5af5a4843972c9ae4ccc8d38b). Use a clean checkout, Python 3.10+, Git and a fresh output directory outside this tree. Run from the fixture root with PM set to the absolute path of the extracted bin/pm-agent. Keep the package intact for REVISION and SHA256SUMS checks.
+Fixture 5 exercises ordinary Chat with the packaged pm-agent 0.2.10 from [efb5a8d](https://github.com/blakelai/agent-pm-framework/commit/efb5a8d315ca5e078e34296183f6d104b3ed139a). Use a clean checkout, Python 3.10+, Git and a fresh output directory outside this tree. Run from the fixture root with PM set to the absolute path of the extracted bin/pm-agent. Keep the package intact for REVISION and SHA256SUMS checks.
 
 ```sh
 OUT=$(mktemp -d)
@@ -21,6 +21,8 @@ Give only the chosen participant case to a participant. Keep the [operator runbo
 After fresh Vault initialization the participant bootstrap applies G3 availability to four monthly periods ending at the June 28 pilot target. All role codes represent capacity slots. No work is assigned. Run `python3 -B operator/check_greenfield.py < "$OUT/responses-G/final-plan.json"` to compare native capacity with the five G3 demand ranges and exercise the negative controls. Keep this operator check outside the participant context.
 
 ## Historical replays
+
+Fixture 4 at 5b8e2a635eff414361025a49b43ee72c1f7a7763 preserves the configured Greenfield replay and the earlier explicit Evidence IDs with framework 8693949. Check out that revision to reproduce those results.
 
 Fixture 3 at 5526fdd71f06627967a69d52fffe09e3a0751e07 preserves the [unconfigured Greenfield result](reports/8693949/README.md). Use that checkout to reproduce the previous exit 2.
 

@@ -2,7 +2,10 @@
 
 Keep all operator files and reports outside the Vault and participant workspace. Use the README package pin, zh-TW document language, delivery-focused clarification and the same approval policy across runs. Exclude production data, external MCP and remote repositories.
 
-## Fixture 4 inputs
+## Fixture 5 inputs
+
+Use the model-facing evidence mnemonic and the returned record ID and read locator. Check the record digest and original source ID before authoring. Keep the baseline sources, answer boundaries and scoring unchanged. Raw CLI --id compatibility is outside this Chat scenario.
+
 Run preflight.py as in README. Stage B-FULL with participant/brownfield unchanged (f4b4d97aba61bd550570a85556e988396a7dff0b23851fe08a5bcb2176fb8759). For BOTH partial variants replace only Inbox/B3 with operator/B3-original.md (0398bb3f8a8cb67acbc06c457d77deb720f7f5f5e8930804def6674e1f99a9fe, identical to the fixture 1 pin), pass --original to bootstrap and keep the same capacity. Use the staged B-PARTIAL-FRESH case to establish a separate same-input RESUME checkpoint per the table below. Never fork FULL for it. G uses participant/greenfield alone. Keep sibling directories and operator outputs outside participant access. No paper QA. Treat December 26 observations as diagnostic history only.
 
 ## Prepare

@@ -211,7 +211,7 @@ def prepare(out, binary, variant):
     print(variant, "setup and native capacity verified")
 
 
-REVISION = "86939497959618c5af5a4843972c9ae4ccc8d38b"
+REVISION = "efb5a8d315ca5e078e34296183f6d104b3ed139a"
 
 
 def check(binary):
@@ -226,7 +226,7 @@ def check(binary):
     for name in ("participant", "operator"):
         path = ROOT / name
         manifest = json.loads((path / "MANIFEST.json").read_text())
-        assert manifest["fixture_version"] == 4 and manifest["files"] == verify(path)
+        assert manifest["fixture_version"] == 5 and manifest["files"] == verify(path)
 
 
 if __name__ == "__main__":

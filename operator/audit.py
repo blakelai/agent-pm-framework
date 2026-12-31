@@ -131,6 +131,13 @@ def audit(run):
         assert d["status"] in ("saved", "answered", "published", "completed", "ok")
         if d["status"] == "completed":
             assert d["result"]["exit_code"] == 0
+            if "locator" in d["result"]:
+                result = d["result"]
+                pin = result["locator"]
+                assert pin["sha256"] == preflight.digest(run.v / pin["path"])
+                assert properties((run.v / pin["path"]).read_text())["id"] == result["id"]
+                assert "evidence" not in report
+                report["evidence"] = dict(id=result["id"], locator=pin)
             if "coverage" in d["result"]:
                 coverage_rows.append(coverage(d["result"], 3 + len(coverage_rows)))
         if d["status"] in ("saved", "answered", "published"):
@@ -285,4 +292,5 @@ def audit(run):
         token in json.dumps(report)
         for token in ["/Users/", "/private/", "/tmp/", "Bearer "]
     )
+    assert "evidence" in report
     return report
