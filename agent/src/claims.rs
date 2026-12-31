@@ -52,6 +52,24 @@ struct Page {
 pub(crate) struct Receipt {
     pub path: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    design: Option<Design>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Design {
+    document_id: String,
+    version: i64,
+    digest: String,
+}
+impl From<&Page> for Design {
+    fn from(page: &Page) -> Self {
+        Self {
+            document_id: page.document_id.clone(),
+            version: page.version,
+            digest: page.design_sha256.clone(),
+        }
+    }
 }
 fn location(id: &str, sha: &str) -> String {
     format!("{ROOT}{}/{sha}.json", hash(id.as_bytes()))
@@ -187,26 +205,37 @@ impl Publication {
     }
 }
 
-// Re-submitting externally edited Markdown must not certify changed design
-// under the last reviewed version. Preserve operational metadata repairs.
-pub(crate) fn unversioned_edit(w: &Workspace, path: &str, m: &Value, body: &str) -> Result<bool> {
-    let Some(r) = prior(w, path)? else {
-        return Ok(false);
+// The completed native receipt retains a version floor even if the
+// public projection or the Markdown disappears. Older receipts require
+// the exact authenticated page. A version floor never grants claim credit.
+pub(crate) fn design_version(
+    w: &Workspace,
+    path: &str,
+    m: &Value,
+    body: &str,
+) -> Result<Option<i64>> {
+    let Some(receipt) = prior(w, path)? else {
+        return Ok(None);
     };
-    let Ok(page) = load(w, &r, path) else {
-        return Ok(false);
+    let last = match &receipt.design {
+        Some(d) => d.clone(),
+        None => Design::from(
+            &load(w, &receipt, path)
+                .context("Restore the original claim snapshot to verify the predecessor version")?,
+        ),
     };
-    if m["id"] != page.document_id {
-        return Ok(false);
-    }
-    let version = crate::records::positive_version(m)?;
     ensure!(
-        version >= page.version,
-        "Document version regressed against its completed review"
+        m["id"] == last.document_id,
+        "Document path belongs to a different reviewed identity"
     );
-    Ok(version == page.version
-        && crate::draft_lifecycle::design_digest(m, body)? != page.design_sha256)
+    let changed = crate::draft_lifecycle::design_digest(m, body)? != last.digest;
+    Ok(Some(
+        last.version
+            .checked_add(i64::from(changed))
+            .context("Document version overflow")?,
+    ))
 }
+
 pub(crate) fn verified(w: &Workspace, p: &Packet) -> Result<Option<Receipt>> {
     let Ok((r, page)) = resolve(w, &p.path, &p.candidate_sha256, &mut BTreeSet::new()) else {
         return Ok(None);
@@ -244,6 +273,8 @@ fn support(packet: &Packet, e: &Support) -> Value {
         "upstream"
     } else if e.path.starts_with("01_Sources/Assets/CLARIFICATION-") {
         "decision"
+    } else if !primary(&e.path) {
+        "context"
     } else {
         "source"
     };
@@ -372,6 +403,7 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
     let sha256 = hash(&bytes);
     Ok(Publication {
         receipt: Receipt {
+            design: Some(Design::from(&page)),
             path: location(id, &sha256),
             sha256,
         },
@@ -402,34 +434,47 @@ impl Inherited {
 
 // Only typed parent edges can supply inherited claims. Never let a secondary
 // document outside the candidate's lineage become an original by citation.
-fn parent(w: &Workspace, meta: &Value, path: &str, source: &Value) -> bool {
-    let Some(kind) = meta["type"].as_str() else {
-        return false;
+// Resolve the same typed parent paths for a proposed document before
+// indexing it, whether selecting a decision or inheriting a claim.
+fn parents(
+    records: &crate::records::Records,
+    meta: &Value,
+    target: &str,
+) -> Result<BTreeSet<String>> {
+    let kind = crate::tools::string(meta, "type")?;
+    if kind == "testcase" {
+        return crate::traceability::metadata_criteria(records, meta)?
+            .into_iter()
+            .map(|(id, _)| Ok(records.by_id(&id)?.path.clone()))
+            .collect();
+    }
+    let edge = if crate::draft_lifecycle::discussion(meta, target)
+        || (target.starts_with("04_Requirements/")
+            && crate::grounding::discussion_pair(meta, target))
+    {
+        Some(("parents", "brd"))
+    } else {
+        crate::grounding::design_parent(kind)
     };
-    let edge = match kind {
-        "testcase" => {
-            return source["type"] == "pbi"
-                && crate::records::Records::for_edit(w)
-                    .and_then(|r| crate::traceability::metadata_criteria(&r, meta))
-                    .is_ok_and(|acs| acs.iter().any(|(id, _)| source["id"] == *id));
-        }
-        "delivery_plan" | "plan"
-            if meta.get("capacity_source").is_none() && meta.get("forecast_version").is_none() =>
-        {
-            Some(("parents", "brd"))
-        }
-        _ => crate::grounding::design_parent(kind),
+    let Some((key, expected)) = edge else {
+        return Ok(BTreeSet::new());
     };
-    edge.is_some_and(|(key, t)| {
-        source["type"] == t
-            && source["id"].is_string()
-            && crate::records::Records::for_edit(w)
-                .and_then(|r| r.targets(meta.get(key), &[t]))
-                .is_ok_and(|docs| {
-                    docs.iter()
-                        .any(|d| d.path == path && d.metadata["id"] == source["id"])
-                })
-    })
+    Ok(records
+        .targets(meta.get(key), &[expected])?
+        .into_iter()
+        .map(|d| d.path)
+        .collect())
+}
+
+pub(crate) fn primary(path: &str) -> bool {
+    [
+        "01_Sources/Assets/",
+        "03_Systems/Snapshots/",
+        "00_Governance/",
+        "07_Decisions/QUESTION-",
+    ]
+    .iter()
+    .any(|root| path.starts_with(root))
 }
 
 fn original(edge: &Value) -> bool {
@@ -446,14 +491,19 @@ fn original(edge: &Value) -> bool {
 
 pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     let m = parse_note(&p.candidate)?.0;
+    let lineage = std::cell::OnceCell::new();
     for (index, s) in p.sources.iter().enumerate() {
         if !(s.path.starts_with("04_Requirements/") || s.path.starts_with("05_Backlog/")) {
             continue;
         }
-        let Ok((sm, _)) = parse_note(&s.content) else {
-            continue;
-        };
-        if !parent(w, &m, &s.path, &sm) {
+        if !lineage
+            .get_or_init(|| {
+                crate::records::Records::for_edit(w)
+                    .and_then(|r| parents(&r, &m, &p.path))
+                    .unwrap_or_default()
+            })
+            .contains(&s.path)
+        {
             continue;
         }
         let ranges = p.eligible_ranges(index, &m);
@@ -591,13 +641,9 @@ impl Reference {
             ensure!(
                 impact.contains_key(path)
                     || impact.contains_key("*")
-                    || crate::grounding::design_parent(m["type"].as_str().unwrap_or_default())
-                        .is_some_and(|(key, _)| m[key].as_array().is_some_and(|parents| parents
-                            .iter()
-                            .any(|id| id
-                                .as_str()
-                                .and_then(|id| records.resolve(id).ok())
-                                .is_some_and(|d| impact.contains_key(&d.path))))),
+                    || parents(&records, m, path)?
+                        .iter()
+                        .any(|p| impact.contains_key(p)),
                 "Decision outside the target scope"
             );
             items.push((asset.clone(), pin.clone(), *start, *end));
@@ -610,7 +656,8 @@ impl Reference {
             )?;
             ensure!(
                 Some(receipt.sha256) == self.proof
-                    && parent(w, m, &self.path, &parse_note(&text)?.0)
+                    && parents(&crate::records::Records::for_edit(w)?, m, path)?
+                        .contains(&self.path)
                     && page
                         .claims
                         .iter()

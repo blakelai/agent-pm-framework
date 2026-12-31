@@ -135,9 +135,18 @@ but unverified. Retain historical documents without backfilling provenance.
 External edits remain possible. A mismatch requires review and cannot refresh
 a dependent by association. Only the affected graph loses eligibility.
 
+Anchor the document ID, version and normalized design digest in the completed
+local receipt. Compare against it even on recreation. A changed design advances
+the version, while an identical recheck can restore proof at that version.
+For earlier receipts without this anchor, require the authenticated predecessor
+snapshot before writing. The version floor alone never restores support.
+
 Source reads, typed claim and decision handles converge on pinned ranges.
 Only a reviewed, current, explicitly cited upstream unit on the typed lineage
-can support derived behavior. The independent reviewer decides whether it
+can support derived behavior. Resolve the same typed parent for a decision
+and an inherited claim before indexing a new child, including a discussion
+plan's BRD. Structural lines can accompany a supported unit but cannot prove
+a claim alone. Unknown or uncovered lines break the eligible interval. The independent reviewer decides whether it
 actually entails the proposed assertion. A pending sibling imposes no blanket
 original-only rule. A new exception, estimate, decision or expanded scope
 still needs appropriate support. Keep the AC-first test rule and all adoption

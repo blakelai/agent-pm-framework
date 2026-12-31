@@ -3336,20 +3336,19 @@ fn check_decoded(
                             policy
                         ) || crate::claims::eligible(
                             packet, e
-                        ) || !provisional
-                            || !first
-                                && !deferred_brd
-                                && !standalone
-                                && !discussion_pair(&metadata, &packet.path)
-                                && metadata["type"].as_str().and_then(design_parent).is_none()
-                            || [
-                                "01_Sources/Assets/",
-                                "03_Systems/Snapshots/",
-                                "00_Governance/",
-                                "07_Decisions/QUESTION-"
-                            ]
-                            .iter()
-                            .any(|prefix| e.path.starts_with(prefix)))
+                        ) || crate::claims::primary(
+                            &e.path
+                        ) || packet.authoring_version
+                            != Some(STANDARD_VERSION)
+                            && (!provisional
+                                || !first
+                                    && !deferred_brd
+                                    && !standalone
+                                    && !discussion_pair(&metadata, &packet.path)
+                                    && metadata["type"]
+                                        .as_str()
+                                        .and_then(design_parent)
+                                        .is_none()))
                             && packet.independent_quote(e, false))),
                     "Supported candidate unit {} requires source quotations independent of any pending question. Cite an eligible original, verified inherited line or reviewed AC for derived test design",
                     assessment.unit_id

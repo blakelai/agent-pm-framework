@@ -314,6 +314,7 @@ pub(crate) fn prepare(
             .context("Expected draft metadata")?
             .remove(key);
     }
+    let floor = crate::claims::design_version(w, path, &meta, &body)?;
     let version = if let Some(digest) = expected {
         let old = w.read(path)?;
         ensure!(
@@ -322,7 +323,8 @@ pub(crate) fn prepare(
         );
         let (prior, text) = parse_note(&old)?;
         validate(&prior)?;
-        let outside_edit = crate::claims::unversioned_edit(w, path, &prior, &text)?;
+        let outside_edit =
+            floor.is_some_and(|v| prior["version"].as_i64().is_none_or(|old| old < v));
         if !prior["version"].is_null()
             && !outside_edit
             && body == text
@@ -335,9 +337,9 @@ pub(crate) fn prepare(
             }
             return Ok(old);
         }
-        successor(&prior)?
+        successor(&prior)?.max(floor.unwrap_or(1))
     } else {
-        1
+        floor.unwrap_or(1)
     };
     meta["version"] = json!(version);
     note(meta, &body)
