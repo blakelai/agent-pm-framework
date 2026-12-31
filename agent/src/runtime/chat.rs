@@ -6,11 +6,14 @@ mod decisions;
 mod discovery;
 mod draft;
 mod interaction;
+mod methods;
+pub(super) use methods::Selection;
 pub(super) mod requests;
 use std::collections::BTreeMap;
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct State {
+    pub(super) selection: Selection,
     pub(super) instructions: Vec<String>,
     pub(super) plan: Vec<Value>,
     pins: BTreeMap<String, discovery::Pin>,
@@ -113,6 +116,7 @@ impl Runtime {
                         state: ToolState::Requested,
                         result: None,
                     });
+                    s.verify_pending_methods(&self.workspace)?;
                     let authorized = approved.take().as_deref() == Some(call.local_id())
                         && s.approval_decisions.last().is_some_and(|record| {
                             record.decision == Decision::Once
@@ -263,6 +267,7 @@ impl Execution<'_> {
             !self.cancel.is_cancelled() && !self.steering.is_cancelled(),
             "Cancelled before dispatch"
         );
+        self.s.verify_pending_methods(&self.rt.workspace)?;
         self.rt.store.begin_call(
             &self.s.id,
             self.call.local_id(),
@@ -310,6 +315,9 @@ impl Execution<'_> {
                 json!({"status":"updated","steps":steps})
             }
             "search" => discovery::search(w, &a).await?,
+            "read" if a["target"]["kind"] == "skill" => self
+                .s
+                .activate_method(w, tools::string(&a["target"], "name")?)?,
             "read" => discovery::read(w, self.s, &a).await?,
             "ask_clarification" => return self.ask(&a),
             "propose_decision" => return self.publish(&a),

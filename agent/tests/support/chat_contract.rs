@@ -127,18 +127,57 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
         atomic_write(&w.path(src).unwrap(), text.as_bytes()).unwrap();
         let reply = |calls| fixture_reply(&protocol, "", calls);
         let done = || fixture_reply(&protocol, "Done", vec![]);
-        let (url, q, _, server) = server(vec![
+        let (url, q, requests, server) = server(vec![
             reply(vec![call(0, "read", "read", json!({"target":src}))]),
             done(),
         ])
         .await;
         configure_chat(&w, url, &protocol);
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
-        let out = json_chat(&w).arg("read").output().await.unwrap();
+        let guide = w.path("90_Agent/Playbooks/04-BRD.md").unwrap();
+        let original = format!(
+            "{}\nAUTHOR_METHOD_ONLY",
+            std::fs::read_to_string(&guide).unwrap()
+        );
+        atomic_write(&guide, original.as_bytes()).unwrap();
+        let out = json_chat(&w).arg("$pm-brd read").output().await.unwrap();
         assert!(out.status.success(), "{out:?}");
         let id = store.sessions().unwrap()[0].0.clone();
         let receipts = || chat_receipts(&store.load::<Session>(&id).unwrap());
         let r = receipts()[0]["source_ref"].clone();
+        q.lock().unwrap().extend([
+            reply(vec![call(
+                0,
+                "private",
+                "ask_clarification",
+                json!({"questions":[{"id":"q","header":"Pilot","question":"Which group?"}]}),
+            )]),
+            done(),
+        ]);
+        assert!(
+            json_chat(&w)
+                .args(["--session", &id, "Ask about a separate pilot"])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let question = store.load::<Session>(&id).unwrap().questions[0]
+            .path
+            .clone();
+        assert!(
+            respond(
+                &w,
+                &id,
+                json!({"action":"text","question":question,"text":"PRIVATE_PILOT"})
+            )
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+        );
         let mut proposal = json!({"target":path,"content":old["content"],"base_ref":null,"citations":[{"source_ref":r,"start_line":1,"end_line":1}]});
         let mut saved = String::new();
         for mode in [
@@ -287,6 +326,12 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                 assert!(json!(restored.draft_preview)["confirmed_at"].is_null());
                 assert!(!w.path(path).unwrap().exists());
                 let apply = || respond(&w, &id, json!({"action":"approve"}));
+                atomic_write(&guide, b"Changed method").unwrap();
+                let count = requests.lock().unwrap().len();
+                assert!(!apply().output().await.unwrap().status.success());
+                assert_eq!(requests.lock().unwrap().len(), count);
+                assert!(!w.path(path).unwrap().exists());
+                atomic_write(&guide, original.as_bytes()).unwrap();
                 let out = apply().output().await.unwrap();
                 assert!(out.status.success(), "{out:?}");
                 assert!(!apply().output().await.unwrap().status.success());
@@ -342,6 +387,22 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                 assert_eq!(m["evidence_ranges"][0]["start_line"], 1);
             }
         }
+        let mut reviews = 0;
+        for req in requests.lock().unwrap().iter() {
+            if req["tools"].to_string().contains("submit_grounding_review") {
+                reviews += 1;
+                let wire = req.to_string();
+                assert!(!wire.contains("AUTHOR_METHOD_ONLY") && !wire.contains("PRIVATE_PILOT"));
+                assert!(
+                    wire.contains(src)
+                        && wire.contains("Integer durations")
+                        && wire.contains("supported")
+                );
+            } else {
+                assert!(instructions(req).contains("AUTHOR_METHOD_ONLY"));
+            }
+        }
+        assert!(reviews > 0);
         server.abort();
     }
 }
@@ -3758,5 +3819,203 @@ async fn ordinary_chat_denied_proposal_is_private_across_replay() {
         assert!(store.load::<Value>(&id).unwrap()["context_checkpoint"].is_object());
         first_server.abort();
         portable.abort();
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_skill_selection_survives_input_and_reopen() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let method = |name: &str| {
+            fixture_reply(
+                &protocol,
+                "",
+                vec![call(
+                    0,
+                    "skill",
+                    "read",
+                    json!({"target":{"kind":"skill","name":name}}),
+                )],
+            )
+        };
+        let done = || fixture_reply(&protocol, "Done", vec![]);
+        let ask = fixture_reply(
+            &protocol,
+            "",
+            vec![call(
+                0,
+                "ask",
+                "ask_clarification",
+                json!({"questions":[{"id":"q","header":"Pilot","question":"Which group?"}]}),
+            )],
+        );
+        let (url, _, requests, server) = server(vec![
+            method("pm-brd"),
+            ask,
+            done(),
+            done(),
+            method("pm-prd"),
+            done(),
+            method("pm-workflow"),
+            done(),
+            done(),
+            done(),
+        ])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let out = json_chat(&w)
+            .arg("Help define the business outcome")
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let first = load();
+        let results = chat_receipts(&first);
+        assert_eq!(results[0]["status"], "ok", "{results:?}");
+        assert!(results[0].get("source_ref").is_none());
+        let play = "90_Agent/Playbooks/04-BRD.md";
+        let content = w.read(play).unwrap();
+        assert!(
+            results[0]["skills"]
+                .to_string()
+                .contains(&workspace::hash(content.as_bytes()))
+        );
+        let response = || {
+            respond(
+                &w,
+                &id,
+                json!({"action":"text","question":first.questions[0].path,"text":"Residents"}),
+            )
+        };
+        atomic_write(
+            &w.path(play).unwrap(),
+            format!("{content}\nChanged").as_bytes(),
+        )
+        .unwrap();
+        assert!(!response().output().await.unwrap().status.success());
+        assert_eq!(
+            load().interaction().unwrap().id,
+            first.interaction().unwrap().id
+        );
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        atomic_write(&w.path(play).unwrap(), content.as_bytes()).unwrap();
+        assert!(response().output().await.unwrap().status.success());
+        let mut session = load();
+        for _ in 0..12 {
+            session
+                .history
+                .push(json!({"role":"assistant","content":"x".repeat(62000)}));
+        }
+        store.save(&id, &session).unwrap();
+        for text in [
+            "Clarify the scope",
+            "Work on product behavior",
+            "Return to general work",
+            "$pm-language Review terminology",
+            "Follow up",
+        ] {
+            let out = json_chat(&w)
+                .args(["--session", &id, text])
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        }
+        assert!(store.load::<Value>(&id).unwrap()["context_checkpoint"].is_object());
+        let seen = requests.lock().unwrap();
+        assert_eq!(seen.len(), 10);
+        for (i, req) in seen.iter().enumerate() {
+            let prompt = instructions(req);
+            assert!(prompt.contains("# Project workflow entry point"));
+            assert!(!prompt.contains("source_review"));
+            assert_eq!(
+                prompt.contains("Start with reviewed claims"),
+                (1..=4).contains(&i),
+                "{i}"
+            );
+            assert_eq!(
+                prompt.contains("Trace causes, impact and numeric targets"),
+                (1..=4).contains(&i)
+            );
+            assert_eq!(
+                prompt.contains("Hand off a linked PRD"),
+                (5..=6).contains(&i)
+            );
+            assert_eq!(
+                prompt.contains("Identify the context, source terminology"),
+                i >= 8
+            );
+        }
+        server.abort()
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_skill_registration_is_bounded_and_separate_from_evidence() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        for (name, rules) in [
+            ("loop", "requires: [loop]"),
+            ("escape", "references: [../../../04_Requirements/BRD.md]"),
+            ("broken", "references: [missing.md]"),
+            ("shared", "requires: [pm-brd, pm-brd]"),
+        ] {
+            let path = w.path(&format!(".agents/skills/{name}/SKILL.md")).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            atomic_write(&path,format!("---\nname: {name}\ndescription: Test method\npm_agent:\n  {rules}\n---\nBody for {name}").as_bytes()).unwrap();
+        }
+        let mut replies = vec![];
+        for name in [
+            "shared",
+            "loop",
+            "escape",
+            "broken",
+            "missing",
+            "90_Agent/Playbooks/04-BRD.md",
+        ] {
+            let target = if name.contains('/') {
+                json!(name)
+            } else {
+                json!({"kind":"skill","name":name})
+            };
+            replies.push(fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, name, "read", json!({"target":target}))],
+            ));
+        }
+        replies.push(fixture_reply(&protocol, "Done", vec![]));
+        let (url, _, requests, server) = server(replies).await;
+        configure_chat(&w, url, &protocol);
+        let out = json_chat(&w).arg("Review").output().await.unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let results = chat_receipts(
+            &store
+                .load::<Session>(&store.sessions().unwrap()[0].0)
+                .unwrap(),
+        );
+        assert_eq!(results.len(), 6, "{results:?}");
+        assert_eq!(results[0]["status"], "ok");
+        assert!(
+            results[1..]
+                .iter()
+                .all(|r| r["status"] == "rejected" && r.get("source_ref").is_none()),
+            "{results:?}"
+        );
+        for req in requests.lock().unwrap().iter().skip(1) {
+            let prompt = instructions(req);
+            assert!(prompt.contains("Body for shared"));
+            assert_eq!(
+                prompt
+                    .matches("Trace causes, impact and numeric targets")
+                    .count(),
+                1
+            );
+        }
+        server.abort()
     }
 }

@@ -427,12 +427,7 @@ async fn run_chat(
             session.pending.is_empty(),
             msg!(chat_cli.cannot_change_skills_while_a_tool)
         );
-        pm_agent::skills::Catalog::discover(&runtime.workspace)?.resolve(&args.skills)?;
-        for name in &args.skills {
-            if !session.selected_skills.contains(name) {
-                session.selected_skills.push(name.clone());
-            }
-        }
+        session.select_skills(&runtime.workspace, &args.skills)?;
     }
     let approved = if args.approve {
         let approved = session.pending.first().map(|c| c.local_id().to_owned());

@@ -14,6 +14,14 @@ Repeated attempts to infer work from prose, checklist categories and model statu
 
 Chat owns provider transfer, budget, cancellation, steering, compaction, generic interaction and recovery. Domain tools own typed inputs, permissions, evidence, validation, review and effects. No Deliverables parser, implicit goal, task projection, stage, scheduled revision, automatic decision dispatch or parent/child adoption belongs in Chat. Skills supply guidance. Offer only the following seven built-ins plus authorized configured MCP tools. Reserve submit_grounding_review for the isolated reviewer. Defer optional research delegation.
 
+## Session methods
+
+A new PM conversation starts with the lightweight pm-workflow router. Answer ordinary questions directly. Method choice follows the requested outcome without inferring task boundaries from prose. Leading `$name` tokens and repeatable `--skill` flags replace the operator selection and reset the model specialist. Follow-ups, steering, Continue, answers, preview, reopen and compaction retain both. Rewind restores the input checkpoint and parses the edited prefix. `/skills clear` disables the router and specialist selection until explicit user selection or a new conversation.
+
+`read` with `{"target":{"kind":"skill","name":"pm-brd"}}` replaces the single specialist for subsequent requests. Choosing pm-workflow retires it. User selections are independent. The result carries status ok, kind skill, name and the effective skills with versions and SHA-256 file stamps. No source_ref, evidence, tool grant, approval or change to the user objective follows from activation. Historical receipts describe earlier selections. Current instructions determine the active methods.
+
+Resolve pm_agent.requires and relative references from registered project Skills. Only method text under .agents/skills and 90_Agent/Playbooks qualifies. Declare Playbooks explicitly. Reject cycles and invalid references before switching. Deduplicate dependencies and shared files, bound the set to 32 methods and 120 KB of instructions. Verify active stamps before continuing pending operations. Restore changed files or discard unexecuted work. The reviewer receives its own policy and packet independently. No interactive session migration is required.
+
 ## Author contract
 
 Examples pair a request with a result. Paths and handles illustrate values supplied by the workspace.

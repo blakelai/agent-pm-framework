@@ -185,14 +185,22 @@ impl State {
             json!({"source_ref":text(),"start_line":line,"end_line":line}),
             &["source_ref", "start_line", "end_line"],
         );
+        let skill = object(
+            json!({"kind":{"const":"skill"},"name":text()}),
+            &["kind", "name"],
+        );
+        let locator = object(json!({"path":text(),"sha256":text()}), &["path", "sha256"]);
+        let mut read = tools::spec(
+            "read",
+            tool_text!(chat.read),
+            json!({"target":{"anyOf":[text(),locator,skill]},"start_line":line,"end_line":line}),
+            &["target"],
+        );
+        read.parameters["if"] = json!({"properties":{"target":skill}});
+        read.parameters["then"] = json!({"properties":{"start_line":false,"end_line":false}});
         vec![
             search(),
-            tools::spec(
-                "read",
-                tool_text!(chat.read),
-                json!({"target":{"anyOf":[text(),object(json!({"path":text(),"sha256":text()}),&["path","sha256"])]},"start_line":line,"end_line":line}),
-                &["target"],
-            ),
+            read,
             tools::spec(
                 "write_draft",
                 tool_text!(chat.write_draft),

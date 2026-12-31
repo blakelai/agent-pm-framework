@@ -154,7 +154,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 
 | Command | Purpose |
 |---|---|
-| `/skills`, `/skills clear` | Select project Skills / clear additional selections |
+| `/skills`, `/skills clear` | Select project Skills / disable methods for this conversation |
 | `/probe [PROFILE]`, `/probe last [PROFILE]` | Explicit synthetic provider check / local observation replay; leaves the current Agent session unchanged |
 | `/language [TAG or auto]` | Inspect or select the reply language for new sessions in this TUI |
 | `/status` | Full session, active selection and service-reported usage details |
@@ -178,7 +178,7 @@ The [delivery views](Delivery-Workflows.md) show current workflow checks and mis
 | `/new` | Start a separate session, retaining the previous one |
 | `/exit` | Exit after active work has stopped |
 
-Select [project Skills](Skills.md) with a leading `$skill` or the CLI `--skill` option. New Chat sessions have no workflow stage.
+Chat starts with pm-workflow and can select a specialist through read. Pin [project Skills](Skills.md) with leading `$skill` tokens or CLI `--skill` options. Explicit selection replaces prior choices. Follow-ups keep them. Use `/skills clear` to disable all methods until explicit selection or a new session.
 
 ## Built-in project operations
 

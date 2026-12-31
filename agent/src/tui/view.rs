@@ -1165,7 +1165,7 @@ impl App {
             self.usage_text(),
             self.session
                 .as_ref()
-                .map(|s| s.selected_skills.join(", "))
+                .map(|s| s.active_skill_names().join(", "))
                 .filter(|s| !s.is_empty())
                 .unwrap_or(msg!(view.stage_default).into()),
             self.status,

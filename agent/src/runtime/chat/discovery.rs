@@ -120,6 +120,15 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
         !path.starts_with("03_Systems/Snapshots/") || target.is_object(),
         "Use a pinned repository locator"
     );
+    let relative = w
+        .path(&path)?
+        .strip_prefix(&w.root)?
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    ensure!(
+        !relative.starts_with(".agents/skills/") && !relative.starts_with("90_agent/playbooks/"),
+        "Use a registered Skill name. Method instructions cannot be evidence."
+    );
     let data = tools::execute(w, "read_document", &json!({"path":path})).await?;
     if target.is_object() {
         ensure!(data["sha256"] == target["sha256"], "Stale source locator")

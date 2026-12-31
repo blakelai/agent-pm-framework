@@ -115,7 +115,7 @@ impl Runtime {
                 catalog,
                 methods,
                 stamps,
-            } = Catalog::activate(&self.workspace, &s.selected_skills)?;
+            } = s.method_context(&self.workspace)?;
             let mut core = format!(
                 include_str!("../../resources/prompts/author/chat.md"),
                 language = self.workspace.language()?,
@@ -269,6 +269,7 @@ impl Runtime {
 
     // No activation, repinning or request reservation at a review checkpoint.
     pub(super) fn check_review_guidance(&self, s: &mut Session, call: &Call) -> Result<()> {
+        s.verify_pending_methods(&self.workspace)?;
         if s.selection().is_some() {
             ensure!(
                 s.operation

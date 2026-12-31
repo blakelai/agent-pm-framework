@@ -3002,7 +3002,12 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
         )
         .unwrap();
         let mut child = json_chat(&w)
-            .args(["--steer-stdin", "Start the original task."])
+            .args([
+                "--skill",
+                "pm-brd",
+                "--steer-stdin",
+                "Start the original task.",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -3094,6 +3099,9 @@ async fn chat_json_steering_rejects_stale_ids_and_replaces_streams_for_both_prot
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert!(requests[1].to_string().contains(CORRECTION));
+        assert!(requests.iter().all(|r| {
+            author_guidance::instructions(r).contains("Trace causes, impact and numeric targets")
+        }));
         server.abort();
     }
 }
@@ -23100,8 +23108,8 @@ async fn task_skills_follow_explicit_scope_across_cli_reopen() {
         let native = w.path(".agents/skills/pm-brd/SKILL.md").unwrap();
         let brd_skill = std::fs::read_to_string(&native).unwrap();
         let extended = brd_skill.replacen(
-            "---\n",
-            "---\npm_agent:\n  references: [../scope/shared.md]\n",
+            "\"references\": [",
+            "\"references\": [\"../scope/shared.md\", ",
             1,
         );
         atomic_write(&native, extended.as_bytes()).unwrap();

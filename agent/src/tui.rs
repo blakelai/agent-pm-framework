@@ -1469,12 +1469,19 @@ fn dispatch(
         return Ok(None);
     }
     if input == "/skills clear" {
+        if app.session.is_none() {
+            let mut config = Config::load(config_path)?;
+            if let Some(language) = &app.response_language {
+                config.response_language = language.clone();
+            }
+            app.session = Some(Session::chat(&config)?);
+        }
         if let Some(s) = &mut app.session {
             anyhow::ensure!(
                 s.pending.is_empty(),
                 msg!(chat_cli.cannot_change_skills_while_a_tool)
             );
-            s.selected_skills.clear();
+            s.select_skills(workspace, &[])?;
             store.save(&s.id, s)?;
         }
         app.status = msg!(tui.task_selection_cleared_the_stage_supplies).into();
@@ -1793,12 +1800,8 @@ fn dispatch_inference(
             requested.extend(app.rewind_skills.iter().cloned());
         }
         Catalog::discover(workspace)?.resolve(&requested)?;
-        if branching {
-            for name in &app.rewind_skills {
-                if !session.selected_skills.contains(name) {
-                    session.selected_skills.push(name.clone());
-                }
-            }
+        if branching && !app.rewind_skills.is_empty() {
+            session.select_skills(workspace, &app.rewind_skills)?;
         }
     }
     confirm_destination(app, &config, &mut session, branching)?;
@@ -3854,6 +3857,28 @@ mod tests {
             assert!(prompt.contains("Hand off a linked PRD"));
             assert!(prompt.contains("Model scenarios and target workflows"));
             assert!(req["tools"].to_string().contains("write_draft"));
+            app.session = Some(*session);
+            dispatch(
+                &w,
+                &path,
+                &mut app,
+                &rt.store,
+                "/skills clear".into(),
+                &tx,
+                &done,
+            )
+            .unwrap();
+            let mut cleared: Session = rt.store.load(&app.session.as_ref().unwrap().id).unwrap();
+            assert!(cleared.active_skill_names().is_empty());
+            rt.input(&mut cleared, "Follow up").unwrap();
+            assert!(cleared.active_skill_names().is_empty());
+            rt.input(&mut cleared, "$pm-brd Business goals").unwrap();
+            let index = cleared.history.len();
+            rt.input(&mut cleared, "$pm-prd Product needs").unwrap();
+            let branch = cleared
+                .fork_at(index, &Config::read(&path).unwrap())
+                .unwrap();
+            assert_eq!(branch.active_skill_names(), ["pm-workflow", "pm-brd"]);
             server.abort();
         }
     }

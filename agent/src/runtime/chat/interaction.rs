@@ -523,6 +523,7 @@ impl Session {
             "No pending input or empty reply"
         );
         let mut next = self.clone();
+        next.verify_pending_methods(w)?;
         next.capture(w, store, id, input)?;
         *self = next;
         Ok(())

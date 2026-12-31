@@ -11,7 +11,7 @@ Select the row whose handoff answers the request. Stop there unless another deli
 
 | When to use | Skill and method | Minimum handoff | Who acts next |
 |---|---|---|---|
-| Work crosses stages | [pm-workflow](../.agents/skills/pm-workflow/SKILL.md) · [Lifecycle](../00_Governance/Workflow.md) | Checked outcome, remaining decisions and affected IDs | Owner of the next decision |
+| Work crosses deliverables | [pm-workflow](../.agents/skills/pm-workflow/SKILL.md) · [Lifecycle](../00_Governance/Workflow.md) | Checked outcome, remaining decisions and affected IDs | Owner of the next decision |
 | A lookup or named PM command answers the request | [pm-agent-tools](../.agents/skills/pm-agent-tools/SKILL.md) · [Tool manual](../tools/README.md) | Cited answer and gaps, or command result | Requester uses the result |
 | New source material arrives | [pm-intake](../.agents/skills/pm-intake/SKILL.md) · [Intake](Playbooks/01-Intake.md) | Source, located claims used and review gaps | Reviewer checks the cited scope |
 | Current behavior or an interface is uncertain | [pm-system-analysis](../.agents/skills/pm-system-analysis/SKILL.md) · [System analysis](Playbooks/02-System-Analysis.md) | Versioned finding or bounded gap | System or data owner resolves disputed behavior |
@@ -22,4 +22,4 @@ Select the row whose handoff answers the request. Stop there unless another deli
 | Effort, capacity or dates have changed | [pm-estimate](../.agents/skills/pm-estimate/SKILL.md) · [Forecast](Playbooks/07-Estimate.md) | Forecast and options, or missing inputs | Team confirms effort, resource owner decides allocation |
 | Change, iteration, release or benefits need review | [pm-review](../.agents/skills/pm-review/SKILL.md) · [Review](Playbooks/08-Review.md) | Findings, affected work and decision needed | Follow the decision role for the selected review |
 
-Skills live under `.agents/skills`. If the host omits a Skill, open its linked file directly. In native Chat, select one or more methods with leading `$skill-name` tokens for the current task. Ordinary Chat has no stage. Use the published decision only for the targets it covers. Check adoption per target against the current reviewed save. Formal approval requires its own event.
+Skills live under `.agents/skills`. If the host omits a Skill, open its linked file directly. Native Chat starts with pm-workflow. Activate the relevant method with `read` using `{"target":{"kind":"skill","name":"pm-brd"}}` for example. Each selection replaces the previous specialist. Leading `$skill-name` tokens pin operator choices across turns. Use the published decision only for the targets it covers. Check adoption per target against the current reviewed save. Formal approval requires its own event.

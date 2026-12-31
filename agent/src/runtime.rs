@@ -170,6 +170,8 @@ struct RewindContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clarification_answer: Option<bool>,
     skills: Vec<String>,
+    #[serde(default)]
+    methods: chat::Selection,
     goal: Option<crate::goals::Criteria>,
 }
 
@@ -178,6 +180,11 @@ impl RewindContext {
         Self {
             clarification_answer: Some(false),
             skills: session.selected_skills.clone(),
+            methods: session
+                .chat
+                .as_ref()
+                .map(|c| c.selection.clone())
+                .unwrap_or_default(),
             goal: session
                 .goal
                 .as_ref()
@@ -741,6 +748,9 @@ impl Session {
         branch.response_language.clone_from(&self.response_language);
         if let Some(context) = self.rewind_contexts.get(&index) {
             branch.selected_skills.clone_from(&context.skills);
+            if let Some(chat) = &mut branch.chat {
+                chat.selection = context.methods.clone();
+            }
             branch.goal = context.goal.clone().map(Goal::new);
         } else {
             branch.goal = self
@@ -1478,35 +1488,40 @@ impl Runtime {
         );
         let mut rewind_context = RewindContext::capture(s);
         rewind_context.clarification_answer = Some(target.is_some());
-        let mut selected = if target.is_some() {
-            s.selected_skills.clone()
+        let selected = if s.is_chat() {
+            s.chat_selection(&self.workspace, explicit, input, &mut rewind_context)?
         } else {
-            // Rewind restores the selections in force before the edited text.
-            // CLI flags belong to that checkpoint. Leading tokens are re-parsed.
-            let restoring = s
-                .rewound_from
-                .as_ref()
-                .is_some_and(|origin| origin.history_index == s.history.len());
-            if !restoring && rewind_context.goal.is_none() {
-                rewind_context.skills.clear();
-            }
-            for name in explicit {
-                if !rewind_context.skills.contains(name) {
-                    rewind_context.skills.push(name.clone());
+            let mut selected = if target.is_some() {
+                s.selected_skills.clone()
+            } else {
+                // Rewind restores the selections in force before the edited text.
+                // CLI flags belong to that checkpoint. Leading tokens are re-parsed.
+                let restoring = s
+                    .rewound_from
+                    .as_ref()
+                    .is_some_and(|origin| origin.history_index == s.history.len());
+                if !restoring && rewind_context.goal.is_none() {
+                    rewind_context.skills.clear();
+                }
+                for name in explicit {
+                    if !rewind_context.skills.contains(name) {
+                        rewind_context.skills.push(name.clone());
+                    }
+                }
+                rewind_context.skills.clone()
+            };
+            if target.is_none() {
+                for name in skills::requested(input)? {
+                    if !selected.contains(&name) {
+                        selected.push(name);
+                    }
+                }
+                if !selected.is_empty() {
+                    Catalog::activate(&self.workspace, &selected)?;
                 }
             }
-            rewind_context.skills.clone()
+            selected
         };
-        if target.is_none() {
-            for name in skills::requested(input)? {
-                if !selected.contains(&name) {
-                    selected.push(name);
-                }
-            }
-            if !selected.is_empty() {
-                Catalog::activate(&self.workspace, &selected)?;
-            }
-        }
         let images = crate::chat_images::save(&self.workspace, images)?;
         s.selected_skills = selected;
         let content = if let Some(target) = target {
@@ -1627,6 +1642,7 @@ impl Runtime {
 
     pub fn confirm_draft(&self, s: &mut Session, preview_id: &str) -> Result<()> {
         self.check_provider(s)?;
+        s.verify_pending_methods(&self.workspace)?;
         if s.status == Status::LimitReached {
             self.restore_unstarted_preview(s)?;
         }
@@ -1744,6 +1760,7 @@ impl Runtime {
             "Pending tool changed; review the current approval request"
         );
         if s.is_chat() {
+            s.verify_pending_methods(&self.workspace)?;
             if expected.name != "propose_decision" {
                 s.verify_chat_confirmation(expected)?;
             }
