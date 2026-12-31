@@ -176,7 +176,7 @@ impl Session {
         &self,
         w: &Workspace,
     ) -> Result<(Option<Continuation>, Vec<ClarificationReceipt>)> {
-        let receipts = self.clarification_receipts(w)?;
+        let receipts = self.display_receipts(w)?;
         Ok((self.continuation_with_receipts(w, &receipts)?, receipts))
     }
 

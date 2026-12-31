@@ -3569,6 +3569,28 @@ async fn ordinary_chat_unverified_answers_are_not_replayed() {
                 !wire.to_string().contains(secret) && !wire.to_string().contains(key),
                 "{damage}"
             );
+            if unavailable {
+                q.lock().unwrap().push_back(done());
+                let out = chat_command(std::ffi::OsStr::new(env!("CARGO_BIN_EXE_pm-agent")), &w)
+                    .args(["--session", &id, "Explain a milestone"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(out.status.success(), "{damage}: {out:?}");
+                assert!(
+                    String::from_utf8_lossy(&out.stderr)
+                        .contains("Clarification receipts unavailable")
+                );
+                assert!(
+                    !requests
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .unwrap()
+                        .to_string()
+                        .contains(secret)
+                );
+            }
             assert_eq!(chat_receipts(&load())[0], original);
             q.lock().unwrap().extend([reply("propose_decision",json!({"title":"Admission","decisions":[{"kind":"decision","affected":[target],"answer_refs":[key],"scope":"Pilot","conclusion":"Residents only"}],"unresolved":[]})),done()]);
             let out = json_chat(&w)
@@ -3589,7 +3611,152 @@ async fn ordinary_chat_unverified_answers_are_not_replayed() {
                     "open"
                 }
             );
+            if unavailable {
+                let bad = if damage == "duplicate" {
+                    "04_Requirements/BRD-B.md"
+                } else {
+                    "04_Requirements/BRD-BAD.md"
+                };
+                std::fs::remove_file(w.path(bad).unwrap()).unwrap();
+                q.lock().unwrap().push_back(done());
+                let out = json_chat(&w)
+                    .args(["--session", &id, "Check again"])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+                let current = requests.lock().unwrap().last().unwrap().clone();
+                assert_eq!(current.to_string().matches(secret).count(), 1);
+                assert!(instructions(&current).contains(key));
+            }
             server.abort();
         }
+    }
+}
+
+#[tokio::test]
+async fn ordinary_chat_denied_proposal_is_private_across_replay() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let path = "05_Backlog/PBI-PRINT.md";
+        let initial=note(json!({"type":"pbi","id":"PBI-PRINT","title":"Print","doc_status":"draft","version":1,"language":w.language().unwrap(),"delivery_status":"proposed","work_type":"feature"}),"# Print\n\nAC-01: Print.").unwrap();
+        atomic_write(&w.path(path).unwrap(), initial.as_bytes()).unwrap();
+        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+        let done = || fixture_reply(&protocol, "Recorded", vec![]);
+        let (url,q,requests,first_server)=server(vec![reply("ask_clarification",json!({"questions":[{"id":"days","header":"Effort","question":"Expected documentation effort?","affected":[path]}]})),done()]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let _ = json_chat(&w).arg("Estimate").output().await.unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let question = load().questions[0].path.clone();
+        let secret = "/expected-days 3";
+        assert!(
+            respond(
+                &w,
+                &id,
+                json!({"action":"text","question":question,"text":secret})
+            )
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+        );
+        let key = chat_receipts(&load())[0]["answers"]["days"]["answer_ref"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        q.lock().unwrap().extend([reply("propose_decision",json!({"title":"Sizing","decisions":[{"kind":"estimate","affected":[path],"answer_refs":[key],"scope":"Print","conclusion":secret,"expected_days":3}],"unresolved":[]})),done(),done()]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Review"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(load().status, Status::WaitingApproval);
+        assert!(
+            respond(&w, &id, json!({"action":"deny"}))
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            json_chat(&w)
+                .args(["--session", &id, "Explain the current state"])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let denied = requests.lock().unwrap().last().unwrap().to_string();
+        assert_eq!(denied.matches(secret).count(), 1);
+        assert!(denied.contains("denied") && denied.contains("historical_proposal"));
+        let original = load().history;
+        assert!(
+            serde_json::to_string(&original)
+                .unwrap()
+                .matches(secret)
+                .count()
+                >= 2
+        );
+        atomic_write(
+            &w.path(path).unwrap(),
+            format!("{initial}\nChanged").as_bytes(),
+        )
+        .unwrap();
+        let check = |wire: &Value| {
+            assert!(instructions(wire).contains("stale_or_changed"));
+            assert!(!wire.to_string().contains(secret) && !wire.to_string().contains(&key));
+        };
+        assert!(
+            json_chat(&w)
+                .args(["--session", &id, "Continue"])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        check(requests.lock().unwrap().last().unwrap());
+        let other = if matches!(protocol, Protocol::Responses) {
+            Protocol::ChatCompletions
+        } else {
+            Protocol::Responses
+        };
+        let (url, _, more, portable) = server(vec![
+            fixture_reply(&other, "Recorded", vec![]),
+            fixture_reply(&other, "Recorded", vec![]),
+        ])
+        .await;
+        configure_chat(&w, url.clone(), &other);
+        for compact in [false, true] {
+            if compact {
+                let mut saved = load();
+                for _ in 0..12 {
+                    saved
+                        .history
+                        .push(json!({"role":"assistant","content":"x".repeat(62000)}));
+                }
+                store.save(&id, &saved).unwrap();
+            }
+            let mut cmd = json_chat(&w);
+            if !compact {
+                cmd.args(["--confirm-provider", &url]);
+            }
+            let out = cmd
+                .args(["--session", &id, "Continue"])
+                .output()
+                .await
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            check(more.lock().unwrap().last().unwrap());
+            assert!(load().history.starts_with(&original));
+        }
+        assert!(store.load::<Value>(&id).unwrap()["context_checkpoint"].is_object());
+        first_server.abort();
+        portable.abort();
     }
 }

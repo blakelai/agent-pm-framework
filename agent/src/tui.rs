@@ -985,7 +985,9 @@ fn show_continuation(workspace: &Workspace, app: &mut App) {
     let mut hint = None;
     let summary = match session.continuation_and_receipts(workspace) {
         Ok((result, receipts)) => {
-            if receipts.iter().any(|r| r.has_pending_draft()) {
+            if let Some(warning) = session.receipt_warning(workspace, &receipts) {
+                hint = Some(warning);
+            } else if receipts.iter().any(|r| r.has_pending_draft()) {
                 hint = Some(if session.clarification_zh(workspace) {
                     msg!(zh_tw.tui.decision_draft_actions)
                 } else {
@@ -3278,12 +3280,18 @@ mod tests {
                     .unwrap()
                     .iter()
                     .all(|m| m["role"] != "tool");
-                sent.send(request).unwrap();
+                let messages = request["messages"].as_array().unwrap();
                 let response = if first {
                     response.clone()
+                } else if let Some(tool) = messages.last().filter(|m|m["tool_call_id"]=="ask") {
+                    let result: serde_json::Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+                    let captured = &result["answers"]["print"];
+                    let proposal = json!({"title":"Print","decisions":[{"kind":"decision","scope":"Reprint","conclusion":captured["answer"],"answer_refs":[captured["answer_ref"]],"affected":[]}],"unresolved":[]});
+                    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"proposal","function":{"name":"propose_decision","arguments":proposal.to_string()}}]},"finish_reason":"tool_calls"}]})
                 } else {
                     json!({"choices":[{"delta":{"content":"Recorded"},"finish_reason":"stop"}]})
                 };
+                sent.send(request).unwrap();
                 async move {
                     (
                         [("content-type", "text/event-stream")],
@@ -3421,6 +3429,15 @@ mod tests {
         assert_eq!(answer["answers"]["print"]["kind"], "selection");
         assert_eq!(answer["answers"]["print"]["answer"], "Yes — Require number");
         assert!(accept_round(&w, &rt.store, &mut reopened, &replies).is_err());
+        // A denied proposal can quote the old answer. Correct it through
+        // the real editor, then verify both historical exchanges on wire.
+        let mut saved = saved;
+        rt.run(&mut saved, None, &tx, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(saved.status, Status::WaitingApproval);
+        let proposal = saved.pending[0].clone();
+        crate::approval::deny(&w, &rt.store, &mut saved, &proposal).unwrap();
         let path = saved.questions[0].path.clone();
         reopened.answer_form = None;
         let key = |code| TerminalEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -3455,17 +3472,34 @@ mod tests {
         assert_eq!(rt.store.calls(&session.id).unwrap().len(), 1);
         assert_eq!(saved.history, updated.history);
         let mut resumed = updated.clone();
+        rt.input(&mut resumed, "Check the correction").unwrap();
         rt.run(&mut resumed, None, &tx, &CancellationToken::new())
             .await
             .unwrap();
+        let _ = requests.try_recv().unwrap();
         let _ = requests.try_recv().unwrap();
         let request = requests.try_recv().unwrap();
         let wire = request.to_string();
         assert!(!wire.contains("resolve_clarification"));
         assert_eq!(wire.matches("Reprints require audit").count(), 1);
         assert!(!wire.contains("Yes — Require number"));
+        assert!(!wire.contains(answer["answers"]["print"]["answer_ref"].as_str().unwrap()));
+        assert!(wire.contains("historical_proposal") && wire.contains("denied"));
         let context = request["messages"][0]["content"].as_str().unwrap();
         assert!(context.contains(new_key) && context.contains("supersedes"));
+        crate::workspace::atomic_write(
+            &w.path("04_Requirements/BRD-BAD.md").unwrap(),
+            b"---\ntype: [broken\n---\n",
+        )
+        .unwrap();
+        let mut invalid = App::new(vec![]);
+        resume_session(&w, &mut invalid, &rt.store, &session.id).unwrap();
+        let text = transcript_text(&invalid);
+        assert!(
+            text.contains("Clarification receipts unavailable")
+                || text.contains("無法驗證釐清收據"),
+            "{text}"
+        );
         server.abort();
     }
 

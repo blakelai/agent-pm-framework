@@ -146,13 +146,10 @@ pub(crate) fn prepare<'a>(
         }
         excerpts.clone_from(&checkpoint.excerpts);
     }
-    for (index, item) in history
-        .iter()
-        .enumerate()
-        .take(through)
-        .skip(archived_items)
-    {
-        collect_item(item, &history[..index], &mut refs)?;
+    let archive = session.checkpoint_view(&history[archived_items..through]);
+    for (offset, item) in archive.iter().enumerate() {
+        let index = archived_items + offset;
+        collect_item(item, &archive[..offset], &mut refs)?;
         if let Some(excerpt) = excerpt(index, item, latest_user == Some(index)) {
             excerpts.push(excerpt);
         }

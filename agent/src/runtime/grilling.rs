@@ -1360,8 +1360,39 @@ impl Session {
         Ok(rows)
     }
 
+    // Display only. Mutation, publication and evaluation use strict inventory.
+    pub(super) fn display_receipts(&self, w: &Workspace) -> Result<Vec<ClarificationReceipt>> {
+        match self.clarification_receipts(w) {
+            Err(_) if self.is_chat() => Ok(self
+                .questions
+                .iter()
+                .map(|q| ClarificationReceipt::Unavailable {
+                    question: q.path.clone(),
+                })
+                .collect()),
+            result => result,
+        }
+    }
+
+    pub fn receipt_warning(
+        &self,
+        w: &Workspace,
+        receipts: &[ClarificationReceipt],
+    ) -> Option<&'static str> {
+        receipts
+            .iter()
+            .any(|r| matches!(r, ClarificationReceipt::Unavailable { .. }))
+            .then(|| {
+                if self.clarification_zh(w) {
+                    "無法驗證釐清收據。請用 pm validate 檢查專案紀錄。"
+                } else {
+                    "Clarification receipts unavailable. Check project records with pm validate."
+                }
+            })
+    }
+
     pub(crate) fn clarification_notices(&self, w: &Workspace) -> Vec<String> {
-        let Ok(rows) = self.clarification_receipts(w) else {
+        let Ok(rows) = self.display_receipts(w) else {
             return vec![
                 "Could not verify current clarification receipts. Recheck the question files."
                     .into(),

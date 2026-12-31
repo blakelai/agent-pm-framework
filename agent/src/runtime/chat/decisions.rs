@@ -3,21 +3,60 @@ use super::*;
 use crate::{provider::replay, records};
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy)]
+enum Exchange {
+    Input,
+    Proposal,
+}
+
+impl Exchange {
+    fn record(item: &mut Value, pending: &mut BTreeMap<String, Self>) {
+        // Retain protocol pairing and actual outcome. A proposal can
+        // quote a reply anywhere, even inside its title or conclusion.
+        let calls = if item["type"] == "function_call" {
+            std::slice::from_mut(&mut *item)
+        } else {
+            item.get_mut("tool_calls")
+                .and_then(Value::as_array_mut)
+                .map(Vec::as_mut_slice)
+                .unwrap_or_default()
+        };
+        for call in calls {
+            let Ok(id) = replay::call_id(call).map(str::to_owned) else {
+                continue;
+            };
+            pending.remove(&id);
+            let function = if call["type"] == "function_call" {
+                call
+            } else {
+                &mut call["function"]
+            };
+            let kind = match function["name"].as_str() {
+                Some("ask_clarification") => Self::Input,
+                Some("propose_decision") => {
+                    function["arguments"] = Value::String(json!({"historical_proposal":"Private arguments omitted. See the recorded outcome and current decisions."}).to_string());
+                    Self::Proposal
+                }
+                _ => continue,
+            };
+            pending.insert(id, kind);
+        }
+    }
+}
+
 impl Session {
-    // Only presentation may degrade. Mutation and publication use strict
-    // Records and never consume these fallback rows.
-    pub(in crate::runtime) fn chat_display_receipts(
+    // A checkpoint outlives the current authority. Extract references only
+    // from a view with no private captures. Hash the unchanged original.
+    pub(crate) fn checkpoint_view<'a>(
         &self,
-        w: &Workspace,
-    ) -> Vec<ClarificationReceipt> {
-        self.clarification_receipts(w).unwrap_or_else(|_| {
-            self.questions
-                .iter()
-                .map(|q| ClarificationReceipt::Unavailable {
-                    question: q.path.clone(),
-                })
-                .collect()
-        })
+        history: &'a [Value],
+    ) -> std::borrow::Cow<'a, [Value]> {
+        if !self.is_chat() {
+            return std::borrow::Cow::Borrowed(history);
+        }
+        let mut view = history.to_vec();
+        State::project_answers(&mut view, &mut []);
+        std::borrow::Cow::Owned(view)
     }
 }
 
@@ -28,7 +67,7 @@ impl State {
         w: &Workspace,
         wire: &mut [Value],
     ) -> Result<String> {
-        let receipts = session.chat_display_receipts(w);
+        let receipts = session.display_receipts(w)?;
         let mut rows = Vec::new();
         for q in &session.questions {
             let receipt = receipts.iter().find(|r| match r {
@@ -153,26 +192,23 @@ impl State {
     // Keep each current answer once. A correction or fork must not replay
     // another capture as live input. Never rewrite the stored tool receipt.
     fn project_answers(wire: &mut [Value], rows: &mut [Value]) {
+        let questions: BTreeSet<_> = rows
+            .iter()
+            .filter_map(|r| r["question_ref"].as_str().map(str::to_owned))
+            .collect();
         let mut eligible: BTreeMap<_, _> = rows
             .iter_mut()
             .filter_map(|row| Some((row["answer_ref"].as_str()?.to_owned(), row.as_object_mut()?)))
             .collect();
-        let mut inputs = BTreeSet::new();
+        let mut pending = BTreeMap::new();
         for item in wire {
-            for call in replay::calls(item) {
-                if let Ok(id) = replay::call_id(call) {
-                    inputs.remove(id);
-                    if call.get("function").unwrap_or(call)["name"] == "ask_clarification" {
-                        inputs.insert(id.to_owned());
-                    }
-                }
-            }
+            Exchange::record(item, &mut pending);
             let Ok(Some(id)) = replay::result_id(item) else {
                 continue;
             };
-            if !inputs.remove(id) {
+            let Some(kind) = pending.remove(id) else {
                 continue;
-            }
+            };
             let field = if item["type"] == "function_call_output" {
                 "output"
             } else if item["role"] == "tool" {
@@ -186,6 +222,21 @@ impl State {
             let Ok(mut result) = serde_json::from_str::<Value>(raw) else {
                 continue;
             };
+            if matches!(kind, Exchange::Proposal) {
+                if let Some(fields) = result.as_object_mut() {
+                    fields.remove("answer_refs");
+                    // The verified snapshot supplies currently usable open
+                    // scopes. Preserve publication identity and outcome.
+                    if let Some(open) = fields.remove("unresolved_questions") {
+                        fields.insert(
+                            "historical_open_count".into(),
+                            json!(open.as_array().map(Vec::len)),
+                        );
+                    }
+                    item[field] = json!(result.to_string());
+                }
+                continue;
+            }
             if result["status"] != "answered" {
                 continue;
             }
@@ -194,10 +245,16 @@ impl State {
             };
             let mut changed = false;
             for reply in answers.values_mut() {
-                let Some(key) = reply["answer_ref"].as_str() else {
+                if reply["status"] == "denied"
+                    || (reply["status"] == "deferred"
+                        && reply["question_ref"]
+                            .as_str()
+                            .is_some_and(|q| questions.contains(q)))
+                {
                     continue;
-                };
-                if let Some(row) = eligible.get_mut(key)
+                }
+                if let Some(key) = reply["answer_ref"].as_str()
+                    && let Some(row) = eligible.get_mut(key)
                     && row.get("answer") == Some(&reply["answer"])
                     && row.get("question_ref") == Some(&reply["question_ref"])
                 {
