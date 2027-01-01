@@ -3,6 +3,17 @@ mod tool_guidance;
 use super::author_guidance::{configure_chat, instructions};
 use super::*;
 fn call(index: usize, id: &str, name: &str, mut args: Value) -> Value {
+    // Fixture notes also feed the review oracle. Encode only the author wire.
+    if name == "write_draft"
+        && let Some(content) = args["content"].as_str()
+        && let Ok((mut m, body)) = workspace::parse_note(content)
+    {
+        for key in ["id", "language", "doc_status"] {
+            m.as_object_mut().unwrap().remove(key);
+        }
+        args["metadata"] = m;
+        args["content"] = json!(body);
+    }
     // Current document fixtures express outcomes in the durable review vocabulary.
     // Raw numeric packets, including negative controls, go to the wire as given.
     if name == "submit_grounding_review" && args["checked_sources"][0].is_string() {
@@ -122,6 +133,16 @@ async fn ordinary_chat_contract_survives_reopen() {
         assert!(store.load::<Value>(&id).unwrap()["context_checkpoint"].is_object());
         assert_eq!(requests.len(), 6);
         for r in requests.iter() {
+            let write = r["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.get("function").unwrap_or(t))
+                .find(|t| t["name"] == "write_draft")
+                .unwrap();
+            let fields = &write["parameters"]["properties"]["metadata"];
+            assert_eq!(fields["additionalProperties"], false);
+            assert!(fields["properties"]["calculations"].is_object());
             let mut names = r["tools"]
                 .as_array()
                 .unwrap()
@@ -419,7 +440,7 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                 result["status"],
                 match mode {
                     "save" | "basis" | "revise" | "repair" => "saved",
-                    "unchanged" | "status" => "unchanged",
+                    "unchanged" => "unchanged",
                     _ => "rejected",
                 },
                 "{result}"
@@ -2101,7 +2122,7 @@ async fn ordinary_chat_publication_preserves_deferred_brd_scope() {
             let base = chat_receipts(&load()).last().unwrap()["source_ref"].clone();
             // First advisory child may inherit its verified BRD's published scope.
             let plan = "09_Operations/PLAN-TEST.md";
-            let content=note(json!({"id":"PLAN-TEST","type":"delivery_plan","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion","advisory_only":true,"parents":[brd]}),&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{open}]]\n\n{conclusion}")).unwrap();
+            let content=note(json!({"id":"PLAN-TEST","type":"delivery_plan","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion","advisory_only":true,"parents":[base]}),&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{open}]]\n\n{conclusion}")).unwrap();
             let plan_pins = vec![
                 pins[0].clone(),
                 pins[1].clone(),
@@ -2387,15 +2408,15 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
         // B88/B95: a reference can discuss a subset of work while an
         // independently held question remains open. It cannot schedule it.
         for mode in ["missing", "assigned", "items", "conditional"] {
-            let mut meta = json!({"id":"PLAN-CLASS","title":"Discussion","type":"delivery_plan","language":w.language().unwrap(),"doc_status":"draft","parents":[brd],"advisory_only":true});
+            let mut meta = json!({"id":"PLAN-CLASS","title":"Discussion","type":"delivery_plan","language":w.language().unwrap(),"doc_status":"draft","parents":[base],"advisory_only":true});
             if mode == "assigned" {
                 meta["owner"] = json!("Alice")
             }
             if mode == "items" {
-                meta["items"] = json!(["PBI-BOOK-PRINT"]);
+                meta["items"] = json!([base]);
             }
             if mode == "conditional" {
-                meta["planning_refs"] = json!([{"source_ref":base,"scope":"rehearsal only"}]);
+                meta["planning_refs"] = json!([{"source_ref":base,"description":"這是一項初步的規劃建議，僅供團隊討論工作先後及相依條件；並不代表已指派工作或承諾交付日期。"}]);
             }
             let content=note(meta,&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{}]]\n\nDelivery order? Pending. [[{}]]",paths[0],paths[1])).unwrap();
             q.lock().unwrap().push_back(reply("write_draft",json!({"target":plan,"base_ref":null,"content":content,"citations":&citations[..if mode=="missing"{3}else{4}]})));
@@ -2483,7 +2504,9 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
             } else {
                 original["items"] = json!([]);
             }
-            let content = note(original.clone(), &body).unwrap();
+            let mut submit = original.clone();
+            submit["parents"] = json!([citations[1]["source_ref"]]);
+            let content = note(submit, &body).unwrap();
             q.lock().unwrap().push_back(reply("write_draft",json!({"target":old_plan,"base_ref":revision,"content":content,"citations":&citations[..if mode=="missing"{3}else{4}]})));
             if mode == "existing" {
                 let mut review = json!({"checked_sources":sources,"assessments":assessment_values(&content,src,fact),"findings":[]});
@@ -2596,7 +2619,7 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                 .all(|c| c.get("evidence_ref").is_none())
         );
         citations[1] = json!({"evidence_ref":fact_ref["evidence_ref"]});
-        let content=note(json!({"id":"PRD-CLASS","title":"Discussion","type":"prd","evidence":["EVD-REG"],"language":w.language().unwrap(),"doc_status":"draft","parents":[brd]}),&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{}]]\n\nDelivery order? Pending. [[{}]]\n\nCheck eligibility? Pending. [[{local}]]",paths[0],paths[1])).unwrap();
+        let content=note(json!({"id":"PRD-CLASS","title":"Discussion","type":"prd","evidence":[citations.last().unwrap()["source_ref"]],"language":w.language().unwrap(),"doc_status":"draft","parents":[parent["source_ref"]]}),&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{}]]\n\nDelivery order? Pending. [[{}]]\n\nCheck eligibility? Pending. [[{local}]]",paths[0],paths[1])).unwrap();
         let mut review = json!({"checked_sources":[src,brd,paths[0],paths[1],local,evidence],"assessments":assessment_values(&content,src,fact),"findings":[]});
         // Under both inherited and local holds the parent assertion is sufficient.
         review["assessments"][1]["evidence"] = json!([{"path":brd,"line":fact_ref["line"]}]);

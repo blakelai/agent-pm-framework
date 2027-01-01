@@ -125,36 +125,110 @@ fn check_premise(d: &Definition, line: &str) -> Result<()> {
     );
     Ok(())
 }
+fn description(s: &str) -> bool {
+    !s.trim().is_empty()
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+// Both a draft and a later audit select the physical row. A PBI row always
+// prices that entire PBI. Its role and scope are never supplied by a caller.
+fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
+    let row = text
+        .lines()
+        .nth(line.checked_sub(1).context("line starts at 1")?)
+        .context("Missing estimate line")?;
+    let mut cells = row
+        .trim()
+        .trim_matches('|')
+        .split('|')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    let scope;
+    if path.starts_with("05_Backlog/") {
+        let (m, body) = parse_note(text)?;
+        ensure!(m["type"] == "pbi", "Expected PBI estimate");
+        let table = crate::planning::estimate_range(&body, &["Role", "O", "M", "P"])?
+            .context("No native estimate. Leave this scope unestimated.")?;
+        let offset = text.len() - body.len();
+        let start = row.as_ptr() as usize - text.as_ptr() as usize;
+        ensure!(
+            start >= offset && table.contains(&(start - offset)) && cells.len() == 4,
+            "Select the exact PBI estimate data row, not prose"
+        );
+        crate::planning::effort(&body, false)?;
+        scope = format!("Whole PBI {}", tools::string(&m, "id")?);
+        cells.insert(0, &scope);
+    }
+    ensure!(
+        cells.len() == 5 && description(cells[0]) && description(cells[1]),
+        "Select | scope | role | O | M | P | or a whole-PBI estimate row. Leave unsupported subsets unestimated"
+    );
+    let number = |i: usize| {
+        cells[i]
+            .parse::<f64>()
+            .context("Expected numeric estimate data")
+    };
+    let (o, m, p) = (number(2)?, number(3)?, number(4)?);
+    crate::planning::pert(o, m, p)?;
+    Ok(
+        json!({"scope":cells[0],"role":cells[1],"operation":{"op":"pert","optimistic":o,"likely":m,"pessimistic":p}}),
+    )
+}
+pub(crate) fn define(w: &Workspace, d: &mut Value) -> Result<()> {
+    let path = tools::string(d, "source")?;
+    let line = d["line"].as_u64().context("Supply a physical line")? as usize;
+    if d["operation"]["op"] == "pert" {
+        let exact = estimate(&w.read(path)?, path, line)?;
+        ensure!(
+            d.get("role").is_none_or(|r| r == &exact["role"]),
+            "PERT role comes from the row: {}",
+            exact["role"]
+        );
+        d.as_object_mut()
+            .unwrap()
+            .extend(exact.as_object().unwrap().clone());
+    } else {
+        tools::string(d, "role").context("Supply the exact People role for capacity or compare")?;
+        let periods = d["operation"]["periods"]
+            .as_array()
+            .context("Supply periods")?;
+        d["scope"] = json!(
+            periods
+                .iter()
+                .map(|x| format!("S{x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    Ok(())
+}
+
 fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)> {
     ensure!(
         m.get("forecast_version").is_none(),
         "Do not combine with package forecasts"
     );
     ensure!(
-        label(&d.role) && label(&d.scope) && label(&d.name) && !d.name.contains(' '),
-        "Use a single identifier for name, a named scope and an exact role"
-    );
-    ensure!(
-        d.source.starts_with("01_Sources/Assets/")
-            && !d.source.starts_with("01_Sources/Assets/CLARIFICATION-")
-            && d.source.ends_with(".md")
-            && d.source
-                .trim_start_matches("01_Sources/Assets/")
-                .trim_end_matches(".md")
-                .len()
-                == 64
-            && d.source
-                .trim_start_matches("01_Sources/Assets/")
-                .trim_end_matches(".md")
-                .chars()
-                .all(|c| c.is_ascii_hexdigit()),
-        "Use a pinned original Markdown asset, not a decision, setting or report"
+        description(&d.role) && description(&d.scope) && label(&d.name) && !d.name.contains(' '),
+        "Expected one identifier for name and nonempty single-line role and scope"
     );
     let text = pinned(w, m, &d.source, d.line)?;
-    ensure!(
-        d.source == format!("01_Sources/Assets/{}.md", hash(text.as_bytes())),
-        "Original asset hash mismatch"
-    );
+    let people_input = d.source == PEOPLE && matches!(d.operation, Operation::Capacity { .. });
+    let package =
+        d.source.starts_with("05_Backlog/") && matches!(d.operation, Operation::Pert { .. });
+    if package {
+        ensure!(
+            crate::claims::handoff(w, &d.source, &hash(text.as_bytes()))["state"] == "current",
+            "Select a current reviewed PBI estimate"
+        );
+    } else if !people_input {
+        ensure!(
+            d.source == format!("01_Sources/Assets/{}.md", hash(text.as_bytes())),
+            "Expected a current pinned original asset. Capacity can also use a selected People input. PERT can use a reviewed PBI row."
+        );
+    }
     let line = text
         .lines()
         .nth(d.line - 1)
@@ -168,31 +242,20 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
             likely: a,
             pessimistic: p,
         } => {
-            let cells = line
-                .trim()
-                .trim_matches('|')
-                .split('|')
-                .map(str::trim)
-                .collect::<Vec<_>>();
+            let actual = estimate(&text, &d.source, d.line)?;
             ensure!(
-                cells.len() == 5 && cells[0] == d.scope && cells[1] == d.role,
-                "Expected | scope | role | O | M | P | data at {}:{}. No matching estimate for {} / {}. Leave unestimated and reference the package for sequencing only.",
-                d.source,
-                d.line,
+                actual["role"] == d.role && actual["scope"] == d.scope,
+                "No matching estimate for {} / {}. Leave unestimated and reference the package for sequencing only.",
                 d.scope,
                 d.role
             );
-            let actual = cells[2..]
-                .iter()
-                .map(|v| v.parse::<f64>())
-                .collect::<Result<Vec<_>, _>>()?;
             ensure!(
-                actual == [*o, *a, *p],
-                "Estimate {}:{} expected {:?}, received {:?}",
+                actual["operation"] == json!(d.operation),
+                "Estimate {}:{} expected {}, received {}",
                 d.source,
                 d.line,
-                actual,
-                [o, a, p]
+                actual["operation"],
+                json!(d.operation)
             );
             let expected = crate::planning::pert(*o, *a, *p)?;
             proof["expected"] = json!(expected);
@@ -256,6 +319,14 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
                 display += &format!(" · S{period} {days:.2}");
                 selected.push(row);
             }
+            ensure!(
+                !people_input
+                    || selected.iter().any(|r| r["operands"]
+                        .as_array()
+                        .is_some_and(|ops| ops.iter().any(|op| op["line"] == d.line))),
+                "People line {} is outside the selected role and periods",
+                d.line
+            );
             ensure!((total * 100.).is_finite(), "Invalid period total");
             proof["inputs"] = json!({"settings":allocation::snapshot(w),"calendar":hash(calendar.as_bytes()),"rows":selected,"formula_line":formula,"formula":"sum((fte * workdays - absence) * focus * (1 - reserve))"});
             proof["capacity"] = json!(round(total));
@@ -360,13 +431,20 @@ pub(crate) fn audit(w: &Workspace, m: &Value, body: &str) -> Result<()> {
             let path = tools::string(entry, "path")?;
             let doc = crate::records::read(w, path)?;
             ensure!(
-                entry["use"] == "context_only"
-                    && doc.id.is_some()
-                    && entry["sha256"] == doc.hash
+                entry["use"] == "context_only" && doc.id.is_some(),
+                "planning_refs: expected identified context only at {path}"
+            );
+            ensure!(
+                entry
+                    .get("scope")
+                    .is_none_or(|v| v.as_str().is_some_and(description)),
+                "planning_refs.description: use single-line text or omit it"
+            );
+            ensure!(
+                entry["sha256"] == doc.hash
                     && entry["id"].as_str() == doc.id.as_deref()
-                    && entry["version"] == doc.metadata["version"]
-                    && label(tools::string(entry, "scope")?),
-                "Planning context changed at {path}. Read again and reassess the scope"
+                    && entry["version"] == doc.metadata["version"],
+                "Planning context changed at {path}. Read again and replace the affected planning_refs."
             );
         }
     }

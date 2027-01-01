@@ -3,13 +3,13 @@ use crate::pm_command;
 use clap::CommandFactory;
 pub(super) const READ: &str = "read";
 
-fn object(fields: Value, required: &[&str]) -> Value {
+pub(super) fn object(fields: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":fields,"required":required,"additionalProperties":false})
 }
-fn list(item: Value) -> Value {
+pub(super) fn list(item: Value) -> Value {
     json!({"type":"array","items":item,"maxItems":128})
 }
-fn text() -> Value {
+pub(super) fn text() -> Value {
     json!({"type":"string","minLength":1})
 }
 // One capability boundary for the author schema and dispatch. Adding an
@@ -204,12 +204,7 @@ impl State {
         vec![
             search(),
             read,
-            tools::spec(
-                "write_draft",
-                tool_text!(chat.write_draft),
-                json!({"target":text(),"base_ref":{"type":["null","string"]},"content":text(),"citations":list(citation)}),
-                &["target", "base_ref", "content", "citations"],
-            ),
+            authoring::spec(citation, self.native),
             tools::spec(
                 "ask_clarification",
                 tool_text!(chat.ask_clarification),

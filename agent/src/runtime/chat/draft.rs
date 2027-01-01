@@ -12,18 +12,12 @@ impl Session {
         let Some(chat) = &self.chat else {
             return Ok(wire.clone());
         };
-        let path = discovery::path(w, tools::string(wire, "target")?)?;
-        let pin = |key: &str| -> Result<&discovery::Pin> {
-            let p = chat
-                .pins
-                .get(key)
-                .context("Unknown read reference. Read again.")?;
-            ensure!(
-                hash(w.read(&p.path)?.as_bytes()) == p.sha256,
-                "Stale reference to {}. Read again.",
-                p.path
-            );
-            Ok(p)
+        let pin = |key: &str| authoring::pin(chat, w, key);
+        let target = tools::string(wire, "target")?;
+        let path = if chat.pins.contains_key(target) {
+            pin(target)?.path.clone()
+        } else {
+            discovery::path(w, target)?
         };
         let expected = if wire["base_ref"].is_null() {
             ensure!(
@@ -40,7 +34,11 @@ impl Session {
             );
             Some(&base.sha256)
         };
-        let (mut meta, body) = parse_note(tools::string(wire, "content")?)?;
+        let (mut meta, body) = if chat.native {
+            parse_note(tools::string(wire, "content")?)?
+        } else {
+            authoring::compile(chat, w, &path, wire, expected)?
+        };
         if expected.is_none() {
             ensure!(
                 !matches!(
@@ -59,7 +57,9 @@ impl Session {
         ] {
             ensure!(meta.get(k).is_none(), "Omit managed property {k}")
         }
-        if let Some(items) = meta.get_mut("planning_refs") {
+        if chat.native
+            && let Some(items) = meta.get_mut("planning_refs")
+        {
             for item in items
                 .as_array_mut()
                 .context("planning_refs needs [{source_ref, scope}]")?
@@ -78,12 +78,33 @@ impl Session {
         }
         ensure!(
             meta["advisory_only"] != true || meta["items"].as_array().is_none_or(Vec::is_empty),
-            "items schedules work. Omit items for an advisory draft. For sequencing only, move document references to planning_refs: [{{source_ref, scope}}]. Cite original scoped estimates separately."
+            "items schedules work. Omit items for an advisory draft. For sequencing only, move document references to metadata.planning_refs: [{{source_ref}}]. Cite original scoped estimates separately."
         );
         let mut ranges = BTreeMap::new();
         let mut citations = BTreeMap::new();
         let mut resolved = std::collections::BTreeSet::new();
-        for item in wire["citations"].as_array().context("Citations required")? {
+        if wire.get("citations").is_none() {
+            ensure!(expected.is_some(), "Supply citations on creation");
+            let prior = parse_note(&w.read(&path)?)?.0;
+            for row in prior["evidence_ranges"]
+                .as_array()
+                .context("Supply citations. No prior evidence ranges.")?
+            {
+                let src = tools::string(row, "path")?.to_string();
+                let digest = tools::string(row, "sha256")?;
+                let lo = row["start_line"]
+                    .as_u64()
+                    .context("Invalid original range")?;
+                let hi = row["end_line"].as_u64().context("Invalid original range")?;
+                ensure!(
+                    hash(w.read(&src)?.as_bytes()) == digest,
+                    "Prior evidence changed at {src}:{lo}-{hi}. Read that source and replace citations."
+                );
+                citations.insert(src.clone(), json!({"path":src,"sha256":digest}));
+                ranges.insert((src, lo, hi), row.clone());
+            }
+        }
+        for item in wire["citations"].as_array().into_iter().flatten() {
             if let Some(key) = item["evidence_ref"]
                 .as_str()
                 .or(item["decision_ref"].as_str())

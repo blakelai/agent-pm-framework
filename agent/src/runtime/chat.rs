@@ -1,6 +1,7 @@
 //! Ordinary conversation. Only a pending interaction or an interrupted dispatch
 //! can suspend a tool. Neither model prose nor plan state schedules a turn.
 use super::*;
+mod authoring;
 pub(super) mod contract;
 mod decisions;
 mod discovery;
