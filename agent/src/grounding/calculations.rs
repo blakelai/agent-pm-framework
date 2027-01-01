@@ -151,6 +151,16 @@ fn description(s: &str) -> bool {
 pub(crate) fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
     let normalized = text.replace("\r\n", "\n");
     let text = normalized.as_str();
+    let scoped =
+        (!path.starts_with("05_Backlog/")).then(|| crate::planning::scoped_estimate_rows(text));
+    estimate_at(text, path, line, scoped.as_ref())
+}
+fn estimate_at(
+    text: &str,
+    path: &str,
+    line: usize,
+    scoped: Option<&BTreeSet<usize>>,
+) -> Result<Value> {
     let row = text
         .lines()
         .nth(line.checked_sub(1).context("line starts at 1")?)
@@ -161,6 +171,7 @@ pub(crate) fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
         .split('|')
         .map(str::trim)
         .collect::<Vec<_>>();
+    let start = row.as_ptr() as usize - text.as_ptr() as usize;
     let scope;
     if path.starts_with("05_Backlog/") {
         let (m, body) = parse_note(text)?;
@@ -168,7 +179,6 @@ pub(crate) fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
         let table = crate::planning::estimate_range(&body, &["Role", "O", "M", "P"])?
             .context("No native estimate. Leave this scope unestimated.")?;
         let offset = text.len() - body.len();
-        let start = row.as_ptr() as usize - text.as_ptr() as usize;
         ensure!(
             start >= offset && table.contains(&(start - offset)) && cells.len() == 4,
             "Select the exact PBI estimate data row, not prose"
@@ -176,6 +186,11 @@ pub(crate) fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
         crate::planning::effort(&body, false)?;
         scope = format!("Whole PBI {}", tools::string(&m, "id")?);
         cells.insert(0, &scope);
+    } else {
+        ensure!(
+            scoped.is_some_and(|rows| rows.contains(&start)),
+            "Select a data row in a Scope | Role | O | M | P person-day estimate table"
+        );
     }
     ensure!(
         cells.len() == 5 && description(cells[0]) && description(cells[1]),
@@ -387,10 +402,14 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
                     display +=
                         &format!(" · {} · PERT {value:.2}", tools::string(&actual, "scope")?);
                 } else {
-                    proof["demand_byte_spans"] = json!(
-                        demand_spans(line, demand)
-                            .with_context(|| format!("{}:{}", d.source, d.line))?
+                    let spans = demand_spans(line, demand)
+                        .with_context(|| format!("{}:{}", d.source, d.line))?;
+                    let role = operands::interval_role(&rows, line, &spans)?;
+                    ensure!(
+                        role.is_none_or(|r| r == d.role),
+                        "Demand role differs from capacity role"
                     );
+                    proof["demand_byte_spans"] = json!(spans);
                 }
                 let b = balance(total, demand)?;
                 display += &format!(
@@ -664,9 +683,10 @@ mod tests {
     fn subset_has_its_own_estimate_or_stays_unknown() -> Result<()> {
         for scope in ["first", "first and reprint"] {
             let (_d, w, mut m, path) = source(&format!(
-                "| {scope} | dev | 1 | 2 | 3 |\n| {scope} | QA | 0.5 | 1 | 1.5 |"
+                "| Scope | Role | O | M | P |\n|---|---|---|---|---|\n| {scope} | dev | 1 | 2 | 3 |\n| {scope} | QA | 0.5 | 1 | 1.5 |"
             ));
-            m["calculations"] = json!([{"name":"build","role":"dev","scope":"first","source":path,"line":1,"operation":{"op":"pert","optimistic":1,"likely":2,"pessimistic":3}},{"name":"verify","role":"QA","scope":"first","source":path,"line":2,"operation":{"op":"pert","optimistic":0.5,"likely":1,"pessimistic":1.5}}]);
+            m["evidence_ranges"][0]["end_line"] = json!(4);
+            m["calculations"] = json!([{"name":"build","role":"dev","scope":"first","source":path,"line":3,"operation":{"op":"pert","optimistic":1,"likely":2,"pessimistic":3}},{"name":"verify","role":"QA","scope":"first","source":path,"line":4,"operation":{"op":"pert","optimistic":0.5,"likely":1,"pessimistic":1.5}}]);
             let result = render(
                 &w,
                 &mut m,
@@ -846,12 +866,34 @@ mod tests {
 mod row_tests {
     use super::*;
     #[test]
+    fn scoped_pert_requires_the_enclosing_markdown_table() -> Result<()> {
+        let table =
+            "| Scope | Role | O | M | P |\n|---|---|---|---|---|\n| 課程 | 開發 | 1 | 2 | 3 |";
+        let counts = table.replace(
+            "Scope | Role | O | M | P",
+            "Team | Role | Bugs | Issues | Tickets",
+        );
+        let text = format!("{counts}\n\n{table}\n\n```\n{table}\n```");
+        for line in [3, 12] {
+            assert!(estimate(&text, "asset", line).is_err());
+        }
+        assert_eq!(estimate(&text, "asset", 7)?["role"], "開發");
+        assert!(estimate("| 課程 | 開發 | 1 | 2 | 3 |", "asset", 1).is_err());
+        Ok(())
+    }
+    #[test]
     fn row_selection_preserves_scope_and_package_granularity() -> Result<()> {
         let scope =
             "首印（僅第一階段）～尚未確認重印方式，條件及工作範圍保留給下一次會議討論。".repeat(2);
         assert!(description(&scope));
         assert!(!description("bad\nline"));
-        let value = estimate(&format!("| {scope} | 測試 | 0.5 | 1 | 1.5 |"), "asset", 1)?;
+        let value = estimate(
+            &format!(
+                "| 範圍 | 角色 | O | M | P |\n|---|---|---|---|---|\n| {scope} | 測試 | 0.5 | 1 | 1.5 |"
+            ),
+            "asset",
+            3,
+        )?;
         assert_eq!(value["scope"], scope);
         assert_eq!(value["role"], "測試");
         let pbi = "---\ntype: pbi\nid: PBI-MIX\n---\n\n| Role | O | M | P |\n|---|---|---|---|\n| dev | 1 | 2 | 3 |\n";

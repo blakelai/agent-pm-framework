@@ -52,11 +52,24 @@ impl Session {
             let Some(target) = args["target"].as_str().or(args["path"].as_str()) else {
                 continue;
             };
-            let path = self
-                .chat
-                .as_ref()
-                .and_then(|c| c.pins.get(target))
-                .map_or(target, |p| p.path.as_str());
+            // An ID revision identifies its physical predecessor through
+            // the operation's own base pin. Do not look up a historic ID
+            // in today's catalog or attribute a mismatched base to it.
+            let Some(chat) = &self.chat else { continue };
+            let path = if let Some(pin) = chat.pins.get(target) {
+                &pin.path
+            } else if target.contains('/') || target.ends_with(".md") {
+                target
+            } else {
+                let Some(base) = args["base_ref"].as_str().and_then(|key| chat.pins.get(key))
+                else {
+                    continue;
+                };
+                if rows.get(&base.path).is_none_or(|row| row["id"] != target) {
+                    continue;
+                }
+                &base.path
+            };
             if let Some(row) = rows.get_mut(path) {
                 row["latest_submission"] = json!(if result["status"] == "unchanged" {
                     "unchanged"

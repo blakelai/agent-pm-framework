@@ -20,6 +20,7 @@ impl Session {
         } else {
             catalog.path(target)?
         };
+        let mut managed = false;
         let expected = if wire["base_ref"].is_null() {
             ensure!(
                 !w.path(&path)?.try_exists()?,
@@ -33,6 +34,7 @@ impl Session {
                 base.proof_base == crate::claims::base(w, &path)?,
                 "Target proof changed. Read again."
             );
+            managed = base.proof_base.is_some();
             Some(&base.sha256)
         };
         let native_markdown = chat.native && wire.get("metadata").is_none();
@@ -84,7 +86,7 @@ impl Session {
         let prior = expected
             .map(|_| parse_note(&w.read(&path)?).map(|x| x.0))
             .transpose()?;
-        let (retained, added) = super::citations::patch(wire, prior.as_ref())?;
+        let (retained, added) = super::citations::patch(wire, prior.as_ref(), managed)?;
         for row in &retained {
             let src = tools::string(row, "path")?.to_string();
             let digest = tools::string(row, "sha256")?;

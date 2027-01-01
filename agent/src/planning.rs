@@ -215,6 +215,41 @@ fn estimate_heading(title: &str) -> bool {
     )
 }
 
+/// External estimates use the PM person-day table with one additional
+/// scope column. A matching data row in an unrelated table is not effort.
+pub(crate) fn scoped_estimate_rows(body: &str) -> BTreeSet<usize> {
+    use pulldown_cmark::{Event, Tag};
+    let prose = crate::markdown::Prose::new(body);
+    let mut rows = BTreeSet::new();
+    let mut scoped = false;
+    for (event, span) in prose.parser().into_offset_iter() {
+        match event {
+            Event::Start(Tag::Table(_)) => {
+                scoped = prose.source_range(span).is_some_and(|range| {
+                    let header = body[range].lines().next().unwrap_or_default();
+                    let cells = header
+                        .trim()
+                        .trim_matches('|')
+                        .split('|')
+                        .map(str::trim)
+                        .collect::<Vec<_>>();
+                    matches!(
+                        cells.as_slice(),
+                        ["Scope" | "範圍", "Role" | "角色", "O", "M", "P"]
+                    )
+                });
+            }
+            Event::Start(Tag::TableRow) if scoped => {
+                if let Some(range) = prose.source_range(span) {
+                    rows.insert(range.start);
+                }
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
 // Share the exact Markdown range with the editor. Never search data rows,
 // fenced examples or comments for a header. Legacy unsectioned PBIs may
 // identify an estimate by the exact column signature alone.

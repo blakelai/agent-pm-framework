@@ -5163,6 +5163,33 @@ async fn native_document_submission_uses_review_and_receipt() {
         );
         assert_eq!(same["status"], "unchanged", "{same}");
         assert_eq!(same["claim_proof"], save["claim_proof"]);
+        for target in [
+            save["document"]["id"].clone(),
+            json!(path),
+            reread["source_ref"].clone(),
+        ] {
+            for (applied, status, observed) in [
+                (false, "rejected", "not_applied"),
+                (true, "unchanged", "unchanged"),
+            ] {
+                let mut command = repeat.clone();
+                command["arguments"]["target"] = target.clone();
+                if !applied {
+                    command["arguments"]["citations"] = json!([]);
+                }
+                let response = output(
+                    json_chat(&w)
+                        .args(["--session", &id, "--submit", &command.to_string()])
+                        .output()
+                        .await
+                        .unwrap(),
+                );
+                assert_eq!(response["status"], status, "{response}");
+                let row = &check()["documents"][path];
+                assert_eq!(row["latest_submission"], observed);
+                assert_eq!(row["sha256"], save["sha256"]);
+            }
+        }
         let proof = save["claim_proof"]["path"].as_str().unwrap();
         let bytes = std::fs::read(w.path(proof).unwrap()).unwrap();
         let (_portable, copy) = fixture();

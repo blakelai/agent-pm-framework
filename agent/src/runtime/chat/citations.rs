@@ -40,6 +40,7 @@ pub(super) fn project(w: &Workspace, meta: &Value, base: &str) -> Vec<Value> {
 pub(super) fn patch<'a>(
     wire: &'a Value,
     prior: Option<&Value>,
+    managed: bool,
 ) -> Result<(Vec<Value>, &'a [Value])> {
     let change = &wire["citations"];
     if change.is_array() || change.get("replace").is_some() {
@@ -63,9 +64,19 @@ pub(super) fn patch<'a>(
             "Duplicate citation_ref"
         );
     }
-    let retained = prior.context("Supply citations on creation")?["evidence_ranges"]
-        .as_array()
-        .context("No prior evidence ranges. Replace citations.")?
+    let prior = prior.context("Supply citations on creation")?;
+    // Only the first edit of an untracked document starts without a basis.
+    let rows = match prior.get("evidence_ranges") {
+        Some(Value::Array(rows)) => rows.as_slice(),
+        None if !managed
+            && prior.get("version").is_none()
+            && prior.get("evidence_paths").is_none() =>
+        {
+            &[]
+        }
+        _ => anyhow::bail!("Missing or invalid prior evidence ranges. Replace citations."),
+    };
+    let retained = rows
         .iter()
         .filter(|r| !remove.remove(key(base, r).as_str()))
         .cloned()
@@ -83,17 +94,33 @@ pub(super) fn patch<'a>(
 mod tests {
     use super::*;
     #[test]
+    fn only_absent_legacy_basis_starts_empty() -> Result<()> {
+        let edit = json!({"base_ref":"R","citations":{"add":[{"path":"source"}]}});
+        let (old, new) = patch(&edit, Some(&json!({})), false)?;
+        assert!(old.is_empty() && new.len() == 1);
+        for p in [
+            json!({"evidence_ranges":null}),
+            json!({"evidence_ranges":{}}),
+            json!({"version":1}),
+            json!({"evidence_paths":["source"]}),
+        ] {
+            assert!(patch(&edit, Some(&p), false).is_err());
+        }
+        assert!(patch(&edit, Some(&json!({})), true).is_err());
+        Ok(())
+    }
+    #[test]
     fn edits_are_atomic_and_bound_to_the_base() -> Result<()> {
         let p = json!({"evidence_ranges":[{"path":"a"},{"path":"b"}]});
         let r = key("base", &p["evidence_ranges"][0]);
         let mut w = json!({"base_ref":"base","citations":{"remove":[r],"add":[{"path":"c"}]}});
-        let (old, new) = patch(&w, Some(&p))?;
+        let (old, new) = patch(&w, Some(&p), true)?;
         assert_eq!(old[0]["path"], "b");
         assert_eq!(new[0]["path"], "c");
         w["base_ref"] = json!("other");
-        assert!(patch(&w, Some(&p)).is_err());
+        assert!(patch(&w, Some(&p), true).is_err());
         w["citations"]["replace"] = json!([]);
-        assert!(patch(&w, Some(&p)).is_err());
+        assert!(patch(&w, Some(&p), true).is_err());
         Ok(())
     }
 }

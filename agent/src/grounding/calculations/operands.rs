@@ -184,11 +184,15 @@ fn direct(
         if !package && path != format!("01_Sources/Assets/{sha}.md") {
             return Ok(vec![]);
         }
-        for (i, line) in text.lines().enumerate().take(last).skip(first - 1) {
+        let normalized = text.replace("\r\n", "\n");
+        let scoped = (!package && normalized.contains('|'))
+            .then(|| crate::planning::scoped_estimate_rows(&normalized));
+        let settings = std::cell::OnceCell::new();
+        for (i, line) in normalized.lines().enumerate().take(last).skip(first - 1) {
             let n = i + 1;
             let mut item = Selection::default();
             if line.contains('|')
-                && let Ok(e) = estimate(&text, path, n)
+                && let Ok(e) = estimate_at(&normalized, path, n, scoped.as_ref())
             {
                 if package && crate::claims::reviewed_estimate(w, path, &sha, n).is_err() {
                     continue;
@@ -206,10 +210,11 @@ fn direct(
                 && pairs.len() <= 64
                 && balance(0., &pairs).is_ok()
             {
-                // Only offer a typed interval when its dimension and one
-                // registered role are explicitly co-located in the label.
-                let prefix = &line[..spans[0][0]];
-                let Some(role) = role_label(w, prefix) else {
+                let Some(role) = settings
+                    .get_or_init(|| scenario(w))
+                    .as_ref()
+                    .and_then(|rs| interval_role(rs, line, &spans).ok().flatten())
+                else {
                     continue;
                 };
                 item.row = json!({"role":role,"kind":"intervals","line":n,"demand":pairs,"scope":"Entire cited line. Verify person-days, role and scope in the source before selecting."});
@@ -223,29 +228,115 @@ fn direct(
     Ok(rows.into_iter().take(64).map(|x| x.issue(handle)).collect())
 }
 
-fn role_label(w: &Workspace, prefix: &str) -> Option<String> {
-    let people = w.read(PEOPLE).ok()?;
+fn scenario(w: &Workspace) -> Option<Value> {
     let project = parse_note(&w.read(PROJECT).ok()?).ok()?.0;
-    let rows = crate::planning::scenario(
-        &people,
+    crate::planning::scenario(
+        &w.read(PEOPLE).ok()?,
         project["id"].as_str()?,
         &w.read(CALENDAR).ok()?,
         &w.read(PLANNING).ok()?,
     )
-    .ok()?;
-    let labels = rows
-        .as_array()?
+    .ok()
+}
+
+/// A typed label governs a single list of ranges. A colon can introduce
+/// named work items. A competing dimension or role ends that authority.
+/// Unlabelled originals still need explicit role selection and review.
+pub(super) fn interval_role<'a>(
+    rows: &'a Value,
+    line: &str,
+    spans: &[[usize; 2]],
+) -> Result<Option<&'a str>> {
+    let Some([first, _]) = spans.first() else {
+        return Ok(None);
+    };
+    let roles = rows
+        .as_array()
+        .context("Missing capacity inputs")?
         .iter()
         .filter_map(|r| r["role"].as_str())
-        .filter(|r| {
-            prefix.match_indices(r).any(|(i, _)| {
-                let rest = prefix[i + r.len()..].trim_start();
-                ["人日", "PD", "person-days"].iter().any(|unit| {
-                    rest.strip_prefix(unit)
-                        .is_some_and(|s| !s.starts_with(|c: char| c.is_ascii_alphabetic()))
-                })
+        .collect::<BTreeSet<_>>();
+    let prefix = &line[..*first];
+    let mut labels = roles.iter().copied().flat_map(|role| {
+        prefix.match_indices(role).filter_map(move |(i, _)| {
+            let rest = prefix[i + role.len()..].trim_start();
+            ["人日", "PD", "person-days"].into_iter().find_map(|unit| {
+                rest.strip_prefix(unit)
+                    .filter(|s| !s.starts_with(|c: char| c.is_ascii_alphabetic()))
+                    .map(|suffix| (role, suffix))
             })
         })
-        .collect::<BTreeSet<_>>();
-    (labels.len() == 1).then(|| labels.first().unwrap().to_string())
+    });
+    let Some((role, suffix)) = labels.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        labels.next().is_none() && !roles.iter().any(|r| *r != role && prefix.contains(*r)),
+        "Ambiguous demand role"
+    );
+    let named = suffix.split_once([':', '：']);
+    ensure!(
+        suffix.trim().is_empty()
+            || named.is_some_and(|(intro, scope)| !has_dimension(intro) && !has_dimension(scope)),
+        "Ambiguous demand label"
+    );
+    let separator = |c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | '；');
+    for window in spans.windows(2) {
+        let between = &line[window[0][1]..window[1][0]];
+        ensure!(between.contains(separator), "Separate demand intervals");
+        if between.trim_matches(separator).is_empty() {
+            continue;
+        }
+        ensure!(
+            named.is_some()
+                && between.contains([';', '；'])
+                && !roles.iter().any(|r| between.contains(*r))
+                && !has_dimension(between),
+            "Ambiguous demand intervals. Select one role and person-day scope per source line"
+        );
+    }
+    let tail = &line[spans.last().unwrap()[1]..];
+    ensure!(
+        tail.trim_start().is_empty() || tail.trim_start().starts_with(['。', '.', ';', '；']),
+        "Ambiguous demand units"
+    );
+    Ok(Some(role))
+}
+fn has_dimension(value: &str) -> bool {
+    static UNIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)人[日天時月週]|小時|工時|\b(?:PD|person[- ]?days?|hours?|days?|weeks?|months?|FTE)\b|%").unwrap()
+    });
+    UNIT.is_match(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_one_dimension_can_govern_a_range_list() -> Result<()> {
+        let roles = json!([{"role":"開發"},{"role":"測試"}]);
+        for line in [
+            "開發人日 2–3，測試人日 4–5",
+            "開發人日 2–3、測試 4–5",
+            "開發人日：工作 2–3；其他人時 4–5",
+            "開發人日 2–3，4–5 小時",
+            "開發人日 2–3，4–5 tickets",
+            "開發人日 2–3，票數 4–5",
+        ] {
+            assert!(
+                interval_role(&roles, line, &intervals(line)?.1).is_err(),
+                "{line}"
+            );
+        }
+        for line in [
+            "開發人日 2–3、4–5",
+            "開發人日：課程 2–3；補位 4–5。測試未估。",
+        ] {
+            assert_eq!(
+                interval_role(&roles, line, &intervals(line)?.1)?,
+                Some("開發")
+            );
+        }
+        Ok(())
+    }
 }
