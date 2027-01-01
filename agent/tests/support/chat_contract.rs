@@ -70,10 +70,12 @@ async fn ordinary_chat_contract_survives_reopen() {
                     0,
                     "p",
                     "update_plan",
-                    json!({"steps":[{"id":"s","description":"inspect now","status":"completed","outputs":["04_Requirements/PRD-GROUND.md"]}]}),
+                    json!({"steps":[{"id":"s","description":"inspect now","status":"completed","outputs":["04_Requirements/PRD-GROUND.md","05_Backlog/PBI-A.md"]}]}),
                 )],
             ),
             fixture_reply(&protocol, "planned", vec![]),
+            fixture_reply(&protocol,"",vec![call(0,"replan","update_plan",json!({"steps":[{"id":"replacement","description":"analysis only","status":"completed"}]}))]),
+            fixture_reply(&protocol, "replanned", vec![]),
             fixture_reply(&protocol, "done", vec![]),
         ])
         .await;
@@ -94,7 +96,11 @@ async fn ordinary_chat_contract_survives_reopen() {
                 .unwrap()
                 .is_none()
         );
-        for text in ["plan", "what next?"] {
+        for text in [
+            "plan",
+            "what next?",
+            "I withdraw the PBI request. Keep the PRD.",
+        ] {
             if text == "what next?" {
                 let mut saved: Session = store.load(&id).unwrap();
                 for _ in 0..12 {
@@ -114,7 +120,7 @@ async fn ordinary_chat_contract_survives_reopen() {
         server.abort();
         let requests = requests.lock().unwrap();
         assert!(store.load::<Value>(&id).unwrap()["context_checkpoint"].is_object());
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 6);
         for r in requests.iter() {
             let mut names = r["tools"]
                 .as_array()
@@ -156,9 +162,22 @@ async fn ordinary_chat_contract_survives_reopen() {
         assert_eq!(handoff["check"], "gaps");
         assert_eq!(
             handoff["missing_outputs"],
-            json!(["04_Requirements/PRD-GROUND.md"])
+            json!(["04_Requirements/PRD-GROUND.md", "05_Backlog/PBI-A.md"])
         );
-        assert_eq!(handoff["user_instruction_count"], 3);
+        assert_eq!(handoff["omitted_unverified"], handoff["missing_outputs"]);
+        for idx in [4, 5] {
+            let wire = instructions(&requests[idx]);
+            for marker in [
+                "analysis only",
+                "omitted_unverified",
+                "04_Requirements/PRD-GROUND.md",
+                "05_Backlog/PBI-A.md",
+            ] {
+                assert!(wire.contains(marker), "{marker}");
+            }
+        }
+        assert!(instructions(&requests[5]).contains("I withdraw the PBI request. Keep the PRD."));
+        assert_eq!(handoff["user_instruction_count"], 4);
     }
 }
 
@@ -3481,12 +3500,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
-            assert_eq!(packet.authoring_version, Some(12));
+            assert_eq!(packet.authoring_version, Some(13));
             let mut stale = packet.clone();
             stale.authoring_version = Some(2);
             assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v12"));
+            assert!(policy.contains("Document Authoring Standard v13"));
             server.abort();
         }
     }

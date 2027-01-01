@@ -70,17 +70,53 @@ fn label(s: &str) -> bool {
         && s.chars().all(|c| c.is_alphanumeric() || "-_ ".contains(c))
         && s.trim() == s
 }
-fn operand(line: &str, sep: &str) -> Result<Vec<f64>> {
-    let re = regex::Regex::new(sep)?;
-    re.captures_iter(line)
-        .flat_map(|c| {
-            c.iter()
-                .skip(1)
-                .flatten()
-                .map(|m| m.as_str().parse::<f64>().context("Invalid operand"))
-                .collect::<Vec<_>>()
-        })
-        .collect()
+/// Recognize complete date tokens before intervals. Ambiguous chains
+/// cannot be split into independent operands. Each interval gets its own
+/// unique, ordered half-open byte span within the already pinned UTF-8 line.
+fn demand_spans(line: &str, expected: &[[f64; 2]]) -> Result<Vec<[usize; 2]>> {
+    let token = regex::Regex::new(
+        r"[0-9]{4}(?:-[0-9]{1,2}-|/[0-9]{1,2}/)[0-9]{1,2}|([0-9]+(?:\.[0-9]+)?)\s*[–～~-]\s*([0-9]+(?:\.[0-9]+)?)",
+    )?;
+    let mut spans = Vec::new();
+    for c in token.captures_iter(line) {
+        let Some(low) = c.get(1) else { continue };
+        let high = c.get(2).unwrap();
+        let start = low.start();
+        let end = high.end();
+        let left = line[..start].trim_end().chars().next_back();
+        let right = line[end..].trim_start().chars().next();
+        ensure!(
+            !matches!(left, Some('-' | '–' | '～' | '~' | '−' | '.'))
+                && !matches!(right, Some('-' | '–' | '～' | '~')),
+            "Ambiguous or overlapping interval at byte {start}. Use separate nonnegative low–high pairs"
+        );
+        let pair = [low.as_str().parse::<f64>()?, high.as_str().parse::<f64>()?];
+        ensure!(
+            expected.get(spans.len()) == Some(&pair),
+            "demand[{}] at bytes {start}..{end} expected {pair:?}, got {:?}. Supply every interval once in source order",
+            spans.len(),
+            expected.get(spans.len())
+        );
+        spans.push([start, end]);
+    }
+    ensure!(
+        spans.len() == expected.len(),
+        "Expected {} demand intervals from the pinned line, received {}",
+        spans.len(),
+        expected.len()
+    );
+    Ok(spans)
+}
+/// An applicability premise can be discussed or disputed. It is never
+/// another output channel. Numeric premises belong in independent units.
+fn check_premise(d: &Definition, line: &str) -> Result<()> {
+    ensure!(
+        line.contains(&d.role) && !line.replace(&d.role, "").chars().any(char::is_numeric),
+        "calculations.{}: expected a qualitative applicability statement naming role {} before the slot, received {line:?}. Leave quantities to the generated row and cite input values separately.",
+        d.name,
+        d.role
+    );
+    Ok(())
 }
 fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)> {
     ensure!(
@@ -117,7 +153,7 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
         .nth(d.line - 1)
         .context("Missing source line")?;
     ensure!(!line.trim().is_empty(), "Cite a substantive source line");
-    let mut proof = json!({"formula_version":1,"unit":"person_days","authority":"scenario_only","definition":d,"source_sha256":hash(text.as_bytes())});
+    let mut proof = json!({"formula_version":2,"unit":"person_days","authority":"scenario_only","definition":d,"source_sha256":hash(text.as_bytes())});
     let mut display = format!("{} · {} · {} (scenario, PD)", d.name, d.scope, d.role);
     match &d.operation {
         Operation::Pert {
@@ -222,15 +258,9 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
                     !demand.is_empty() && demand.len() <= 64,
                     "Supply 1–64 demand intervals"
                 );
-                let actual = operand(
-                    line,
-                    r"([0-9]+(?:\.[0-9]+)?)\s*[–～~-]\s*([0-9]+(?:\.[0-9]+)?)",
-                )?;
-                ensure!(
-                    actual.iter().copied().eq(demand.iter().flatten().copied()),
-                    "demand must match the complete ordered source intervals at {}:{}; found {actual:?}",
-                    d.source,
-                    d.line
+                proof["demand_byte_spans"] = json!(
+                    demand_spans(line, demand)
+                        .with_context(|| format!("{}:{}", d.source, d.line))?
                 );
                 let b = balance(total, demand)?;
                 display += &format!(
@@ -278,6 +308,10 @@ fn compile(w: &Workspace, m: &Value, body: &str, author: bool) -> Result<(Value,
             "{} needs a unique name and preceding authored scope line",
             d.name
         );
+        let (_, premise) = unit_lines(&rendered)
+            .nth(*id - 2)
+            .context("Missing calculation scope")?;
+        check_premise(&d, premise)?;
         p["unit_id"] = json!(id);
         p["rendered"] = json!(text);
         if author {
@@ -340,6 +374,26 @@ pub(crate) fn audit(w: &Workspace, m: &Value, body: &str) -> Result<()> {
     );
     Ok(())
 }
+pub(super) fn input_line(proof: &Value, path: &str, line: usize) -> bool {
+    let def = &proof["definition"];
+    if def["source"] == path {
+        return def["line"] == line;
+    }
+    let inputs = &proof["inputs"];
+    if path == PLANNING {
+        return inputs["formula_line"] == line;
+    }
+    inputs["rows"].as_array().is_some_and(|rows| {
+        rows.iter().any(|r| match path {
+            PEOPLE => r["operands"]
+                .as_array()
+                .is_some_and(|ops| ops.iter().any(|v| v["line"] == line)),
+            CALENDAR => r["calendar_line"] == line,
+            _ => false,
+        })
+    })
+}
+
 pub(crate) fn generated(m: &Value, id: usize) -> Option<&Value> {
     m["calculation_proofs"]
         .as_object()?
@@ -426,7 +480,7 @@ mod tests {
             let result = render(
                 &w,
                 &mut m,
-                "First print only.\n{{calc:build}}\nTest first print.\n{{calc:verify}}\nReprint has no estimate.",
+                "First print only for dev.\n{{calc:build}}\nQA for first print.\n{{calc:verify}}\nReprint has no estimate.",
             );
             if scope != "first" {
                 assert!(result.is_err());
@@ -487,9 +541,20 @@ mod tests {
             "2 人，五項",
         ] {
             let mut data = m.clone();
-            let body = render(&w, &mut data, &format!("{scope}\n{{{{calc:dev}}}}"))?;
+            let body = render(
+                &w,
+                &mut data,
+                &format!("{scope}\n僅供開發試算\n{{{{calc:dev}}}}"),
+            )?;
             assert!(body.contains("+24.58") && body.contains("-8.42"));
             audit(&w, &data, &body)?;
+            for conflict in ["開發容量80.58，高界短缺8.43", "QA only"] {
+                let invalid = body.replace("僅供開發試算", conflict);
+                assert!(audit(&w, &data, &invalid).is_err());
+                assert!(
+                    render(&w, &mut m.clone(), &format!("{conflict}\n{{{{calc:dev}}}}")).is_err()
+                );
+            }
             assert!(audit(&w, &data, &body.replace("8.42", "8.43")).is_err());
             data["calculation_proofs"]["dev"]["inputs"]["rows"][0]["operands"][0]["fte"] =
                 json!(0.50);
@@ -498,15 +563,29 @@ mod tests {
         for bad in [json!([1, 2, 2]), json!([2, 1]), json!([1, 5])] {
             let mut data = m.clone();
             data["calculations"][0]["operation"]["periods"] = bad;
-            assert!(render(&w, &mut data, "x\n{{calc:dev}}").is_err());
+            assert!(render(&w, &mut data, "開發\n{{calc:dev}}").is_err());
         }
-        let body = render(&w, &mut m, "x\n{{calc:dev}}")?;
+        let body = render(&w, &mut m, "開發\n{{calc:dev}}")?;
         crate::workspace::atomic_write(
             &w.path(PEOPLE)?,
             people.replace("0.75", "0.50").as_bytes(),
         )?;
         assert!(audit(&w, &m, &body).is_err());
         Ok(())
+    }
+    #[test]
+    fn demand_intervals_bind_exact_spans() {
+        for prefix in ["2026-03-01", "2026/03/01"] {
+            let s = format!("{prefix} 建置 12–18，試辦 8～14");
+            let spans = demand_spans(&s, &[[12., 18.], [8., 14.]]).unwrap();
+            assert_eq!(&s[spans[0][0]..spans[0][1]], "12–18");
+            assert_eq!(&s[spans[1][0]..spans[1][1]], "8～14");
+            assert!(demand_spans(&s, &[[12., 18.]]).is_err());
+            assert!(demand_spans(&s, &[[12., 18.], [12., 18.]]).is_err());
+        }
+        for bad in ["12-18-20", "-12-18", "12-18 12-18", "12-19"] {
+            assert!(demand_spans(bad, &[[12., 18.]]).is_err());
+        }
     }
     #[test]
     fn signed_balances_use_named_operands() {

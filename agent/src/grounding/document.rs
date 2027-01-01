@@ -64,7 +64,16 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 12;
+pub(crate) const STANDARD_VERSION: u8 = 13;
+fn v12() -> &'static Frozen {
+    static V12: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v12.md").into(),
+        reviewer: include_str!("../../resources/prompts/reviewer/document-v12.md").into(),
+        schema: findings::v12_schema(spec()),
+        ..v11().clone()
+    });
+    &V12
+}
 fn v11() -> &'static Frozen {
     static V11: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v11.md").into(),
@@ -136,6 +145,10 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     }
     // v11 changes how a verdict is submitted. Verified v10 support
     // remains valid under its original rule set, including for plans.
+    if version == 12 {
+        return meta.get("calculations").is_none()
+            && hash(standard(&v12().standard, meta).as_bytes()) == digest;
+    }
     if version == 11 {
         return hash(standard(&v11().standard, meta).as_bytes()) == digest;
     }
@@ -199,6 +212,7 @@ impl Packet {
             self.authoring_version,
             self.authoring_sha256.is_some(),
         ) {
+            (Contract::DocumentV3, Some(12), _) => Some(v12()),
             (Contract::DocumentV3, Some(11), _) => Some(v11()),
             (Contract::DocumentV2, None, true) => Some(v1()),
             (Contract::DocumentV2, Some(2), _) => Some(v2()),
@@ -250,6 +264,9 @@ pub(super) fn policy(packet: &Packet) -> String {
         );
     }
     let frozen = packet.frozen_standard();
+    if packet.authoring_version == Some(12) {
+        return format!("{}\n{}\n", standard(&v12().standard, &m), v12().reviewer);
+    }
     let mut p = match frozen {
         Some(f) => format!("{}\n{}\n", standard(&f.standard, &m), f.reviewer),
         None => include_str!("../../resources/prompts/reviewer/document-v2-original.md").to_owned(),
@@ -495,6 +512,24 @@ mod tests {
             assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
             assert!(!reusable_policy(4, "changed", &meta));
         }
+    }
+
+    #[test]
+    fn frozen_v12_keeps_receipts_but_does_not_reuse_calculation_authority() {
+        assert_eq!(
+            hash(v12().standard.as_bytes()),
+            "39325fdf90fb272f058a0c7c66c663ea774d287974361719e503743cb03aef94"
+        );
+        assert_eq!(
+            hash(v12().reviewer.as_bytes()),
+            "31ab0bd9e8b730725956a228ad24cc9144fcb206dab0a410c36eb59987960175"
+        );
+        let mut meta = json!({"type":"plan"});
+        let digest = hash(standard(&v12().standard, &meta).as_bytes());
+        assert!(reusable_policy(12, &digest, &meta));
+        meta["calculations"] = json!([{"name":"dev"}]);
+        assert!(!reusable_policy(12, &digest, &meta));
+        assert!(!v12().schema.parameters.to_string().contains("objection"));
     }
 
     #[test]

@@ -319,3 +319,13 @@ For example, a discussion comparing two development demand ranges can declare th
 ```
 
 The source line must supply the complete intervals in that order. The scope statement must explain why they apply together. For scoped three-point estimates cite an original data row with exactly five cells in scope, role, optimistic, likely and pessimistic order. A narrative or existing aggregate estimate can inform discussion without becoming such a row. Separate period capacity, proposed sequencing, reviewed estimates and commitment. The program does not infer a split from a package estimate.
+
+### Calculation ownership and review (standard v13)
+
+Only the generated unit owns a result. Its preceding authored unit states qualitative applicability and names the selected role. Put quantities, period numbers and dates in separate sourced input lines. Use the generated row for totals and balances. Preparation and native audit enforce this split before accepting the calculation. The scope assessment still needs the original source pin and all applied grants still require current jurisdiction. It receives no derived proof. Reviewers assess meaning, including ambiguous or misleading role descriptions.
+
+Formula revision 2 records zero-based, half-open UTF-8 byte spans in the pinned original line for the complete ordered demand vector. Complete calendar dates in year-month-day or year/month/day form consume one token. Supply a dedicated line of demand intervals if the line also has unrelated ranges. Ambiguous chains, omitted, reordered or extra operands fail. Public citations remain inclusive physical lines.
+
+An objection at a scope unit names the calculation, a subject, an exact premise excerpt, and a source ID, line and excerpt from the original operand or applicable People, Planning or iteration input. Verify both excerpts and line eligibility before accepting a blocking finding. The reviewer owns the semantic connection and actionable repair. An unlocated objection yields a contract error and no verdict. The program never asks for a verdict on the generated unit.
+
+Retain the v12 standard, reviewer instructions, schema and decoding for historical replay. Require reassessment of prior calculated documents before current reuse. Do not modify stored evidence or approve an older preview against the newer policy.

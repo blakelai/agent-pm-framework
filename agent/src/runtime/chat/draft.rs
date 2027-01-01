@@ -297,7 +297,7 @@ impl Execution<'_> {
                 }
             };
             if !matches!(review.decision, grounding::Decision::Supported) {
-                let findings=review.findings.iter().map(|f|json!({"unit_id":f.unit_id,"claim":f.claim,"reason":f.reason,"rule":f.rule,"correction":f.correction,"action":if f.decision_impact.as_deref()==Some("decision"){"decision_required"}else{"revision_required"}})).collect::<Vec<_>>();
+                let findings=review.findings.iter().map(|f|json!({"unit_id":f.unit_id,"claim":f.claim,"reason":f.reason,"rule":f.rule,"correction":f.correction,"objection":f.objection,"action":if f.decision_impact.as_deref()==Some("decision"){"decision_required"}else{"revision_required"}})).collect::<Vec<_>>();
                 return Ok(Some(
                     json!({"status":"rejected","review":review.decision,"findings":findings,"target":path,"outcome":"not_applied"}),
                 ));

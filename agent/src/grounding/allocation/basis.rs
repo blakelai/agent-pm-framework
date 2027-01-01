@@ -93,8 +93,10 @@ impl Packet {
         }
         // A numerical business decision can stand on its own verified
         // conclusion. It cannot supply a person-day calculation.
-        if matches!(self.authoring_version, Some(10 | 11 | STANDARD_VERSION))
-            && !applies
+        if matches!(
+            self.authoring_version,
+            Some(10 | 11 | 12 | STANDARD_VERSION)
+        ) && !applies
             && !units::has_measure(&unit.text)
             && a.evidence.iter().any(|e| {
                 self.claim_decision(e)
@@ -180,7 +182,10 @@ impl Packet {
         allocation: Option<&Allocation>,
         a: &Assessment,
     ) -> Result<Option<Value>> {
-        if !matches!(self.authoring_version, Some(9 | 10 | 11 | STANDARD_VERSION)) {
+        if !matches!(
+            self.authoring_version,
+            Some(9 | 10 | 11 | 12 | STANDARD_VERSION)
+        ) {
             return self.historical_units(allocation, a);
         }
         if a.classification != Classification::Supported
@@ -196,7 +201,7 @@ impl Packet {
         let ranges = demand_ranges(self, &a.evidence);
         let mut grants = self.input_grants();
         grants.retain(|id, _| a.applies_decisions.contains(id));
-        if self.authoring_version == Some(STANDARD_VERSION) {
+        if matches!(self.authoring_version, Some(12 | STANDARD_VERSION)) {
             self.check_jurisdiction(&grants)?;
             let meta = parse_note(&self.candidate)?.0;
             if let Some(proof) = calculations::generated(&meta, a.unit_id + 1) {
@@ -206,6 +211,12 @@ impl Packet {
                             && self.planning_revision.is_some(),
                         "Allocation confirmation does not match this calculation"
                     );
+                }
+                // The premise is not a second derivation. The generated
+                // row alone owns the result. Grants are checked above even
+                // though no authored quantity inherits that proof.
+                if self.authoring_version == Some(STANDARD_VERSION) {
+                    return Ok(None);
                 }
                 let mut result = proof.clone();
                 result["input_grants"] = json!(grants);
@@ -231,8 +242,10 @@ impl Packet {
         let basis = self.basis(unit, a, &ranges, !grants.is_empty());
         // Bind the grant even if the author omitted every calculation input.
         // A qualitative choice grounded in the settings is also revision-bound.
-        if matches!(self.authoring_version, Some(10 | 11 | STANDARD_VERSION))
-            || matches!(basis, Basis::Allocation | Basis::Comparison)
+        if matches!(
+            self.authoring_version,
+            Some(10 | 11 | 12 | STANDARD_VERSION)
+        ) || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()
                 .any(|e| matches!(e.path.as_str(), PEOPLE | PLANNING))
@@ -243,7 +256,7 @@ impl Packet {
         match basis {
             Basis::Independent | Basis::Demand => Ok(None),
             Basis::Allocation | Basis::Comparison
-                if self.authoring_version == Some(STANDARD_VERSION) =>
+                if matches!(self.authoring_version, Some(12 | STANDARD_VERSION)) =>
             {
                 anyhow::bail!(
                     "Allocation unit {}: use a named calculation with current {PEOPLE}, {PLANNING}, Project and Iterations inputs or cite the independently sourced demand",

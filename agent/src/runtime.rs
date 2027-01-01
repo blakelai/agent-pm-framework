@@ -727,7 +727,7 @@ impl Session {
                     && value["status"] == "updated"
                     && let Some(steps) = value["steps"].as_array()
                 {
-                    chat.plan = steps.clone();
+                    chat.replace_plan(steps)?;
                 }
             }
         }

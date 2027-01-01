@@ -3,6 +3,31 @@
 use super::*;
 use std::collections::BTreeSet;
 
+fn outputs(steps: &[Value]) -> BTreeSet<&str> {
+    steps
+        .iter()
+        .flat_map(|s| s["outputs"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+impl State {
+    /// Names persist across plan rewrites. No checklist operation can
+    /// authorize dropping scope or mark a document as saved.
+    pub(in crate::runtime) fn replace_plan(&mut self, steps: &[Value]) -> Result<()> {
+        self.render(steps)?;
+        let mut declared = self.declared_outputs.clone();
+        declared.extend(outputs(steps).into_iter().map(str::to_owned));
+        ensure!(
+            declared.len() <= 512 && serde_json::to_vec(&declared)?.len() <= 65536,
+            "Keep distinct session output paths within 512 entries and 64 KiB. Reorganize steps without adding new paths."
+        );
+        self.declared_outputs = declared;
+        self.plan = steps.to_vec();
+        Ok(())
+    }
+}
+
 impl Session {
     fn outcomes(&self, w: &Workspace) -> Result<BTreeMap<String, Value>> {
         let mut rows = BTreeMap::new();
@@ -27,18 +52,24 @@ impl Session {
         let history = self.outcomes(w);
         let unavailable = history.is_err();
         let docs = history.unwrap_or_default();
-        if !unavailable && docs.is_empty() && self.questions.is_empty() && chat.plan.is_empty() {
+        if !unavailable
+            && docs.is_empty()
+            && self.questions.is_empty()
+            && chat.plan.is_empty()
+            && chat.declared_outputs.is_empty()
+        {
             return None;
         }
-        let expected = chat
-            .plan
-            .iter()
-            .flat_map(|s| s["outputs"].as_array().into_iter().flatten())
-            .filter_map(Value::as_str)
-            .collect::<BTreeSet<_>>();
+        let current = outputs(&chat.plan);
+        let expected = &chat.declared_outputs;
         let missing = expected
             .iter()
-            .filter(|p| !docs.contains_key(**p))
+            .filter(|p| !docs.contains_key(*p))
+            .collect::<Vec<_>>();
+        let omitted = missing
+            .iter()
+            .copied()
+            .filter(|p| !current.contains(p.as_str()))
             .collect::<Vec<_>>();
         let unfinished = chat
             .plan
@@ -79,6 +110,8 @@ impl Session {
         let shown = rows.into_iter().take(32).collect::<BTreeMap<_, _>>();
         Some(
             json!({"user_instruction_count":chat.instructions.len(),"check":state,"acceptance":"not_assessed","pending_operation":pending,"unfinished_steps":unfinished,
+        "omitted_unverified":if unavailable {Value::Null}else{json!(omitted.into_iter().take(32).collect::<Vec<_>>())},
+        "missing_output_count":if unavailable {Value::Null}else{json!(missing.len())},
         "missing_outputs":if unavailable {Value::Null}else{json!(missing.into_iter().take(32).collect::<Vec<_>>())},
         "documents_to_check":review,"document_count":docs.len(),"documents":shown,"questions":states,"open_or_unverified":open}),
         )

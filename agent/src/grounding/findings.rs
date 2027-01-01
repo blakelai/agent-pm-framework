@@ -10,6 +10,25 @@ const RULES: &[&str] = &[
     "applicability",
 ];
 pub(super) fn current_schema(spec: ToolSpec) -> ToolSpec {
+    let mut spec = v12_schema(spec);
+    let variants = spec.parameters["properties"]["units"]["items"]["properties"]["reason"]["anyOf"]
+        .as_array_mut()
+        .unwrap();
+    let mut scoped = variants[1].clone();
+    let quote = json!({"type":"string","minLength":1,"maxLength":1400});
+    let index = json!({"type":"integer","minimum":1});
+    scoped["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("objection"));
+    scoped["properties"]["objection"] = json!({"type":"object","additionalProperties":false,"required":["calculation","subject","premise","source_id","line","quote"],"properties":{
+        "calculation":quote,"subject":{"type":"string","enum":["role","period","source_scope","missing_condition"]},
+        "premise":quote,"source_id":index,"line":index,"quote":quote}});
+    variants.push(scoped);
+    spec
+}
+
+pub(super) fn v12_schema(spec: ToolSpec) -> ToolSpec {
     let mut spec = document::unit_schema(spec);
     let reason = &mut spec.parameters["properties"]["units"]["items"]["properties"]["reason"];
     let text = json!({"type":"string","minLength":1,"maxLength":1400});
@@ -35,11 +54,76 @@ fn located(row: &Value) -> Result<()> {
     );
     Ok(())
 }
+// A finding can contest the use of an input, not arithmetic. Require
+// exact passages on both sides. Semantic disagreement stays with the reviewer.
+fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
+    if packet.authoring_version != Some(STANDARD_VERSION) {
+        return Ok(());
+    }
+    let id = row["unit_id"].as_u64().context("Missing scope unit")? as usize;
+    let m = parse_note(&packet.candidate)?.0;
+    let reason = &row["reason"];
+    let Some(proof) = calculations::generated(&m, id.saturating_add(1)) else {
+        ensure!(
+            reason.get("objection").is_none(),
+            "Unit {id} is not a calculation premise"
+        );
+        return Ok(());
+    };
+    let obj = &reason["objection"];
+    let def = &proof["definition"];
+    ensure!(
+        obj["calculation"] == def["name"],
+        "Unit {id} requires an objection tied to calculation {} and a pinned premise",
+        def["name"]
+    );
+    let claim = packet
+        .units
+        .iter()
+        .find(|u| u.id == id)
+        .context("Unknown premise unit")?;
+    let passage = |key| -> Result<&str> {
+        let text = tools::string(obj, key)?;
+        ensure!(
+            text.chars().any(char::is_alphanumeric),
+            "Expected a substantive {key} excerpt"
+        );
+        Ok(text)
+    };
+    ensure!(
+        claim.text.contains(passage("premise")?),
+        "Objection must quote the authored premise in unit {id}"
+    );
+    let i = obj["source_id"]
+        .as_u64()
+        .and_then(|n| n.checked_sub(1))
+        .context("Invalid objection source")? as usize;
+    let src = packet.sources.get(i).context("Unknown objection source")?;
+    let line = obj["line"].as_u64().context("Invalid objection line")? as usize;
+    let quote = passage("quote")?;
+    ensure!(
+        calculations::input_line(proof, &src.path, line)
+            && packet
+                .eligible_ranges(i, &m)
+                .iter()
+                .any(|[lo, hi]| *lo <= line && line <= *hi)
+            && src
+                .content
+                .lines()
+                .nth(line.saturating_sub(1))
+                .is_some_and(|s| s.contains(quote)),
+        "Unit {id} must identify a conflicting or missing condition in an eligible calculation input at {}:{line}",
+        src.path
+    );
+    Ok(())
+}
+
 pub(super) fn normalize_reasons(packet: &Packet, value: &mut Value) -> Result<()> {
     let mut reasons = vec![];
     for u in value["units"].as_array_mut().context("Expected units")? {
         if issue(u) {
             located(u)?;
+            check_objection(packet, u)?;
             let reason = u["reason"].take();
             u["reason"] = reason["rationale"].clone();
             reasons.push(reason);
@@ -57,6 +141,9 @@ pub(super) fn normalize_reasons(packet: &Packet, value: &mut Value) -> Result<()
         .iter_mut()
         .zip(reasons)
     {
+        if let Some(obj) = r.get("objection") {
+            f["objection"] = obj.clone();
+        }
         f["rule"] = r["rule"].clone();
         f["correction"] = r["correction"].clone();
     }
@@ -80,12 +167,40 @@ impl Observation {
             if rows.len() > 256 {
                 return None;
             }
-            Some(rows.iter().filter(|row|issue(row)&&located(row).is_ok()).filter_map(|row|{
+            Some(rows.iter().filter(|row|issue(row)&&located(row).is_ok()&&check_objection(packet,row).is_ok()).filter_map(|row|{
                 let id=row["unit_id"].as_u64()? as usize;
                 (packet.units.iter().any(|u|u.id==id) && calculations::generated(&m,id).is_none()
                  && rows.iter().filter(|u|u["unit_id"]==id).count()==1).then(||json!({"unit_id":id,"rule":row["reason"]["rule"],"rationale":row["reason"]["rationale"],"correction":row["reason"]["correction"]}))
             }).take(8).collect())
         };
         parse().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn blocking_a_scope_requires_two_real_locations() {
+        let candidate = "---\ntype: plan\nevidence_ranges: [{path: original, sha256: h, start_line: 2, end_line: 2}]\ncalculation_proofs: {dev: {unit_id: 2, definition: {name: dev, source: original, line: 2}}}\n---\ndev for all sites\ncomputed";
+        let p:Packet=serde_json::from_value(json!({"authoring_version":STANDARD_VERSION,"document_language":"en","path":"plan.md",
+            "candidate":candidate,"candidate_sha256":hash(candidate.as_bytes()),"units":review_units(candidate).unwrap(),
+            "sources":[{"path":"original","sha256":"h","content":"Internal\nPilot site only"}]})).unwrap();
+        let mut row = json!({"unit_id":1,"status":"revision_required","reason":{"rule":"applicability","rationale":"Recompute the arithmetic.","correction":"Recalculate capacity."}});
+        assert!(check_objection(&p, &row).is_err());
+        row["reason"] = json!({"rule":"scope","rationale":"Only the pilot is budgeted.","correction":"Limit demand to the pilot.",
+            "objection":{"calculation":"dev","subject":"source_scope","premise":"all sites","source_id":1,"line":2,"quote":"Pilot site only"}});
+        check_objection(&p, &row).unwrap();
+        for (field, bad) in [
+            ("line", json!(1)),
+            ("source_id", json!(2)),
+            ("premise", json!("computed")),
+            ("quote", json!("Not in source")),
+            ("calculation", json!("other")),
+        ] {
+            let mut forged = row.clone();
+            forged["reason"]["objection"][field] = bad;
+            assert!(check_objection(&p, &forged).is_err(), "{field}");
+        }
     }
 }

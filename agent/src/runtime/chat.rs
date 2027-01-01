@@ -22,6 +22,7 @@ pub(super) struct State {
     request_standard: String,
     pub(super) instructions: Vec<String>,
     pub(super) plan: Vec<Value>,
+    declared_outputs: std::collections::BTreeSet<String>,
     pins: BTreeMap<String, discovery::Pin>,
     references: crate::claims::Handles,
     answers: BTreeMap<String, Value>,
@@ -400,8 +401,7 @@ impl Execution<'_> {
                     steps.iter().all(|v| ids.insert(&v["id"])),
                     "Duplicate step id"
                 );
-                self.s.state().render(steps)?;
-                self.s.state().plan = steps.clone();
+                self.s.state().replace_plan(steps)?;
                 json!({"status":"updated","steps":steps})
             }
             "search" => discovery::search(w, &a).await?,
