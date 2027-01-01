@@ -64,12 +64,20 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 14;
+pub(crate) const STANDARD_VERSION: u8 = 15;
+fn v14() -> &'static Frozen {
+    static V14: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v14.md").into(),
+        reviewer: include_str!("../../resources/prompts/reviewer/document-v14.md").into(),
+        ..v13().clone()
+    });
+    &V14
+}
 fn v13() -> &'static Frozen {
     static V13: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v13.md").into(),
         reviewer: include_str!("../../resources/prompts/reviewer/document-v13.md").into(),
-        schema: findings::current_schema(spec()),
+        schema: findings::v14_schema(spec()),
         ..v12().clone()
     });
     &V13
@@ -154,6 +162,9 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     }
     // v11 changes how a verdict is submitted. Verified v10 support
     // remains valid under its original rule set, including for plans.
+    if version == 14 {
+        return hash(standard(&v14().standard, meta).as_bytes()) == digest;
+    }
     if version == 13 {
         return hash(standard(&v13().standard, meta).as_bytes()) == digest;
     }
@@ -224,6 +235,7 @@ impl Packet {
             self.authoring_version,
             self.authoring_sha256.is_some(),
         ) {
+            (Contract::DocumentV3, Some(14), _) => Some(v14()),
             (Contract::DocumentV3, Some(13), _) => Some(v13()),
             (Contract::DocumentV3, Some(12), _) => Some(v12()),
             (Contract::DocumentV3, Some(11), _) => Some(v11()),
@@ -277,8 +289,8 @@ pub(super) fn policy(packet: &Packet) -> String {
         );
     }
     let frozen = packet.frozen_standard();
-    if let Some(version @ (12 | 13)) = packet.authoring_version {
-        let frozen = if version == 12 { v12() } else { v13() };
+    if let Some(12..=14) = packet.authoring_version {
+        let frozen = frozen.expect("versioned document review");
         return format!("{}\n{}\n", standard(&frozen.standard, &m), frozen.reviewer);
     }
     let mut p = match frozen {
@@ -528,6 +540,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn v14_keeps_its_calculation_name_contract() {
+        assert_eq!(
+            hash(v14().standard.as_bytes()),
+            "8cf56d16b9381a5e1eebe22db5e4eb205b0cac8b824d8080d0d81478e76c323e"
+        );
+        assert!(!v14().schema.parameters.to_string().contains("premise_ref"));
+        assert!(
+            findings::current_schema(spec())
+                .parameters
+                .to_string()
+                .contains("premise_ref")
+        );
+    }
     #[test]
     fn frozen_v13_preserves_scoped_objections() {
         assert_eq!(

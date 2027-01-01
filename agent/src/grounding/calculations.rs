@@ -484,6 +484,56 @@ pub(super) fn input_line(proof: &Value, path: &str, line: usize) -> bool {
     })
 }
 
+#[derive(Serialize)]
+pub(super) struct Anchor {
+    pub premise_ref: String,
+    pub calculation: String,
+    output_unit: usize,
+}
+/// Resolve the compiler's slot grammar once for both wire and verdict checks.
+/// The author supplies a qualitative premise followed by one reserved slot.
+/// Only verified slot locations create anchors. Background values never do.
+pub(super) fn bindings(packet: &Packet, m: &Value) -> Result<BTreeMap<usize, Anchor>> {
+    let mut map = BTreeMap::new();
+    if packet.authoring_version != Some(STANDARD_VERSION) {
+        return Ok(map);
+    }
+    for (name, proof) in m["calculation_proofs"].as_object().into_iter().flatten() {
+        let output = proof["unit_id"]
+            .as_u64()
+            .context("Missing output location")? as usize;
+        let pair = packet
+            .units
+            .windows(2)
+            .find(|u| u[1].id == output)
+            .context("Missing authored calculation premise")?;
+        let id = pair[0].id;
+        ensure!(
+            generated(m, id).is_none()
+                && proof["definition"]["name"] == *name
+                && proof["rendered"] == pair[1].text,
+            "Invalid calculation slot for {name}"
+        );
+        let digest = hash(
+            json!([packet.candidate_sha256, id, pair[0].text, name, proof])
+                .to_string()
+                .as_bytes(),
+        );
+        ensure!(
+            map.insert(
+                id,
+                Anchor {
+                    premise_ref: format!("P{}", &digest[..24]),
+                    calculation: name.clone(),
+                    output_unit: output
+                }
+            )
+            .is_none(),
+            "Duplicate premise"
+        );
+    }
+    Ok(map)
+}
 pub(crate) fn generated(m: &Value, id: usize) -> Option<&Value> {
     m["calculation_proofs"]
         .as_object()?
@@ -530,7 +580,7 @@ pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
                         && e.start_line.is_some_and(|n| n <= line)
                         && e.end_line.is_some_and(|n| n >= line)
                         && (packet.original_quote(e)
-                            || (packet.authoring_version == Some(STANDARD_VERSION)
+                            || (matches!(packet.authoring_version, Some(14 | STANDARD_VERSION))
                                 && (e.path == PEOPLE
                                     || crate::claims::eligible(packet, a.unit_id, e))))),
                 "Unit {} must support calculation {} applicability with {} line {}",

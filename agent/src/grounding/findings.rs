@@ -10,6 +10,18 @@ const RULES: &[&str] = &[
     "applicability",
 ];
 pub(super) fn current_schema(spec: ToolSpec) -> ToolSpec {
+    let mut spec = v14_schema(spec);
+    let obj = &mut spec.parameters["properties"]["units"]["items"]["properties"]["reason"]["anyOf"]
+        [2]["properties"]["objection"];
+    obj["required"][0] = json!("premise_ref");
+    obj["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("calculation");
+    obj["properties"]["premise_ref"] = json!({"type":"string","pattern":"^P[0-9a-f]{24}$"});
+    spec
+}
+pub(super) fn v14_schema(spec: ToolSpec) -> ToolSpec {
     let mut spec = v12_schema(spec);
     let variants = spec.parameters["properties"]["units"]["items"]["properties"]["reason"]["anyOf"]
         .as_array_mut()
@@ -57,13 +69,21 @@ fn located(row: &Value) -> Result<()> {
 // A finding can contest the use of an input, not arithmetic. Require
 // exact passages on both sides. Semantic disagreement stays with the reviewer.
 fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
-    if !matches!(packet.authoring_version, Some(13 | STANDARD_VERSION)) {
+    if !matches!(packet.authoring_version, Some(13 | 14 | STANDARD_VERSION)) {
         return Ok(());
     }
     let id = row["unit_id"].as_u64().context("Missing scope unit")? as usize;
     let m = parse_note(&packet.candidate)?.0;
     let reason = &row["reason"];
-    let Some(proof) = calculations::generated(&m, id.saturating_add(1)) else {
+    let current = packet.authoring_version == Some(STANDARD_VERSION);
+    let binding = calculations::bindings(packet, &m)?;
+    let anchor = binding.get(&id);
+    let proof = if current {
+        anchor.map(|b| &m["calculation_proofs"][&b.calculation])
+    } else {
+        calculations::generated(&m, id.saturating_add(1))
+    };
+    let Some(proof) = proof else {
         ensure!(
             reason.get("objection").is_none(),
             "Unit {id} is not a calculation premise"
@@ -73,7 +93,11 @@ fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
     let obj = &reason["objection"];
     let def = &proof["definition"];
     ensure!(
-        obj["calculation"] == def["name"],
+        if current {
+            anchor.is_some_and(|a| obj["premise_ref"] == a.premise_ref)
+        } else {
+            obj["calculation"] == def["name"]
+        },
         "Unit {id} requires an objection tied to calculation {} and a pinned premise",
         def["name"]
     );
@@ -182,21 +206,24 @@ mod tests {
     use super::*;
     #[test]
     fn blocking_a_scope_requires_two_real_locations() {
-        let candidate = "---\ntype: plan\nevidence_ranges: [{path: original, sha256: h, start_line: 2, end_line: 2}]\ncalculation_proofs: {dev: {unit_id: 2, definition: {name: dev, source: original, line: 2}}}\n---\ndev for all sites\ncomputed";
+        let candidate = "---\ntype: plan\nevidence_ranges: [{path: original, sha256: h, start_line: 2, end_line: 2}]\ncalculation_proofs: {dev: {unit_id: 2, rendered: computed, definition: {name: dev, source: original, line: 2}}}\n---\ndev for all sites\ncomputed";
         let p:Packet=serde_json::from_value(json!({"authoring_version":STANDARD_VERSION,"document_language":"en","path":"plan.md",
             "candidate":candidate,"candidate_sha256":hash(candidate.as_bytes()),"units":review_units(candidate).unwrap(),
             "sources":[{"path":"original","sha256":"h","content":"Internal\nPilot site only"}]})).unwrap();
+        let key = calculations::bindings(&p, &parse_note(candidate).unwrap().0).unwrap()[&1]
+            .premise_ref
+            .clone();
         let mut row = json!({"unit_id":1,"status":"revision_required","reason":{"rule":"applicability","rationale":"Recompute the arithmetic.","correction":"Recalculate capacity."}});
         assert!(check_objection(&p, &row).is_err());
         row["reason"] = json!({"rule":"scope","rationale":"Only the pilot is budgeted.","correction":"Limit demand to the pilot.",
-            "objection":{"calculation":"dev","subject":"source_scope","premise":"all sites","source_id":1,"line":2,"quote":"Pilot site only"}});
+            "objection":{"premise_ref":key,"subject":"source_scope","premise":"all sites","source_id":1,"line":2,"quote":"Pilot site only"}});
         check_objection(&p, &row).unwrap();
         for (field, bad) in [
             ("line", json!(1)),
             ("source_id", json!(2)),
             ("premise", json!("computed")),
             ("quote", json!("Not in source")),
-            ("calculation", json!("other")),
+            ("premise_ref", json!("other")),
         ] {
             let mut forged = row.clone();
             forged["reason"]["objection"][field] = bad;

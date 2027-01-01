@@ -1924,9 +1924,14 @@ impl Packet {
                     text.decision_citation
                 });
         }
-        if matches!(self.authoring_version, Some(12 | 13 | STANDARD_VERSION))
-            && meta.get("calculation_proofs").is_some()
+        if matches!(
+            self.authoring_version,
+            Some(12 | 13 | 14 | STANDARD_VERSION)
+        ) && meta.get("calculation_proofs").is_some()
         {
+            if self.authoring_version == Some(STANDARD_VERSION) {
+                packet["calculation_premises"] = json!(calculations::bindings(self, &meta)?);
+            }
             packet["verified_calculations"] = meta["calculation_proofs"].clone();
             packet["units"].as_array_mut().unwrap().retain(|u| {
                 calculations::generated(&meta, u["id"].as_u64().unwrap() as usize).is_none()
@@ -1934,7 +1939,13 @@ impl Packet {
         } else if let Some(a) = self.allocation(&meta) {
             // Do not juxtapose a nominal all-period total with an
             // independently scoped, calendar-bound expression.
-            packet["allocation_capacity"] = a.data;
+            if self.authoring_version == Some(STANDARD_VERSION) {
+                let mut background = a.data;
+                background.as_object_mut().unwrap().remove("calculation");
+                packet["planning_context"] = background;
+            } else {
+                packet["allocation_capacity"] = a.data;
+            }
         }
         let capacity_source = meta["capacity_source"].as_str();
         for (i, source) in packet["sources"]
@@ -1945,7 +1956,14 @@ impl Packet {
         {
             source["source_id"] = json!(i + 1);
             if self.contract.document() {
-                source["eligible_ranges"] = json!(self.eligible_ranges(i, &meta));
+                let ranges = self.eligible_ranges(i, &meta);
+                if self.authoring_version == Some(STANDARD_VERSION) {
+                    let s = &self.sources[i];
+                    let direct = crate::claims::primary(&s.path)
+                        || self.extraction_ranges.contains_key(&s.path);
+                    source["independent_ranges"] = if direct { json!(ranges) } else { json!([]) };
+                }
+                source["eligible_ranges"] = json!(ranges);
             }
             source.as_object_mut().unwrap().remove("content");
             source["numbered_lines"] = json!(
@@ -2977,7 +2995,10 @@ fn check_decoded(
         finding["claim"] = json!(unit.text);
     }
     let mut review: Review = serde_json::from_value(value)?;
-    if matches!(packet.authoring_version, Some(12 | 13 | STANDARD_VERSION)) {
+    if matches!(
+        packet.authoring_version,
+        Some(12 | 13 | 14 | STANDARD_VERSION)
+    ) {
         review.assessments.extend(packet.retained.iter().cloned());
         if !packet.retained.is_empty() {
             review.assessments.sort_by_key(|a| a.unit_id);
@@ -3009,7 +3030,7 @@ fn check_decoded(
     {
         if matches!(
             packet.authoring_version,
-            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | STANDARD_VERSION)
+            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | STANDARD_VERSION)
         ) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
@@ -3318,7 +3339,7 @@ fn check_decoded(
                 // even if another unit also needs a corrected allocation proof.
                 let calculated = if matches!(
                     packet.authoring_version,
-                    Some(8 | 9 | 10 | 11 | 12 | 13 | STANDARD_VERSION)
+                    Some(8 | 9 | 10 | 11 | 12 | 13 | 14 | STANDARD_VERSION)
                 ) && !matches!(review.decision, Decision::Supported)
                 {
                     allocation
@@ -3347,7 +3368,7 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | STANDARD_VERSION) => {
+                        Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | STANDARD_VERSION) => {
                             crate::claims::eligible(packet, assessment.unit_id, e)
                                 || packet.original_quote(e)
                                 || packet.authoring_version == Some(6)
