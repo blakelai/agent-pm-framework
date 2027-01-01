@@ -351,12 +351,16 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
             if mode == "stale" {
                 atomic_write(&w.path(path).unwrap(), format!("{saved}\n").as_bytes()).unwrap();
             }
-            q.lock().unwrap().push_back(reply(vec![call(
-                0,
-                "write",
-                "write_draft",
-                proposal.clone(),
-            )]));
+            let wire = if mode == "unchanged" {
+                let (_, body) =
+                    workspace::parse_note(proposal["content"].as_str().unwrap()).unwrap();
+                json!({"target":path,"base_ref":proposal["base_ref"],"metadata":{},"content":body})
+            } else {
+                proposal.clone()
+            };
+            q.lock()
+                .unwrap()
+                .push_back(reply(vec![call(0, "write", "write_draft", wire)]));
             if matches!(
                 mode,
                 "review_outside" | "save" | "deny" | "basis" | "revise"

@@ -168,7 +168,29 @@ pub(super) fn spec(citation: Value, native: bool) -> ToolSpec {
             .collect::<Vec<_>>();
         let removal = list(json!({"enum":removable}));
         f["remove"] = removal;
+        let mut restrictions = BTreeMap::<Vec<&str>, Value>::new();
+        for k in f.as_object().unwrap().keys() {
+            let allowed = KINDS
+                .iter()
+                .copied()
+                .filter(|kind| applies(k, kind))
+                .collect::<Vec<_>>();
+            if allowed.len() < KINDS.len() {
+                restrictions.entry(allowed).or_insert_with(|| json!({}))[k] = json!(false);
+            }
+        }
         props["metadata"] = object(f, &[]);
+        props["metadata"]["allOf"] = Value::Array(
+            restrictions
+                .into_iter()
+                .map(|(allowed, forbidden)| {
+                    json!({
+                        "if":{"required":["type"],"properties":{"type":{"not":{"enum":allowed}}}},
+                        "then":{"properties":forbidden}
+                    })
+                })
+                .collect(),
+        );
         props["metadata"]["description"] = json!(
             "Create: provide type and title. Revision: patch only changed fields. PBI uses work_type, satisfies or origins and ac_requirements. Testcase uses covers_ac. Requirement uses requirement_kind. Plan fields apply only to plan or delivery_plan. For contexts read the glossary. Use source_ref tokens from read, never names or paths."
         );
@@ -176,12 +198,17 @@ pub(super) fn spec(citation: Value, native: bool) -> ToolSpec {
     } else {
         required.push("citations");
     }
-    tools::spec(
+    let mut spec = tools::spec(
         "write_draft",
         &format!(tool_text!(fmt chat.write_draft), read = contract::READ),
         props,
         &required,
-    )
+    );
+    if !native {
+        spec.parameters["if"] = json!({"properties":{"base_ref":{"type":"null"}}});
+        spec.parameters["then"] = json!({"required":["citations"],"properties":{"metadata":{"required":["type","title"],"properties":{"remove":false}}}});
+    }
+    spec
 }
 
 pub(super) fn pin<'a>(chat: &'a State, w: &Workspace, key: &str) -> Result<&'a discovery::Pin> {
@@ -378,7 +405,24 @@ pub(super) fn compile(
             continue;
         }
         ensure!(applies(k, &kind), "metadata.{k} does not apply to {kind}");
-        meta[k] = resolve(chat, w, path, k, value)?;
+        let replacement = resolve(chat, w, path, k, value)?;
+        // Legacy notes may spell a parent as an ID. Keep that representation
+        // only when its exact ordered targets are unchanged.
+        if k == "parents"
+            && base.is_some()
+            && let Some(old) = meta[k].as_array()
+            && let Some(new) = replacement.as_array()
+            && old.len() == new.len()
+            && old.iter().zip(new).all(|(a, b)| {
+                a.as_str()
+                    .and_then(|id| discovery::path(w, id).ok())
+                    .as_deref()
+                    .is_some_and(|path| b == path)
+            })
+        {
+            continue;
+        }
+        meta[k] = replacement;
         if k == "forecast_input" {
             meta["forecast_version"] = json!(1);
         }
@@ -509,7 +553,25 @@ pub(super) fn inspect(chat: &State, w: &Workspace, text: &str, result: &mut Valu
             lines[ix] = format!("{{{{calc:{name}}}}}");
         }
     }
-    let stale=m["evidence_ranges"].as_array().into_iter().flatten().filter(|r|r["path"].as_str().is_none_or(|path|w.read(path).ok().is_none_or(|s|r["sha256"]!=hash(s.as_bytes())))).map(|r|json!({"path":r["path"],"start_line":r["start_line"],"end_line":r["end_line"],"repair":"Read the changed source and replace citations."})).take(32).collect::<Vec<_>>();
+    let ranges = m["evidence_ranges"].as_array().into_iter().flatten();
+    let mut stale = Vec::new();
+    for row in ranges {
+        let Some(path) = row["path"].as_str() else {
+            continue;
+        };
+        if w.read(path)
+            .is_ok_and(|s| row["sha256"] == hash(s.as_bytes()))
+        {
+            continue;
+        }
+        stale.push(json!({"path":path,"start_line":row["start_line"],"end_line":row["end_line"],"repair":"Read the changed source and replace citations."}));
+        if stale.len() == 32 {
+            break;
+        }
+    }
+    if !stale.is_empty() {
+        crate::claims::locate_stale(w, result, &mut stale);
+    }
     result["editable_metadata"] = edit;
     result["editable_content"] = json!(lines.join("\n"));
     result["preserved_fields"] = json!(preserved);

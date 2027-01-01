@@ -954,6 +954,33 @@ fn decision_pair(
     pin.expand(w, target, m, true)
 }
 
+/// Diagnostic only. A receipt for the exact target can locate affected units
+/// even when its dependencies have changed. Never issue handles from it.
+pub(crate) fn locate_stale(w: &Workspace, result: &Value, stale: &mut [Value]) {
+    let Some(path) = result["document"]["path"].as_str() else {
+        return;
+    };
+    let Ok(Some(receipt)) = prior(w, path) else {
+        return;
+    };
+    let Ok(page) = load(w, &receipt, path) else {
+        return;
+    };
+    if page.markdown_sha256 != result["document"]["sha256"] {
+        return;
+    }
+    for range in stale {
+        let units = page
+            .claims
+            .iter()
+            .filter(|c| c.support.iter().any(|e| e["path"] == range["path"]))
+            .map(|c| c.unit)
+            .take(64)
+            .collect::<Vec<_>>();
+        range["prior_source_units"] = json!(units);
+    }
+}
+
 pub(crate) fn read_claims(
     w: &Workspace,
     session: &str,
