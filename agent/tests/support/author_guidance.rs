@@ -1067,7 +1067,7 @@ async fn deliver_under_hold(
                 serde_json::to_string(&s.history[history_start..])
                     .unwrap()
                     .contains(if path == pbi {
-                        "Scoped design needs one explicit requirement in satisfies"
+                        "supply ac_requirements for multiple requirements"
                     } else {
                         "blocked_by_clarification"
                     }),

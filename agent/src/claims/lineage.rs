@@ -80,6 +80,9 @@ pub(crate) fn design(r: &Records, d: &Document, pins: &[Value]) -> Result<Vec<Do
     if d.kind == "pbi" {
         proposed(m)?;
         traceability::product_parents(r, d)?;
+        // Validate the mapping even on a native audit or guided submission
+        // that does not construct an ordinary Chat inheritance packet.
+        mapped_declarations(r, d)?;
     }
     let mut out = owners.into_values().collect::<Vec<_>>();
     let mut expanded = BTreeSet::new();
@@ -160,6 +163,19 @@ pub(super) fn criterion(r: &Records, owner: &Document, ac: &str) -> Result<(usiz
     Ok((i + 1, reqs))
 }
 
+fn mapped_declarations(r: &Records, d: &Document) -> Result<Vec<(String, Vec<Document>)>> {
+    if d.metadata["satisfies"]
+        .as_array()
+        .is_none_or(|s| s.len() <= 1)
+    {
+        return Ok(Vec::new());
+    }
+    traceability::declarations(&d.body)
+        .into_iter()
+        .map(|(id, line)| Ok((line, traceability::criterion_requirements(r, d, &id)?)))
+        .collect()
+}
+
 /// A requirement can substantiate the AC mapped to it. Other requirements
 /// may appear as context but cannot qualify that unit or its stored proof.
 pub(super) fn unit_requirements(
@@ -171,8 +187,7 @@ pub(super) fn unit_requirements(
     if m["type"] == "pbi" && m["satisfies"].as_array().is_some_and(|s| s.len() > 1) {
         let d = crate::records::parse_document(&p.path, &p.candidate)?;
         r.overlay(&d);
-        for (id, line) in traceability::declarations(&d.body) {
-            let targets = traceability::criterion_requirements(r, &d, &id)?;
+        for (line, targets) in mapped_declarations(r, &d)? {
             let unit = p
                 .units
                 .iter()
