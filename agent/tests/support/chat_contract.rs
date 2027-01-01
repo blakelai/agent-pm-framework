@@ -5407,6 +5407,71 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
           {"unit_id":2,"status":"revision_required","reason":"Use an evidenced duration from 1 through 7.","evidence":[{"source_id":1,"start_line":1,"end_line":1}]},
           {"unit_id":3,"status":"decision_required","reason":"Confirm the pilot boundary before promising rollout.","evidence":[]}
         ]});
+        // Send raw argument strings through both transports. An object built
+        // with json! cannot represent a duplicate member.
+        let mut supported = both.clone();
+        for i in [1, 2] {
+            supported["units"][i]["status"] = json!("supported");
+            supported["units"][i]["evidence"] = supported["units"][1]["evidence"].clone();
+        }
+        let valid = supported.to_string();
+        let mut replies = Vec::new();
+        for (field, other) in [
+            (r#""status":"supported""#, r#""status":"revision_required""#),
+            (
+                r#""status":"supported""#,
+                r#""st\u0061tus":"revision_required""#,
+            ),
+            (r#""start_line":1"#, r#""start_line":9"#),
+            (r#""source_id":1"#, r#""source_id":2"#),
+            (r#""reason":"Heading only.""#, r#""reason":"Heading only.""#),
+        ] {
+            for pair in [format!("{other},{field}"), format!("{field},{other}")] {
+                assert!(valid.contains(field));
+                replies.push(valid.replacen(field, &pair, 1));
+            }
+        }
+        let units = &supported["units"];
+        let issues = &both["units"];
+        for (first, last) in [(issues, units), (units, issues)] {
+            replies.push(format!(
+                r#"{{"checked_sources":[1],"units":{first},"units":{last}}}"#
+            ));
+        }
+        for raw in &replies {
+            let mut tool = call(0, "unit", "submit_grounding_review", supported.clone());
+            tool["function"]["arguments"] = json!(raw);
+            q.lock()
+                .unwrap()
+                .push_back(fixture_reply(&protocol, "", vec![tool]));
+            let result = submit(
+                json_chat(&w)
+                    .args(["--session", &id, "--submit", &request])
+                    .output()
+                    .await
+                    .unwrap(),
+            );
+            let session = store.load::<Session>(&id).unwrap();
+            let response = session
+                .draft_reviews
+                .last()
+                .unwrap()
+                .response
+                .as_ref()
+                .unwrap();
+            assert_eq!(response["calls"][0]["arguments"], *raw);
+            assert_eq!(result["attempts"], 1);
+            assert!(
+                result["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Grounding review Json"),
+                "{result}"
+            );
+            assert_eq!(result["code"], "review_failed", "{result}");
+            assert_eq!(result["outcome"], "not_applied");
+            assert!(result.get("review").is_none() && w.read(path).is_err());
+        }
         for mode in [
             "old",
             "duplicate",
@@ -5460,7 +5525,7 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
                 assert!(result.get("review").is_none());
             }
         }
-        assert_eq!(requests.lock().unwrap().len(), 7);
+        assert_eq!(requests.lock().unwrap().len(), 7 + replies.len());
         server.abort();
     }
 }

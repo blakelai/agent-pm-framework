@@ -2496,7 +2496,10 @@ fn parse_for(
         calls.len() == 1 && calls[0].name == spec().name,
         "Grounding review must return exactly one submit_grounding_review result; draft remains unwritten"
     );
-    let value: Value = serde_json::from_str(&calls[0].arguments).context(ReviewFailure::Json)?;
+    let value: Value = packet
+        .contract
+        .arguments(&calls[0].arguments)
+        .context(ReviewFailure::Json)?;
     format.decode_for(packet, value, policy)
 }
 

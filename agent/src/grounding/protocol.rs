@@ -581,7 +581,7 @@ impl Observation {
         ) {
             // Only relay numeric locators from the already schema-checked response.
             // No model-authored text, rejected decision spans or inferred corrections.
-            let original: Value = serde_json::from_str(&calls[0].arguments)?;
+            let original: Value = packet.contract.arguments(&calls[0].arguments)?;
             let bodies = packet.decision_bodies();
             let mut rows = Vec::new();
             for unit in original[packet.contract.rows()]
