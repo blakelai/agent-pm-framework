@@ -83,11 +83,18 @@ fn demand_spans(line: &str, expected: &[[f64; 2]]) -> Result<Vec<[usize; 2]>> {
         let high = c.get(2).unwrap();
         let start = low.start();
         let end = high.end();
-        let left = line[..start].trim_end().chars().next_back();
-        let right = line[end..].trim_start().chars().next();
+        // A decimal point belongs to the number only when adjacent.
+        // Signs and range operators can bind across whitespace.
+        let before = &line[..start];
+        let after = &line[end..];
+        let operator = ['-', '–', '～', '~', '−'];
         ensure!(
-            !matches!(left, Some('-' | '–' | '～' | '~' | '−' | '.'))
-                && !matches!(right, Some('-' | '–' | '～' | '~')),
+            !before.ends_with('.')
+                && !after
+                    .strip_prefix('.')
+                    .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+                && !before.trim_end().ends_with(operator)
+                && !after.trim_start().starts_with(operator),
             "Ambiguous or overlapping interval at byte {start}. Use separate nonnegative low–high pairs"
         );
         let pair = [low.as_str().parse::<f64>()?, high.as_str().parse::<f64>()?];
@@ -587,6 +594,36 @@ mod tests {
             assert!(demand_spans(bad, &[[12., 18.]]).is_err());
         }
     }
+    #[test]
+    fn demand_boundaries_distinguish_sentence_breaks_from_numeric_continuations() {
+        for prefix in [
+            "2026-03-01. ",
+            "2026-03-01: ",
+            "2026-03-01.\t",
+            "Intro.\u{a0}",
+        ] {
+            let line = format!("{prefix}12–18 PD catalog, 18–26 PD registration.");
+            assert_eq!(
+                demand_spans(&line, &[[12., 18.], [18., 26.]]).unwrap()[0],
+                [prefix.len(), prefix.len() + "12–18".len()]
+            );
+        }
+        assert!(demand_spans("Demand. 12.5 – 18.5. Next", &[[12.5, 18.5]]).is_ok());
+        for line in [
+            ".12–18",
+            "1.2.12–18",
+            "-12–18",
+            "- 12–18",
+            "− 12–18",
+            "7 – 12–18",
+            "12–18 – 20",
+            "12–18 − 20",
+        ] {
+            assert!(demand_spans(line, &[[12., 18.]]).is_err(), "{line}");
+        }
+        assert!(demand_spans("12–18.5.6", &[[12., 18.5]]).is_err());
+    }
+
     #[test]
     fn signed_balances_use_named_operands() {
         let b = balance(
