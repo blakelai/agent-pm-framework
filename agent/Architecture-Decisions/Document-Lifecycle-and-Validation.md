@@ -309,3 +309,13 @@ Freeze v11 policy, schema and interpretation for replay. On new submissions the 
 Review the original evidence and assumptions at the authored line immediately before each generated line. The packet lists only editable IDs requiring assessment. A reviewer verdict on a generated line fails the contract. The runtime rechecks the input hashes, eligible row coordinates, arithmetic and rendered bytes. Internal structural rows complete the receipt without granting citation authority. The calculation definition, source pins and rendering remain part of the candidate digest.
 
 On revision, retain only unique supported prose in the same physical unit, between the same neighbors and under unchanged structural context. Require a current verified predecessor in the session, identical review policy and source frame, unchanged metadata except version, and no decision, hold, forecast or allocation ambiguity. Pass the full candidate as context and recheck the combined roster. A changed unit must account for contradictions with retained text. When in doubt, review the full candidate. A missing receipt, changed input or external edit cannot grant reuse.
+
+The native plan result exposes discussion_scenarios separately from the scheduled forecast and its totals. Resolve each expression from the current reviewed page and its dependency closure. Return review_required without amounts when the receipt is unavailable. Only formal items enter scheduled effort. The generated report snapshot retains its existing schedule-only meaning.
+
+For example, a discussion comparing two development demand ranges can declare the following definition in calculations, cite the original Markdown asset and the settings ranges, and place {{calc:build}} below the authored applicability line.
+
+```json
+[{"name":"build","role":"dev","scope":"pilot","source":"01_Sources/Assets/<digest>.md","line":5,"operation":{"op":"compare","periods":[1,2],"demand":[[3,5],[2,4]]}}]
+```
+
+The source line must supply the complete intervals in that order. The scope statement must explain why they apply together. For scoped three-point estimates cite an original data row with exactly five cells in scope, role, optimistic, likely and pessimistic order. A narrative or existing aggregate estimate can inform discussion without becoming such a row. Separate period capacity, proposed sequencing, reviewed estimates and commitment. The program does not infer a split from a package estimate.

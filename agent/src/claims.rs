@@ -184,6 +184,19 @@ fn resolve(
     seen.remove(path);
     Ok((r, p))
 }
+/// Read only the current receipt and its program-owned rows. Do not
+/// include pending author inputs, scoped private decisions or step text.
+pub(crate) fn scenario_summary(w: &Workspace, d: &crate::workspace::Document) -> Value {
+    let Ok((_, p)) = resolve(w, &d.path, &d.hash, &mut BTreeSet::new()) else {
+        return json!({"path":d.path,"state":"review_required"});
+    };
+    let results=p.claims.iter().flat_map(|c|&c.support).filter(|e|e["kind"]=="generated").map(|e|{
+        let proof=&e["proof"];
+        json!({"name":proof["definition"]["name"],"rendered":proof["rendered"],"unit":proof["unit"],"scope_unit":e["scope_unit"]})
+    }).collect::<Vec<_>>();
+    json!({"path":d.path,"version":p.version,"sha256":p.markdown_sha256,"state":"scenario_only","results":results})
+}
+
 pub(crate) fn handoff(w: &Workspace, path: &str, sha: &str) -> Value {
     match resolve(w, path, sha, &mut BTreeSet::new()) {
         Ok((_, p)) => {

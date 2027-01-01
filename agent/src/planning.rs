@@ -480,6 +480,7 @@ const INPUTS: [&str; 4] = [
 pub(crate) struct PinnedInputs {
     pub pins: BTreeMap<String, String>,
     pub items: Vec<Document>,
+    discussions: Vec<Document>,
     decisions: Decisions,
     notes: BTreeMap<&'static str, String>,
     catalog: Catalog,
@@ -527,6 +528,11 @@ impl PinnedInputs {
                 hash(&serde_json::to_vec(decision)?),
             );
         }
+        let discussions = docs
+            .iter()
+            .filter(|d| managed(d) && d.metadata.get("calculations").is_some())
+            .cloned()
+            .collect();
         let items: Vec<_> = docs
             .into_iter()
             .filter(|d| managed(d) && d.kind == "pbi")
@@ -536,6 +542,7 @@ impl PinnedInputs {
             Self {
                 pins,
                 decisions,
+                discussions,
                 items,
                 notes,
                 catalog,
@@ -1250,8 +1257,15 @@ fn run_at(workspace: &Workspace, now: chrono::DateTime<Utc>) -> Result<Value> {
         &inputs.pins,
         &content,
     )?;
+    // A comparison is a scenario, never a scheduled PBI or an input
+    // to the formal report. Resolve against the current claim store.
+    let discussions = inputs
+        .discussions
+        .iter()
+        .map(|d| crate::claims::scenario_summary(workspace, d))
+        .collect::<Vec<_>>();
     Ok(
-        json!({"generated_at":generated_at,"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
+        json!({"discussion_scenarios":discussions,"generated_at":generated_at,"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
     )
 }
 

@@ -173,6 +173,7 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
             }
             let people = w.read(PEOPLE)?;
             let rows = crate::planning::scenario(&people, project, &calendar, &settings)?;
+            ensure!(periods.len() <= 64, "At most 64 periods per calculation");
             let mut seen = BTreeSet::new();
             ensure!(!periods.is_empty(), "Specify periods in calendar order");
             let mut selected = vec![];
@@ -217,6 +218,10 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
             proof["capacity"] = json!(round(total));
             display += &format!(" · total {total:.2}");
             if let Operation::Compare { demand, .. } = &d.operation {
+                ensure!(
+                    !demand.is_empty() && demand.len() <= 64,
+                    "Supply 1–64 demand intervals"
+                );
                 let actual = operand(
                     line,
                     r"([0-9]+(?:\.[0-9]+)?)\s*[–～~-]\s*([0-9]+(?:\.[0-9]+)?)",
@@ -314,7 +319,9 @@ pub(crate) fn audit(w: &Workspace, m: &Value, body: &str) -> Result<()> {
             let path = tools::string(entry, "path")?;
             let doc = crate::records::read(w, path)?;
             ensure!(
-                entry["sha256"] == doc.hash
+                entry["use"] == "context_only"
+                    && doc.id.is_some()
+                    && entry["sha256"] == doc.hash
                     && entry["id"].as_str() == doc.id.as_deref()
                     && entry["version"] == doc.metadata["version"]
                     && label(tools::string(entry, "scope")?),
