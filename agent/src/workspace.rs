@@ -592,6 +592,16 @@ impl Workspace {
                 citation["sha256"] == current,
                 "Source hash mismatch: {path}. Reread this source and review the draft against its current bytes."
             );
+            if let Some((asset, digest)) =
+                crate::source_navigation::extraction_origin(self, path, &current)?
+            {
+                ensure!(
+                    citations
+                        .iter()
+                        .any(|c| c["path"] == asset && c["sha256"] == digest),
+                    "Missing original pin for {path}"
+                );
+            }
             if crate::sources::document_archive(path) {
                 let (text, sha) =
                     crate::source_navigation::archive_extraction(self, path, &current)?;

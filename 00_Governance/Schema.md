@@ -16,7 +16,7 @@ Follow the [Vault authoring contract](../AGENTS.md#project-authoring). Store sta
 | source | id, type, workflow_status, review_status, sha256, asset | Original-material review is separate from business approval |
 | evidence | id, type, workflow_status, locator, assertion_type, source_sha256 | Set workflow_status:verified only after source review |
 | material_review | id, workflow_schema, workflow_status, target_id, target_sha256, source_id, source_sha256, coverage, locator, reviewed_by, reviewed_at, review_method, outcome | Version-bound human review; separate from business approval |
-| brd / prd / requirement | id, type, version, doc_status, owner, contexts, evidence, language | Business intent, product behavior and atomic assertions |
+| brd / prd / requirement | id, type, version, doc_status, owner, contexts, language | Optional evidence lists selected EVD IDs. Business intent, product behavior and atomic assertions |
 | glossary | id, type, context, version, doc_status, language | Authoritative meaning within one bounded context |
 | pbi | id, type, work_type, delivery_status, owner, contexts, sprint, depends_on, language | Executable work; sprint may be null |
 | testcase | id, type, covers_ac, language | Test design, separate from execution. Agent writes require `doc_status: draft` in addition to any `workflow_status`. Existing manual cases need no migration. |
@@ -72,7 +72,7 @@ Use a unique ID or exact Vault path for each typed reference. A scoped document 
 |---|---|
 | EVD | One source_id or repo_id with original digest and exact locator |
 | Glossary, SYS, design, contract | Applicable evidence and decisions |
-| BRD | Original EVD in evidence and applicable decisions |
+| BRD | Cite original passages directly and include applicable decisions. Omit evidence or use [] when no EVD is selected |
 | PRD, REQ | parents to BRD and PRD respectively. Cite evidence for new claims. Inherit through current pinned parents only when the original claims have verified reviews |
 | PBI | satisfies for product requirements, origins for technical work, depends_on for actual predecessor PBIs. Retain legacy parents when consistent |
 | TC | covers_ac to the exact owning PBI criterion. Legacy manual requirements remain explicit |
@@ -83,6 +83,6 @@ Use a unique ID or exact Vault path for each typed reference. A scoped document 
 
 A bare typed ID identifies the unique record even after a file rename. A file path or wiki link identifies the named document. Append `#^block` for an exact, unique block. An alias changes the display only. Keep retired block references on earlier consumers for review. Never substitute a different block during publication.
 
-Pin each declared EVD directly. Review its original bytes using exact citations or verified transitive pins. When revising a document that retains the same repository claims, follow their immutable source captures into review. Recheck the latest capture and reject changed evidence.
+EVD is optional synthesis. Pin each declared EVD directly. Review its original bytes using exact citations or verified transitive pins. When revising a document that retains the same repository claims, follow their immutable source captures into review. Recheck the latest capture and reject changed evidence.
 
 Use `basis` for a directly used glossary, system_analysis, design, contract, accepted decision, change or issue. For decision or change authority, require an accepted outcome with an identified actor, timestamp with timezone and actual decision evidence. Its affected_records must include the consumer or its applicable direct scope. Pin each plan item as well as its parents. Identify the affected assertion and cite its supporting passage. Follow the published Question procedure for clarifications. A navigation link supplies no evidence. Preserve old notes until explicitly revised.

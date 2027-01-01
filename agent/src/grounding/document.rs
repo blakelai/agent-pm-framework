@@ -52,7 +52,14 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 5;
+pub(crate) const STANDARD_VERSION: u8 = 6;
+fn v5() -> &'static Frozen {
+    static V5: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v5.md").into(),
+        ..v4().clone()
+    });
+    &V5
+}
 fn v4() -> &'static Frozen {
     // v4 used the same effective schema, reviewer and subtype instructions as v3.
     static V4: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
@@ -62,21 +69,23 @@ fn v4() -> &'static Frozen {
     &V4
 }
 
-/// Reuse only the selected parent rules whose exact body did not change.
+/// v6 adds new provenance routes. Existing reviewed design parents cannot
+/// have used either route. Require the exact frozen selected design rules.
 /// This never certifies an old packet as reviewed under the current version.
 pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     if version == STANDARD_VERSION {
         return current_standard(meta) == digest;
     }
-    if version != 4 {
+    if !matches!(version, 4 | 5) || matches!(meta["type"].as_str(), Some("plan" | "delivery_plan"))
+    {
         return false;
     }
-    let previous = standard(&v4().standard, meta);
+    let previous = standard(&if version == 4 { v4() } else { v5() }.standard, meta);
     hash(previous.as_bytes()) == digest
         && previous
             .lines()
             .skip(1)
-            .eq(standard(STANDARD, meta).lines().skip(1))
+            .eq(standard(&v5().standard, meta).lines().skip(1))
 }
 pub(crate) fn current_standard(meta: &Value) -> String {
     hash(standard(STANDARD, meta).as_bytes())
@@ -119,6 +128,7 @@ impl Packet {
             (Contract::DocumentV2, Some(2), _) => Some(v2()),
             (Contract::DocumentV2, Some(3), _) => Some(v3()),
             (Contract::DocumentV2, Some(4), _) => Some(v4()),
+            (Contract::DocumentV2, Some(5), _) => Some(v5()),
             _ => None,
         }
     }
@@ -343,6 +353,21 @@ mod tests {
             let prior = hash(standard(&v4().standard, &meta).as_bytes());
             assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
             assert!(!reusable_policy(4, "changed", &meta));
+        }
+    }
+
+    #[test]
+    fn frozen_v5_reuses_only_the_original_design_scope() {
+        assert_eq!(
+            hash(v5().standard.as_bytes()),
+            "8f07c6bc86bf659fbf6268dc2edbaf0ae898a663d652f5ff2ac869eca25d06ed"
+        );
+        for kind in ["brd", "testcase", "delivery_plan"] {
+            let m = json!({"type":kind});
+            let digest = hash(standard(&v5().standard, &m).as_bytes());
+            assert_ne!(digest, current_standard(&m));
+            assert_eq!(reusable_policy(5, &digest, &m), kind != "delivery_plan");
+            assert!(!reusable_policy(5, &current_standard(&m), &m));
         }
     }
 

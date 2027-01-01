@@ -1115,19 +1115,86 @@ pub fn trace(r: &Records, id: &str) -> Result<Value> {
     Ok(out)
 }
 
+// Direct evidence is a range in the consumer's own current source inventory.
+// This is a structural check. Only reviewed units can pass support downstream.
+fn direct_original(r: &Records, d: &Document) -> Result<bool> {
+    let m = &d.metadata;
+    let pinned = |path: &str, sha: &str| {
+        m["sources"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|s| s["resource"] == path && s["sha256"] == sha)
+        })
+    };
+    let mut found = false;
+    for row in m["evidence_ranges"].as_array().into_iter().flatten() {
+        let path = row["path"].as_str().context("Missing evidence path")?;
+        if !crate::claims::primary(path) && !path.starts_with("01_Sources/Extracted/")
+            || path.starts_with("07_Decisions/")
+            || path.starts_with("01_Sources/Assets/CLARIFICATION-")
+        {
+            continue;
+        }
+        let sha = row["sha256"].as_str().context("Missing evidence digest")?;
+        let text = r.workspace.read(path)?;
+        anyhow::ensure!(
+            path != d.path && pinned(path, sha) && crate::workspace::hash(text.as_bytes()) == sha,
+            "Missing or stale original {path}"
+        );
+        if let Some((asset, digest)) =
+            crate::source_navigation::extraction_origin(&r.workspace, path, sha)?
+        {
+            anyhow::ensure!(pinned(&asset, &digest), "Missing archived original {asset}");
+        }
+        // A draft review checks the interpretation. Formal promotion of
+        // imported material also needs current source review.
+        if m["doc_status"] == "approved" && path.starts_with("01_Sources/") {
+            let source = if let Some(id) = path
+                .strip_prefix("01_Sources/Extracted/")
+                .and_then(|v| v.strip_suffix(".md"))
+            {
+                r.by_id(id)?
+            } else {
+                let mut sources = r.active.iter().filter(|d| {
+                    d.kind == "source" && d.metadata["asset"] == path && d.metadata["sha256"] == sha
+                });
+                let src = sources.next().context("Unregistered original")?;
+                anyhow::ensure!(sources.next().is_none(), "Ambiguous original {path}");
+                src
+            };
+            anyhow::ensure!(
+                crate::reviews::summary(r, source).verified,
+                "Source review required at {}",
+                source.path
+            );
+        }
+        let a = row["start_line"].as_u64().context("Missing start")? as usize;
+        let b = row["end_line"].as_u64().context("Missing end")? as usize;
+        anyhow::ensure!(
+            a > 0
+                && a <= b
+                && b <= text.lines().count()
+                && text
+                    .lines()
+                    .skip(a - 1)
+                    .take(b - a + 1)
+                    .any(|l| !l.trim().is_empty()),
+            "Invalid evidence range {path}"
+        );
+        found = true;
+    }
+    Ok(found)
+}
+
 /// A derived product statement may rely on a pinned, fully reviewed branch.
 /// Empty or unreviewed branches never acquire authority from a sibling.
 pub(crate) fn evidence_links<'a>(r: &Records, d: &'a Document) -> Result<&'a [Value]> {
-    if let Ok(links) = records::evidence_links(&d.kind, &d.metadata) {
+    let links = records::evidence_links(&d.metadata)?;
+    if !matches!(d.kind.as_str(), "brd" | "prd" | "requirement")
+        || !links.is_empty()
+        || direct_original(r, d)?
+    {
         return Ok(links);
     }
-    anyhow::ensure!(
-        matches!(d.kind.as_str(), "requirement" | "prd")
-            && d.metadata
-                .get("evidence")
-                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
-        "Missing evidence links"
-    );
     let mut claims = 0;
     let edges = lineage_from(r, d)?;
     for node in std::iter::once(d).chain(edges.iter().map(|e| e.target)) {
@@ -1137,11 +1204,16 @@ pub(crate) fn evidence_links<'a>(r: &Records, d: &'a Document) -> Result<&'a [Va
                 "Missing upstream parent for {}",
                 node.path
             ),
-            "brd" => anyhow::ensure!(
-                truth(&node.metadata["evidence"]),
-                "Missing original evidence at {}",
-                node.path
-            ),
+            "brd" if !truth(&node.metadata["evidence"]) => {
+                anyhow::ensure!(
+                    node.path != d.path
+                        && direct_original(r, node)?
+                        && crate::claims::reviewed_original(&r.workspace, node),
+                    "Missing verified original evidence at {}",
+                    node.path
+                );
+                claims += 1;
+            }
             _ => {}
         }
     }
@@ -1213,7 +1285,7 @@ fn required_edges(r: &Records, d: &Document) -> Result<()> {
                 Relation::Parents.expected(d)[0]
             );
             evidence_links(r, d).context(
-                "EVIDENCE_REQUIRED: supply supporting evidence with EVD and original source pins in citations or an exact verified parent chain",
+                "EVIDENCE_REQUIRED: cite an original range or an exact verified parent chain",
             )?;
         }
         "pbi" => {

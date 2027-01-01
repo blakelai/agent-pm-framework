@@ -111,6 +111,15 @@ impl Session {
             ranges.insert((source.clone(),first,last),json!({"path":source,"version":version,"sha256":digest,"start_line":first,"end_line":last}));
             citations.insert(source.clone(), json!({"path":source,"sha256":digest}));
         }
+        for range in ranges.values() {
+            if let Some((asset, sha)) = crate::source_navigation::extraction_origin(
+                w,
+                tools::string(range, "path")?,
+                tools::string(range, "sha256")?,
+            )? {
+                citations.insert(asset.clone(), json!({"path":asset,"sha256":sha}));
+            }
+        }
         meta["evidence_ranges"] = json!(ranges.into_values().collect::<Vec<_>>());
         Ok(
             json!({"path":path,"content":note(meta,&body)?,"citations":citations.into_values().collect::<Vec<_>>(),"expected_hash":expected}),

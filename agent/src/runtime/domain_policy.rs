@@ -143,19 +143,10 @@ impl decision_draft::Selection {
                 next: include_str!("../../resources/prompts/task/upstream.md").into(),
             };
         }
-        if let Ok(records) = Records::load(w) {
-            let mut gaps = vec![];
-            for (kind, label) in [
-                ("glossary", "no active glossary"),
-                ("evidence", "no active EVD"),
-            ] {
-                if !records.active.iter().any(|d| d.kind == kind) {
-                    gaps.push(label.into());
-                }
-            }
-            if !gaps.is_empty() {
-                return Readiness::prepare(gaps);
-            }
+        if let Ok(records) = Records::load(w)
+            && !records.active.iter().any(|d| d.kind == "glossary")
+        {
+            return Readiness::prepare(vec!["no active glossary".into()]);
         }
         Readiness::Unknown {
             next: include_str!("../../resources/prompts/task/discovery.md").into(),
@@ -229,7 +220,7 @@ impl decision_draft::Selection {
             .iter()
             .any(|g| g.field == crate::validation::DraftField::Evidence)
         {
-            gaps.push("evidence (EVD)".into());
+            gaps.push("original evidence or reviewed parent".into());
         } else if matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
             && !m["evidence"].is_null()
         {

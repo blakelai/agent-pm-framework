@@ -709,6 +709,7 @@ fn preview_upgrade_recognizes_only_the_exact_managed_inventory() {
         include_str!("fixtures/framework-62a863d.json"),
         include_str!("fixtures/framework-e91b853.json"),
         include_str!("fixtures/framework-00d5aed.json"),
+        include_str!("fixtures/framework-2b5b47e.json"),
     ] {
         for edited in [false, true] {
             preview_upgrade(known.as_bytes(), edited);

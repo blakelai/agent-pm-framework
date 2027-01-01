@@ -623,7 +623,7 @@ pub(crate) fn draft_gaps(records: &Records, d: &Document) -> Vec<DraftGap> {
         gaps.push(DraftGap {
             code:"EVIDENCE_REQUIRED",
             field:DraftField::Evidence,
-            repair:format!("{e:#}. Inspect the original and use pm evidence if needed. Resubmit write_draft with applicable EVD IDs in evidence and EVD plus original pins in citations, or repair the verified parent chain for PRD/REQ."),
+            repair:format!("{e:#}. Cite the applicable original range or repair the verified parent chain. Include selected EVD records and originals in citations."),
         });
     }
     gaps

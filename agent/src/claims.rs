@@ -130,6 +130,13 @@ fn resolve(
                 && hash(&std::fs::read(w.path(source)?)?) == *pin,
             "Stale or cyclic source: {source}"
         );
+        if let Some((asset, digest)) = crate::source_navigation::extraction_origin(w, source, pin)?
+        {
+            ensure!(
+                p.pins.get(&asset) == Some(&digest),
+                "Missing extraction provenance"
+            );
+        }
         if let Some(proof) = p.upstream.get(source) {
             ensure!(
                 resolve(w, source, pin, seen)?.0.sha256 == *proof,
@@ -278,6 +285,8 @@ fn support(packet: &Packet, unit: usize, e: &Support) -> Value {
         "upstream"
     } else if e.path.starts_with("01_Sources/Assets/CLARIFICATION-") {
         "decision"
+    } else if e.path.starts_with("01_Sources/Extracted/") {
+        "extraction"
     } else if !primary(&e.path) {
         "context"
     } else {
@@ -292,6 +301,7 @@ fn support(packet: &Packet, unit: usize, e: &Support) -> Value {
         .unwrap_or_default();
     let decision = packet.claim_decision(e);
     let mut edge = json!({"kind":kind,"id":source["id"],"version":source["version"],"decision":decision,"path":e.path,"sha256":e.sha256,"start_line":e.start_line,"end_line":e.end_line,"claims":claims});
+
     if !origins.is_empty() {
         edge["origins"] = Value::Array(origins);
     }
@@ -300,6 +310,7 @@ fn support(packet: &Packet, unit: usize, e: &Support) -> Value {
 pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publication> {
     let (m, body) = parse_note(&p.candidate)?;
     let id = m["id"].as_str().context("Claim document ID")?;
+    let allocation = p.allocation(&m);
     let prior = prior(w, &p.path)?;
     let old = prior
         .as_ref()
@@ -343,11 +354,40 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
         } else if table.is_empty() {
             table.clone_from(&u.text);
         }
-        let support = a
+        let mut support = a
             .evidence
             .iter()
             .map(|e| support(p, u.id, e))
             .collect::<Vec<_>>();
+        if let Some(calc) = allocation.as_ref().filter(|c| c.cited(&a.evidence)) {
+            // Retain exactly the independently reviewed applications, never
+            // grant all settings authority because one premise was confirmed.
+            let scope = support
+                .iter()
+                .filter_map(|edge| {
+                    let id = edge["decision"]["id"].as_str()?;
+                    a.applies_decisions
+                        .iter()
+                        .any(|s| s == id)
+                        .then_some(&edge["decision"])
+                })
+                .collect::<Vec<_>>();
+            support
+                .push(json!({"kind":"calculation","derivation":calc.data,"applied_scope":scope}));
+        }
+        for edge in &mut support {
+            if edge["kind"] == "extraction"
+                && let Some((path, sha)) = crate::source_navigation::extraction_origin(
+                    w,
+                    edge["path"].as_str().context("Missing extraction path")?,
+                    edge["sha256"]
+                        .as_str()
+                        .context("Missing extraction digest")?,
+                )?
+            {
+                edge["original"] = json!({"path":path,"sha256":sha});
+            }
+        }
         let adjacent = (
             u.id.checked_sub(2).and_then(|i| p.units.get(i)),
             p.units.get(u.id),
@@ -475,6 +515,14 @@ fn parents(
         .collect())
 }
 
+pub(crate) fn reviewed_original(w: &Workspace, d: &crate::workspace::Document) -> bool {
+    resolve(w, &d.path, &d.hash, &mut BTreeSet::new()).is_ok_and(|(_, page)| {
+        page.claims.iter().any(|c| {
+            matches!(c.classification, Classification::Supported) && c.support.iter().any(original)
+        })
+    })
+}
+
 pub(crate) fn primary(path: &str) -> bool {
     [
         "01_Sources/Assets/",
@@ -495,6 +543,7 @@ fn original(edge: &Value) -> bool {
         && (path.starts_with("01_Sources/Assets/")
             || path.starts_with("03_Systems/Snapshots/")
             || path.starts_with("00_Governance/")
+            || edge["kind"] == "extraction"
             || edge["kind"] == "upstream")
 }
 
@@ -623,7 +672,7 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
 pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
     if !matches!(
         p.authoring_version,
-        Some(4 | crate::grounding::STANDARD_VERSION)
+        Some(4 | 5 | crate::grounding::STANDARD_VERSION)
     ) {
         return false;
     }

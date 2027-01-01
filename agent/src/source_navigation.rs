@@ -215,6 +215,46 @@ pub(crate) fn evidence_originals(
     Ok(pins)
 }
 
+/// An extraction has no independent identity. Resolve it through its unique
+/// intake record, re-render the bytes and return the integrity dependency.
+pub(crate) fn extraction_origin(
+    w: &Workspace,
+    path: &str,
+    sha: &str,
+) -> Result<Option<(String, String)>> {
+    let Some(file) = path.strip_prefix("01_Sources/Extracted/") else {
+        return Ok(None);
+    };
+    let id = file.strip_suffix(".md").context("Invalid extraction")?;
+    let r = Records::for_edit(w)?;
+    let source = r.by_id(id)?;
+    ensure!(
+        source.kind == "source" && visible(&source.path),
+        "Invalid extraction owner"
+    );
+    let (asset, digest) = material_asset(source)?;
+    ensure!(
+        visible(asset)
+            && digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && id == format!("SRC-{}", &digest[..16]),
+        "Unverified extraction identity"
+    );
+    crate::clarification::correction::ensure_current_source(w, asset)?;
+    let verified = if sources::document_archive(asset) {
+        archive_extraction(w, asset, digest)?
+    } else {
+        let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
+        ensure!(hash(&raw) == digest, "Original source changed");
+        sources::verified_extraction(w, source, &raw)?
+    };
+    ensure!(
+        verified.0 == path && verified.1 == sha,
+        "Extraction is stale"
+    );
+    Ok(Some((asset.to_owned(), digest.to_owned())))
+}
+
 /// The original is an integrity pin only. Require an unambiguous registered
 /// source and the current intake extraction before it can enter a draft.
 pub(crate) fn archive_extraction(

@@ -340,7 +340,7 @@ async fn archive_repair_points_to_readable_extraction() {
         let (_dir, w) = fixture();
         let (binary, _, text) = import_docx(&w, "EVD-DOC").await;
         let target = "04_Requirements/BRD-ARCHIVE.md";
-        let content=note(json!({"id":"BRD-ARCHIVE","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Archive","evidence":["EVD-DOC"]}),"# Archive").unwrap();
+        let content=note(json!({"id":"BRD-ARCHIVE","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Archive","evidence":["EVD-DOC"]}),"# Archive\nKeep the booking number.").unwrap();
         let reply = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
         let done = || fixture_reply(&protocol, "Done", vec![]);
         let write = |citations: Value| json!({"target":target,"base_ref":null,"content":content,"citations":citations});
@@ -392,8 +392,61 @@ async fn archive_repair_points_to_readable_extraction() {
         let r = load();
         assert_eq!(r[4]["document"]["path"], text, "{:?}", r[4]);
         let citations=[&r[1],&r[4]].map(|v| json!({"source_ref":v["source_ref"],"start_line":v["range"]["start_line"],"end_line":v["range"]["end_line"]}));
+        let reviewed = w.read(&text).unwrap();
+        let original = std::fs::read(w.path(&binary).unwrap()).unwrap();
+        let submission = |op: Value| {
+            let mut cmd = json_chat(&w);
+            cmd.args(["--session", &id, "--submit", &op.to_string()]);
+            cmd
+        };
+        let copied = "01_Sources/Extracted/SRC-COPY.md";
+        atomic_write(&w.path(copied).unwrap(), reviewed.as_bytes()).unwrap();
+        for (path, bytes) in [
+            (&binary, b"changed".as_slice()),
+            (&text, b"not the original".as_slice()),
+            (&text, b"".as_slice()),
+            (&copied.to_owned(), reviewed.as_bytes()),
+        ] {
+            if bytes.is_empty() {
+                std::fs::remove_file(w.path(path).unwrap()).unwrap()
+            } else {
+                atomic_write(&w.path(path).unwrap(), bytes).unwrap()
+            }
+            let mut refs = json!(citations);
+            if path == copied {
+                let out = submission(json!({"name":"read","arguments":{"target":path}}))
+                    .output()
+                    .await
+                    .unwrap();
+                let resp: Value = serde_json::from_slice(
+                    out.stdout
+                        .trim_ascii()
+                        .rsplit(|b| *b == b'\n')
+                        .next()
+                        .unwrap(),
+                )
+                .unwrap();
+                refs[1]["source_ref"] = resp["submission"]["source_ref"].clone();
+                assert!(refs[1]["source_ref"].is_string());
+            }
+            let count = wire.lock().unwrap().len();
+            let out = submission(json!({"name":"write_draft","arguments":write(refs)}))
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("rejected"),
+                "{out:?}"
+            );
+            assert!(w.read(target).is_err());
+            assert_eq!(wire.lock().unwrap().len(), count);
+            atomic_write(&w.path(&binary).unwrap(), &original).unwrap();
+            atomic_write(&w.path(&text).unwrap(), reviewed.as_bytes()).unwrap();
+        }
+        let review = json!({"checked_sources":[&r[1]["document"]["path"],&text],"assessments":assessment_values(&content,&text,&reviewed),"findings":[]});
         q.lock().unwrap().extend([
             reply("cited", "write_draft", write(json!(citations))),
+            reply("review", "submit_grounding_review", review),
             done(),
         ]);
         let out = json_chat(&w)
@@ -403,20 +456,105 @@ async fn archive_repair_points_to_readable_extraction() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         let r = load();
-        assert_eq!(r[5]["status"], "rejected", "{:?}", r[5]);
-        let missing = &r[5]["findings"][0]["missing_citations"];
-        assert_eq!(missing, &json!([f["archive_evidence"][0]["original"]]));
-        assert_eq!(r[5]["findings"][0]["error"], shared);
-        assert!(
-            wire.lock()
-                .unwrap()
-                .iter()
-                .any(|req| req.to_string().contains("Unknown evidence_ref"))
-        );
-        assert!(w.read(target).is_err());
+        assert_eq!(r.last().unwrap()["status"], "saved", "{:?}", r.last());
+        assert!(w.read(target).unwrap().contains(&binary));
         for request in wire.lock().unwrap().iter() {
             check(request);
         }
         server.abort();
+    }
+}
+
+#[tokio::test]
+async fn direct_original_is_independent_of_optional_synthesis() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for matching in [false, true] {
+            let (_dir, w) = fixture();
+            let src = "01_Sources/Assets/request.md";
+            let fact = "Print receipts.";
+            atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+            register_fixture_source(&w, src);
+            if matching {
+                let flags = [
+                    "--id",
+                    "EVD-ENTRY",
+                    "--claim",
+                    "Print",
+                    "--source",
+                    "SRC-REG",
+                    "--locator",
+                    "line 1",
+                ]
+                .map(String::from);
+                assert_eq!(
+                    tools::run_pm(&w, "evidence", &flags).await.unwrap()["exit_code"],
+                    0
+                );
+            }
+            let reply =
+                |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
+            let done = || fixture_reply(&protocol, "Done", vec![]);
+            let (url, q, _, server) =
+                server(vec![reply("src", "read", json!({"target":src})), done()]).await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            json_chat(&w).arg("Inspect").output().await.unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || chat_receipts(&store.load::<Session>(&id).unwrap());
+            let mut pin = load()[0].clone();
+            for (kind, key) in [("brd", "BRD-RAW"), ("prd", "PRD-RAW")] {
+                let target = format!("04_Requirements/{key}.md");
+                let mut m = json!({"id":key,"type":kind,"doc_status":"draft","language":w.language().unwrap(),"title":"Print"});
+                if matching {
+                    m["evidence"] = json!([]);
+                }
+                if kind == "prd" {
+                    m["parents"] = json!(["BRD-RAW"]);
+                }
+                let content = note(m, "# Print\nPrint receipts.").unwrap();
+                let line = if kind == "prd" {
+                    pin["claim_store"]["claims"][1]["line"].as_u64().unwrap()
+                } else {
+                    1
+                };
+                let path = &pin["document"]["path"];
+                let mut rows = assessment_values(&content, src, fact);
+                rows[1]["evidence"] = json!([{"path":path,"line":line}]);
+                q.lock().unwrap().extend([reply(key,"write_draft",json!({"target":target,"content":content,"base_ref":null,"citations":[{"source_ref":pin["source_ref"],"start_line":line,"end_line":line}]})),reply("review","submit_grounding_review",json!({"checked_sources":if kind=="prd"{json!([src,path])}else{json!([path])},"assessments":rows,"findings":[]})),reply("check","read",json!({"target":target})),done()]);
+                let out = json_chat(&w)
+                    .args(["--session", &id, key])
+                    .output()
+                    .await
+                    .unwrap();
+                let r = load();
+                assert!(
+                    w.read(&target).is_ok(),
+                    "{key} {matching} {out:?} {:?}",
+                    r.get(r.len() - 2)
+                );
+                pin = r.last().unwrap().clone();
+                assert!(!w.read(&target).unwrap().contains("EVD-ENTRY"));
+                assert!(
+                    !pm_agent::validation::inspect(&w)
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.file == target && f.code == "EVIDENCE_REQUIRED")
+                );
+                assert!(
+                    pm_agent::traceability::trace(
+                        &pm_agent::records::Records::load(&w).unwrap(),
+                        key
+                    )
+                    .unwrap()["claim_store"]["claims"][1]["support"]
+                        .to_string()
+                        .contains(src)
+                );
+                assert!(
+                    pin["claim_store"]["claims"][1]["evidence_ref"].is_string(),
+                    "{pin}"
+                );
+            }
+            server.abort();
+        }
     }
 }

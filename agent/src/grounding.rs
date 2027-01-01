@@ -1,4 +1,5 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
+mod allocation;
 mod document;
 pub mod package_forecast;
 mod protocol;
@@ -485,7 +486,7 @@ fn requirement_evidence<'a>(
     r: &crate::records::Records,
     d: &'a crate::workspace::Document,
 ) -> Result<&'a [Value]> {
-    crate::traceability::evidence_links(r,d).with_context(||format!("EVIDENCE_REQUIRED: {} needs verified product lineage or supporting evidence. Include EVD records and original sources in citations. Repair the affected requirement before dependent work.",d.path))
+    crate::traceability::evidence_links(r,d).with_context(||format!("EVIDENCE_REQUIRED: {} needs verified product lineage or supporting evidence. Cite original lines or a verified parent claim. Include any selected EVD records and their originals in citations. Repair the affected requirement before dependent work.",d.path))
 }
 
 fn check_upstream_pins(
@@ -1318,6 +1319,11 @@ impl Packet {
                 archive_pins.insert(source_path, expected);
                 continue;
             }
+            if let Some((asset, digest)) =
+                crate::source_navigation::extraction_origin(w, &source_path, &expected)?
+            {
+                extractions.push((asset, digest));
+            }
             let text = w.read(&source_path)?;
             let digest = hash(text.as_bytes());
             ensure!(
@@ -1453,7 +1459,8 @@ impl Packet {
         }
         for (text, sha) in extractions {
             ensure!(
-                sources.get(&text).is_some_and(|s| s.sha256 == sha),
+                sources.get(&text).is_some_and(|s| s.sha256 == sha)
+                    || archive_pins.get(&text) == Some(&sha),
                 "Pin the current extraction {text} alongside its archive"
             );
         }
@@ -1871,6 +1878,9 @@ impl Packet {
                 } else {
                     text.decision_citation
                 });
+        }
+        if let Some(a) = self.allocation(&meta) {
+            packet["allocation_capacity"] = a.data;
         }
         let capacity_source = meta["capacity_source"].as_str();
         for (i, source) in packet["sources"]
@@ -2922,7 +2932,7 @@ fn check_decoded(
         && policy == Interpretation::Current
         && matches!(review.decision, Decision::Supported)
     {
-        if packet.authoring_version == Some(STANDARD_VERSION) {
+        if matches!(packet.authoring_version, Some(5 | STANDARD_VERSION)) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
             test_design::check_save(packet, &metadata, &review.assessments)?;
@@ -3106,6 +3116,7 @@ fn check_decoded(
     }
     let mut cites_decision = false;
     let bodies = packet.decision_bodies();
+    let allocation = packet.allocation(&metadata);
     let mut planning_only = Vec::new();
     let mut empty_support = Vec::new();
     let mut marker_errors = Vec::new();
@@ -3225,8 +3236,11 @@ fn check_decoded(
                     continue;
                 }
                 // Defer this contract error until all other checks have run.
-                // Never accept a planning row as the sole original evidence.
-                if standalone
+                let calculated = allocation
+                    .as_ref()
+                    .is_some_and(|a| a.cited(&assessment.evidence));
+                if !calculated
+                    && standalone
                     && packet.partial_line.is_some()
                     && scoped_packages(&metadata).is_none()
                     && assessment.evidence.iter().all(|e| {
@@ -3241,6 +3255,33 @@ fn check_decoded(
                     planning_only.push(assessment.unit_id);
                     continue;
                 }
+                let independent = assessment.evidence.iter().any(|e| {
+                    let eligible = match packet.authoring_version {
+                        Some(5 | STANDARD_VERSION) => {
+                            crate::claims::eligible(packet, assessment.unit_id, e)
+                                || crate::claims::primary(&e.path)
+                                || packet.authoring_version == Some(STANDARD_VERSION)
+                                    && e.path.starts_with("01_Sources/Extracted/")
+                        }
+                        // Historical checks, including v4's provisional TC interpretation.
+                        version => {
+                            test_design::eligible(packet, e, &review.decision, policy)
+                                || crate::claims::eligible(packet, assessment.unit_id, e)
+                                || crate::claims::primary(&e.path)
+                                || version != Some(4)
+                                    && (!provisional
+                                        || !first
+                                            && !deferred_brd
+                                            && !standalone
+                                            && !discussion_pair(&metadata, &packet.path)
+                                            && metadata["type"]
+                                                .as_str()
+                                                .and_then(design_parent)
+                                                .is_none())
+                        }
+                    };
+                    eligible && packet.independent_quote(e, false)
+                });
                 ensure!(
                     scoped_packages(&metadata).is_none_or(|packages| packages.iter().any(|p| {
                         PACKAGE_FIELDS.iter().any(|k| {
@@ -3249,23 +3290,7 @@ fn check_decoded(
                                 .iter()
                                 .any(|e| package_quote(packet, p, k, e))
                         })
-                    })) && (marker_only
-                        || assessment.evidence.iter().any(|e| (packet.authoring_version
-                            != Some(STANDARD_VERSION)
-                            && test_design::eligible(packet, e, &review.decision, policy)
-                            || crate::claims::eligible(packet, assessment.unit_id, e)
-                            || crate::claims::primary(&e.path)
-                            || !matches!(packet.authoring_version, Some(4 | STANDARD_VERSION))
-                                && (!provisional
-                                    || !first
-                                        && !deferred_brd
-                                        && !standalone
-                                        && !discussion_pair(&metadata, &packet.path)
-                                        && metadata["type"]
-                                            .as_str()
-                                            .and_then(design_parent)
-                                            .is_none()))
-                            && packet.independent_quote(e, false))),
+                    })) && (calculated || marker_only || independent),
                     "Supported candidate unit {} requires source quotations independent of any pending question. Cite an eligible original, verified inherited line or reviewed AC for derived test design",
                     assessment.unit_id
                 )

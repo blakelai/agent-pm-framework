@@ -235,3 +235,13 @@ unique `affected_paths` array. A pre-existing singular anchor can identify
 one verified root but never narrows the derived set. The full graph remains
 authoritative. A test case verifies the owner's complete ledger and inherits
 only branches selected by its own AC mapping.
+
+### Original passages and calculations (standard v6)
+
+A passage identifies a source version and inclusive physical lines. A synthesis (EVD) records an observation at its original locator. It remains optional. A reviewable BRD can cite the original passage directly. No lookup of unselected observations may change that result. Declared EVDs still require their own exact pins and originals. Omission and an empty list express the same selection. Downstream semantic reuse requires an exact supported unit with a current native receipt. A list, matching hash or graph edge alone cannot establish that support.
+
+Chat and native submit resolve an extraction by its registered SRC identity and exact archived bytes. Reproduce intake extraction and compare the full representation before adding the original integrity pin. Only the submitted text interval is quotable. Recheck the pair on preparation, confirmation and proof reuse. Neither extraction nor intake establishes source review, visual interpretation or approval. Missing or changed inputs require reassessment of affected claims.
+
+Allocation capacity is a derived calculation in person-days. Share the allocation parser, input checks and arithmetic with the scheduler. The packet binds the project, all relevant People rows and the exact Planning formula line. The claim records the derivation when the assessed unit cites all required rows and the formula. Only an applicable independently evidenced confirmation can establish the corresponding premises as confirmed. A settings edit or report confers no such authority. Otherwise the result describes a scenario. Nominal capacity does not consider calendar feasibility, demand or actual work. Require separate support for those claims. Keep the stricter confirmed package and capacity observation contracts intact.
+
+Freeze v5 with its unchanged v4 reviewer and schema. Historical design claims retain only their previously eligible origins under matching frozen rules. New submissions use v6. Do not reinterpret a completed decision, manufacture a receipt or republish old Markdown on upgrade.

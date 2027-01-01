@@ -140,8 +140,6 @@ impl Session {
     }
 }
 
-// A matching origin identifies possible claims, never their semantic applicability.
-// Give the author the record IDs and paths, without issuing a new read receipt.
 pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Result<Option<Value>> {
     let target = tools::string(args, "path")?;
     let d = crate::records::parse_document(target, text)?;
@@ -151,34 +149,6 @@ pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Resu
     let records = crate::records::Records::for_edit(w)?;
     let citations = args["citations"].as_array().context("Missing citations")?;
     let gaps = crate::validation::draft_gaps(&records, &d);
-    let mut claims = vec![];
-    // Legacy scratch drafts omit the typed list. They still receive the
-    // downstream diagnostic, while an explicitly empty list gets repair hints.
-    if d.kind == "brd" && d.metadata["evidence"].as_array().is_some_and(Vec::is_empty) {
-        for doc in records.active.iter().filter(|doc| {
-            doc.kind == "evidence"
-                && citations
-                    .iter()
-                    .any(|c| c["path"] == doc.path || c["sha256"] == doc.metadata["source_sha256"])
-        }) {
-            let Some(e) = source_navigation::evidence_citation(&records, &doc.path) else {
-                continue;
-            };
-            if records.by_id(e.id).is_ok_and(|r| r.path == doc.path)
-                && crate::validation::evidence_errors(&records, doc).is_empty()
-                && e.origins(citations).is_ok_and(|o| {
-                    !o.pins.is_empty()
-                        && o.pins.iter().all(|(path, sha)| {
-                            citations
-                                .iter()
-                                .any(|c| c["path"] == *path && c["sha256"] == *sha)
-                        })
-                })
-            {
-                claims.push(json!({"id":e.id,"path":doc.path}));
-            }
-        }
-    }
     for name in d.metadata["contexts"].as_array().into_iter().flatten() {
         let name = name.as_str().context("Invalid contexts entry")?;
         let Some(doc) = crate::validation::glossary_for(&records, name)? else {
@@ -192,19 +162,13 @@ pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Resu
             ));
         }
     }
-    // Multiple claims on one source are not a declared relationship. Keep
-    // provisional work possible unless the candidate actually pins a claim.
-    if claims.len() == 1
-        || claims
+    if matches!(d.kind.as_str(), "prd" | "requirement")
+        && gaps
             .iter()
-            .any(|claim| citations.iter().any(|c| c["path"] == claim["path"]))
-        || matches!(d.kind.as_str(), "prd" | "requirement")
-            && gaps
-                .iter()
-                .any(|g| g.field == crate::validation::DraftField::Evidence)
+            .any(|g| g.field == crate::validation::DraftField::Evidence)
     {
         return Ok(Some(
-            json!({"status":"revision_required","stage":"before_review","path":target,"gaps":gaps,"possible_evidence":claims,"instruction":"Read and check candidate claims before linking. A citation alone does not set evidence. Use only applicable claims."}),
+            json!({"status":"revision_required","stage":"before_review","path":target,"gaps":gaps,"instruction":"Cite a current original or verified parent claim. EVD synthesis is optional."}),
         ));
     }
     Ok(None)

@@ -111,6 +111,7 @@ fn known_preview(release: &Release) -> bool {
                     | "309a18c5a82a7b34ff015faf9664b4c3751e7fb275f571e78472b035e49b775b"
                     | "970dee06d25e157eec05abb7e73333032c6848d3f96c4fd3518e137521463640"
                     | "1f5a615f9c81f9a2cf7e75cce9833ed958b0e168b3ce054b70ffb015c5c262c7"
+                    | "04cac954a3ffcb8163489d74a831b3c8e9368c25e0743d4ece7df906626865d2"
             )
         )
         && release.content_sha256.as_ref() == Some(&Release::digest(&release.managed))

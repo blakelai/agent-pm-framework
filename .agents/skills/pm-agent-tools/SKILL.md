@@ -10,7 +10,7 @@ Identify the target Vault, requested topic or record ID, and authorized source s
 
 In ordinary Chat, use search and read with exact returned locators. Call pm with a typed argument object from its exposed schema. Leave settings, imports from external locations, repository changes, sync, baselines, exports and execution records to the operator. No delegated research tool is available in ordinary Chat.
 
-Use document-first lookup within the permitted scope. Reuse current Evidence and check its original passages. Inspect authorized repository snapshots through exact search locators. For restricted files use only the permitted paths. For standalone CLI usage see the [command reference](../../../tools/README.md#native-pm-commands).
+Use document-first lookup within the permitted scope. Cite originals directly or reuse current Evidence after checking its original passages. Submit extraction lines for document archives. Inspect authorized repository snapshots through exact search locators. For restricted files use only the permitted paths. For standalone CLI usage see the [command reference](../../../tools/README.md#native-pm-commands).
 
 For a lookup, return the cited findings and gaps and stop. Standalone CLI lookups run without a Chat session or Run. PM Agent Chat keeps normal execution records. For project authoring, follow the [Vault authoring contract](../../../AGENTS.md#project-authoring) and the relevant capability.
 

@@ -23,17 +23,15 @@ pub const MANAGED: &[&str] = &[
     "08_Verification",
     "09_Operations",
 ];
-/// Draft PBIs can trace to requirements or origins without their own EVD list.
-pub(crate) fn evidence_links<'a>(kind: &str, meta: &'a Value) -> Result<&'a [Value]> {
-    let links = meta["evidence"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    ensure!(
-        !matches!(kind, "brd" | "prd" | "requirement") || !links.is_empty(),
-        "Missing evidence links"
-    );
-    Ok(links)
+/// Only a declared list expresses a synthesis selection.
+pub(crate) fn evidence_links(meta: &Value) -> Result<&[Value]> {
+    match meta.get("evidence") {
+        None => Ok(&[]),
+        Some(v) => v
+            .as_array()
+            .map(Vec::as_slice)
+            .context("Evidence must be a list"),
+    }
 }
 
 pub fn truth(value: &Value) -> bool {

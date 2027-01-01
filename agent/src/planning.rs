@@ -100,10 +100,16 @@ pub struct Forecast {
 }
 
 pub(crate) fn table(body: &str, columns: &[&str]) -> Result<Vec<Vec<String>>> {
+    Ok(indexed_table(body, columns)?
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect())
+}
+fn indexed_table(body: &str, columns: &[&str]) -> Result<Vec<(usize, Vec<String>)>> {
     let mut header: Option<Vec<String>> = None;
     let mut current = vec![];
     let mut matches = vec![];
-    for line in body.lines().chain(std::iter::once("")) {
+    for (i, line) in body.lines().chain(std::iter::once("")).enumerate() {
         let line = line.trim();
         if !line.starts_with('|') {
             if header.as_ref().is_some_and(|h| h == columns) {
@@ -129,7 +135,7 @@ pub(crate) fn table(body: &str, columns: &[&str]) -> Result<Vec<Vec<String>>> {
                 cells.len() == h.len(),
                 "Table row has a different number of columns than its header"
             );
-            current.push(cells);
+            current.push((i + 1, cells));
         } else {
             header = Some(cells);
         }
@@ -577,6 +583,110 @@ impl PinnedInputs {
     }
 }
 
+type Capacities = BTreeMap<(i64, String), Capacity>;
+fn allocations(
+    body: &str,
+    project: &str,
+    calendar: Option<(&BTreeMap<i64, Period>, NaiveDate)>,
+) -> Result<(Capacities, Vec<usize>)> {
+    let mut lines = Vec::new();
+    let mut caps: BTreeMap<(i64, String), Capacity> = BTreeMap::new();
+    let mut allocation: BTreeMap<(String, i64), f64> = BTreeMap::new();
+    let mut calendars = BTreeMap::new();
+    let mut keys = BTreeSet::new();
+    for (line, row) in indexed_table(
+        body,
+        &[
+            "Person", "Role", "Sprint", "Project", "FTE", "Workdays", "Absence", "Focus", "Reserve",
+        ],
+    )? {
+        let sprint: i64 = row[2].parse().context("Sprint must be an integer")?;
+        let person = &row[0];
+        let role = &row[1];
+        let key = (person.clone(), sprint, row[3].clone(), role.clone());
+        ensure!(
+            !person.is_empty()
+                && !role.is_empty()
+                && !row[3].is_empty()
+                && keys.insert(key)
+                && calendar.is_none_or(|(periods, _)| periods.contains_key(&sprint)),
+            "Invalid or duplicate person allocation"
+        );
+        let (fte, days, absence, focus, reserve) = (
+            number(&row[4])?,
+            number(&row[5])?,
+            number(&row[6])?,
+            number(&row[7])?,
+            number(&row[8])?,
+        );
+        let available = available_days(fte, days, absence, focus, reserve)?;
+        let active = if let Some((periods, as_of)) = calendar {
+            let period = &periods[&sprint];
+            let window = ((period.end - period.start.max(as_of)).num_days() + 1).max(0);
+            ensure!(
+                days <= window as f64,
+                "Remaining workdays exceed remaining calendar days"
+            );
+            period.end >= as_of
+        } else {
+            true
+        };
+        let key = (person.clone(), sprint);
+        let allocated = allocation.entry(key.clone()).or_default();
+        *allocated += fte;
+        ensure!(
+            *allocated <= 1. + 1e-9,
+            "Person overallocated across roles/projects: {person}, Sprint {sprint}"
+        );
+        if let Some(previous) = calendars.insert(key, days) {
+            ensure!(
+                previous == days,
+                "Conflicting remaining workdays for same person/Sprint"
+            );
+        }
+        if row[3] != project {
+            continue;
+        }
+        let cap = caps
+            .entry((sprint, role.clone()))
+            .or_insert_with(|| Capacity {
+                sprint,
+                role: role.clone(),
+                ..Default::default()
+            });
+        if active {
+            lines.push(line);
+            cap.capacity = finite(cap.capacity + available)?;
+        }
+    }
+    if caps.is_empty() {
+        return Err(Incomplete("No allocations for current project").into());
+    }
+    Ok((caps, lines))
+}
+
+/// Nominal allocation arithmetic for discussion. Without the iteration calendar
+/// this has no scheduling, remaining-effort or delivery semantics.
+pub(crate) fn nominal(people: &str, project: &str) -> Result<(Vec<usize>, Value)> {
+    let (_, body) = parse_note(people)?;
+    let (caps, mut lines) = allocations(&body, project, None)?;
+    let offset = people.lines().count() - body.lines().count();
+    for line in &mut lines {
+        *line += offset;
+    }
+    let mut totals = BTreeMap::<String, f64>::new();
+    let mut rows = Vec::new();
+    for ((sprint, role), cap) in caps {
+        let total = totals.entry(role.clone()).or_default();
+        *total = finite(*total + cap.capacity)?;
+        rows.push(json!({"sprint":sprint,"role":role,"person_days":cap.capacity}));
+    }
+    Ok((
+        lines,
+        json!({"project":project,"by_period":rows,"total_person_days":totals}),
+    ))
+}
+
 fn calculate_from(
     t: &Catalog,
     read_input: impl Fn(&str) -> Result<(Value, String)>,
@@ -621,72 +731,7 @@ fn calculate_from(
         .as_str()
         .context("Project needs a stable id")?;
     let (_, body) = read_input("06_Delivery/People.md")?;
-    let mut caps: BTreeMap<(i64, String), Capacity> = BTreeMap::new();
-    let mut allocation: BTreeMap<(String, i64), f64> = BTreeMap::new();
-    let mut calendars = BTreeMap::new();
-    let mut keys = BTreeSet::new();
-    for row in table(
-        &body,
-        &[
-            "Person", "Role", "Sprint", "Project", "FTE", "Workdays", "Absence", "Focus", "Reserve",
-        ],
-    )? {
-        let sprint: i64 = row[2].parse().context("Sprint must be an integer")?;
-        let person = &row[0];
-        let role = &row[1];
-        let key = (person.clone(), sprint, row[3].clone(), role.clone());
-        ensure!(
-            !person.is_empty()
-                && !role.is_empty()
-                && !row[3].is_empty()
-                && keys.insert(key)
-                && periods.contains_key(&sprint),
-            "Invalid or duplicate person allocation"
-        );
-        let (fte, days, absence, focus, reserve) = (
-            number(&row[4])?,
-            number(&row[5])?,
-            number(&row[6])?,
-            number(&row[7])?,
-            number(&row[8])?,
-        );
-        let available = available_days(fte, days, absence, focus, reserve)?;
-        let period = &periods[&sprint];
-        let window = ((period.end - period.start.max(as_of)).num_days() + 1).max(0);
-        ensure!(
-            days <= window as f64,
-            "Remaining workdays exceed remaining calendar days"
-        );
-        let key = (person.clone(), sprint);
-        let allocated = allocation.entry(key.clone()).or_default();
-        *allocated += fte;
-        ensure!(
-            *allocated <= 1. + 1e-9,
-            "Person overallocated across roles/projects: {person}, Sprint {sprint}"
-        );
-        if let Some(previous) = calendars.insert(key, days) {
-            ensure!(
-                previous == days,
-                "Conflicting remaining workdays for same person/Sprint"
-            );
-        }
-        if row[3] != project {
-            continue;
-        }
-        let cap = caps
-            .entry((sprint, role.clone()))
-            .or_insert_with(|| Capacity {
-                sprint,
-                role: role.clone(),
-                ..Default::default()
-            });
-        if period.end >= as_of {
-            cap.capacity = finite(cap.capacity + available)?;
-        }
-    }
-    if caps.is_empty() {
-        return Err(Incomplete("No allocations for current project").into());
-    }
+    let (mut caps, _) = allocations(&body, project, Some((&periods, as_of)))?;
     let docs: Vec<_> = documents()?
         .into_iter()
         .filter(|d| managed(d) && d.kind == "pbi" && d.id.is_some())

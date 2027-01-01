@@ -9,6 +9,8 @@ generated: {"by": "agent:codex", "at": "2026-12-09T20:32:32+08:00"}
 
 Use the Estimates and assumptions section with the exact header `| Role | O | M | P |` even for zh-TW (copy role values from the actual capacity table, see `pm plan --help` for a localized example). Use `| Role | Remaining O | Remaining M | Remaining P |` for remaining work. Record supported role O/M/P estimates and dependencies even when owner is unknown. Keep owner and sprint null until actual assignment. A role is not an owner. Put suggested iterations, dependency order, capacity checks and unresolved prerequisites in a separate advisory plan. Scenario comparison is simulation only.
 
+For a discussion of nominal capacity, cite the project's People rows and the Planning formula together. Include the Project charter ID. Separate traceably confirmed inputs from scenario assumptions. Cite the applicable confirmation with its scope. Use pm plan to check the calendar and assignments. Source demand separately, including omissions and unestimated roles.
+
 Apply the [project authoring checks](../../AGENTS.md#project-authoring) to the resulting records.
 
 Keep the original estimate scope and conditions visible. A re-estimation condition applies only if triggered. Never infer an incremental estimate, including zero. Save a discussion plan for supported packages and leave full cost, commitment and dependent work pending. If an existing decision covers the exact new plan and a future PBI, only request a scoped advisory with a published sibling decision for that PBI. Pin both questions and original evidence, set advisory_only to true, use one heading followed by sourced conditional lines, then inspect the preview before saving. This does not allocate a Sprint.

@@ -16888,7 +16888,7 @@ impl DecisionFixture<'_> {
         assert_eq!(paused["task"]["state"], "blocked");
         assert_eq!(
             paused["task"]["readiness"]["gaps"],
-            json!(["context missing", "evidence (EVD)"])
+            json!(["context missing", "original evidence or reviewed parent"])
         );
         assert_eq!(paused["continuation"]["saved_drafts"], json!([]));
         if before.is_none() {
@@ -16902,7 +16902,7 @@ impl DecisionFixture<'_> {
             assert_eq!(empty["task"]["id"], paused["task"]["id"]);
             assert_eq!(
                 empty["task"]["readiness"]["gaps"],
-                json!(["no active glossary", "no active EVD"])
+                json!(["no active glossary"])
             );
             assert_eq!(empty["turn_result"], "paused");
         }
@@ -20037,7 +20037,9 @@ async fn unchanged_partial_brd_keeps_review_credit_when_a_claim_becomes_availabl
             submit(
                 "edited",
                 sha.clone(),
-                &content.replace("# Registration", "# Enrollment"),
+                &content
+                    .replace("# Registration", "# Enrollment")
+                    .replace("evidence: []", "evidence: [EVD-REG]"),
             ),
             done(),
         ]);
@@ -20054,10 +20056,12 @@ async fn unchanged_partial_brd_keeps_review_credit_when_a_claim_becomes_availabl
         let same = evidence_result(&s, "same");
         assert_eq!(same["status"], "draft_unchanged", "{same}");
         assert_eq!(same["readiness"]["status"], "partial");
-        assert_eq!(same["readiness"]["possible_evidence"][0]["path"], evd);
+        assert!(same["readiness"].get("possible_evidence").is_none());
+        assert!(!previous.contains(evd));
         let stale = evidence_result(&s, "stale");
         assert!(stale["error"].is_string(), "{stale}");
-        assert_eq!(evidence_result(&s, "edited")["status"], "revision_required");
+        let edited = evidence_result(&s, "edited");
+        assert_eq!(edited["missing_citations"][0]["path"], evd, "{edited}");
         assert_eq!(s.draft_reviews.len(), 1);
         queue
             .lock()
@@ -20145,7 +20149,6 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
         let mut empty = workspace::parse_note(&content).unwrap();
         empty.0["contexts"] = json!([]);
         empty.0["evidence"] = json!([]);
-        let incomplete = note(empty.0.clone(), &empty.1).unwrap();
         empty.0["contexts"] = json!(["nonexistent"]);
         let wrong = note(empty.0, &empty.1).unwrap();
         let submit = |id, text: &str, refs: Value| {
@@ -20156,8 +20159,8 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
             )
         };
         queue.lock().unwrap().extend([
-            submit("original_only", &incomplete, json!([pins[1]])),
-            submit("citation_only", &incomplete, pins.clone()),
+            submit("original_only", &content, json!([pins[1]])),
+            submit("citation_only", &content, json!([pins[0]])),
             submit("wrong_context", &wrong, pins.clone()),
             fixture_reply(&protocol, "Repair metadata.", vec![]),
         ]);
@@ -20168,15 +20171,13 @@ async fn first_evidence_citations_support_a_draft_before_a_local_decision() {
             .unwrap();
         assert!(out.status.success());
         assert!(load().draft_reviews.is_empty() && !w.path(target).unwrap().exists());
-        for id in ["original_only", "citation_only"] {
+        for (id, missing) in [("original_only", &pins[0]), ("citation_only", &pins[1])] {
             let feedback = result(id);
-            assert_eq!(feedback["status"], "revision_required", "{feedback}");
             assert_eq!(
-                feedback["possible_evidence"],
-                json!([{"id":"EVD-ENTRY","path":evd}])
+                feedback["missing_citations"],
+                json!([missing]),
+                "{feedback}"
             );
-            assert_eq!(feedback["gaps"][0]["field"], "contexts");
-            assert_eq!(feedback["gaps"][1]["code"], "EVIDENCE_REQUIRED");
         }
         assert_eq!(result("wrong_context")["field"], "contexts");
         queue.lock().unwrap().extend([
