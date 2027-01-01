@@ -354,6 +354,21 @@ fn support(packet: &Packet, unit: usize, e: &Support) -> Value {
     }
     edge
 }
+pub(crate) fn validate_identity(p: &Packet) -> Result<()> {
+    let (m, _) = parse_note(&p.candidate)?;
+    ensure!(
+        m["id"].as_str().is_some_and(|id| !id.trim().is_empty()),
+        "Missing claim document ID"
+    );
+    crate::records::positive_version(&m)
+        .with_context(|| format!("{}: {} has no managed draft version", p.path, m["type"]))?;
+    ensure!(
+        hash(p.candidate.as_bytes()) == p.candidate_sha256,
+        "Candidate changed before review"
+    );
+    Ok(())
+}
+
 pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publication> {
     let (m, body) = parse_note(&p.candidate)?;
     let id = m["id"].as_str().context("Claim document ID")?;

@@ -10,14 +10,8 @@ use std::{
     path::{Component, Path},
 };
 
-pub const DOCUMENT_TYPES: &[&str] = &[
-    "brd",
-    "prd",
-    "requirement",
-    "glossary",
-    "design",
-    "contract",
-];
+pub(crate) use crate::draft_lifecycle::DOCUMENT_TYPES;
+
 pub fn capture(records: &Records, id: &str, includes: &[String]) -> Result<Value> {
     identifier(id)?;
     ensure!(

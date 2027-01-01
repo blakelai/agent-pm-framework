@@ -4,6 +4,36 @@ use crate::workspace::{Workspace, hash, note, parse_note};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
+// All ordinary author kinds use reviewed Claim Pages. Baseline membership
+// and a dedicated section are independent capabilities. Other drafts use
+// the workspace draft allowlist. Evidence creation belongs to native intake.
+pub(crate) const KINDS: &[&str] = &[
+    "glossary",
+    "system_analysis",
+    "contract",
+    "design",
+    "brd",
+    "prd",
+    "requirement",
+    "pbi",
+    "testcase",
+    "plan",
+    "delivery_plan",
+    "risk",
+    "issue",
+    "change",
+    "action",
+    "benefit",
+    "decision",
+];
+pub(crate) const DOCUMENT_TYPES: &[&str] = &[
+    "brd",
+    "prd",
+    "requirement",
+    "glossary",
+    "design",
+    "contract",
+];
 fn root(kind: &str) -> Option<&'static str> {
     match kind {
         "brd" | "prd" | "requirement" => Some("04_Requirements/"),
@@ -123,7 +153,7 @@ pub(crate) fn check_plan(w: &Workspace, path: &str, meta: &Value) -> Result<()> 
 
 // Version ownership does not confer decision selection or a new write root.
 pub(crate) fn versioned(kind: &str) -> bool {
-    root(kind).is_some() || crate::baselines::DOCUMENT_TYPES.contains(&kind)
+    KINDS.contains(&kind)
 }
 
 pub(crate) fn managed(meta: &Value) -> bool {
@@ -156,7 +186,7 @@ pub(crate) fn accepts(path: &str, kind: &str, existing: Option<&Value>) -> bool 
 }
 
 // A recorded outcome takes precedence over a lingering doc_status: draft.
-// This does not make decisions versioned or enable new revision routes.
+// A draft revision never authorizes changing a recorded decision.
 pub(crate) fn check_decision(meta: &Value) -> Result<()> {
     ensure!(
         meta["type"] != "decision" || crate::workspace::draft_workflow(meta),
@@ -380,4 +410,42 @@ pub(crate) fn requires_preview(
         || estimate
         || meta.get("capacity_observation").is_some()
         || task.is_some_and(preview_requested)
+}
+
+#[cfg(test)]
+mod policies {
+    use super::*;
+    #[test]
+    fn author_kinds_manage_design_versions_independently_of_baselines() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let w = Workspace::at(t.path().to_path_buf());
+        for kind in KINDS {
+            let path = format!("{}DOC-{}.md", root(kind).unwrap_or("09_Operations/"), kind);
+            let m = json!({"type":kind,"id":format!("DOC-{kind}"),"doc_status":"draft"});
+            let legacy = note(m.clone(), "# Original")?;
+            let saved = prepare(&w, &path, None, legacy.clone())?;
+            assert_eq!(parse_note(&saved)?.0["version"], 1);
+            let dest = w.path(&path)?;
+            std::fs::create_dir_all(dest.parent().unwrap())?;
+            for base in [&legacy, &saved] {
+                std::fs::write(&dest, base)?;
+                let digest = hash(base.as_bytes());
+                assert_eq!(prepare(&w, &path, Some(&digest), legacy.clone())?, saved);
+                assert!(prepare(&w, &path, Some("wrong"), legacy.clone()).is_err());
+            }
+            let digest = hash(saved.as_bytes());
+            for next in [note(m.clone(), "# Revised")?, {
+                let mut changed = m.clone();
+                changed["evidence_paths"] = json!(["x"]);
+                note(changed, "# Original")?
+            }] {
+                assert_eq!(
+                    parse_note(&prepare(&w, &path, Some(&digest), next)?)?.0["version"],
+                    2
+                );
+            }
+        }
+        assert_eq!(DOCUMENT_TYPES.len(), 6);
+        Ok(())
+    }
 }

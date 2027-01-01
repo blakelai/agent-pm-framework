@@ -3,26 +3,7 @@
 use super::*;
 use contract::{list, object, text};
 
-const KINDS: &[&str] = &[
-    "glossary",
-    "system_analysis",
-    "contract",
-    "design",
-    "brd",
-    "prd",
-    "requirement",
-    "pbi",
-    "testcase",
-    "plan",
-    "delivery_plan",
-    "risk",
-    "issue",
-    "change",
-    "action",
-    "benefit",
-    "decision",
-    "evidence",
-];
+use crate::draft_lifecycle::KINDS;
 const RELATIONS: &[&str] = &[
     "parents",
     "contexts",
@@ -371,6 +352,10 @@ pub(super) fn compile(
         m
     };
     let kind = tools::string(&meta, "type")?.to_owned();
+    ensure!(
+        KINDS.contains(&kind.as_str()),
+        "Use the registered native operation for {kind}"
+    );
     ensure!(
         patch.get("type").is_none_or(|v| v == &kind),
         "Preserve the existing document type"

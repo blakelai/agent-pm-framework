@@ -1035,7 +1035,18 @@ mod tests {
             );
             assert_eq!(w.read(&path).unwrap(), prepared);
         }
-        for kind in ["decision", "system_analysis", "question", "report"] {
+        for kind in [
+            "decision",
+            "system_analysis",
+            "risk",
+            "action",
+            "change",
+            "issue",
+            "benefit",
+        ] {
+            assert!(crate::draft_lifecycle::versioned(kind));
+        }
+        for kind in ["question", "report", "evidence"] {
             assert!(!crate::draft_lifecycle::versioned(kind));
         }
     }
