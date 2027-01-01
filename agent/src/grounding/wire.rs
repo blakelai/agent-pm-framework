@@ -116,6 +116,11 @@ fn strict_schema(schema: &mut Value) {
     for key in ["uniqueItems", "minLength", "maxLength"] {
         object.remove(key);
     }
+    if let Some(options) = object.get_mut("anyOf").and_then(Value::as_array_mut) {
+        for option in options {
+            strict_schema(option);
+        }
+    }
     if let Some(items) = object.get_mut("items") {
         strict_schema(items);
     }

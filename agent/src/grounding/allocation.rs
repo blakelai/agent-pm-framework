@@ -107,9 +107,7 @@ impl Packet {
             data["balance_convention"] = json!(
                 "capacity minus demand in person_days. Positive is surplus, negative is shortfall."
             );
-            if self.authoring_version == Some(STANDARD_VERSION) {
-                data["verified_results"] = m["calculation_proofs"].clone();
-            } else {
+            if self.authoring_version != Some(STANDARD_VERSION) {
                 data["comparisons"] = units::comparisons(&units, &data["values"]);
             }
         }

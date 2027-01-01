@@ -1931,8 +1931,9 @@ impl Packet {
             packet["units"].as_array_mut().unwrap().retain(|u| {
                 calculations::generated(&meta, u["id"].as_u64().unwrap() as usize).is_none()
             });
-        }
-        if let Some(a) = self.allocation(&meta) {
+        } else if let Some(a) = self.allocation(&meta) {
+            // Do not juxtapose a nominal all-period total with an
+            // independently scoped, calendar-bound expression.
             packet["allocation_capacity"] = a.data;
         }
         let capacity_source = meta["capacity_source"].as_str();

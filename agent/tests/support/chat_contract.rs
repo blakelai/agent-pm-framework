@@ -2365,10 +2365,18 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
         let sources = [src, brd, &paths[0], &paths[1]];
         let mut citations = citations;
         citations.insert(1, pins().pop().unwrap());
-        for mode in ["missing", "assigned", "conditional"] {
+        // B88/B95: a reference can discuss a subset of work while an
+        // independently held question remains open. It cannot schedule it.
+        for mode in ["missing", "assigned", "items", "conditional"] {
             let mut meta = json!({"id":"PLAN-CLASS","title":"Discussion","type":"delivery_plan","language":w.language().unwrap(),"doc_status":"draft","parents":[brd],"advisory_only":true});
             if mode == "assigned" {
                 meta["owner"] = json!("Alice")
+            }
+            if mode == "items" {
+                meta["items"] = json!(["PBI-BOOK-PRINT"]);
+            }
+            if mode == "conditional" {
+                meta["planning_refs"] = json!([{"source_ref":base,"scope":"rehearsal only"}]);
             }
             let content=note(meta,&format!("# Discussion\n\n{fact}\n\nAutomatic waitlist? Pending. [[{}]]\n\nDelivery order? Pending. [[{}]]",paths[0],paths[1])).unwrap();
             q.lock().unwrap().push_back(reply("write_draft",json!({"target":plan,"base_ref":null,"content":content,"citations":&citations[..if mode=="missing"{3}else{4}]})));
@@ -2395,7 +2403,17 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
                     .unwrap();
             }
             let result = chat_receipts(&load()).pop().unwrap();
+            if mode == "items" {
+                assert!(result.to_string().contains("planning_refs"), "{result}");
+                assert!(!w.path(plan).unwrap().exists());
+            }
             if mode == "conditional" {
+                let saved = workspace::parse_note(&w.read(plan).unwrap()).unwrap().0;
+                let context = &saved["planning_refs"][0];
+                assert_eq!(context["use"], "context_only");
+                assert_eq!(context["path"], brd);
+                assert_eq!(context["sha256"], hash(w.read(brd).unwrap().as_bytes()));
+                assert!(context.get("source_ref").is_none());
                 assert_eq!(result["readiness"], "partial");
                 assert!(
                     result["findings"]
