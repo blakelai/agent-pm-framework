@@ -274,5 +274,135 @@ pub(super) fn compile(
             meta["forecast_version"] = json!(1);
         }
     }
-    Ok((meta, body.to_owned()))
+    Ok((meta, links::render(w, chat, path, body)?))
+}
+
+// Never issue an implicit read of another document. Omit a relation from the
+// editable patch until the session has a matching receipt for every member.
+fn project(chat: &State, w: &Workspace, m: &Value, key: &str, value: &Value) -> Option<Value> {
+    let handle = |target: &str, at: Option<u64>, digest: Option<&str>| {
+        let locator = if key == "contexts" {
+            format!("02_Domain/{target}/CONTEXT.md")
+        } else {
+            target.to_string()
+        };
+        let path = discovery::path(w, &locator).ok()?;
+        let current = hash(w.read(&path).ok()?.as_bytes());
+        let prior = m["evidence_ranges"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["path"] == path))
+            .and_then(|r| r["sha256"].as_str());
+        if digest.or(prior).is_some_and(|d| d != current) {
+            return None;
+        }
+        chat.pins
+            .iter()
+            .find(|(_, p)| {
+                p.path == path
+                    && p.sha256 == current
+                    && at.is_none_or(|n| p.first <= n && n <= p.last)
+            })
+            .map(|(r, _)| json!(r))
+    };
+    if matches!(key, "capacity_source" | "capacity_question") {
+        return handle(value.as_str()?, None, None);
+    }
+    if !value.is_array() {
+        return Some(value.clone());
+    }
+    let mut items = vec![];
+    for v in value.as_array()? {
+        items.push(match key {
+            "planning_refs" => {
+                let mut row =
+                    json!({"source_ref":handle(v["path"].as_str()?,None,v["sha256"].as_str())?});
+                if let Some(s) = v.get("scope") {
+                    row["description"] = s.clone();
+                }
+                row
+            }
+            "calculations" | "work_packages" => {
+                let mut item = v.clone();
+                let src = item.as_object_mut()?.remove("source")?;
+                item["source_ref"] = handle(src.as_str()?, item["line"].as_u64(), None)?;
+                if key == "calculations" {
+                    item.as_object_mut()?.remove("scope");
+                    if item["operation"]["op"] == "pert" {
+                        item.as_object_mut()?.remove("role");
+                        item["operation"] = json!({"op":"pert"});
+                    }
+                }
+                item
+            }
+            "covers_ac" | "ac_requirements" => {
+                let (id, ac) = if key == "covers_ac" {
+                    v.as_str()?.split_once('#')?
+                } else {
+                    let (ac, id) = v.as_str()?.split_once('=')?;
+                    (id, ac)
+                };
+                json!({"source_ref":handle(id,None,None)?,"ac":ac})
+            }
+            _ => handle(v.as_str()?, None, None)?,
+        });
+    }
+    Some(Value::Array(items))
+}
+
+pub(super) fn inspect(chat: &State, w: &Workspace, text: &str, result: &mut Value) {
+    result["citation"] = json!({"source_ref":result["source_ref"],"start_line":result["range"]["start_line"],"end_line":result["range"]["end_line"]});
+    if result["next_line"].is_number() || result["range"]["start_line"] != 1 {
+        return;
+    }
+    let Ok((m, body)) = parse_note(text) else {
+        return;
+    };
+    if m["doc_status"] != "draft" || !KINDS.iter().any(|k| m["type"] == *k) {
+        return;
+    }
+    let mut edit = json!({});
+    let mut preserved = vec![];
+    for k in fields().as_object().unwrap().keys() {
+        if let Some(v) = m.get(k).filter(|v| !v.is_null()) {
+            if let Some(projected) = project(chat, w, &m, k, v) {
+                edit[k] = projected;
+            } else {
+                preserved.push(k.clone());
+            }
+        }
+    }
+    let mut lines = body
+        .trim_matches('\n')
+        .lines()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let positions = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty())
+        .map(|(n, _)| n)
+        .collect::<Vec<_>>();
+    if let Some(proofs) = m["calculation_proofs"].as_object() {
+        for (name, p) in proofs {
+            let Some(&ix) = p["unit_id"]
+                .as_u64()
+                .and_then(|id| id.checked_sub(1))
+                .and_then(|n| positions.get(n as usize))
+            else {
+                return;
+            };
+            if p["rendered"] != lines[ix] {
+                result["repair"] = json!(
+                    "Calculation rendering changed. Check the source and restore the declared slot."
+                );
+                return;
+            }
+            lines[ix] = format!("{{{{calc:{name}}}}}");
+        }
+    }
+    let stale=m["evidence_ranges"].as_array().into_iter().flatten().filter(|r|r["path"].as_str().is_none_or(|path|w.read(path).ok().is_none_or(|s|r["sha256"]!=hash(s.as_bytes())))).map(|r|json!({"path":r["path"],"start_line":r["start_line"],"end_line":r["end_line"],"repair":"Read the changed source and replace citations."})).take(32).collect::<Vec<_>>();
+    result["editable_metadata"] = edit;
+    result["editable_content"] = json!(lines.join("\n"));
+    result["preserved_fields"] = json!(preserved);
+    result["stale_citations"] = json!(stale);
 }

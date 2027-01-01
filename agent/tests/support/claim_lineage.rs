@@ -187,19 +187,32 @@ async fn exercise_lineage(shared: bool) {
             } else {
                 Value::Null
             };
-            let mut metadata=json!({"type":kind,"title":"Booking"});
-            let rf=|path:&str|pin(path)["source_ref"].clone();
-            match kind{
-                "prd"|"requirement"=>{metadata["parents"]=json!([rf(if kind=="prd"{brd}else{prd})]);metadata["evidence"]=json!([rf(evd)]);if kind=="requirement"{metadata["requirement_kind"]=json!("FR");}},
-                "testcase"=>metadata["covers_ac"]=json!([{"source_ref":rf(pbi),"ac":"AC-02"}]),
-                "pbi"=>{
-                    metadata["work_type"]=json!("feature");
-                    metadata["satisfies"]=json!([rf(first),rf(again)]);
-                    if shared&&protocol==Protocol::ChatCompletions{metadata["satisfies"].as_array_mut().unwrap().reverse();}
-                    metadata["ac_requirements"]=json!([{"source_ref":rf(first),"ac":"AC-01"},{"source_ref":rf(again),"ac":"AC-02"}]);
-                    if revision{metadata["ac_requirements"].as_array_mut().unwrap().push(json!({"source_ref":rf(first),"ac":"AC-03"}));}
+            let mut metadata = json!({"type":kind,"title":"Booking"});
+            let rf = |path: &str| pin(path)["source_ref"].clone();
+            match kind {
+                "prd" | "requirement" => {
+                    metadata["parents"] = json!([rf(if kind == "prd" { brd } else { prd })]);
+                    metadata["evidence"] = json!([rf(evd)]);
+                    if kind == "requirement" {
+                        metadata["requirement_kind"] = json!("FR");
+                    }
                 }
-                _=>{}
+                "testcase" => metadata["covers_ac"] = json!([{"source_ref":rf(pbi),"ac":"AC-02"}]),
+                "pbi" => {
+                    metadata["work_type"] = json!("feature");
+                    metadata["satisfies"] = json!([rf(first), rf(again)]);
+                    if shared && protocol == Protocol::ChatCompletions {
+                        metadata["satisfies"].as_array_mut().unwrap().reverse();
+                    }
+                    metadata["ac_requirements"] = json!([{"source_ref":rf(first),"ac":"AC-01"},{"source_ref":rf(again),"ac":"AC-02"}]);
+                    if revision {
+                        metadata["ac_requirements"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"source_ref":rf(first),"ac":"AC-03"}));
+                    }
+                }
+                _ => {}
             }
             let proposal = |citations: &[Value]| {
                 reply(

@@ -194,7 +194,7 @@ async fn recovery_uses_the_advertised_read_schema() {
         let write = |citations: Value| json!({"target":target,"base_ref":null,"content":content,"citations":citations});
         let done = || fixture_reply(&protocol, "Done", vec![]);
         let (url, q, wire, server) = server(vec![
-            reply("missing", "write_draft", write(json!([]))),
+            reply("select", "read", json!({"target":"EVD-ENTRY"})),
             done(),
         ])
         .await;
@@ -207,8 +207,24 @@ async fn recovery_uses_the_advertised_read_schema() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         let id = store.sessions().unwrap()[0].0.clone();
-        let load = || chat_receipts(&store.load::<Session>(&id).unwrap());
-        let request = wire.lock().unwrap()[1].clone();
+        let selected = chat_receipts(&store.load::<Session>(&id).unwrap())[0]["source_ref"].clone();
+        let original_write = write;
+        let write = |refs: Value| {
+            let mut v = original_write(refs);
+            v["content"] = json!(content.replace("EVD-ENTRY", selected.as_str().unwrap()));
+            v
+        };
+        q.lock()
+            .unwrap()
+            .extend([reply("missing", "write_draft", write(json!([]))), done()]);
+        let out = json_chat(&w)
+            .args(["--session", &id, "Use the selected evidence"])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let load = || chat_receipts(&store.load::<Session>(&id).unwrap())[1..].to_vec();
+        let request = wire.lock().unwrap()[3].clone();
         check(&request);
         let names = specs(&request)
             .map(|s| s["name"].as_str().unwrap())
@@ -226,6 +242,7 @@ async fn recovery_uses_the_advertised_read_schema() {
             .as_array()
             .unwrap()
             .iter()
+            .rev()
             .find(|m| m["role"] == "tool" || m["type"] == "function_call_output")
             .unwrap();
         let receipt: Value = serde_json::from_str(
@@ -327,7 +344,7 @@ async fn recovery_uses_the_advertised_read_schema() {
         assert_eq!(load().last().unwrap()["status"], "saved");
         assert!(w.read(target).is_ok());
         let req = wire.lock().unwrap();
-        assert_eq!(req.len(), 13);
+        assert_eq!(req.len(), 15);
         for request in req.iter() {
             check(request);
         }
@@ -344,12 +361,11 @@ async fn archive_repair_points_to_readable_extraction() {
         let reply = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
         let done = || fixture_reply(&protocol, "Done", vec![]);
         let write = |citations: Value| json!({"target":target,"base_ref":null,"content":content,"citations":citations});
-        let (url,q,wire,server)=server(vec![
-            reply("wrong","write_draft",write(json!([{"evidence_ref":"EVD-DOC"}]))),
-            reply("record","read",json!({"target":"EVD-DOC"})),
-            reply("source","search",json!({"query":"","scope":"source","filters":{"source_id":text.rsplit('/').next().unwrap().trim_end_matches(".md")}})),
-            reply("missing","write_draft",write(json!([]))),done()
-        ]).await;
+        let (url, q, wire, server) = server(vec![
+            reply("select", "read", json!({"target":"EVD-DOC"})),
+            done(),
+        ])
+        .await;
         configure_chat(&w, url, &protocol);
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         let out = json_chat(&w)
@@ -359,7 +375,26 @@ async fn archive_repair_points_to_readable_extraction() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
         let id = store.sessions().unwrap()[0].0.clone();
-        let load = || chat_receipts(&store.load::<Session>(&id).unwrap());
+        let selected = chat_receipts(&store.load::<Session>(&id).unwrap())[0]["source_ref"].clone();
+        let original_write = write;
+        let write = |refs: Value| {
+            let mut v = original_write(refs);
+            v["content"] = json!(content.replace("EVD-DOC", selected.as_str().unwrap()));
+            v
+        };
+        q.lock().unwrap().extend([
+            reply("wrong","write_draft",write(json!([{"evidence_ref":"EVD-DOC"}]))),
+            reply("record","read",json!({"target":"EVD-DOC"})),
+            reply("source","search",json!({"query":"","scope":"source","filters":{"source_id":text.rsplit('/').next().unwrap().trim_end_matches(".md")}})),
+            reply("missing","write_draft",write(json!([]))),done()
+]);
+        let out = json_chat(&w)
+            .args(["--session", &id, "Use the selected evidence"])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success());
+        let load = || chat_receipts(&store.load::<Session>(&id).unwrap())[1..].to_vec();
         let r = load();
         assert_eq!(r[2]["status"], "ok");
         assert!(r[2].get("next_step").is_none());
@@ -430,7 +465,7 @@ async fn archive_repair_points_to_readable_extraction() {
                 assert!(refs[1]["source_ref"].is_string());
             }
             let count = wire.lock().unwrap().len();
-            let out = submission(json!({"name":"write_draft","arguments":write(refs)}))
+            let out = submission(json!({"name":"write_draft","arguments":original_write(refs)}))
                 .output()
                 .await
                 .unwrap();
@@ -447,7 +482,7 @@ async fn archive_repair_points_to_readable_extraction() {
             let mut refs = json!(citations);
             refs[1]["start_line"] = json!(line);
             refs[1]["end_line"] = json!(line);
-            let out = submission(json!({"name":"write_draft","arguments":write(refs)}))
+            let out = submission(json!({"name":"write_draft","arguments":original_write(refs)}))
                 .output()
                 .await
                 .unwrap();
@@ -525,7 +560,7 @@ async fn direct_original_is_independent_of_optional_synthesis() {
                     m["evidence"] = json!([]);
                 }
                 if kind == "prd" {
-                    m["parents"] = json!(["BRD-RAW"]);
+                    m["parents"] = json!([pin["source_ref"]]);
                 }
                 let content = note(m, "# Print\nPrint receipts.").unwrap();
                 let line = if kind == "prd" {

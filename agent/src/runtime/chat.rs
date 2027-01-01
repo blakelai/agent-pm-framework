@@ -8,6 +8,7 @@ mod discovery;
 mod draft;
 mod handoff;
 mod interaction;
+mod links;
 mod methods;
 pub(super) use methods::Selection;
 pub(super) mod requests;
