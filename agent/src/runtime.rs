@@ -2932,6 +2932,11 @@ impl Runtime {
             s.bind_pending_dependencies(w, &mut packet, &args["citations"])?;
         }
         crate::claims::bind(w, &mut packet)?;
+        if args["expected_hash"].is_string()
+            && let Some(old) = s.reviewed_save(w, &packet.path)
+        {
+            packet.retain_verified(w, old)?;
+        }
         let report = crate::validation::ValidationReport::draft(w, &packet, args)?;
         Ok((packet, scoped, report))
     }

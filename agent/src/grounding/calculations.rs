@@ -172,10 +172,7 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
                 pinned(w, m, path, first as usize)?;
             }
             let people = w.read(PEOPLE)?;
-            let (lines, rows) = crate::planning::scenario(&people, project, &calendar, &settings)?;
-            for n in lines {
-                pinned(w, m, PEOPLE, n)?;
-            }
+            let rows = crate::planning::scenario(&people, project, &calendar, &settings)?;
             let mut seen = BTreeSet::new();
             ensure!(!periods.is_empty(), "Specify periods in calendar order");
             let mut selected = vec![];
@@ -197,12 +194,26 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
                 );
                 end = tools::string(row, "end")?.into();
                 let days = row["person_days"].as_f64().context("Invalid allocation")?;
+                pinned(
+                    w,
+                    m,
+                    CALENDAR,
+                    row["calendar_line"].as_u64().context("Missing iteration")? as usize,
+                )?;
+                for v in row["operands"].as_array().context("Missing allocations")? {
+                    pinned(
+                        w,
+                        m,
+                        PEOPLE,
+                        v["line"].as_u64().context("Missing People row")? as usize,
+                    )?;
+                }
                 total += days;
                 display += &format!(" · S{period} {days:.2}");
                 selected.push(row);
             }
             ensure!((total * 100.).is_finite(), "Invalid period total");
-            proof["inputs"] = json!({"settings":allocation::snapshot(w),"calendar":hash(calendar.as_bytes()),"rows":selected});
+            proof["inputs"] = json!({"settings":allocation::snapshot(w),"calendar":hash(calendar.as_bytes()),"rows":selected,"formula_line":formula,"formula":"sum((fte * workdays - absence) * focus * (1 - reserve))"});
             proof["capacity"] = json!(round(total));
             display += &format!(" · total {total:.2}");
             if let Operation::Compare { demand, .. } = &d.operation {
@@ -421,6 +432,73 @@ mod tests {
             m["evidence_ranges"][0]["end_line"] = json!(1);
             assert!(audit(&w, &m, &body).is_err());
         }
+        Ok(())
+    }
+    #[test]
+    fn settings_and_demand_are_named_not_operands_from_prose() -> Result<()> {
+        let (_d, w, mut m, path) = source("項目 12～18、18～26、10～16、8～14、8～15\nQA unknown");
+        let mut people = String::from(
+            "---\ntype: Reference\n---\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n",
+        );
+        let mut periods = String::from(
+            "---\ntype: Reference\n---\n\n| Sprint | Start | End | Goal |\n|---|---|---|---|\n",
+        );
+        for (i, days) in [20, 19, 21, 19].into_iter().enumerate() {
+            for person in ["A", "B"] {
+                people += &format!(
+                    "| {person} | 開發 | {} | P | 0.75 | {days} | 0 | 0.8 | 0.15 |\n",
+                    i + 1
+                );
+            }
+            periods += &format!(
+                "| {} | 2027-0{}-01 | 2027-0{}-28 | forecast |\n",
+                i + 1,
+                i + 3,
+                i + 3
+            );
+        }
+        let settings = include_str!("../../../06_Delivery/Planning.md")
+            .replace("as_of: null", "as_of: 2027-03-01");
+        for (key, text) in [
+            (PROJECT, "---\nid: P\n---\nProject"),
+            (PEOPLE, &people),
+            (PLANNING, &settings),
+            (CALENDAR, &periods),
+        ] {
+            crate::workspace::atomic_write(&w.path(key)?, text.as_bytes())?;
+            m["evidence_ranges"].as_array_mut().unwrap().push(json!({"path":key,"sha256":hash(text.as_bytes()),"start_line":1,"end_line":text.lines().count()}));
+        }
+        m["calculations"] = json!([{"name":"dev","scope":"五項","role":"開發","source":path,"line":1,"operation":{"op":"compare","periods":[1,2,3,4],"demand":[[12,18],[18,26],[10,16],[8,14],[8,15]]}}]);
+        // G32/33/35/37/44/45. Constants, labels, order and sprint
+        // numbers in surrounding prose must not become operands.
+        for scope in [
+            "1 − Reserve",
+            "0.75 FTE",
+            "S1 至 S4",
+            "需求與容量",
+            "容量與需求",
+            "2 人，五項",
+        ] {
+            let mut data = m.clone();
+            let body = render(&w, &mut data, &format!("{scope}\n{{{{calc:dev}}}}"))?;
+            assert!(body.contains("+24.58") && body.contains("-8.42"));
+            audit(&w, &data, &body)?;
+            assert!(audit(&w, &data, &body.replace("8.42", "8.43")).is_err());
+            data["calculation_proofs"]["dev"]["inputs"]["rows"][0]["operands"][0]["fte"] =
+                json!(0.50);
+            assert!(audit(&w, &data, &body).is_err());
+        }
+        for bad in [json!([1, 2, 2]), json!([2, 1]), json!([1, 5])] {
+            let mut data = m.clone();
+            data["calculations"][0]["operation"]["periods"] = bad;
+            assert!(render(&w, &mut data, "x\n{{calc:dev}}").is_err());
+        }
+        let body = render(&w, &mut m, "x\n{{calc:dev}}")?;
+        crate::workspace::atomic_write(
+            &w.path(PEOPLE)?,
+            people.replace("0.75", "0.50").as_bytes(),
+        )?;
+        assert!(audit(&w, &m, &body).is_err());
         Ok(())
     }
     #[test]

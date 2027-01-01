@@ -100,7 +100,12 @@ impl WireFormat {
             omit_optional_nulls(&canonical, value);
             tools::validate_arguments(&canonical, value)?;
         }
-        packet.contract.normalize(value)
+        if packet.authoring_version == Some(STANDARD_VERSION) {
+            findings::normalize_reasons(packet, value)?;
+        } else {
+            packet.contract.normalize(value)?;
+        }
+        Ok(())
     }
 }
 

@@ -242,6 +242,14 @@ impl Packet {
         }
         match basis {
             Basis::Independent | Basis::Demand => Ok(None),
+            Basis::Allocation | Basis::Comparison
+                if self.authoring_version == Some(STANDARD_VERSION) =>
+            {
+                anyhow::bail!(
+                    "Allocation unit {}: use a named calculation with current {PEOPLE}, {PLANNING}, Project and Iterations inputs or cite the independently sourced demand",
+                    unit.id
+                )
+            }
             Basis::Allocation | Basis::Comparison => self
                 .resolve_allocation(allocation, unit, a, &ranges, &grants)
                 .map(Some)

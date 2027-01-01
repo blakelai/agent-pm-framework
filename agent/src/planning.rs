@@ -584,11 +584,17 @@ impl PinnedInputs {
 }
 
 type Capacities = BTreeMap<(i64, String), Capacity>;
+struct Input {
+    line: usize,
+    sprint: i64,
+    role: String,
+    operands: Value,
+}
 fn allocations(
     body: &str,
     project: &str,
     calendar: Option<(&BTreeMap<i64, Period>, NaiveDate)>,
-) -> Result<(Capacities, Vec<usize>)> {
+) -> Result<(Capacities, Vec<Input>)> {
     let mut lines = Vec::new();
     let mut caps: BTreeMap<(i64, String), Capacity> = BTreeMap::new();
     let mut allocation: BTreeMap<(String, i64), f64> = BTreeMap::new();
@@ -655,7 +661,7 @@ fn allocations(
                 ..Default::default()
             });
         if active {
-            lines.push(line);
+            lines.push(Input{line, sprint, role:role.clone(),operands:json!({"fte":fte,"workdays":days,"absence":absence,"focus":focus,"reserve":reserve,"days":available})});
             cap.capacity = finite(cap.capacity + available)?;
         }
     }
@@ -669,7 +675,8 @@ fn allocations(
 /// this has no scheduling, remaining-effort or delivery semantics.
 pub(crate) fn nominal(people: &str, project: &str) -> Result<(Vec<usize>, Value)> {
     let (_, body) = parse_note(people)?;
-    let (caps, mut lines) = allocations(&body, project, None)?;
+    let (caps, inputs) = allocations(&body, project, None)?;
+    let mut lines = inputs.into_iter().map(|v| v.line).collect::<Vec<_>>();
     let offset = people.lines().count() - body.lines().count();
     for line in &mut lines {
         *line += offset;
@@ -723,15 +730,24 @@ pub(crate) fn scenario(
     project: &str,
     iterations: &str,
     settings: &str,
-) -> Result<(Vec<usize>, Value)> {
-    let periods = calendar(&parse_note(iterations)?.1)?;
+) -> Result<Value> {
+    let calendar_body = parse_note(iterations)?.1;
+    let periods = calendar(&calendar_body)?;
+    let calendar_offset = iterations.lines().count() - calendar_body.lines().count();
+    let mut period_lines = BTreeMap::new();
+    for (n, row) in indexed_table(&calendar_body, &["Sprint", "Start", "End", "Goal"])? {
+        period_lines.insert(row[0].parse::<i64>()?, calendar_offset + n);
+    }
     let as_of = optional_date(&parse_note(settings)?.0, "as_of")?
         .context("Set Planning.as_of before calculating")?;
     let (_, body) = parse_note(people)?;
     let (caps, lines) = allocations(&body, project, Some((&periods, as_of)))?;
     let offset = people.lines().count() - body.lines().count();
-    let rows=caps.into_iter().filter(|((s,_),_)|periods[s].end>=as_of).map(|((s,role),c)|json!({"period":s,"role":role,"start":periods[&s].start,"end":periods[&s].end,"person_days":c.capacity})).collect::<Vec<_>>();
-    Ok((lines.into_iter().map(|n| n + offset).collect(), json!(rows)))
+    let rows=caps.into_iter().filter(|((s,_),_)|periods[s].end>=as_of).map(|((s,role),c)|{
+        let operands=lines.iter().filter(|r|r.sprint==s && r.role==role).map(|r|{let mut v=r.operands.clone();v["line"]=json!(r.line+offset);v}).collect::<Vec<_>>();
+        json!({"period":s,"role":role,"as_of":as_of,"calendar_line":period_lines[&s],"start":periods[&s].start,"end":periods[&s].end,"person_days":c.capacity,"operands":operands})
+    }).collect::<Vec<_>>();
+    Ok(json!(rows))
 }
 
 pub(crate) fn pert(o: f64, m: f64, p: f64) -> Result<f64> {

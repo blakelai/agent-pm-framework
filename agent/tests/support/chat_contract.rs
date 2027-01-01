@@ -21,7 +21,7 @@ fn call(index: usize, id: &str, name: &str, mut args: Value) -> Value {
                     .find(|f| f["unit_id"] == o["unit_id"])
                     .unwrap();
                 status = issue["action"].clone();
-                reason = issue["reason"].clone();
+                reason = json!({"rule":"scope","rationale":issue["reason"],"correction":"Leave the choice open."});
             }
             o.insert("status".into(), status);
             o.insert("reason".into(), reason);
@@ -5404,14 +5404,15 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
         let request=json!({"name":"write_draft","arguments":{"target":path,"content":old["content"],"base_ref":null,"citations":[{"source_ref":read["source_ref"],"start_line":1,"end_line":1}]}}).to_string();
         let both = json!({"checked_sources":[1],"units":[
           {"unit_id":1,"status":"structural","reason":"Heading only.","evidence":[]},
-          {"unit_id":2,"status":"revision_required","reason":"Use an evidenced duration from 1 through 7.","evidence":[{"source_id":1,"start_line":1,"end_line":1}]},
-          {"unit_id":3,"status":"decision_required","reason":"Confirm the pilot boundary before promising rollout.","evidence":[]}
+          {"unit_id":2,"status":"revision_required","reason":{"rule":"evidence","rationale":"The duration exceeds the cited range.","correction":"Use an evidenced duration from 1 through 7."},"evidence":[{"source_id":1,"start_line":1,"end_line":1}]},
+          {"unit_id":3,"status":"decision_required","reason":{"rule":"authority","rationale":"The pilot boundary determines scope.","correction":"Confirm the pilot boundary before promising rollout."},"evidence":[]}
         ]});
         // Send raw argument strings through both transports. An object built
         // with json! cannot represent a duplicate member.
         let mut supported = both.clone();
         for i in [1, 2] {
             supported["units"][i]["status"] = json!("supported");
+            supported["units"][i]["reason"] = json!("Confirmed by the pinned source.");
             supported["units"][i]["evidence"] = supported["units"][1]["evidence"].clone();
         }
         let valid = supported.to_string();
@@ -5517,7 +5518,9 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
                     .zip(&both["units"].as_array().unwrap()[1..])
                 {
                     assert_eq!(f["action"], u["status"]);
-                    assert_eq!(f["reason"], u["reason"]);
+                    assert_eq!(f["reason"], u["reason"]["rationale"]);
+                    assert_eq!(f["rule"], u["reason"]["rule"]);
+                    assert_eq!(f["correction"], u["reason"]["correction"]);
                     assert_eq!(f["unit_id"], u["unit_id"]);
                 }
             } else {
@@ -5526,6 +5529,109 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
             }
         }
         assert_eq!(requests.lock().unwrap().len(), 7 + replies.len());
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn native_revision_reviews_changed_context_only() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let old = grounding_args(&w, "Integers.\nMinimum 1.\nMaximum 7.\nDurations.");
+        let path = old["path"].as_str().unwrap();
+        let src = old["citations"][0]["path"].as_str().unwrap();
+        let (url, q, requests, server) = server(vec![]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let read = |target: &str| json!({"name":"read","arguments":{"target":target}}).to_string();
+        let output = |o: std::process::Output| {
+            assert!(o.status.success(), "{o:?}");
+            let v: Value = serde_json::from_slice(
+                o.stdout
+                    .trim_ascii()
+                    .rsplit(|b| *b == b'\n')
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap();
+            v["submission"].clone()
+        };
+        let r = output(
+            json_chat(&w)
+                .args(["--submit", &read(src)])
+                .output()
+                .await
+                .unwrap(),
+        );
+        assert!(r["source_ref"].is_string(), "{r}");
+        let id = store.sessions().unwrap()[0].0.clone();
+        let proposal = json!({"name":"write_draft","arguments":{"target":path,"content":old["content"],"base_ref":null,"citations":[{"source_ref":r["source_ref"],"start_line":1,"end_line":1}]}});
+        q.lock().unwrap().push_back(fixture_reply(&protocol,"",vec![call(0,"review","submit_grounding_review",json!({"checked_sources":[src],"assessments":assessment_values(old["content"].as_str().unwrap(),src,w.read(src).unwrap().lines().next().unwrap()),"findings":[]}))]));
+        let out = json_chat(&w)
+            .args(["--session", &id, "--submit", &proposal.to_string()])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            store.load::<Session>(&id).unwrap().draft_preview.is_some(),
+            "{out:?}"
+        );
+        assert!(w.read(path).is_err());
+        let save = output(
+            respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(save["status"], "saved", "{save}");
+        let inspect = || async {
+            json_chat(&w)
+                .args(["--session", &id, "--submit", &read(path)])
+                .output()
+                .await
+        };
+        let current = output(inspect().await.unwrap());
+
+        let mut revised = proposal;
+        revised["arguments"]["base_ref"] = current["source_ref"].clone();
+        let text = old["content"]
+            .as_str()
+            .unwrap()
+            .replace("Durations.", "Valid durations.");
+        revised["arguments"]["content"] = json!(text);
+        let mut rows = assessment_values(&text, src, &w.read(src).unwrap());
+        rows.as_array_mut()
+            .unwrap()
+            .retain(|r| r["unit_id"] != 2 && r["unit_id"] != 3);
+        q.lock().unwrap().push_back(fixture_reply(
+            &protocol,
+            "",
+            vec![call(
+                0,
+                "second",
+                "submit_grounding_review",
+                json!({"checked_sources":[src],"assessments":rows,"findings":[]}),
+            )],
+        ));
+        let out = json_chat(&w)
+            .args(["--session", &id, "--submit", &revised.to_string()])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            store.load::<Session>(&id).unwrap().draft_preview.is_some(),
+            "{out:?}"
+        );
+        let result = output(
+            respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap(),
+        );
+        assert_eq!(result["status"], "saved", "{result}");
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        let verified = output(inspect().await.unwrap());
+        assert_eq!(verified["claim_store"]["state"], "current", "{verified}");
         server.abort();
     }
 }

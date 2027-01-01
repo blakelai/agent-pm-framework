@@ -537,7 +537,7 @@ impl Observation {
         Ok(())
     }
 
-    fn saved_calls(&self) -> Result<Vec<crate::provider::Call>> {
+    pub(super) fn saved_calls(&self) -> Result<Vec<crate::provider::Call>> {
         Ok(serde_json::from_value(
             self.response.as_ref().context("Missing original review")?["calls"].clone(),
         )?)

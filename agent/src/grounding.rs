@@ -3,8 +3,10 @@ mod allocation;
 pub(crate) mod calculations;
 pub(crate) use allocation::grant::AllocationPremise;
 mod document;
+mod findings;
 pub mod package_forecast;
 mod protocol;
+mod retention;
 pub use document::Contract;
 pub(crate) use document::{STANDARD, STANDARD_VERSION, reusable_policy};
 mod test_design;
@@ -150,6 +152,8 @@ pub struct Packet {
     /// Missing only in historical audit records; new reviews require the complete inventory.
     #[serde(default)]
     pub units: Vec<Unit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retained: Vec<Assessment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial_line: Option<(String, usize, String)>,
 }
@@ -1502,6 +1506,7 @@ impl Packet {
             path: path.into(),
             candidate_sha256: hash(candidate.as_bytes()),
             units: review_units(&candidate)?,
+            retained: Vec::new(),
             partial_line: None,
             candidate,
             sources: sources.into_values().collect(),
@@ -1830,7 +1835,7 @@ impl Packet {
         }
         let mut schema = spec();
         if self.contract == Contract::DocumentV3 {
-            return document::unit_schema(schema);
+            return findings::current_schema(schema);
         }
         if self.contract == Contract::DocumentV2 {
             return document::schema(schema);
@@ -1856,6 +1861,13 @@ impl Packet {
 
     fn wire_for(&self, text: &PolicyText) -> Result<Value> {
         let mut packet = serde_json::to_value(self)?;
+        if !self.retained.is_empty() {
+            packet["retained"] = json!(self.retained.iter().map(|a| a.unit_id).collect::<Vec<_>>());
+            packet["units"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|u| !self.retained.iter().any(|a| a.unit_id == u["id"]));
+        }
         let bodies = self.decision_bodies();
         let meta = parse_note(&self.candidate)?.0;
         // Derive scope from the same pinned records as citation validation.
@@ -2065,6 +2077,10 @@ pub enum Decision {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction: Option<String>,
     /// Absent on historical observations predating unit-bound findings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit_id: Option<usize>,
@@ -2959,6 +2975,10 @@ fn check_decoded(
     }
     let mut review: Review = serde_json::from_value(value)?;
     if packet.authoring_version == Some(STANDARD_VERSION) {
+        review.assessments.extend(packet.retained.iter().cloned());
+        if !packet.retained.is_empty() {
+            review.assessments.sort_by_key(|a| a.unit_id);
+        }
         calculations::complete(packet, &mut review)?;
     }
     ensure!(

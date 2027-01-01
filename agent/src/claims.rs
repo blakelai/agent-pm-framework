@@ -268,6 +268,12 @@ pub(crate) fn design_version(
     ))
 }
 
+pub(crate) fn verified_review(w: &Workspace, p: &Packet, r: &Review) -> Result<bool> {
+    let Ok((_, page)) = resolve(w, &p.path, &p.candidate_sha256, &mut BTreeSet::new()) else {
+        return Ok(false);
+    };
+    Ok(page.packet_sha256 == p.fingerprint()? && page.review_sha256 == digest(r)?)
+}
 pub(crate) fn verified(w: &Workspace, p: &Packet) -> Result<Option<Receipt>> {
     let Ok((r, page)) = resolve(w, &p.path, &p.candidate_sha256, &mut BTreeSet::new()) else {
         return Ok(None);
