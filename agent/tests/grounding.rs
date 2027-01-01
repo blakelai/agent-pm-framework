@@ -21,6 +21,7 @@ fn fixture() -> (Packet, Value) {
         inherited: Vec::new(),
         reviewed_ac_lines: Default::default(),
         archive_pins: Default::default(),
+        planning_revision: None,
         extraction_ranges: Default::default(),
         partial_line: None,
         resolved_answers: Default::default(),

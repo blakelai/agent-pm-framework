@@ -612,6 +612,7 @@ fn acceptance(
 
 pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     let m = parse_note(&p.candidate)?.0;
+    p.bind_planning_revision(w, &m);
     if !p
         .sources
         .iter()
@@ -690,7 +691,7 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
 pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
     if !matches!(
         p.authoring_version,
-        Some(4 | 5 | 6 | 7 | crate::grounding::STANDARD_VERSION)
+        Some(4 | 5 | 6 | 7 | 8 | crate::grounding::STANDARD_VERSION)
     ) {
         return false;
     }

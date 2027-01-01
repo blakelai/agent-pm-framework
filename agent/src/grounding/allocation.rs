@@ -1,7 +1,9 @@
 //! A calculation is a scoped consequence of exact input rows. A schedule
 //! report, setting label or user approval of unrelated scope cannot supply it.
+mod basis;
 mod frozen;
 mod units;
+mod v8;
 use super::*;
 use crate::schedule::{PEOPLE, PLANNING};
 
@@ -43,7 +45,7 @@ impl Allocation {
 }
 impl Packet {
     pub(crate) fn allocation(&self, m: &Value) -> Option<Allocation> {
-        if !matches!(self.authoring_version, Some(6 | 7 | STANDARD_VERSION))
+        if !matches!(self.authoring_version, Some(6 | 7 | 8 | STANDARD_VERSION))
             || !matches!(m["type"].as_str(), Some("plan" | "delivery_plan"))
             || m.get("capacity_source").is_some()
             || m.get("forecast_version").is_some()
@@ -73,7 +75,7 @@ impl Packet {
             .enumerate()
             .filter_map(|(n, l)| l.contains(FORMULA).then_some(n + 1));
         let formula = formulas.next()?;
-        if matches!(self.authoring_version, Some(7 | STANDARD_VERSION))
+        if matches!(self.authoring_version, Some(7 | 8 | STANDARD_VERSION))
             && f.content.lines().nth(formula - 1)?.trim() != RULE
         {
             return None;
@@ -88,16 +90,23 @@ impl Packet {
             "people":{"path":PEOPLE,"sha256":p.sha256,"lines":people},
             "planning":{"path":PLANNING,"sha256":f.sha256,"line":formula},
             "project_sha256":project.sha256,"authority":"scenario_only_without_independent_confirmation"});
-        if matches!(self.authoring_version, Some(7 | STANDARD_VERSION)) {
+        if matches!(self.authoring_version, Some(7 | 8 | STANDARD_VERSION)) {
             data["input_sha256"] = json!(input_digest(&project.sha256, &p.sha256, &f.sha256));
         }
-        let units = if self.authoring_version == Some(STANDARD_VERSION) {
+        let units = if matches!(self.authoring_version, Some(8 | STANDARD_VERSION)) {
             let units = units::bind(self, &data["values"]);
             data["units"] = json!(units.values().collect::<Vec<_>>());
             units
         } else {
             BTreeMap::new()
         };
+        if self.authoring_version == Some(STANDARD_VERSION) {
+            data["formula_version"] = json!("allocation_capacity/v1");
+            data["balance_convention"] = json!(
+                "capacity minus demand in person_days. Positive is surplus, negative is shortfall."
+            );
+            data["comparisons"] = units::comparisons(&units, &data["values"]);
+        }
         Some(Allocation {
             units,
             data,

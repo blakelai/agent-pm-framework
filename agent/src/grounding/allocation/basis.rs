@@ -1,0 +1,249 @@
+//! Source attribution, input authority and arithmetic are distinct proofs.
+//! A missing set of operands is an error for a derived unit, never a request
+//! to fall back to decision authority.
+use super::*;
+
+enum Basis {
+    Independent,
+    Demand,
+    Allocation,
+    Comparison,
+}
+
+fn editable(m: &Value) -> bool {
+    matches!(m["type"].as_str(), Some("plan" | "delivery_plan"))
+        && m.get("capacity_source").is_none()
+        && m.get("forecast_version").is_none()
+}
+
+fn demand(ns: &[f64], ranges: &[[f64; 2]]) -> bool {
+    match ns {
+        [endpoint] => ranges.iter().flatten().any(|v| equal(*v, *endpoint)),
+        [lo, hi, rest @ ..] => {
+            ranges.iter().any(|[a, b]| equal(*lo, *a) && equal(*hi, *b))
+                && rest
+                    .iter()
+                    .all(|n| ranges.iter().flatten().any(|v| equal(*n, *v)))
+        }
+        _ => false,
+    }
+}
+
+impl Packet {
+    pub(crate) fn bind_planning_revision(&mut self, w: &Workspace, m: &Value) {
+        if editable(m) && !self.resolved_answers.is_empty() {
+            self.planning_revision = snapshot(w);
+        }
+    }
+
+    fn check_jurisdiction(&self, a: &Assessment) -> Result<()> {
+        for id in &a.applies_decisions {
+            let path = self
+                .resolved_answers
+                .iter()
+                .find(|(_, v)| v.question_id == *id)
+                .context("missing decision")?
+                .0;
+            let q = self
+                .sources
+                .iter()
+                .find(|s| s.path == *path)
+                .context("missing calculation Question")?;
+            let (metadata, _) = parse_note(&q.content)?;
+            let revision = self
+                .planning_revision
+                .as_deref()
+                .context("missing current Project / People / Planning revision")?;
+            ensure!(
+                metadata["allocation_input_sha256"] == revision,
+                "decision {id} does not confirm this input revision. Use a scenario or confirm current premises"
+            );
+        }
+        Ok(())
+    }
+
+    fn basis(&self, unit: &Unit, a: &Assessment, ranges: &[[f64; 2]]) -> Basis {
+        let ns = amounts(&unit.text)
+            .filter(|(i, n)| {
+                n.fract() != 0. || !unit.text[..*i].ends_with(|c: char| c.is_ascii_alphabetic())
+            })
+            .map(|(_, n)| n)
+            .collect::<Vec<_>>();
+        if ns.is_empty() {
+            return Basis::Independent;
+        }
+        let is_input = |path: &str| matches!(path, PEOPLE | PLANNING);
+        let settings = a.evidence.iter().any(|e| is_input(&e.path));
+        let applies = !a.applies_decisions.is_empty();
+        // A published decision is a grant within its own scope. It cannot be
+        // the numeric source for a nominal calculation. Demand instead has
+        // direct original intervals, even when accompanied by People context.
+        if !applies && demand(&ns, ranges) {
+            return Basis::Demand;
+        }
+        if matches!(ns.as_slice(),[lo,hi,_,_,_] if lo<=hi && ranges.iter().any(|[a,b]|equal(*lo,*a)&&equal(*hi,*b)))
+        {
+            return Basis::Comparison;
+        }
+        if applies || settings {
+            return Basis::Allocation;
+        }
+
+        // A source-only scenario can be independently reviewed without using
+        // configured capacity. Require positive source lineage, never absence
+        // of settings alone. A decision, a report or a setting cannot supply it.
+        let sources = a
+            .evidence
+            .iter()
+            .filter(|e| {
+                !e.path.starts_with("00_Governance/")
+                    && self.claim_decision(e).is_none()
+                    && (self.original_quote(e) || crate::claims::eligible(self, unit.id, e))
+            })
+            .collect::<Vec<_>>();
+        let attributed = ns.iter().all(|v| {
+            sources
+                .iter()
+                .any(|e| amounts(&e.quote).any(|(_, n)| equal(*v, n)))
+        });
+        let source_scenario = sources.iter().any(|s| amounts(&s.quote).next().is_some())
+            && !self.sources.iter().any(|s| is_input(&s.path));
+        if attributed || source_scenario {
+            Basis::Independent
+        } else {
+            Basis::Allocation
+        }
+    }
+
+    fn resolve_allocation(
+        &self,
+        allocation: Option<&Allocation>,
+        unit: &Unit,
+        a: &Assessment,
+        ranges: &[[f64; 2]],
+    ) -> Result<Value> {
+        let calc = allocation.with_context(|| {
+            format!("read and cite {PEOPLE} project rows, {PLANNING} canonical formula and {PROJECT} before using allocation outputs")
+        })?;
+        if !a.applies_decisions.is_empty() {
+            ensure!(
+                calc.data["input_sha256"].as_str() == self.planning_revision.as_deref(),
+                "allocation inputs differ from the current project revision"
+            );
+        }
+        ensure!(
+            calc.cited(&a.evidence),
+            "incomplete allocation proof. Require {PEOPLE} rows {:?} and {PLANNING} line {}",
+            calc.people,
+            calc.formula
+        );
+        let binding = calc
+            .units
+            .get(&unit.id)
+            .context("missing allocation quantities")?;
+        let mut data = calc.data.clone();
+        let checked = binding.checked(&unit.text, &data["values"], ranges)?;
+        data.as_object_mut()
+            .unwrap()
+            .retain(|k, _| k != "units" && k != "comparisons");
+        data["unit_id"] = json!(unit.id);
+        data["line"] = json!(binding.line);
+        data["checked_outputs"] = json!(checked);
+        Ok(data)
+    }
+
+    pub(crate) fn calculation(
+        &self,
+        allocation: Option<&Allocation>,
+        a: &Assessment,
+    ) -> Result<Option<Value>> {
+        if self.authoring_version != Some(STANDARD_VERSION) {
+            return self.historical_units(allocation, a);
+        }
+        if a.classification != Classification::Supported
+            || !editable(&parse_note(&self.candidate)?.0)
+        {
+            return Ok(None);
+        }
+        let unit = self
+            .units
+            .iter()
+            .find(|u| u.id == a.unit_id)
+            .context("Missing allocation unit")?;
+        let ranges = demand_ranges(self, &a.evidence);
+        let basis = self.basis(unit, a, &ranges);
+        // Bind the grant even if the author omitted every calculation input.
+        // A qualitative choice grounded in the settings is also revision-bound.
+        if matches!(basis, Basis::Allocation | Basis::Comparison)
+            || a.evidence
+                .iter()
+                .any(|e| matches!(e.path.as_str(), PEOPLE | PLANNING))
+        {
+            self.check_jurisdiction(a)
+                .map_err(|e| anyhow::anyhow!("Allocation unit {}: {e}", unit.id))?;
+        }
+        match basis {
+            Basis::Independent | Basis::Demand => Ok(None),
+            Basis::Allocation | Basis::Comparison => self
+                .resolve_allocation(allocation, unit, a, &ranges)
+                .map(Some)
+                .map_err(|e| anyhow::anyhow!("Allocation unit {}: {e}", unit.id)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn independently_evidenced_endpoints_need_no_capacity() {
+        let ranges = [[12., 18.], [8., 10.], [20., 28.]];
+        for ns in [
+            &[12.][..],
+            &[18.],
+            &[12., 18.],
+            &[20., 28., 12., 8., 18., 10.],
+        ] {
+            assert!(demand(ns, &ranges));
+        }
+        for ns in [&[13.][..], &[12., 28.], &[20., 28., 25., 5., 3.]] {
+            assert!(!demand(ns, &ranges));
+        }
+        assert!(!demand(&[12.], &[]));
+    }
+
+    #[test]
+    fn omitted_author_inputs_cannot_turn_a_calculation_into_a_decision() {
+        let candidate = "---\ntype: plan\n---\nA: 53.72 PD";
+        let mut packet:Packet=serde_json::from_value(json!({
+          "authoring_version":STANDARD_VERSION,"document_language":"en","path":"plan.md",
+          "candidate":candidate,"candidate_sha256":hash(candidate.as_bytes()),"units":review_units(candidate).unwrap(),
+          "planning_revision":"current",
+          "sources":[{"path":"question","sha256":"q","content":"---\nallocation_input_sha256: prior\n---\n"}],
+          "resolved_answers":{"question":{"question_sha256":"q","question_id":"Q","answer_sha256":"a","answer_path":"decision","locator":"l"}}
+        })).unwrap();
+        let a = Assessment {
+            unit_id: 1,
+            classification: Classification::Supported,
+            applies_decisions: vec!["Q".into()],
+            rationale: String::new(),
+            evidence: vec![Support {
+                path: "decision".into(),
+                start_line: Some(1),
+                end_line: Some(1),
+                quote: "use current assumptions".into(),
+                sha256: Some("a".into()),
+            }],
+        };
+        assert!(
+            packet
+                .calculation(None, &a)
+                .unwrap_err()
+                .to_string()
+                .contains("input revision")
+        );
+        packet.planning_revision = Some("prior".into());
+        let error = packet.calculation(None, &a).unwrap_err().to_string();
+        assert!(error.contains(PEOPLE) && error.contains(PLANNING));
+    }
+}

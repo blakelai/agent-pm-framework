@@ -141,6 +141,9 @@ pub struct Packet {
     /// Integrity-only originals. Only the verified extracted text has line IDs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub archive_pins: BTreeMap<String, String>,
+    /// A ceiling on applying decisions, never evidence for a calculation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_revision: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extraction_ranges: BTreeMap<String, Vec<[usize; 2]>>,
     /// Missing only in historical audit records; new reviews require the complete inventory.
@@ -1501,6 +1504,7 @@ impl Packet {
             inherited: Vec::new(),
             reviewed_ac_lines: BTreeMap::new(),
             archive_pins,
+            planning_revision: None,
             extraction_ranges,
         };
         check_upstream_pins(w, &meta, &packet, citations)?;
@@ -2954,7 +2958,10 @@ fn check_decoded(
         && policy == Interpretation::Current
         && matches!(review.decision, Decision::Supported)
     {
-        if matches!(packet.authoring_version, Some(5 | 6 | 7 | STANDARD_VERSION)) {
+        if matches!(
+            packet.authoring_version,
+            Some(5 | 6 | 7 | 8 | STANDARD_VERSION)
+        ) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
             test_design::check_save(packet, &metadata, &review.assessments)?;
@@ -3260,7 +3267,7 @@ fn check_decoded(
                 // Defer this contract error until all other checks have run.
                 // A rejected review is never evidence. Keep its actionable findings
                 // even if another unit also needs a corrected allocation proof.
-                let calculated = if packet.authoring_version == Some(STANDARD_VERSION)
+                let calculated = if matches!(packet.authoring_version, Some(8 | STANDARD_VERSION))
                     && !matches!(review.decision, Decision::Supported)
                 {
                     allocation
@@ -3289,7 +3296,7 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | 6 | 7 | STANDARD_VERSION) => {
+                        Some(5 | 6 | 7 | 8 | STANDARD_VERSION) => {
                             crate::claims::eligible(packet, assessment.unit_id, e)
                                 || packet.original_quote(e)
                                 || packet.authoring_version == Some(6)

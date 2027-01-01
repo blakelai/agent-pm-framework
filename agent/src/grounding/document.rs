@@ -52,7 +52,14 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 8;
+pub(crate) const STANDARD_VERSION: u8 = 9;
+fn v8() -> &'static Frozen {
+    static V8: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v8.md").into(),
+        ..v7().clone()
+    });
+    &V8
+}
 fn v7() -> &'static Frozen {
     static V7: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v7.md").into(),
@@ -90,22 +97,18 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     if version == STANDARD_VERSION {
         return current_standard(meta) == digest;
     }
-    // v6 design receipts also need live original-span verification in claims::resolve.
-    if matches!(version, 6 | 7) && !matches!(meta["type"].as_str(), Some("plan" | "delivery_plan"))
-    {
-        return hash(standard(&if version == 6 { v6() } else { v7() }.standard, meta).as_bytes())
-            == digest;
-    }
-    if !matches!(version, 4 | 5) || matches!(meta["type"].as_str(), Some("plan" | "delivery_plan"))
-    {
+    if matches!(meta["type"].as_str(), Some("plan" | "delivery_plan")) {
         return false;
     }
-    let previous = standard(&if version == 4 { v4() } else { v5() }.standard, meta);
-    hash(previous.as_bytes()) == digest
-        && previous
-            .lines()
-            .skip(1)
-            .eq(standard(&v5().standard, meta).lines().skip(1))
+    let frozen = match version {
+        4 => v4(),
+        5 => v5(),
+        6 => v6(),
+        7 => v7(),
+        8 => v8(),
+        _ => return false,
+    };
+    hash(standard(&frozen.standard, meta).as_bytes()) == digest
 }
 pub(crate) fn current_standard(meta: &Value) -> String {
     hash(standard(STANDARD, meta).as_bytes())
@@ -151,6 +154,7 @@ impl Packet {
             (Contract::DocumentV2, Some(5), _) => Some(v5()),
             (Contract::DocumentV2, Some(6), _) => Some(v6()),
             (Contract::DocumentV2, Some(7), _) => Some(v7()),
+            (Contract::DocumentV2, Some(8), _) => Some(v8()),
             _ => None,
         }
     }
@@ -377,6 +381,23 @@ mod tests {
             let prior = hash(standard(&v4().standard, &meta).as_bytes());
             assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
             assert!(!reusable_policy(4, "changed", &meta));
+        }
+    }
+
+    #[test]
+    fn frozen_v8_keeps_design_receipts_but_requires_plan_reassessment() {
+        assert_eq!(
+            hash(v8().standard.as_bytes()),
+            "b6df9be4f9d00c0d7d038c4d4372d26875b9872f91f004011d8f72c3dbab8b56"
+        );
+        for kind in ["brd", "testcase", "delivery_plan", "plan"] {
+            let meta = json!({"type":kind});
+            let prior = hash(standard(&v8().standard, &meta).as_bytes());
+            assert_ne!(prior, current_standard(&meta));
+            assert_eq!(
+                reusable_policy(8, &prior, &meta),
+                matches!(kind, "brd" | "testcase")
+            );
         }
     }
 
