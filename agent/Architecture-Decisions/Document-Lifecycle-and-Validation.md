@@ -275,3 +275,15 @@ The same editable plan can contain distinct claims. Select the proof per physica
 A missing operand produces an allocation proof diagnostic and no write. Completed v8 records retain their packet and interpretation. Design proofs remain subject to exact frozen scope and current dependency checks. Historical plans require reassessment.
 
 A published decision may govern the pilot or behavior on the same line as a resource scenario. Only a verified Question with a captured input revision can bind allocation premises. Intersect those Questions with the unit's actual applications before checking the grant and persisting calculation scope. Other decisions keep their own adoption edges. They confer no input authority and cannot stand in for independent sources.
+
+### Explicit allocation authority (standard v10)
+
+This replaces v9's input grant rule. A snapshot can invalidate a grant. It cannot establish one. The same plan and even the same physical unit can apply a business decision and show a hypothetical calculation.
+
+- A business Question captures its affected documents. An operational count can cite the corresponding approved decision directly. A person-day calculation still requires the project, applicable People rows and canonical Planning rule.
+- An allocation premise names the exact affected plan paths. Show the operator the current project's input rows, formula, totals and revision. Check the revision at answer capture and proposal. Bind a single complete answer, affected set and the exact proposed publication to independent operator approval. Recheck under the publication journal's input pins. Deferral, denial, an open remainder or a generic answer supplies no grant.
+- On adoption require the verified Question request and its matching published allocation section for this target. Intersect these with the decisions applied to each reviewed unit. Verify the project, People and Planning revision even when citations are omitted. Only those grants enter the calculation's applied scope. Business decisions retain their own edges. The calculation never assigns staff or commits a date.
+- Inputs without an applicable grant are scenario assumptions. They need no confirmation to appear in a correctly evidenced conditional plan. After inputs change, recalculate the scenario or obtain an explicit current confirmation to claim confirmed inputs. Independent decisions remain applicable. Whole-file hashes conservatively invalidate a grant even for a formatting edit.
+- Replay completed v9 records using their frozen policy. Reassess historical plans before reuse without changing their original bytes, receipts or versions. A historic generic snapshot never becomes a v10 grant.
+
+Exercise both protocols with ordinary and mixed decisions, operational counts, attempted escalation, stale inputs before and after preview, unchanged and revised scenarios, missing calculation evidence, signed comparisons and historical proof. The program checks the declared scope and arithmetic. The operator checks that the proposed interpretation matches the answer. The reviewer checks what the prose asserts.

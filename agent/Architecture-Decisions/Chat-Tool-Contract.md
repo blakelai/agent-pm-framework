@@ -176,3 +176,17 @@ conclusion paired with its verified Question. The latter two replace the
 entire citation object, never an edit base. Native submission uses the same
 read and write_draft tools, review and exact confirmation as ordinary Chat.
 There is no claim editing tool. See [document claims](Document-Lifecycle-and-Validation.md#document-claims-and-evidence-resolution).
+
+### Confirming nominal capacity inputs
+
+For conditional planning, cite current settings and label them as assumptions. Ask only when the user needs to confirm those inputs. Use an explicit premise on the existing question and a matching kind on the proposed decision. For example, with the returned answer reference and the same exact target,
+
+```json
+{"questions":[{"id":"inputs","header":"Capacity","question":"Use these allocation inputs for the pilot scenario?","premise":"allocation_capacity","affected":["09_Operations/PLAN-PILOT.md"]}]}
+```
+
+```json
+{"title":"Pilot inputs","decisions":[{"kind":"allocation_capacity","scope":"Pilot capacity","conclusion":"Use the displayed allocation inputs for nominal capacity only.","answer_refs":["A-001"],"affected":["09_Operations/PLAN-PILOT.md"]}],"unresolved":[]}
+```
+
+The program displays the exact inputs in the Question and approval preview. Publish only with operator approval. Keep business choices in separate decision entries, even in the same proposal. A changed input invalidates that premise. A user can defer it and continue with an evidenced scenario. See the [allocation authority rules](Document-Lifecycle-and-Validation.md#explicit-allocation-authority-standard-v10).

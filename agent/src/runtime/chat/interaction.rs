@@ -22,24 +22,44 @@ impl Execution<'_> {
                 if affected.is_empty() {
                     affected.push(json!(path))
                 }
+                let records = records::Records::for_edit(&self.rt.workspace)?;
+                let mut q = q.clone();
+                let premise = if q.get("premise").is_some() {
+                    ensure!(
+                        q["premise"] == "allocation_capacity"
+                            && !affected.is_empty()
+                            && affected
+                                .iter()
+                                .all(|p| p.as_str().is_some_and(|path| matches!(
+                                    records.draft_target(path),
+                                    Ok(("plan" | "delivery_plan", _))
+                                ))),
+                        "Specify exact plan targets for the allocation premise"
+                    );
+                    let grant = crate::grounding::AllocationPremise::current(&self.rt.workspace)?;
+                    q["question"] = json!(format!(
+                        "{} [Nominal capacity inputs only. No assignment or delivery commitment. See the Question for exact inputs.]",
+                        tools::string(&q, "question")?
+                    ));
+                    q["input_details"] = json!(grant.description);
+                    Some(grant)
+                } else {
+                    None
+                };
                 let args = json!({"question":q["question"],"blocking_scope":"records","affected_paths":affected,"decision_impact":"decision"});
                 let mut m =
                     clarification::ask_metadata(&self.rt.workspace, &args, &id, &self.s.id)?;
-                let records = records::Records::for_edit(&self.rt.workspace)?;
-                if affected.iter().filter_map(Value::as_str).any(|path| {
-                    matches!(
-                        records.draft_target(path),
-                        Ok(("plan" | "delivery_plan", _))
-                    )
-                }) && let Some(pin) = crate::grounding::allocation_snapshot(&self.rt.workspace)
-                {
-                    m["allocation_input_sha256"] = json!(pin);
+                if let Some(grant) = &premise {
+                    m["allocation_request"] = grant.request();
                 }
                 let mut body = format!(
                     "# {}\n\n{}",
-                    tools::string(q, "header")?,
-                    tools::string(q, "question")?
+                    tools::string(&q, "header")?,
+                    tools::string(&q, "question")?
                 );
+                if let Some(grant) = premise {
+                    body.push_str(&format!("\n\n{}", grant.description));
+                }
                 for (i, opt) in q["options"].as_array().into_iter().flatten().enumerate() {
                     body.push_str(&format!(
                         "\n\n{}. {} — {}",
@@ -154,6 +174,7 @@ impl Execution<'_> {
             );
         }
         let mut refs = BTreeMap::new();
+        let mut allocation_inputs = String::new();
         let mut affected = std::collections::BTreeSet::new();
         for decision in a["decisions"].as_array().unwrap() {
             let scope = tools::string(decision, "scope")?;
@@ -192,6 +213,32 @@ impl Execution<'_> {
                     "Answer no longer current"
                 );
                 captured.extend(verified_targets(w, &answer)?);
+                if decision["kind"] == "allocation_capacity" {
+                    ensure!(
+                        keys.len() == 1
+                            && !open.contains_key(path)
+                            && decision.get("expected_days").is_none(),
+                        "Use one explicit, complete allocation answer. Keep other decisions separate."
+                    );
+                    let grant = crate::grounding::AllocationPremise::verify(w, &d.metadata)?;
+                    allocation_inputs.push_str(&format!(
+                        "{}\nTargets: {}\n",
+                        grant.description, d.metadata["affected_paths"]
+                    ));
+                    if !self.authorized {
+                        candidate.stage_allocation(
+                            w,
+                            path,
+                            &format!("{scope} — {conclusion}"),
+                            grant,
+                        )?;
+                    }
+                    continue;
+                }
+                ensure!(
+                    d.metadata.get("allocation_request").is_none(),
+                    "Use kind allocation_capacity for an explicit premise or leave it open"
+                );
                 if decision["kind"] == "estimate" {
                     ensure!(
                         targets.len() == 1 && keys.len() == 1,
@@ -271,7 +318,7 @@ impl Execution<'_> {
             }
         };
         let display = format!(
-            "Review this interpretation. Approve only the supported scope. Deny to revise.\nModel proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
+            "{allocation_inputs}Review this interpretation. Approve only the supported scope. Deny to revise.\nModel proposal\n{}\n\nCaptured answers\n{}\n\nExact publication\n{document}",
             serde_json::to_string_pretty(a)?,
             serde_json::to_string_pretty(&refs)?
         );
@@ -608,6 +655,10 @@ impl Session {
             ChatAnswer::Defer => json!({"status":"deferred"}),
             ChatAnswer::Decline => json!({"status":"denied"}),
             ChatAnswer::Text(_) | ChatAnswer::Selection(_) => {
+                let d = records::read(w, &path)?;
+                if d.metadata.get("allocation_request").is_some() {
+                    crate::grounding::AllocationPremise::verify(w, &d.metadata)?;
+                }
                 let (answer, selection, kind) = match input {
                     ChatAnswer::Text(text) => (text.to_owned(), Value::Null, "text"),
                     ChatAnswer::Selection(index) => {

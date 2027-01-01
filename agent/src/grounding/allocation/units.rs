@@ -189,12 +189,18 @@ pub(super) fn comparisons(units: &BTreeMap<usize, Binding>, values: &Value) -> V
     json!(out)
 }
 
-fn dimension(text: &str) -> Result<()> {
+fn measure() -> &'static regex::Regex {
     static UNIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)人日|\bPD\b|\bperson-days?\b").unwrap()
     });
+    &UNIT
+}
+pub(super) fn has_measure(text: &str) -> bool {
+    measure().is_match(text)
+}
+fn dimension(text: &str) -> Result<()> {
     let mut found = false;
-    for u in UNIT.find_iter(text) {
+    for u in measure().find_iter(text) {
         ensure!(
             text[..u.start()]
                 .trim_end()

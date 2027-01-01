@@ -3353,12 +3353,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
-            assert_eq!(packet.authoring_version, Some(9));
+            assert_eq!(packet.authoring_version, Some(10));
             let mut stale = packet.clone();
             stale.authoring_version = Some(2);
             assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v9"));
+            assert!(policy.contains("Document Authoring Standard v10"));
             server.abort();
         }
     }
@@ -5176,3 +5176,101 @@ async fn generated_heading_is_only_context_even_without_pending_questions() {
 
 #[path = "claim_lineage.rs"]
 mod claim_lineage;
+
+#[tokio::test]
+async fn capacity_confirmation_is_an_explicit_revision_bound_choice() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        for mode in ["ordinary", "escalate", "approve", "drift"] {
+            let (_dir, w) = fixture();
+            let people = "06_Delivery/People.md";
+            let original = w.read(people).unwrap().replace(
+                "\n\nLeave this",
+                "\n| Example | Dev | 1 | PROJECT-NEW | 0.75 | 4 | 0 | 1 | 0 |\n\nLeave this",
+            );
+            atomic_write(&w.path(people).unwrap(), original.as_bytes()).unwrap();
+            let target = "09_Operations/PLAN-CLASS.md";
+            let explicit = matches!(mode, "approve" | "drift");
+            let mut question = json!({"id":"q","header":"Pilot","question":"Use manual handling?","affected":[target]});
+            let mut answer = "Use manual handling for two courses.";
+            if explicit {
+                question["premise"] = json!("allocation_capacity");
+                question["question"] = json!("Confirm current inputs for nominal capacity?");
+                answer = "Use these inputs only for this calculation.";
+            }
+            let reply =
+                |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+            let done = || fixture_reply(&protocol, "done", vec![]);
+            let (url, q, _, server) = server(vec![
+                reply("ask_clarification", json!({"questions":[question]})),
+                done(),
+            ])
+            .await;
+            configure_chat(&w, url, &protocol);
+            let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+            let _ = json_chat(&w).arg("Plan a pilot").output().await.unwrap();
+            let id = store.sessions().unwrap()[0].0.clone();
+            let load = || store.load::<Session>(&id).unwrap();
+            let path = load().clarification_round[0].clone();
+            let note = w.read(&path).unwrap();
+            assert_eq!(note.contains("allocation_request"), explicit);
+            assert!(!note.contains("allocation_input_sha256"));
+            let _ = respond(
+                &w,
+                &id,
+                json!({"action":"text","question":path,"text":answer}),
+            )
+            .output()
+            .await
+            .unwrap();
+            let capture = chat_receipts(&load()).pop().unwrap()["answers"]["q"].clone();
+            let kind = if mode == "ordinary" {
+                "decision"
+            } else {
+                "allocation_capacity"
+            };
+            let decision = json!({"kind":kind,"scope":"Pilot","conclusion":answer,"answer_refs":[capture["answer_ref"]],"affected":[target]});
+            q.lock().unwrap().extend([
+                reply(
+                    "propose_decision",
+                    json!({"title":"Pilot","decisions":[decision],"unresolved":[]}),
+                ),
+                done(),
+            ]);
+            let _ = json_chat(&w)
+                .args(["--session", &id, "Publish"])
+                .output()
+                .await
+                .unwrap();
+            if mode != "escalate" {
+                let preview = load().confirmation_text().unwrap().to_owned();
+                assert_eq!(preview.contains("Input revision:"), explicit);
+                if explicit {
+                    assert!(preview.contains("0.75") && preview.contains(target));
+                }
+                if mode == "drift" {
+                    atomic_write(
+                        &w.path(people).unwrap(),
+                        original.replace("0.75", "0.50").as_bytes(),
+                    )
+                    .unwrap();
+                }
+                let _ = respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap();
+            }
+            let result = chat_receipts(&load()).pop().unwrap();
+            if matches!(mode, "drift" | "escalate") {
+                assert_eq!(result["status"], "rejected", "{result}");
+                assert_eq!(w.read(&path).unwrap(), note);
+            } else {
+                assert_eq!(result["status"], "published", "{result}");
+                let asset = w
+                    .read(result["document"]["path"].as_str().unwrap())
+                    .unwrap();
+                assert_eq!(asset.contains("<!-- allocation_capacity/v1:"), explicit);
+            }
+            server.abort()
+        }
+    }
+}

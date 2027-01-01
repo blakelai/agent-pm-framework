@@ -52,7 +52,14 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 9;
+pub(crate) const STANDARD_VERSION: u8 = 10;
+fn v9() -> &'static Frozen {
+    static V9: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v9.md").into(),
+        ..v8().clone()
+    });
+    &V9
+}
 fn v8() -> &'static Frozen {
     static V8: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v8.md").into(),
@@ -106,6 +113,7 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
         6 => v6(),
         7 => v7(),
         8 => v8(),
+        9 => v9(),
         _ => return false,
     };
     let previous = standard(&frozen.standard, meta);
@@ -161,6 +169,7 @@ impl Packet {
             (Contract::DocumentV2, Some(6), _) => Some(v6()),
             (Contract::DocumentV2, Some(7), _) => Some(v7()),
             (Contract::DocumentV2, Some(8), _) => Some(v8()),
+            (Contract::DocumentV2, Some(9), _) => Some(v9()),
             _ => None,
         }
     }
@@ -387,6 +396,23 @@ mod tests {
             let prior = hash(standard(&v4().standard, &meta).as_bytes());
             assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
             assert!(!reusable_policy(4, "changed", &meta));
+        }
+    }
+
+    #[test]
+    fn frozen_v9_keeps_design_receipts_but_requires_plan_reassessment() {
+        assert_eq!(
+            hash(v9().standard.as_bytes()),
+            "667b8e080e75baf6996bb432ddec1fb6283de9089bb68a47b8a9822b48e9da82"
+        );
+        for kind in ["brd", "testcase", "delivery_plan", "plan"] {
+            let meta = json!({"type":kind});
+            let prior = hash(standard(&v9().standard, &meta).as_bytes());
+            assert_ne!(prior, current_standard(&meta));
+            assert_eq!(
+                reusable_policy(9, &prior, &meta),
+                matches!(kind, "brd" | "testcase")
+            );
         }
     }
 

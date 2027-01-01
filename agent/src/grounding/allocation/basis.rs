@@ -30,7 +30,7 @@ fn demand(ns: &[f64], ranges: &[[f64; 2]]) -> bool {
 }
 
 impl Packet {
-    // Only a verified Question carrying a captured input revision can
+    // Only an approved allocation section for the current target can
     // participate in a settings grant. Other decisions retain their own
     // impact and adoption, never the calculation's confirmation scope.
     fn input_grants(&self) -> BTreeMap<String, String> {
@@ -42,10 +42,12 @@ impl Packet {
                     .iter()
                     .find(|s| s.path == *path && s.sha256 == answer.question_sha256)?;
                 let (meta, _) = parse_note(&source.content).ok()?;
-                Some((
-                    answer.question_id.clone(),
-                    meta["allocation_input_sha256"].as_str()?.to_owned(),
-                ))
+                let revision = if self.authoring_version == Some(9) {
+                    meta["allocation_input_sha256"].as_str()?.to_owned()
+                } else {
+                    grant::AllocationPremise::approved(self, &meta, answer)?
+                };
+                Some((answer.question_id.clone(), revision))
             })
             .collect()
     }
@@ -88,6 +90,21 @@ impl Packet {
         if matches!(ns.as_slice(),[lo,hi,_,_,_] if lo<=hi && ranges.iter().any(|[a,b]|equal(*lo,*a)&&equal(*hi,*b)))
         {
             return Basis::Comparison;
+        }
+        // A numerical business decision can stand on its own verified
+        // conclusion. It cannot supply a person-day calculation.
+        if self.authoring_version == Some(STANDARD_VERSION)
+            && !applies
+            && !units::has_measure(&unit.text)
+            && a.evidence.iter().any(|e| {
+                self.claim_decision(e)
+                    .is_some_and(|d| a.applies_decisions.iter().any(|id| d["id"] == *id))
+                    && ns
+                        .iter()
+                        .all(|v| amounts(&e.quote).any(|(_, n)| equal(*v, n)))
+            })
+        {
+            return Basis::Independent;
         }
         if applies || settings {
             return Basis::Allocation;
@@ -163,7 +180,7 @@ impl Packet {
         allocation: Option<&Allocation>,
         a: &Assessment,
     ) -> Result<Option<Value>> {
-        if self.authoring_version != Some(STANDARD_VERSION) {
+        if !matches!(self.authoring_version, Some(9 | STANDARD_VERSION)) {
             return self.historical_units(allocation, a);
         }
         if a.classification != Classification::Supported
@@ -182,7 +199,8 @@ impl Packet {
         let basis = self.basis(unit, a, &ranges, !grants.is_empty());
         // Bind the grant even if the author omitted every calculation input.
         // A qualitative choice grounded in the settings is also revision-bound.
-        if matches!(basis, Basis::Allocation | Basis::Comparison)
+        if self.authoring_version == Some(STANDARD_VERSION)
+            || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()
                 .any(|e| matches!(e.path.as_str(), PEOPLE | PLANNING))
@@ -227,7 +245,7 @@ mod tests {
           "authoring_version":STANDARD_VERSION,"document_language":"en","path":"plan.md",
           "candidate":candidate,"candidate_sha256":hash(candidate.as_bytes()),"units":review_units(candidate).unwrap(),
           "planning_revision":"current",
-          "sources":[{"path":"question","sha256":"q","content":"---\nallocation_input_sha256: prior\n---\n"}],
+          "sources":[{"path":"question","sha256":"q","content":"---\nallocation_request: {kind: allocation_capacity, revision: prior}\naffected_paths: [plan.md]\n---\n"},{"path":"decision","sha256":"a","content":"<!-- allocation_capacity/v1:Q:prior -->\n### Q\n<!-- decision:Q -->\nuse current assumptions\n<!-- end:Q -->\n"}],
           "resolved_answers":{"question":{"question_sha256":"q","question_id":"Q","answer_sha256":"a","answer_path":"decision","locator":"l"}}
         })).unwrap();
         let a = Assessment {
@@ -250,6 +268,33 @@ mod tests {
                 .to_string()
                 .contains("input revision")
         );
+        let mut generic = packet.clone();
+        generic.sources[0].content = "---\nallocation_input_sha256: prior\n---\n".into();
+        assert!(generic.input_grants().is_empty());
+        // A generic business decision only supports its own operational
+        // quantities. It cannot stand in for the People and Planning inputs.
+        generic.sources[1].content =
+            "### Q\n<!-- decision:Q -->\nHandle 2 courses manually.\n<!-- end:Q -->\n".into();
+        let mut business = a.clone();
+        let edge = &mut business.evidence[0];
+        edge.start_line = Some(3);
+        edge.end_line = Some(3);
+        edge.quote = "Handle 2 courses manually.".into();
+        generic.units[0].text = edge.quote.clone();
+        assert!(generic.calculation(None, &business).unwrap().is_none());
+        for text in [
+            "Handle 3 courses manually.",
+            "Handle 2 courses manually. Allow 2 PD.",
+        ] {
+            generic.units[0].text = text.into();
+            assert!(generic.calculation(None, &business).is_err());
+        }
+        let mut pending = packet.clone();
+        pending.path = "another-plan.md".into();
+        assert!(pending.input_grants().is_empty());
+        pending.path = packet.path.clone();
+        pending.sources[1].content.clear();
+        assert!(pending.input_grants().is_empty());
         packet.planning_revision = Some("prior".into());
         let error = packet.calculation(None, &a).unwrap_err().to_string();
         assert!(error.contains(PEOPLE) && error.contains(PLANNING));

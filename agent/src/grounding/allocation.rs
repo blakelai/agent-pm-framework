@@ -2,6 +2,7 @@
 //! report, setting label or user approval of unrelated scope cannot supply it.
 mod basis;
 mod frozen;
+pub(crate) mod grant;
 mod units;
 mod v8;
 use super::*;
@@ -25,6 +26,15 @@ fn input_digest(project: &str, people: &str, planning: &str) -> String {
 const RULE: &str = "- Capacity equals `(FTE * Workdays - Absence) * Focus * (1 - Reserve)`. Absence is allocated person-days. Count each allowance once.";
 const FORMULA: &str = "(FTE * Workdays - Absence) * Focus * (1 - Reserve)";
 
+fn formula_line(text: &str, legacy_v6: bool) -> Option<usize> {
+    let mut rules = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(FORMULA));
+    let (index, line) = rules.next()?;
+    (rules.next().is_none() && (legacy_v6 || line.trim() == RULE)).then_some(index + 1)
+}
+
 pub(crate) struct Allocation {
     pub data: Value,
     units: BTreeMap<usize, units::Binding>,
@@ -45,8 +55,10 @@ impl Allocation {
 }
 impl Packet {
     pub(crate) fn allocation(&self, m: &Value) -> Option<Allocation> {
-        if !matches!(self.authoring_version, Some(6 | 7 | 8 | STANDARD_VERSION))
-            || !matches!(m["type"].as_str(), Some("plan" | "delivery_plan"))
+        if !matches!(
+            self.authoring_version,
+            Some(6 | 7 | 8 | 9 | STANDARD_VERSION)
+        ) || !matches!(m["type"].as_str(), Some("plan" | "delivery_plan"))
             || m.get("capacity_source").is_some()
             || m.get("forecast_version").is_some()
         {
@@ -69,38 +81,25 @@ impl Packet {
                 .iter()
                 .any(|[a, b]| *a <= line && line <= *b)
         };
-        let mut formulas = f
-            .content
-            .lines()
-            .enumerate()
-            .filter_map(|(n, l)| l.contains(FORMULA).then_some(n + 1));
-        let formula = formulas.next()?;
-        if matches!(self.authoring_version, Some(7 | 8 | STANDARD_VERSION))
-            && f.content.lines().nth(formula - 1)?.trim() != RULE
-        {
-            return None;
-        }
-        if formulas.next().is_some()
-            || !eligible(j, formula)
-            || people.iter().any(|n| !eligible(i, *n))
-        {
+        let formula = formula_line(&f.content, self.authoring_version == Some(6))?;
+        if !eligible(j, formula) || people.iter().any(|n| !eligible(i, *n)) {
             return None;
         }
         let mut data = json!({"calculation":"allocation_capacity","unit":"person_days","formula":FORMULA,"values":values,
             "people":{"path":PEOPLE,"sha256":p.sha256,"lines":people},
             "planning":{"path":PLANNING,"sha256":f.sha256,"line":formula},
             "project_sha256":project.sha256,"authority":"scenario_only_without_independent_confirmation"});
-        if matches!(self.authoring_version, Some(7 | 8 | STANDARD_VERSION)) {
+        if matches!(self.authoring_version, Some(7 | 8 | 9 | STANDARD_VERSION)) {
             data["input_sha256"] = json!(input_digest(&project.sha256, &p.sha256, &f.sha256));
         }
-        let units = if matches!(self.authoring_version, Some(8 | STANDARD_VERSION)) {
+        let units = if matches!(self.authoring_version, Some(8 | 9 | STANDARD_VERSION)) {
             let units = units::bind(self, &data["values"]);
             data["units"] = json!(units.values().collect::<Vec<_>>());
             units
         } else {
             BTreeMap::new()
         };
-        if self.authoring_version == Some(STANDARD_VERSION) {
+        if matches!(self.authoring_version, Some(9 | STANDARD_VERSION)) {
             data["formula_version"] = json!("allocation_capacity/v1");
             data["balance_convention"] = json!(
                 "capacity minus demand in person_days. Positive is surplus, negative is shortfall."

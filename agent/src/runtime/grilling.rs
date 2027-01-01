@@ -17,6 +17,8 @@ pub(super) struct Reply {
     binding: ReplyBinding,
     decision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    allocation: Option<crate::grounding::AllocationPremise>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     partial: Option<PartialDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     estimate: Option<estimate::Estimate>,
@@ -726,6 +728,7 @@ impl Session {
                 question_hash,
                 binding,
                 decision: None,
+                allocation: None,
                 partial: None,
                 estimate: None,
                 ranges: None,
@@ -1030,6 +1033,20 @@ impl Session {
         Ok(())
     }
 
+    pub(super) fn stage_allocation(
+        &mut self,
+        w: &Workspace,
+        path: &str,
+        text: &str,
+        grant: crate::grounding::AllocationPremise,
+    ) -> Result<()> {
+        ensure!(
+            self.stage_decision(w, path, text)?,
+            "No current allocation reply"
+        );
+        self.phase.replies.get_mut(path).unwrap().allocation = Some(grant);
+        Ok(())
+    }
     pub(crate) fn stage_decision(
         &mut self,
         w: &Workspace,
@@ -1057,6 +1074,7 @@ impl Session {
         r.remaining = None;
         r.estimate = None;
         r.expected_target = None;
+        r.allocation = None;
         r.decision = Some(decision.trim().into());
         Ok(true)
     }
@@ -1525,7 +1543,7 @@ impl Session {
         // single conclusion draws on both full and partial replies.
         let mut summaries = BTreeMap::new();
         let mut summary = |id: &str, decision: &str, reply: &Reply| {
-            if self.is_chat() && reply.expected_target.is_none() {
+            if self.is_chat() && reply.expected_target.is_none() && reply.allocation.is_none() {
                 if let Some(first) = summaries.get(decision) {
                     return format!("<!-- consolidated:{first} -->");
                 }
@@ -1696,6 +1714,9 @@ impl Session {
                         !decision.contains("<!-- decision:") && !decision.contains("<!-- end:"),
                         "Invalid decision section marker"
                     );
+                    if let Some(grant) = &reply.allocation {
+                        decisions += &grant.publication(w, &d.metadata, id, &mut pins)?;
+                    }
                     let body = summary(id, decision, reply);
                     decisions += &section;
                     decisions += &format!("<!-- decision:{id} -->\n{body}\n<!-- end:{id} -->\n\n");

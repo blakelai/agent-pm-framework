@@ -1,6 +1,6 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
 mod allocation;
-pub(crate) use allocation::snapshot as allocation_snapshot;
+pub(crate) use allocation::grant::AllocationPremise;
 mod document;
 pub mod package_forecast;
 mod protocol;
@@ -2960,7 +2960,7 @@ fn check_decoded(
     {
         if matches!(
             packet.authoring_version,
-            Some(5 | 6 | 7 | 8 | STANDARD_VERSION)
+            Some(5 | 6 | 7 | 8 | 9 | STANDARD_VERSION)
         ) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
@@ -3267,17 +3267,18 @@ fn check_decoded(
                 // Defer this contract error until all other checks have run.
                 // A rejected review is never evidence. Keep its actionable findings
                 // even if another unit also needs a corrected allocation proof.
-                let calculated = if matches!(packet.authoring_version, Some(8 | STANDARD_VERSION))
-                    && !matches!(review.decision, Decision::Supported)
-                {
-                    allocation
-                        .as_ref()
-                        .is_some_and(|c| c.cited(&assessment.evidence))
-                } else {
-                    packet
-                        .calculation(allocation.as_ref(), assessment)?
-                        .is_some()
-                };
+                let calculated =
+                    if matches!(packet.authoring_version, Some(8 | 9 | STANDARD_VERSION))
+                        && !matches!(review.decision, Decision::Supported)
+                    {
+                        allocation
+                            .as_ref()
+                            .is_some_and(|c| c.cited(&assessment.evidence))
+                    } else {
+                        packet
+                            .calculation(allocation.as_ref(), assessment)?
+                            .is_some()
+                    };
                 if !calculated
                     && standalone
                     && packet.partial_line.is_some()
@@ -3296,7 +3297,7 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | 6 | 7 | 8 | STANDARD_VERSION) => {
+                        Some(5 | 6 | 7 | 8 | 9 | STANDARD_VERSION) => {
                             crate::claims::eligible(packet, assessment.unit_id, e)
                                 || packet.original_quote(e)
                                 || packet.authoring_version == Some(6)

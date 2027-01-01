@@ -168,11 +168,11 @@ impl State {
             &["label", "description"],
         );
         let question = object(
-            json!({"id":text(),"header":text(),"question":text(),"options":list(option),"affected":list(text())}),
+            json!({"id":text(),"header":text(),"question":text(),"premise":{"enum":["allocation_capacity"]},"options":list(option),"affected":list(text())}),
             &["id", "header", "question"],
         );
         let decision = object(
-            json!({"kind":{"enum":["decision","estimate"]},"scope":text(),"conclusion":text(),"answer_refs":list(text()),"affected":list(text()),"expected_days":{"type":"number","exclusiveMinimum":0}}),
+            json!({"kind":{"enum":["decision","estimate","allocation_capacity"]},"scope":text(),"conclusion":text(),"answer_refs":list(text()),"affected":list(text()),"expected_days":{"type":"number","exclusiveMinimum":0}}),
             &["kind", "scope", "conclusion", "answer_refs", "affected"],
         );
         let remainder = object(
