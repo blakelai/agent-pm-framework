@@ -190,3 +190,11 @@ For conditional planning, cite current settings and label them as assumptions. A
 ```
 
 The program displays the exact inputs in the Question and approval preview. Publish only with operator approval. Keep business choices in separate decision entries, even in the same proposal. A changed input invalidates that premise. A user can defer it and continue with an evidenced scenario. See the [allocation authority rules](Document-Lifecycle-and-Validation.md#explicit-allocation-authority-standard-v10).
+
+## Handoff and reported progress
+
+Keep one session-owned instruction history, advisory checklist and operation ledger. Only actual input and steering append user intent. A step may declare outputs as exact Vault paths. For example, a step can be {"id":"spec","description":"Draft the specification","outputs":["04_Requirements/PRD-BOOK.md"],"status":"completed"}. The description and reported status are the author's plan. Reordering, adding work or switching focus cannot rewrite instructions, waive an outcome, confirm a decision or authorize a new scope.
+
+At every author request and at handoff, project saved document versions from completed local operations. Recheck bytes, claim receipts, dependencies and unknown units against the live Vault. Label readiness as the recorded state at save. Keep the latest save per path. Include up to 32 entries, prioritizing expected outputs. The checklist cannot create a receipt. A missing output means no matching save in this session, even if another session wrote a file. Unavailable history cannot establish completeness.
+
+The same verified decision rows distinguish awaiting an answer, deferred, declined, captured, held, published, pending adoption, reflected and stale. Silence supplies no answer. After a reply or on resumption review unasked exceptions as well as known questions. Continue safe independent work. Ask a material outstanding choice using ask_clarification or report the remaining gap explicitly. No requirement to manufacture questions, set a checklist, parse task syntax or spend another turn. The check describes the whole session and may include unrelated gaps. The author judges relevance against current user scope. The terminal status indicates turn completion only. No automatic business acceptance, semantic interpretation of final prose, inferred permission or workflow scheduler.

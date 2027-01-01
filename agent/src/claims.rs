@@ -184,6 +184,14 @@ fn resolve(
     seen.remove(path);
     Ok((r, p))
 }
+pub(crate) fn handoff(w: &Workspace, path: &str, sha: &str) -> Value {
+    match resolve(w, path, sha, &mut BTreeSet::new()) {
+        Ok((_, p)) => {
+            json!({"state":"current","unknown_count":p.claims.iter().filter(|c|c.classification==Classification::Unknown).count()})
+        }
+        Err(_) => json!({"state":"review_required"}),
+    }
+}
 pub(crate) fn report(w: &Workspace, path: &str, sha: &str, first: usize, last: usize) -> Value {
     match prior(w, path) {
         Ok(None) => {

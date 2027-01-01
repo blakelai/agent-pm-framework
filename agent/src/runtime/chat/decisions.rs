@@ -67,6 +67,21 @@ impl State {
         w: &Workspace,
         wire: &mut [Value],
     ) -> Result<String> {
+        let mut rows = self.decision_rows(session, w)?;
+        let handoff = session.handoff_from(w, &rows);
+        let mut task = handoff
+            .map(|v| format!("\nHandoff checks (session receipts only)\n{v}\n"))
+            .unwrap_or_default();
+        Self::project_answers(wire, &mut rows);
+        if !rows.is_empty() {
+            task.push_str(&format!(
+                "\nCurrent session decisions (data)\n{}\n",
+                serde_json::to_string(&rows)?
+            ));
+        }
+        Ok(task)
+    }
+    pub(super) fn decision_rows(&self, session: &Session, w: &Workspace) -> Result<Vec<Value>> {
         let receipts = session.display_receipts(w)?;
         let mut rows = Vec::new();
         for q in &session.questions {
@@ -83,15 +98,7 @@ impl State {
                 .unwrap_or_else(|| json!({"path":q.path,"state":"stale_or_changed"}));
             rows.push(row);
         }
-        // A missing row (including on a fork) grants no history visibility.
-        Self::project_answers(wire, &mut rows);
-        if rows.is_empty() {
-            return Ok(String::new());
-        }
-        Ok(format!(
-            "\nCurrent session decisions (data)\n{}\n",
-            serde_json::to_string(&rows)?
-        ))
+        Ok(rows)
     }
 
     fn decision_row(

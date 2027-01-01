@@ -180,7 +180,7 @@ impl State {
             &["question_ref", "scope"],
         );
         let step = object(
-            json!({"id":text(),"description":text(),"status":{"enum":["pending","in_progress","completed"]}}),
+            json!({"id":text(),"description":text(),"outputs":list(text()),"status":{"enum":["pending","in_progress","completed"]}}),
             &["id", "description", "status"],
         );
         let citation = object(

@@ -70,7 +70,7 @@ async fn ordinary_chat_contract_survives_reopen() {
                     0,
                     "p",
                     "update_plan",
-                    json!({"steps":[{"id":"s","description":"inspect now","status":"pending"}]}),
+                    json!({"steps":[{"id":"s","description":"inspect now","status":"completed","outputs":["04_Requirements/PRD-GROUND.md"]}]}),
                 )],
             ),
             fixture_reply(&protocol, "planned", vec![]),
@@ -141,7 +141,24 @@ async fn ordinary_chat_contract_survives_reopen() {
                 ]
             );
         }
-        assert!(instructions(&requests[3]).contains("inspect now"));
+        let final_context = instructions(&requests[3]);
+        for marker in [
+            "inspect now",
+            "Deliverables: BRD. What does that mean?",
+            "what next?",
+            "missing_outputs",
+            "not_assessed",
+        ] {
+            assert!(final_context.contains(marker), "{marker}");
+        }
+        let session: Session = store.load(&id).unwrap();
+        let handoff = session.handoff(&w).unwrap();
+        assert_eq!(handoff["check"], "gaps");
+        assert_eq!(
+            handoff["missing_outputs"],
+            json!(["04_Requirements/PRD-GROUND.md"])
+        );
+        assert_eq!(handoff["user_instruction_count"], 3);
     }
 }
 
@@ -5045,7 +5062,13 @@ async fn native_document_submission_uses_review_and_receipt() {
             "{current}"
         );
         let source = w.read(src).unwrap();
+        let check = || store.load::<Session>(&id).unwrap().handoff(&w).unwrap();
+        assert_eq!(check()["documents"][path]["proof"]["state"], "current");
         atomic_write(&w.path(src).unwrap(), b"Edited source").unwrap();
+        assert_eq!(
+            check()["documents"][path]["proof"]["state"],
+            "review_required"
+        );
         assert_eq!(
             output(inspect().await.unwrap())["claim_store"]["state"],
             "review_required"

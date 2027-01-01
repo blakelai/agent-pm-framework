@@ -5,6 +5,7 @@ pub(super) mod contract;
 mod decisions;
 mod discovery;
 mod draft;
+mod handoff;
 mod interaction;
 mod methods;
 pub(super) use methods::Selection;

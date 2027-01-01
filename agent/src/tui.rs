@@ -983,6 +983,7 @@ fn show_continuation(workspace: &Workspace, app: &mut App) {
     let Some(session) = &app.session else { return };
     let status = app.status.clone();
     let mut hint = None;
+    let handoff = session.handoff_summary(workspace);
     let summary = match session.continuation_and_receipts(workspace) {
         Ok((result, receipts)) => {
             if let Some(warning) = session.receipt_warning(workspace, &receipts) {
@@ -1002,6 +1003,9 @@ fn show_continuation(workspace: &Workspace, app: &mut App) {
         for line in summary.lines() {
             app.notice(line);
         }
+    }
+    if let Some(check) = handoff {
+        app.notice(&check);
     }
     if let Some(hint) = hint {
         app.notice(hint);

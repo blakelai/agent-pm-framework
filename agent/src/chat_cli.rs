@@ -666,6 +666,9 @@ fn print_session(workspace: &Workspace, session: &Session) -> Result<()> {
         msg!(fmt chat_cli.session_state_resume_pm_agent_vault),
         session.id, session.status, session.id
     );
+    if let Some(check) = session.handoff_summary(workspace) {
+        eprintln!("{check}");
+    }
     let (continuation, receipts) = session.continuation_and_receipts(workspace)?;
     if let Some(warning) = session.receipt_warning(workspace, &receipts) {
         eprintln!("{warning}");
