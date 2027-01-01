@@ -8,6 +8,13 @@ fn unavailable<'a>(text: &'a str, offered: &BTreeSet<&str>) -> Option<&'a str> {
     static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)\b(?:call|invoke|run tool|use tool|retry with|via tool)\s+[`']?([a-z][a-z0-9_]*)\b").unwrap()
     });
+    // Plain "use X" can name a field. Match explicit tool syntax and invocations.
+    static USE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:use|run|try)\s+(?:the\s+)?[`']?([a-z][a-z0-9_]*)[`']?(?:\s*\(|\s+tool\b)",
+        )
+        .unwrap()
+    });
     static FUNCTIONS: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
         tools::specs()
             .into_iter()
@@ -29,7 +36,12 @@ fn unavailable<'a>(text: &'a str, offered: &BTreeSet<&str>) -> Option<&'a str> {
     });
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .filter(|w| w.contains('_') && FUNCTIONS.contains(*w))
-        .chain(CALL.captures_iter(text).map(|c| c.get(1).unwrap().as_str()))
+        .chain(
+            [&*CALL, &*USE]
+                .into_iter()
+                .flat_map(|re| re.captures_iter(text))
+                .map(|c| c.get(1).unwrap().as_str()),
+        )
         .find(|w| !offered.contains(w))
 }
 fn specs(req: &Value) -> impl Iterator<Item = &Value> {
@@ -71,9 +83,15 @@ pub(super) fn check(req: &Value) {
                 continue;
             };
             if let Ok(result) = serde_json::from_str::<Value>(output)
-                && result["status"] == "rejected"
+                && matches!(result["status"].as_str(), Some("rejected" | "failed"))
             {
-                for f in result["findings"].as_array().unwrap() {
+                // Semantic findings repeat reviewer prose and candidate claims.
+                let diagnostics = result["findings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|_| result.get("review").is_none());
+                for f in std::iter::once(&result).chain(diagnostics) {
                     for key in ["error", "reason", "repair"] {
                         if let Some(s) = f[key].as_str() {
                             verify(s)
@@ -99,6 +117,8 @@ fn instructions_are_scoped_to_the_recipient() {
             "resolve_clarification",
         ),
         ("Call phantom_tool now", "phantom_tool"),
+        ("Use the `future_lookup` tool", "future_lookup"),
+        ("Try missing_lookup(path)", "missing_lookup"),
         ("Invoke submit_grounding_review", "submit_grounding_review"),
     ] {
         assert_eq!(unavailable(text, &author), Some(name));
@@ -124,6 +144,25 @@ fn dangling_tool_in_rendered_recovery_is_detected() {
     check(
         &json!({"tools":[{"name":"read"}],"instructions":"Inspect the source.",
         "input":[{"type":"function_call_output","output":error.to_string()}]}),
+    );
+}
+
+#[test]
+#[should_panic(expected = "tool guidance")]
+fn failed_top_level_reason_is_checked() {
+    let error = json!({"status":"failed","reason":"Use the future_lookup tool"});
+    check(&json!({"tools":[{"function":{"name":"read"}}],"messages":[
+        {"role":"system","content":"Inspect the source."},
+        {"role":"tool","content":error.to_string()}]}));
+}
+
+#[test]
+fn reviewer_quotations_are_not_recovery_instructions() {
+    let verdict = json!({"status":"rejected","review":"revise_draft",
+        "findings":[{"reason":"The claim 'Call read_document' is unsupported."}]});
+    check(
+        &json!({"tools":[{"name":"read"}],"instructions":"Inspect the source.",
+        "input":[{"type":"function_call_output","output":verdict.to_string()}]}),
     );
 }
 
@@ -304,9 +343,12 @@ async fn archive_repair_points_to_readable_extraction() {
         let content=note(json!({"id":"BRD-ARCHIVE","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Archive","evidence":["EVD-DOC"]}),"# Archive").unwrap();
         let reply = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
         let done = || fixture_reply(&protocol, "Done", vec![]);
+        let write = |citations: Value| json!({"target":target,"base_ref":null,"content":content,"citations":citations});
         let (url,q,wire,server)=server(vec![
+            reply("wrong","write_draft",write(json!([{"evidence_ref":"EVD-DOC"}]))),
+            reply("record","read",json!({"target":"EVD-DOC"})),
             reply("source","search",json!({"query":"","scope":"source","filters":{"source_id":text.rsplit('/').next().unwrap().trim_end_matches(".md")}})),
-            reply("missing","write_draft",json!({"target":target,"base_ref":null,"content":content,"citations":[]})),done()
+            reply("missing","write_draft",write(json!([]))),done()
         ]).await;
         configure_chat(&w, url, &protocol);
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
@@ -319,13 +361,22 @@ async fn archive_repair_points_to_readable_extraction() {
         let id = store.sessions().unwrap()[0].0.clone();
         let load = || chat_receipts(&store.load::<Session>(&id).unwrap());
         let r = load();
-        assert_eq!(r[0]["status"], "ok");
-        assert!(r[0].get("next_step").is_none());
-        let f = &r[1]["findings"][0];
+        assert_eq!(r[2]["status"], "ok");
+        assert!(r[2].get("next_step").is_none());
+        let error = r[0]["findings"][0]["reason"].as_str().unwrap();
+        assert!(error.contains("evidence_ref"));
+        assert!(r[1]["source_ref"].is_string());
+
+        let f = &r[3]["findings"][0];
         assert_eq!(f["archive_evidence"][0]["original"]["path"], binary);
         let extraction = &f["archive_evidence"][0]["extraction"];
         assert_eq!(extraction["path"], text);
-        assert!(f["error"].as_str().unwrap().contains("extraction"));
+        let shared = f["error"].as_str().unwrap();
+        assert!(shared.contains("extraction"));
+        assert!(error.ends_with(shared));
+        assert!(
+            error.contains("binary pin") && !error.contains("both the record and its original")
+        );
         assert!(
             !f.to_string()
                 .contains("cite the verified binary pin directly")
@@ -339,8 +390,29 @@ async fn archive_repair_points_to_readable_extraction() {
             .await
             .unwrap();
         let r = load();
-        assert_eq!(r[2]["document"]["path"], text, "{:?}", r[2]);
-        assert!(r[2]["source_ref"].is_string());
+        assert_eq!(r[4]["document"]["path"], text, "{:?}", r[4]);
+        let citations=[&r[1],&r[4]].map(|v| json!({"source_ref":v["source_ref"],"start_line":v["range"]["start_line"],"end_line":v["range"]["end_line"]}));
+        q.lock().unwrap().extend([
+            reply("cited", "write_draft", write(json!(citations))),
+            done(),
+        ]);
+        let out = json_chat(&w)
+            .args(["--session", &id, "Check the readable citations"])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let r = load();
+        assert_eq!(r[5]["status"], "rejected", "{:?}", r[5]);
+        let missing = &r[5]["findings"][0]["missing_citations"];
+        assert_eq!(missing, &json!([f["archive_evidence"][0]["original"]]));
+        assert_eq!(r[5]["findings"][0]["error"], shared);
+        assert!(
+            wire.lock()
+                .unwrap()
+                .iter()
+                .any(|req| req.to_string().contains("Unknown evidence_ref"))
+        );
         assert!(w.read(target).is_err());
         for request in wire.lock().unwrap().iter() {
             check(request);

@@ -1,4 +1,12 @@
 use super::*;
+
+fn evidence_guidance() -> String {
+    format!(
+        include_str!("../../../resources/prompts/task/missing-citations.md"),
+        read = contract::READ
+    )
+}
+
 impl Session {
     pub(in crate::runtime) fn draft_args(&self, w: &Workspace, wire: &Value) -> Result<Value> {
         let Some(chat) = &self.chat else {
@@ -64,7 +72,7 @@ impl Session {
                     if decision {
                         format!("Unknown decision_ref. Call {read} on the full published Question and copy its current decision_ref.")
                     } else {
-                        format!("Unknown evidence_ref. Call {read} on the parent and copy evidence_ref from a supported claim. For an EVD ID, use it as the target and cite source_ref with start_line and end_line for both the record and its original.")
+                        format!("Unknown evidence_ref. Call {read} on the parent and copy evidence_ref from a supported claim. An EVD ID is a read target, not a claim handle. {}", evidence_guidance())
                     }
                 })?;
                 for (source, digest, first, last) in h.expand(w, &path, &meta, decision)? {
@@ -107,10 +115,7 @@ impl Execution<'_> {
         let path = tools::string(&args, "path")?;
         let (meta, _) = parse_note(tools::string(&args, "content")?)?;
         if let Some(mut feedback) = source_refs::missing_evidence(w, &args, &meta, None)? {
-            feedback["error"] = json!(format!(
-                include_str!("../../../resources/prompts/task/missing-citations.md"),
-                read = contract::READ
-            ));
+            feedback["error"] = json!(evidence_guidance());
             return Ok(Some(json!({"status":"rejected","findings":[feedback]})));
         }
         let identity = (
