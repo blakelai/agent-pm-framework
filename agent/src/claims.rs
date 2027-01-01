@@ -690,7 +690,7 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
 pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
     if !matches!(
         p.authoring_version,
-        Some(4 | 5 | 6 | crate::grounding::STANDARD_VERSION)
+        Some(4 | 5 | 6 | 7 | crate::grounding::STANDARD_VERSION)
     ) {
         return false;
     }

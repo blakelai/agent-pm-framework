@@ -262,7 +262,12 @@ impl Execution<'_> {
                             r.outcome == Some(grounding::ReviewOutcome::InvalidResponse)
                                 && r.response.is_some()
                         });
-                        let diagnostic=chain.last().and_then(|r|r.error.as_deref()).filter(|e|invalid&&e.contains("Supported candidate unit")).map(|e|json!({"code":"independent_support","field":"assessments","reason":e,"repair":"Read the original or select an eligible current claim for this unit."}));
+                        let diagnostic=chain.last().and_then(|r|r.error.as_deref()).filter(|_|invalid).and_then(|e|{
+                            if let Some((_,detail))=e.split_once("Allocation unit "){
+                                return Some(json!({"code":"allocation_proof","field":"assessments","reason":format!("Allocation unit {detail}"),"repair":"Name the exact People role, use the native period values and total, and cite every People input row plus the Planning formula on this unit. Comparisons also require the demand source."}));
+                            }
+                            e.contains("Supported candidate unit").then(||json!({"code":"independent_support","field":"assessments","reason":e,"repair":"Read the original or select an eligible current claim for this unit."}))
+                        });
                         return Ok(Some(
                             json!({"findings":diagnostic.into_iter().collect::<Vec<_>>(),"status":if invalid {"rejected"} else {"failed"},"outcome":"not_applied","code":"review_failed","reason":format!("{e:#}"),"target":path,"candidate_sha256":packet.candidate_sha256,"attempts":chain.len()}),
                         ));

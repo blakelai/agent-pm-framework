@@ -2954,7 +2954,7 @@ fn check_decoded(
         && policy == Interpretation::Current
         && matches!(review.decision, Decision::Supported)
     {
-        if matches!(packet.authoring_version, Some(5 | 6 | STANDARD_VERSION)) {
+        if matches!(packet.authoring_version, Some(5 | 6 | 7 | STANDARD_VERSION)) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
             test_design::check_save(packet, &metadata, &review.assessments)?;
@@ -3258,9 +3258,19 @@ fn check_decoded(
                     continue;
                 }
                 // Defer this contract error until all other checks have run.
-                let calculated = packet
-                    .calculation(allocation.as_ref(), assessment)?
-                    .is_some();
+                // A rejected review is never evidence. Keep its actionable findings
+                // even if another unit also needs a corrected allocation proof.
+                let calculated = if packet.authoring_version == Some(STANDARD_VERSION)
+                    && !matches!(review.decision, Decision::Supported)
+                {
+                    allocation
+                        .as_ref()
+                        .is_some_and(|c| c.cited(&assessment.evidence))
+                } else {
+                    packet
+                        .calculation(allocation.as_ref(), assessment)?
+                        .is_some()
+                };
                 if !calculated
                     && standalone
                     && packet.partial_line.is_some()
@@ -3279,7 +3289,7 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | 6 | STANDARD_VERSION) => {
+                        Some(5 | 6 | 7 | STANDARD_VERSION) => {
                             crate::claims::eligible(packet, assessment.unit_id, e)
                                 || packet.original_quote(e)
                                 || packet.authoring_version == Some(6)

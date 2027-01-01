@@ -52,7 +52,14 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 7;
+pub(crate) const STANDARD_VERSION: u8 = 8;
+fn v7() -> &'static Frozen {
+    static V7: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v7.md").into(),
+        ..v6().clone()
+    });
+    &V7
+}
 fn v6() -> &'static Frozen {
     static V6: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v6.md").into(),
@@ -84,8 +91,10 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
         return current_standard(meta) == digest;
     }
     // v6 design receipts also need live original-span verification in claims::resolve.
-    if version == 6 && !matches!(meta["type"].as_str(), Some("plan" | "delivery_plan")) {
-        return hash(standard(&v6().standard, meta).as_bytes()) == digest;
+    if matches!(version, 6 | 7) && !matches!(meta["type"].as_str(), Some("plan" | "delivery_plan"))
+    {
+        return hash(standard(&if version == 6 { v6() } else { v7() }.standard, meta).as_bytes())
+            == digest;
     }
     if !matches!(version, 4 | 5) || matches!(meta["type"].as_str(), Some("plan" | "delivery_plan"))
     {
@@ -141,6 +150,7 @@ impl Packet {
             (Contract::DocumentV2, Some(4), _) => Some(v4()),
             (Contract::DocumentV2, Some(5), _) => Some(v5()),
             (Contract::DocumentV2, Some(6), _) => Some(v6()),
+            (Contract::DocumentV2, Some(7), _) => Some(v7()),
             _ => None,
         }
     }
@@ -367,6 +377,23 @@ mod tests {
             let prior = hash(standard(&v4().standard, &meta).as_bytes());
             assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
             assert!(!reusable_policy(4, "changed", &meta));
+        }
+    }
+
+    #[test]
+    fn frozen_v7_keeps_design_receipts_but_requires_plan_reassessment() {
+        assert_eq!(
+            hash(v7().standard.as_bytes()),
+            "108b1d020bfc5285f8ef5ab67f1a315fc734d6f519592c16fafa768773d0f0b9"
+        );
+        for kind in ["brd", "testcase", "delivery_plan", "plan"] {
+            let meta = json!({"type":kind});
+            let prior = hash(standard(&v7().standard, &meta).as_bytes());
+            assert_ne!(prior, current_standard(&meta));
+            assert_eq!(
+                reusable_policy(7, &prior, &meta),
+                matches!(kind, "brd" | "testcase")
+            );
         }
     }
 
