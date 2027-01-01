@@ -3,9 +3,20 @@ name: Framework checks
 on:
   push:
   pull_request:
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      collect_all:
+        description: Collect Rust test failures with Cargo
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: framework-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -26,6 +37,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: agent
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,16 +49,57 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.96.0
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: agent -> target
+          key: framework-tests-v1-${{ matrix.os }}-${{ runner.arch }}
+          save-if: ${{ (github.event_name == 'push' && github.ref_type == 'branch') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
       - name: Install legacy comparison test dependencies
-        run: python -m pip install -r tests/requirements.txt
+        run: python -m pip install -r ../tests/requirements.txt
       - name: Check formatting
-        run: cargo fmt --manifest-path agent/Cargo.toml --check
+        run: cargo fmt --check
       - name: Check Rust diagnostics
-        run: cargo clippy --manifest-path agent/Cargo.toml --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Install cargo-nextest
+        if: ${{ !inputs.collect_all }}
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15
+        with:
+          tool: cargo-nextest@0.9.155
       - name: Test runtime and local provider and MCP fixtures
-        run: cargo test --manifest-path agent/Cargo.toml --locked
+        if: ${{ !inputs.collect_all }}
+        id: runtime
+        run: cargo nextest run --locked --profile ci
+      - name: Collect Rust test failures with Cargo
+        if: ${{ inputs.collect_all }}
+        id: diagnostics
+        run: cargo test --locked --no-fail-fast
+      - name: Test documentation examples
+        if: ${{ !inputs.collect_all }}
+        run: cargo test --locked --doc
       - name: Test clipboard on an isolated Linux display
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' && (success() || steps.diagnostics.outcome == 'failure') }}
         env:
           PM_TEST_ISOLATED_CLIPBOARD: "1"
-        run: xvfb-run -a cargo test --manifest-path agent/Cargo.toml --locked --test clipboard -- --ignored
+        run: xvfb-run -a cargo test --locked --test clipboard -- --ignored
+      - name: Upload Rust test report
+        if: ${{ !cancelled() && (steps.runtime.outcome == 'success' || steps.runtime.outcome == 'failure') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-test-results-${{ matrix.os }}
+          path: agent/target/nextest/ci/junit.xml
+          if-no-files-found: warn
+
+  framework-acceptance:
+    name: Framework acceptance
+    needs: [test, rust-agent]
+    if: ${{ always() && !inputs.collect_all }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all framework jobs passed
+        env:
+          FRAMEWORK_RESULT: ${{ needs.test.result }}
+          RUST_RESULT: ${{ needs.rust-agent.result }}
+        run: |
+          printf 'Python framework tests %s\nRust platform tests %s\n' "$FRAMEWORK_RESULT" "$RUST_RESULT"
+          test "$FRAMEWORK_RESULT" = success
+          test "$RUST_RESULT" = success

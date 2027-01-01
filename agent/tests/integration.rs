@@ -11427,8 +11427,27 @@ async fn sizing_gate_preserves_confirmed_design_and_reviews_only_a_conditional_p
 }
 
 #[tokio::test]
-async fn partial_estimate_review_whole_history_and_split_round() {
-    estimate_rounds(EstimateFixture::History).await;
+async fn partial_estimate_review_whole_history() {
+    estimate_rounds(EstimateFixture::History, [EstimateRound::Whole]).await;
+}
+
+#[tokio::test]
+async fn partial_estimate_review_split_rounds() {
+    estimate_rounds(
+        EstimateFixture::History,
+        ESTIMATE_SPLIT_DAYS.map(EstimateRound::Split),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn partial_estimate_review_handoff() {
+    estimate_rounds(EstimateFixture::History, [EstimateRound::Handoff]).await;
+}
+
+#[tokio::test]
+async fn partial_estimate_review_rejects_plan_changes() {
+    estimate_rounds(EstimateFixture::History, rejected_estimate_rounds()).await;
 }
 
 // Captured from da145455's synthetic estimate handoff, after durable
@@ -11542,7 +11561,7 @@ fn source_review_recovers_v022_journal() {
 
 #[tokio::test]
 async fn source_review_recovers_published_decision_and_tracks_adoption() {
-    estimate_rounds(EstimateFixture::Decision).await;
+    estimate_rounds(EstimateFixture::Decision, [EstimateRound::Handoff]).await;
 }
 
 // Reconstruct the 0.1.10 wire contract independently of Packet::fingerprint.
@@ -11566,7 +11585,12 @@ fn legacy_source_digest(request: &Value, packet: &pm_agent::grounding::Packet) -
 
 #[tokio::test]
 async fn published_sources_follow_editor_overlays() {
-    estimate_rounds(EstimateFixture::PinnedSources).await;
+    let rounds = [EstimateRound::Whole]
+        .into_iter()
+        .chain(ESTIMATE_SPLIT_DAYS.map(EstimateRound::Split))
+        .chain([EstimateRound::Handoff])
+        .chain(rejected_estimate_rounds());
+    estimate_rounds(EstimateFixture::PinnedSources, rounds).await;
 }
 
 enum EstimateFixture {
@@ -11575,33 +11599,38 @@ enum EstimateFixture {
     PinnedSources,
 }
 
-async fn estimate_rounds(case_kind: EstimateFixture) {
+enum EstimateRound {
+    Whole,
+    Split(f64),
+    Handoff,
+    RejectedPlan(&'static str, Value),
+}
+
+const ESTIMATE_SPLIT_DAYS: [f64; 4] = [2., 2.25, 2.5, 1.75];
+
+fn rejected_estimate_rounds() -> [EstimateRound; 5] {
+    [
+        EstimateRound::RejectedPlan("workflow_status", json!("open")),
+        EstimateRound::RejectedPlan("workflow_status", json!("approved")),
+        EstimateRound::RejectedPlan("owner", json!("Test A")),
+        EstimateRound::RejectedPlan("sprint", json!(2)),
+        EstimateRound::RejectedPlan("baseline_id", json!("BL-1")),
+    ]
+}
+
+async fn estimate_rounds(
+    case_kind: EstimateFixture,
+    rounds: impl IntoIterator<Item = EstimateRound>,
+) {
     let decision_case = matches!(case_kind, EstimateFixture::Decision);
     let pinned_sources = matches!(case_kind, EstimateFixture::PinnedSources);
-    let invalid = [
-        ("workflow_status", json!("open")),
-        ("workflow_status", json!("approved")),
-        ("owner", json!("Test A")),
-        ("sprint", json!(2)),
-        ("baseline_id", json!("BL-1")),
-    ];
-    for (split, days, handoff, rejected_plan) in [
-        (false, 2., false, None),
-        (true, 2., false, None),
-        (true, 2.25, false, None),
-        (true, 2.5, false, None),
-        (true, 1.75, false, None),
-        (true, 2., true, None),
-    ]
-    .into_iter()
-    .chain(
-        invalid
-            .into_iter()
-            .map(|field| (true, 2., false, Some(field))),
-    ) {
-        if decision_case && !handoff {
-            continue;
-        }
+    for round in rounds {
+        let (split, days, handoff, rejected_plan) = match round {
+            EstimateRound::Whole => (false, 2., false, None),
+            EstimateRound::Split(days) => (true, days, false, None),
+            EstimateRound::Handoff => (true, 2., true, None),
+            EstimateRound::RejectedPlan(field, value) => (true, 2., false, Some((field, value))),
+        };
         let input = "04_Requirements/REQ-CURRENT.md";
         let case = "08_Verification/Cases/TC-CURRENT.md";
         let (_dir, w) = fixture();
@@ -17899,50 +17928,52 @@ async fn workflow_checks_filtered_questions_against_the_revision() {
     }
 }
 
-#[tokio::test]
-async fn workflow_verifies_explicit_question_references_before_dispatch() {
-    use Reference::*;
-    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
-        for reference in [
-            Missing,
-            WrongPath,
-            ChangedScope,
-            Published,
-            Open,
-            Related,
-            Exact,
-            Overlap,
-            Fresh,
-        ] {
-            workflow_replay(
-                protocol.clone(),
-                WorkflowCase::Mixed(ParallelBatch::Reference(reference)),
-            )
-            .await;
-        }
-    }
-}
+mod workflow_question_references {
+    use super::{ParallelBatch, Protocol, Reference, WorkflowCase, workflow_replay};
 
-#[tokio::test]
-async fn workflow_compares_held_scope_membership_before_dispatch() {
-    use Reference::*;
-    for protocol in [Protocol::ChatCompletions, Protocol::Responses] {
-        for reference in [
-            ReversePaths,
-            ReverseIds,
-            Duplicate,
-            Added,
-            Removed,
-            ByPath,
-            Unknown,
-        ] {
-            workflow_replay(
-                protocol.clone(),
-                WorkflowCase::Mixed(ParallelBatch::Reference(reference)),
-            )
-            .await;
-        }
+    async fn run(protocol: Protocol, reference: Reference) {
+        workflow_replay(
+            protocol,
+            WorkflowCase::Mixed(ParallelBatch::Reference(reference)),
+        )
+        .await;
     }
+
+    // Each replay owns its Vault and server. Expose the matrix to the test runner.
+    macro_rules! replay {
+        ($name:ident, $reference:ident) => {
+            mod $name {
+                use super::{Protocol, Reference, run};
+
+                #[tokio::test]
+                async fn chat_completions() {
+                    run(Protocol::ChatCompletions, Reference::$reference).await;
+                }
+
+                #[tokio::test]
+                async fn responses() {
+                    run(Protocol::Responses, Reference::$reference).await;
+                }
+            }
+        };
+    }
+
+    replay!(missing, Missing);
+    replay!(wrong_path, WrongPath);
+    replay!(changed_scope, ChangedScope);
+    replay!(published, Published);
+    replay!(open, Open);
+    replay!(related, Related);
+    replay!(exact, Exact);
+    replay!(overlap, Overlap);
+    replay!(fresh, Fresh);
+    replay!(reverse_paths, ReversePaths);
+    replay!(reverse_ids, ReverseIds);
+    replay!(duplicate, Duplicate);
+    replay!(added, Added);
+    replay!(removed, Removed);
+    replay!(by_path, ByPath);
+    replay!(unknown, Unknown);
 }
 
 enum Reference {
