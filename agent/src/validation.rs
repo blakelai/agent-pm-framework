@@ -1176,13 +1176,7 @@ fn pending_inventory(
             records.targets(m.get("parents"), &["brd"])?
         }
         kind if crate::grounding::design_parent(kind).is_some() => {
-            let pins = m["sources"]
-                .as_array()
-                .context("Missing inherited pins")?
-                .iter()
-                .map(|s| json!({"path":s["resource"],"sha256":s["sha256"]}))
-                .collect::<Vec<_>>();
-            crate::claims::lineage::design(records, d, &pins)?
+            crate::claims::lineage::recorded_design(records, d)?
         }
         _ => return Ok(declared),
     };
@@ -1201,8 +1195,8 @@ fn pending_inventory(
                 context.direct.contains(&parent.path),
                 "Package hold is outside its BRD"
             );
-            parent.path.clone()
-        } else if let Some(root) = context.pending_root(records, &d.path, &parents)? {
+            BTreeSet::from([parent.path.clone()])
+        } else if let Some(root) = context.pending_roots(records, &d.path, &parents)? {
             root
         } else {
             continue;
@@ -1243,7 +1237,7 @@ fn pending_inventory(
             .with_context(|| format!("Unexpected, repeated or unpinned pending Question {id}"))?;
         questions.push(q);
         ensure!(
-            row["affected_path"] == root
+            crate::clarification::matches_pending_roots(row, &root)
                 && row["question_sha256"] == q.hash
                 && row["question"] == q.title,
             "Pending Question {id} changed. Review the current decision and revise the draft."

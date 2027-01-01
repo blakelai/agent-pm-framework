@@ -961,21 +961,44 @@ fn independent_case(
     {
         return Ok(false);
     }
-    let tc = records::parse_document(path, text)?;
-    if tc.kind != "testcase" {
+    let Some(CaseReachability { siblings, seen }) = case_reachability(r, path, text, citations)?
+    else {
         return Ok(false);
-    }
-    let mut siblings = crate::traceability::sibling_requirements(r, &tc)?;
-    if let Some(old) = r.active.iter().find(|d| d.path == path) {
-        let prior = crate::traceability::sibling_requirements(r, old)?;
-        siblings.retain(|p| prior.contains(p));
-    }
-    if siblings.is_empty() {
-        return Ok(false);
-    }
+    };
     let roots = VerifiedDecisionContext::resolve(r, q)?.direct;
-    if roots.is_empty() || !roots.is_subset(&siblings) {
-        return Ok(false);
+    Ok(!roots.is_empty()
+        && roots.is_subset(&siblings)
+        && roots.is_disjoint(&seen)
+        && !seen.contains(&q.path))
+}
+
+struct CaseReachability {
+    siblings: BTreeSet<String>,
+    seen: BTreeSet<String>,
+}
+
+/// Keep direct citations and all alternate routes to an unselected sibling.
+fn case_reachability(
+    r: &Records,
+    path: &str,
+    text: &str,
+    citations: &[Value],
+) -> Result<Option<CaseReachability>> {
+    let tc = records::parse_document(path, text)?;
+    let mut excluded = crate::traceability::excluded_edges(r, &tc)?;
+    if let Some(old) = r.active.iter().find(|d| d.path == path) {
+        let prior = crate::traceability::excluded_edges(r, old)?;
+        for (owner, targets) in &mut excluded {
+            targets.retain(|p| prior.get(owner).is_some_and(|paths| paths.contains(p)));
+        }
+    }
+    let siblings = excluded
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if siblings.is_empty() {
+        return Ok(None);
     }
     let mut direct = crate::validation::scope_dependencies(r, &tc)?;
     direct.extend(
@@ -985,10 +1008,6 @@ fn independent_case(
     );
     // Suppress only the owner's unselected satisfies edges. A second
     // dependency reaching that same REQ still blocks the candidate.
-    let owners = crate::traceability::case_criteria(r, &tc)?
-        .into_iter()
-        .map(|(id, _)| r.by_id(&id).map(|d| d.path.clone()))
-        .collect::<Result<BTreeSet<_>>>()?;
     if let Some(old) = r.active.iter().find(|d| d.path == path) {
         direct.extend(crate::validation::scope_dependencies(r, old)?);
     }
@@ -997,18 +1016,15 @@ fn independent_case(
         if !seen.insert(p.clone()) {
             continue;
         }
-        if p == q.path || roots.contains(&p) {
-            return Ok(false);
-        }
         if let Some(doc) = r.active.iter().find(|d| d.path == p) {
             let mut edges = crate::validation::scope_dependencies(r, doc)?;
-            if owners.contains(&p) {
-                edges.retain(|target| !siblings.contains(target));
+            if let Some(omitted) = excluded.get(&p) {
+                edges.retain(|target| !omitted.contains(target));
             }
             direct.extend(edges);
         }
     }
-    Ok(true)
+    Ok(Some(CaseReachability { siblings, seen }))
 }
 
 fn blockers_at(
@@ -1116,8 +1132,18 @@ pub(crate) enum Discussion<'a> {
     First(&'a crate::runtime::FirstDiscussion),
 }
 
+/// A legacy singular path can identify one anchor, never grant scope.
+/// The complete set is always recomputed from the Question and its graph.
+pub(crate) fn matches_pending_roots(row: &Value, roots: &BTreeSet<String>) -> bool {
+    match (row.get("affected_path"), row.get("affected_paths")) {
+        (Some(Value::String(anchor)), None) => roots.contains(anchor),
+        (None, Some(paths)) => roots.len() > 1 && paths == &json!(roots),
+        _ => false,
+    }
+}
+
 pub(crate) struct ProvisionalScope {
-    pub roots: BTreeMap<String, String>,
+    pub roots: BTreeMap<String, BTreeSet<String>>,
     pub questions: Vec<(String, String, String)>,
     // A publication may contain several decisions. Bind eligibility to the
     // exact pinned Question, not just its shared conclusion asset.
@@ -1135,6 +1161,7 @@ pub(crate) fn provisional_questions(
 ) -> Result<ProvisionalScope> {
     let records = Records::for_edit(w)?;
     let targets = candidate_scope(&records, path, Some(content), citations)?;
+    let case = case_reachability(&records, path, content, citations)?;
     let meta = records::parse_document(path, content)?.metadata;
     let mut questions = Vec::new();
     let mut advisory_pins = BTreeMap::new();
@@ -1170,24 +1197,24 @@ pub(crate) fn provisional_questions(
             ensure!(
                 // An existing draft can itself be a recorded descendant. The
                 // declared root and inherited pins are checked below in either case.
-                intersections
-                    .iter()
-                    .all(|p| p.as_str() == path || lineage.contains(p.as_str())),
+                intersections.iter().all(|p| p.as_str() == path
+                    || lineage.contains(p.as_str())
+                    || case
+                        .as_ref()
+                        .is_some_and(|c| c.siblings.contains(*p) && !c.seen.contains(*p))),
                 "Unresolved dependency outside the draft lineage: {}",
                 q.path
             );
-            let affected_path = context
-                .pending_root(&records, path, parents)?
+            let paths = context
+                .pending_roots(&records, path, parents)?
                 .with_context(|| format!("Unresolved dependency blocks this draft: {}", q.path))?;
-            context.admit(&records, session, &affected_path, citations)?;
-            roots.insert(records::string(&q.metadata, "id")?, affected_path.clone());
+            context.admit(&records, session, &paths, citations)?;
             if crate::draft_lifecycle::discussion(&meta, path) {
-                advisory_pins.extend(context.published_basis(
-                    &records,
-                    &affected_path,
-                    citations,
-                )?);
+                for root in &paths {
+                    advisory_pins.extend(context.published_basis(&records, root, citations)?);
+                }
             }
+            roots.insert(records::string(&q.metadata, "id")?, paths);
         } else if advisory {
             let pins = |d: &Document| {
                 citations
@@ -1402,51 +1429,69 @@ impl<'a> VerifiedDecisionContext<'a> {
     }
     // Parents run from the immediate dependency to the design root. Only
     // the segment descended from a declared target inherits this Question.
-    pub(crate) fn pending_root(
+    pub(crate) fn pending_roots(
         &self,
         records: &Records,
         path: &str,
         parents: &[Document],
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<BTreeSet<String>>> {
         let q = self.question;
-        let segment = crate::claims::lineage::segment(records, parents, &self.direct)?;
-        let Some(ancestor) = segment.first() else {
-            return Ok(self.direct.contains(path).then(|| path.to_owned()));
-        };
-        let root = &ancestor.path;
-        for d in segment {
+        let mut merged = BTreeSet::new();
+        for (d, roots) in crate::claims::lineage::pending_branches(records, parents, &self.direct)?
+        {
+            // A case selects a subset of the owner's requirements. Verify the
+            // complete owner row but propagate only the selected branches.
+            let owner_scope;
+            let recorded = if d.kind == "pbi" {
+                let upstream = crate::claims::lineage::recorded_design(records, d)?;
+                owner_scope = self
+                    .pending_roots(records, &d.path, &upstream)?
+                    .context("Missing acceptance owner scope")?;
+                &owner_scope
+            } else {
+                &roots
+            };
             let matching = d.metadata["pending_decisions"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|row| row["id"] == q.metadata["id"])
                 .collect::<Vec<_>>();
+            let pins = d.metadata["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|pin| pin["resource"] == q.path)
+                .collect::<Vec<_>>();
             ensure!(
                 matches!(matching.as_slice(), [row] if row["question_sha256"]==q.hash
-                && row["question"]==q.title && row["affected_path"]==*root)
-                    && d.metadata["sources"].as_array().is_some_and(|pins| pins
-                        .iter()
-                        .any(|pin| pin["resource"] == q.path && pin["sha256"] == q.hash)),
+                    && row["question"]==q.title && matches_pending_roots(row,recorded))
+                    && matches!(pins.as_slice(),[pin] if pin["sha256"]==q.hash),
                 "Each upstream design record must already record this exact pending decision: {} at {}",
                 q.path,
                 d.path
             );
+            merged.extend(roots);
         }
-        Ok(Some(root.clone()))
+        if merged.is_empty() && self.direct.contains(path) {
+            merged.insert(path.into());
+        }
+        Ok((!merged.is_empty()).then_some(merged))
     }
 
     fn admit(
         &self,
         records: &Records,
         session: &dyn PlanQuestions,
-        root: &str,
+        roots: &BTreeSet<String>,
         citations: &[Value],
     ) -> Result<()> {
         let q = self.question;
         ensure!(
             q.metadata["workflow_status"] == "open"
                 && q.metadata["blocking_scope"] == "records"
-                && self.direct.contains(root),
+                && !roots.is_empty()
+                && roots.is_subset(&self.direct),
             "Unresolved dependency blocks this draft: {}",
             q.path
         );

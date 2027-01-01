@@ -122,6 +122,7 @@ fn resolve(
         ),
         "Historical review policy"
     );
+    lineage::verify_recorded_edges(w, path, &current, &p)?;
     for (source, pin) in &p.pins {
         ensure!(
             !seen.contains(source)
@@ -305,10 +306,8 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
         .and_then(|r| load(w, r, &p.path).ok())
         .filter(|o| o.document_id == id);
     let offset = p.candidate.lines().count() - body.lines().count();
-    let lines = body
-        .lines()
-        .enumerate()
-        .filter_map(|(i, l)| (!l.trim().is_empty()).then_some(i + offset + 1))
+    let lines = crate::grounding::unit_lines(&body)
+        .map(|(n, _)| offset + n)
         .collect::<Vec<_>>();
     let mut claims = Vec::new();
     let mut heading = String::new();

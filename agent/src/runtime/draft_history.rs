@@ -774,39 +774,21 @@ impl Session {
                 continue;
             };
             let review = observation.replay(&observation.packet)?;
-            let Some((_, text)) = crate::traceability::declarations(&p.body)
-                .into_iter()
-                .find(|(label, _)| label == &ac)
+            let Ok((unit, line)) =
+                crate::claims::lineage::declaration_position(p, &observation.packet.candidate, &ac)
             else {
                 continue;
             };
-            let mut units = observation.packet.units.iter().filter(|u| u.text == text);
-            let Some(unit) = units.next() else {
-                continue;
-            };
-            if units.next().is_some()
-                || !review.assessments.iter().any(|a| {
-                    a.unit_id == unit.id
-                        && a.classification == grounding::Classification::Supported
-                        && !a.evidence.is_empty()
-                })
-            {
-                continue;
-            }
-            let mut lines = observation
-                .packet
-                .candidate
-                .lines()
-                .enumerate()
-                .filter(|(_, s)| *s == text);
-            if let Some((line, _)) = lines.next()
-                && lines.next().is_none()
-            {
+            if review.assessments.iter().any(|a| {
+                a.unit_id == unit
+                    && a.classification == grounding::Classification::Supported
+                    && !a.evidence.is_empty()
+            }) {
                 packet
                     .reviewed_ac_lines
                     .entry(p.path.clone())
                     .or_default()
-                    .insert(line + 1);
+                    .insert(line);
             }
         }
         Ok(())

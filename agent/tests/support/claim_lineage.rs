@@ -3,8 +3,20 @@
 use super::*;
 #[tokio::test]
 async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
+    exercise_lineage(false).await;
+}
+
+#[tokio::test]
+async fn shared_question_keeps_both_requirement_roots() {
+    exercise_lineage(true).await;
+}
+
+async fn exercise_lineage(shared: bool) {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         let (_dir, w) = fixture();
+        if shared {
+            delivery_focus(&w);
+        }
         let src = "01_Sources/Assets/booking.md";
         let facts = "First print shows the original number. Reprinting preserves the same number.";
         atomic_write(&w.path(src).unwrap(), facts.as_bytes()).unwrap();
@@ -53,7 +65,7 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
         let cases = json!({"covers_ac":["PBI-BOOK#AC-02"]});
         let observation =
             "Reprint the same booking. Compare the number on both copies. They must match.";
-        let criteria = "- AC-01: First print shows the original number.\n- AC-02: Reprinting preserves the same number.";
+        let criteria = "~~~\n- AC-02: Reprinting preserves the same number.\n~~~\n\n- AC-01: First print shows the original number.\n- AC-02: Reprinting preserves the same number.";
         for (path, kind, mut m, body) in [
             (brd, "brd", json!({}), facts),
             (
@@ -97,8 +109,13 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                     .unwrap()
                     .push(json!("AC-03=REQ-FIRST"));
             }
-            if revision || path.ends_with("TC-HELD.md") {
-                q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"missing","header":"Old bookings","question":"Print without a number?","affected":[path]}]})),done()]);
+            if shared && path == first || revision || path.ends_with("TC-HELD.md") {
+                let affected = if shared {
+                    vec![first, again]
+                } else {
+                    vec![path]
+                };
+                q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"missing","header":"Old bookings","question":"Print without a number?","affected":affected}]})),done()]);
                 run().await;
                 let question = load().clarification_round[0].clone();
                 let _ = respond(&w, &id, json!({"action":"defer","question":question}))
@@ -110,10 +127,16 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 pending = format!("\nPrint without a number? Pending. [[{question}]]");
                 hold = Some(question);
             }
+            if shared && kind == "pbi" && protocol == Protocol::ChatCompletions {
+                m["satisfies"].as_array_mut().unwrap().reverse();
+            }
             let doc_id = Path::new(path).file_stem().unwrap().to_str().unwrap();
             m.as_object_mut().unwrap().extend(json!({"id":doc_id,"type":kind,"title":"Booking","language":w.language().unwrap(),"doc_status":"draft"}).as_object().unwrap().clone());
             let content = note(m, &format!("# Booking\n{body}{pending}")).unwrap();
             let mut checked = sources.clone();
+            if shared && path == again {
+                checked.retain(|p| p != first);
+            }
             checked.extend(hold.iter().cloned());
             let receipts = chat_receipts(&load());
             let pin = |path: &str| {
@@ -125,9 +148,18 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
             };
             let mut citations=checked.iter().map(|p|json!({"source_ref":pin(p)["source_ref"],"start_line":1,"end_line":pin(p)["range"]["end_line"]})).collect::<Vec<_>>();
             let mut rows = assessment_values(&content, src, facts);
+            if shared && hold.is_some() {
+                let last = rows.as_array().unwrap().len() - 1;
+                rows[last] = json!({"unit_id":last+1,"classification":"unknown","rationale":"Pending.","evidence":[]});
+            }
             if kind == "pbi" {
+                if !revision {
+                    for i in 1..=3 {
+                        rows[i] = json!({"unit_id":i+1,"classification":"structural","rationale":"Literal Markdown example.","evidence":[]});
+                    }
+                }
                 for (i, parent) in [first, again].iter().enumerate() {
-                    rows[i + 1]["evidence"] = json!([{"path":parent,"line":pin(parent)["claim_store"]["claims"][1]["line"]}]);
+                    rows[i + if revision { 1 } else { 4 }]["evidence"] = json!([{"path":parent,"line":pin(parent)["claim_store"]["claims"][1]["line"]}]);
                 }
             }
             if revision {
@@ -135,7 +167,7 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 rows[4] = json!({"unit_id":5,"classification":"unknown","rationale":"Pending.","evidence":[]});
             }
             if kind == "testcase" {
-                let ac = &pin(pbi)["claim_store"]["claims"][2];
+                let ac = &pin(pbi)["claim_store"]["claims"][5];
                 assert!(ac["evidence_ref"].is_string());
                 rows[1]["evidence"] = json!([{"path":pbi,"line":ac["line"]}]);
                 if hold.is_some() {
@@ -168,7 +200,7 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 )
             };
             if kind == "testcase" {
-                let sibling = &pin(pbi)["claim_store"]["claims"][1]["evidence_ref"];
+                let sibling = &pin(pbi)["claim_store"]["claims"][4]["evidence_ref"];
                 assert!(sibling.is_string());
                 let mut other = citations.clone();
                 other[0] = json!({"evidence_ref":sibling});
@@ -187,10 +219,10 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
             }
             if !revision && (kind == "pbi" || kind == "testcase") {
                 let mut wrong = rows.clone();
-                wrong[1]["evidence"] = if kind == "pbi" {
-                    rows[2]["evidence"].clone()
+                wrong[if kind == "pbi" { 5 } else { 1 }]["evidence"] = if kind == "pbi" {
+                    rows[4]["evidence"].clone()
                 } else {
-                    json!([{"path":pbi,"line":pin(pbi)["claim_store"]["claims"][1]["line"]}])
+                    json!([{"path":pbi,"line":pin(pbi)["claim_store"]["claims"][4]["line"]}])
                 };
                 q.lock()
                     .unwrap()
@@ -212,6 +244,75 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 chat_receipts(&s).iter().rev().nth(1),
                 s.draft_reviews.last().and_then(|v| v.error.as_ref())
             );
+            if shared && kind == "pbi" {
+                let (meta, _) = pm_agent::workspace::parse_note(&w.read(path).unwrap()).unwrap();
+                let row = &meta["pending_decisions"][0];
+                assert_eq!(row["affected_paths"], json!([first, again]));
+                assert!(row.get("affected_path").is_none());
+                let errors = pm_agent::validation::inspect(&w)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|f| f.file == path && f.level == "ERROR")
+                    .map(|f| (f.code, f.message))
+                    .collect::<Vec<_>>();
+                assert!(errors.is_empty(), "{errors:?}");
+            }
+            if shared && kind == "testcase" {
+                let (meta, _) = pm_agent::workspace::parse_note(&w.read(path).unwrap()).unwrap();
+                assert_eq!(meta["pending_decisions"][0]["affected_path"], again);
+                assert!(
+                    !pm_agent::validation::inspect(&w)
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.file == path && f.level == "ERROR")
+                );
+                // Re-pin the changed parent so that the branch's own ledger,
+                // rather than a stale consumer hash, is what fails the audit.
+                let (base, parent_body) = workspace::parse_note(&w.read(first).unwrap()).unwrap();
+                let (child, child_body) = workspace::parse_note(&w.read(pbi).unwrap()).unwrap();
+                for fault in ["sibling", "digest", "pin", "omission"] {
+                    let mut parent = base.clone();
+                    match fault {
+                        "sibling" => parent["pending_decisions"][0]["affected_path"] = json!(again),
+                        "digest" => {
+                            parent["pending_decisions"][0]["question_sha256"] =
+                                json!("0".repeat(64))
+                        }
+                        "pin" => parent["sources"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|s| s["resource"] != hold.as_deref().unwrap()),
+                        _ => {
+                            parent.as_object_mut().unwrap().remove("pending_decisions");
+                        }
+                    }
+                    let changed = note(parent, &parent_body).unwrap();
+                    atomic_write(&w.path(first).unwrap(), changed.as_bytes()).unwrap();
+                    let mut revised = child.clone();
+                    let pin = revised["sources"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|p| p["resource"] == first)
+                        .unwrap();
+                    pin["sha256"] = json!(workspace::hash(changed.as_bytes()));
+                    atomic_write(
+                        &w.path(pbi).unwrap(),
+                        note(revised, &child_body).unwrap().as_bytes(),
+                    )
+                    .unwrap();
+                    assert!(
+                        pm_agent::validation::inspect(&w)
+                            .unwrap()
+                            .iter()
+                            .any(|f| f.file == pbi
+                                && f.code == "PENDING_DECISIONS"
+                                && f.level == "ERROR"),
+                        "{fault}"
+                    );
+                }
+                break;
+            }
             if revision {
                 assert_eq!(result["document"]["version"], 2);
                 assert_eq!(result["readiness"], "partial");

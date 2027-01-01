@@ -174,13 +174,17 @@ pub struct Unit {
     pub text: String,
 }
 /// Keep every nonempty body line, including headings, tables and code. No semantic filtering.
+pub(crate) fn unit_lines(body: &str) -> impl Iterator<Item = (usize, &str)> {
+    body.lines()
+        .enumerate()
+        .filter_map(|(i, line)| (!line.trim().is_empty()).then_some((i + 1, line)))
+}
+
 pub fn review_units(candidate: &str) -> Result<Vec<Unit>> {
     let (meta, body) = parse_note(candidate)?;
-    let mut units: Vec<_> = body
-        .lines()
-        .filter(|line| !line.trim().is_empty())
+    let mut units: Vec<_> = unit_lines(&body)
         .enumerate()
-        .map(|(index, line)| Unit {
+        .map(|(index, (_, line))| Unit {
             id: index + 1,
             text: line.into(),
         })
@@ -579,8 +583,7 @@ fn check_upstream_pins(
     Ok(())
 }
 
-/// A scoped child may follow only one complete, typed design lineage. Operational
-/// states and multi-branch dependencies still use the ordinary blocking gate.
+/// Every design edge must follow the declared parent type.
 pub(crate) fn design_parent(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
         "prd" => Some(("parents", "brd")),
@@ -1194,8 +1197,18 @@ impl Packet {
         let entries: Vec<_> = pending
             .iter()
             .map(|(id, title, digest)| {
-                let root = roots.get(id).map_or(affected_path, String::as_str);
-                json!({"id":id,"question":title,"question_sha256":digest,"affected_path":root})
+                let mut row = json!({"id":id,"question":title,"question_sha256":digest});
+                match roots.get(id) {
+                    Some(paths) if paths.len() > 1 => row["affected_paths"] = json!(paths),
+                    paths => {
+                        row["affected_path"] = json!(
+                            paths
+                                .and_then(|p| p.first())
+                                .map_or(affected_path, String::as_str)
+                        )
+                    }
+                }
+                row
             })
             .collect();
         meta["pending_decisions"] = json!(entries);

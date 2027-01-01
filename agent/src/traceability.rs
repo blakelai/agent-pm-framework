@@ -21,6 +21,20 @@ pub(crate) fn declared_criteria(body: &str) -> BTreeSet<String> {
 }
 
 pub(crate) fn declarations(body: &str) -> Vec<(String, String)> {
+    located_declarations(body)
+        .into_iter()
+        .map(|d| (d.id, d.text))
+        .collect()
+}
+
+pub(crate) struct Declaration {
+    pub id: String,
+    pub text: String,
+    /// One-based, before Markdown comments and literal examples are skipped.
+    pub body_line: usize,
+}
+
+pub(crate) fn located_declarations(body: &str) -> Vec<Declaration> {
     static DECLARATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?mx)^[\t\x20]*(?: (?:[-*+]|[0-9]+[.)])[\t\x20]+ )?(?:\*\*|__)?(AC-[0-9]+)(?:\*\*|__)?[\t\x20]*[:：]
             | ^[\t\x20]*\|[\t\x20]*(?:\*\*|__)?(AC-[0-9]+)(?:\*\*|__)?[\t\x20]*\|
@@ -29,6 +43,7 @@ pub(crate) fn declarations(body: &str) -> Vec<(String, String)> {
     let prose = crate::markdown::Prose::new(body);
     let text = prose.text();
     let mut literals = crate::markdown::literal_ranges(text).peekable();
+    let newlines = body.match_indices('\n').map(|(i, _)| i).collect::<Vec<_>>();
     DECLARATION
         .captures_iter(text)
         .filter_map(|c| {
@@ -36,15 +51,15 @@ pub(crate) fn declarations(body: &str) -> Vec<(String, String)> {
             while literals.peek().is_some_and(|r| r.end <= id.start()) {
                 literals.next();
             }
-            (!literals.peek().is_some_and(|r| r.contains(&id.start()))).then(|| {
-                (
-                    id.as_str().to_owned(),
-                    text[c.get(0).unwrap().start()..]
-                        .lines()
-                        .next()
-                        .unwrap_or("")
-                        .to_owned(),
-                )
+            let offset = prose.source_range(id.start()..id.start() + 1)?.start;
+            (!literals.peek().is_some_and(|r| r.contains(&id.start()))).then(|| Declaration {
+                id: id.as_str().to_owned(),
+                body_line: newlines.partition_point(|n| *n < offset) + 1,
+                text: text[c.get(0).unwrap().start()..]
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
             })
         })
         .collect()

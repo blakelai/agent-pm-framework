@@ -118,26 +118,40 @@ pub(crate) fn design(r: &Records, d: &Document, pins: &[Value]) -> Result<Vec<Do
     Ok(out)
 }
 
-/// A sibling is not on the path to a direct hold just because it was
-/// traversed earlier. Shared ancestors still apply to every child branch.
-pub(crate) fn segment<'a>(
+pub(crate) fn recorded_design(records: &Records, d: &Document) -> Result<Vec<Document>> {
+    let pins = d.metadata["sources"]
+        .as_array()
+        .context("Missing inherited pins")?
+        .iter()
+        .map(|s| serde_json::json!({"path":s["resource"],"sha256":s["sha256"]}))
+        .collect::<Vec<_>>();
+    design(records, d, &pins)
+}
+
+/// Resolve each branch before merging. The ancestry walk above emits
+/// children before parents, so the reverse walk propagates only along edges.
+pub(crate) fn pending_branches<'a>(
     r: &Records,
     parents: &'a [Document],
     direct: &BTreeSet<String>,
-) -> Result<Vec<&'a Document>> {
-    let mut segment = BTreeSet::new();
+) -> Result<Vec<(&'a Document, BTreeSet<String>)>> {
+    let mut by_path = BTreeMap::<String, BTreeSet<String>>::new();
     let mut selected = Vec::new();
     for doc in parents.iter().rev() {
-        let inherited = if let Some((field, kind)) = design_parent(&doc.kind) {
-            r.targets(doc.metadata.get(field), &[kind])?
-                .iter()
-                .any(|p| segment.contains(&p.path))
-        } else {
-            false
-        };
-        if direct.contains(&doc.path) || inherited {
-            segment.insert(doc.path.clone());
-            selected.push(doc);
+        let mut roots = BTreeSet::new();
+        if let Some((field, kind)) = design_parent(&doc.kind) {
+            for parent in r.targets(doc.metadata.get(field), &[kind])? {
+                if let Some(inherited) = by_path.get(&parent.path) {
+                    roots.extend(inherited.iter().cloned());
+                }
+            }
+        }
+        if roots.is_empty() && direct.contains(&doc.path) {
+            roots.insert(doc.path.clone());
+        }
+        if !roots.is_empty() {
+            by_path.insert(doc.path.clone(), roots.clone());
+            selected.push((doc, roots));
         }
     }
     Ok(selected)
@@ -148,32 +162,94 @@ pub(crate) fn segment<'a>(
 pub(super) fn criterion(r: &Records, owner: &Document, ac: &str) -> Result<(usize, Vec<Document>)> {
     traceability::verify_basis(r, owner, ac)?;
     let reqs = traceability::criterion_requirements(r, owner, ac)?;
-    let mut matches = traceability::declarations(&owner.body)
+    let raw = r.workspace.read(&owner.path)?;
+    ensure!(
+        crate::workspace::hash(raw.as_bytes()) == owner.hash,
+        "Acceptance item changed"
+    );
+    let (_, line) = declaration_position(owner, &raw, ac)?;
+    Ok((line, reqs))
+}
+
+/// The packet counts nonblank lines. Source references count all physical
+/// lines, including the property block. Never search for a matching string.
+pub(crate) fn declaration_position(
+    owner: &Document,
+    raw: &str,
+    ac: &str,
+) -> Result<(usize, usize)> {
+    let mut matches = traceability::located_declarations(&owner.body)
         .into_iter()
-        .filter(|(id, _)| id == ac);
-    let (_, text) = matches.next().context("Missing acceptance declaration")?;
+        .filter(|d| d.id == ac);
+    let d = matches.next().context("Missing acceptance declaration")?;
     ensure!(
         matches.next().is_none(),
         "Duplicate acceptance declaration {ac}"
     );
-    let raw = r.workspace.read(&owner.path)?;
-    let mut lines = raw.lines().enumerate().filter(|(_, s)| *s == text);
-    let (i, _) = lines.next().context("Missing physical AC line")?;
-    ensure!(lines.next().is_none(), "Ambiguous physical AC line");
-    Ok((i + 1, reqs))
+    let unit = crate::grounding::unit_lines(&owner.body)
+        .position(|(n, _)| n == d.body_line)
+        .context("Missing AC review unit")?
+        + 1;
+    Ok((
+        unit,
+        raw.lines().count() - owner.body.lines().count() + d.body_line,
+    ))
 }
 
-fn mapped_declarations(r: &Records, d: &Document) -> Result<Vec<(String, Vec<Document>)>> {
+fn mapped_declarations(r: &Records, d: &Document) -> Result<Vec<(usize, Vec<Document>)>> {
     if d.metadata["satisfies"]
         .as_array()
         .is_none_or(|s| s.len() <= 1)
     {
         return Ok(Vec::new());
     }
-    traceability::declarations(&d.body)
+    traceability::located_declarations(&d.body)
         .into_iter()
-        .map(|(id, line)| Ok((line, traceability::criterion_requirements(r, d, &id)?)))
+        .map(|decl| {
+            Ok((
+                decl.body_line,
+                traceability::criterion_requirements(r, d, &decl.id)?,
+            ))
+        })
         .collect()
+}
+
+/// Existing snapshots may predate location-aware restrictions. Verify
+/// recorded inheritance against the actual declaration before issuing handles.
+pub(super) fn verify_recorded_edges(
+    w: &crate::workspace::Workspace,
+    path: &str,
+    raw: &str,
+    page: &super::Page,
+) -> Result<()> {
+    let d = crate::records::parse_document(path, raw)?;
+    if d.kind != "pbi"
+        || d.metadata["satisfies"]
+            .as_array()
+            .is_none_or(|a| a.len() < 2)
+    {
+        return Ok(());
+    }
+    let r = Records::for_edit(w)?;
+    let offset = raw.lines().count() - d.body.lines().count();
+    for (line, targets) in mapped_declarations(&r, &d)? {
+        let claim = page
+            .claims
+            .iter()
+            .find(|c| c.line == Some(offset + line))
+            .context("Missing recorded AC")?;
+        ensure!(
+            claim
+                .support
+                .iter()
+                .filter(|e| e["kind"] == "upstream")
+                .all(|e| targets
+                    .iter()
+                    .any(|d| e["path"] == d.path && e["sha256"] == d.hash)),
+            "Recorded AC cites a different requirement"
+        );
+    }
+    Ok(())
 }
 
 /// A requirement can substantiate the AC mapped to it. Other requirements
@@ -187,13 +263,17 @@ pub(super) fn unit_requirements(
     if m["type"] == "pbi" && m["satisfies"].as_array().is_some_and(|s| s.len() > 1) {
         let d = crate::records::parse_document(&p.path, &p.candidate)?;
         r.overlay(&d);
+        let positions = crate::grounding::unit_lines(&d.body)
+            .zip(&p.units)
+            .map(|((n, _), u)| (n, u))
+            .collect::<BTreeMap<_, _>>();
         for (line, targets) in mapped_declarations(r, &d)? {
-            let unit = p
-                .units
-                .iter()
-                .find(|u| u.text == line)
-                .context("Missing AC review unit")?;
-            map.insert(unit.id, targets.into_iter().map(|d| d.path).collect());
+            let unit = positions.get(&line).context("Missing AC review unit")?;
+            ensure!(
+                map.insert(unit.id, targets.into_iter().map(|d| d.path).collect())
+                    .is_none(),
+                "Ambiguous AC declaration location"
+            );
         }
     }
     Ok(map)

@@ -106,7 +106,7 @@ Before changing a released standard, freeze its effective text, conditional addi
 
 Standard v3 scopes the linked unknown line to editable drafts. The author submits only the fixed `# Conditional package forecast` body heading for a confirmed package forecast. Native code renders the body from verified input and the BRD ledger. The reviewer checks those generated units, original evidence, pending conditions and calculations without asking the author to add links to generated text. Confirmation grants no decision or delivery approval.
 
-The frozen v2 standard retains its exact selected bytes and capacity instruction. It shares the immutable v1 reviewer, schema and decision annotations. The frozen v3 snapshot shares this bundle and preserves its separate standard. New reviews bind v4. Pending previews must still match the originating standard, packet and input. Completed v2 proof remains historical.
+The frozen v2 standard retains its exact selected bytes and capacity instruction. It shares the immutable v1 reviewer, schema and decision annotations. The frozen v3 snapshot shares this bundle and preserves its separate standard. The frozen v4 standard retains its exact selected bytes and the same immutable reviewer bundle. New reviews bind v5. Pending previews must still match the originating standard, packet and input. Completed v2 proof remains historical.
 
 ## Document claims and evidence resolution
 
@@ -161,7 +161,7 @@ domain responsibilities.
 
 ### Verification and interruption
 
-Standard v4 permits inherited assertions from supported units on the direct
+Starting with v4, the standard permits inherited assertions from supported units on the direct
 typed parent. Every nonblank line in an inherited interval must be an
 eligible assertion or an independently classified structural unit. At least
 one supported assertion is required. Do not bridge an unknown, a new claim or
@@ -216,3 +216,22 @@ The earlier literal intent grammar applies only to earlier packet contracts.
 Completed v4 packets retain their interpretation. Prior parent proof may
 contribute only under equivalent selected rules and current scoped checks.
 A new review and an unchanged historical receipt remain distinct.
+
+
+#### Positions and pending scope
+
+The Markdown parser locates each AC label in the original body, before
+removing comments or ignoring examples. The review packet and claim snapshot
+use the same nonblank line sequence. A literal example with identical text
+occupies a separate unit and cannot take the declaration's mapping. Recheck
+recorded upstream edges against the actual label before issuing new evidence
+handles. An old mismatched receipt remains history and requires review.
+
+Walk each Question from its directly affected ancestors down the selected
+edges. Validate the Question ID, title, digest, source pin and scope on
+each branch before merging. Keep one visible hold and one ledger row per
+Question. A single root uses `affected_path`. Multiple roots use the sorted
+unique `affected_paths` array. A pre-existing singular anchor can identify
+one verified root but never narrows the derived set. The full graph remains
+authoritative. A test case verifies the owner's complete ledger and inherits
+only branches selected by its own AC mapping.
