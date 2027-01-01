@@ -103,6 +103,10 @@ fn fields() -> Value {
 // Do not recursively interpret arbitrary user text or link examples as refs.
 pub(super) fn check_form(a: &Value) -> Result<()> {
     let m = a.get("metadata").context("Supply metadata ({} to preserve a revision). Move all properties out of content and send Markdown body only.")?;
+    ensure!(
+        m["type"] != "evidence",
+        "Use pm evidence with a mnemonic for an evidence record. Select existing evidence with source_ref."
+    );
     let check = |field: &str, v: &Value| -> Result<()> {
         let Some(key) = v.as_str() else { return Ok(()) };
         ensure!(
@@ -194,7 +198,7 @@ pub(super) fn spec(citation: Value, native: bool) -> ToolSpec {
     );
     if !native {
         spec.parameters["if"] = json!({"properties":{"base_ref":{"type":"null"}}});
-        spec.parameters["then"] = json!({"required":["citations"],"properties":{"citations":{"type":"array","minItems":1},"metadata":{"required":["type","title"],"properties":{"remove":false}}}});
+        spec.parameters["then"] = json!({"required":["citations"],"properties":{"citations":{"type":"array"},"metadata":{"required":["type","title"],"properties":{"remove":false}}}});
     }
     spec
 }
