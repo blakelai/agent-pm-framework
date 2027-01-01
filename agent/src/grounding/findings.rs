@@ -57,7 +57,7 @@ fn located(row: &Value) -> Result<()> {
 // A finding can contest the use of an input, not arithmetic. Require
 // exact passages on both sides. Semantic disagreement stays with the reviewer.
 fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
-    if packet.authoring_version != Some(STANDARD_VERSION) {
+    if !matches!(packet.authoring_version, Some(13 | STANDARD_VERSION)) {
         return Ok(());
     }
     let id = row["unit_id"].as_u64().context("Missing scope unit")? as usize;

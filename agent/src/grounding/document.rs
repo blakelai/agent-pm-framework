@@ -64,7 +64,16 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 13;
+pub(crate) const STANDARD_VERSION: u8 = 14;
+fn v13() -> &'static Frozen {
+    static V13: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v13.md").into(),
+        reviewer: include_str!("../../resources/prompts/reviewer/document-v13.md").into(),
+        schema: findings::current_schema(spec()),
+        ..v12().clone()
+    });
+    &V13
+}
 fn v12() -> &'static Frozen {
     static V12: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v12.md").into(),
@@ -145,6 +154,9 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     }
     // v11 changes how a verdict is submitted. Verified v10 support
     // remains valid under its original rule set, including for plans.
+    if version == 13 {
+        return hash(standard(&v13().standard, meta).as_bytes()) == digest;
+    }
     if version == 12 {
         return meta.get("calculations").is_none()
             && hash(standard(&v12().standard, meta).as_bytes()) == digest;
@@ -212,6 +224,7 @@ impl Packet {
             self.authoring_version,
             self.authoring_sha256.is_some(),
         ) {
+            (Contract::DocumentV3, Some(13), _) => Some(v13()),
             (Contract::DocumentV3, Some(12), _) => Some(v12()),
             (Contract::DocumentV3, Some(11), _) => Some(v11()),
             (Contract::DocumentV2, None, true) => Some(v1()),
@@ -264,8 +277,9 @@ pub(super) fn policy(packet: &Packet) -> String {
         );
     }
     let frozen = packet.frozen_standard();
-    if packet.authoring_version == Some(12) {
-        return format!("{}\n{}\n", standard(&v12().standard, &m), v12().reviewer);
+    if let Some(version @ (12 | 13)) = packet.authoring_version {
+        let frozen = if version == 12 { v12() } else { v13() };
+        return format!("{}\n{}\n", standard(&frozen.standard, &m), frozen.reviewer);
     }
     let mut p = match frozen {
         Some(f) => format!("{}\n{}\n", standard(&f.standard, &m), f.reviewer),
@@ -485,7 +499,7 @@ mod tests {
             &json!({"type":"delivery_plan","advisory_only":true}),
         );
         let generated = standard(STANDARD, &json!({"type":"plan","forecast_version":1}));
-        assert!(editable.contains("In editable drafts") && editable.contains("visible [[path]]"));
+        assert!(editable.contains("In editable drafts") && editable.contains("visible link"));
         assert!(!editable.contains(package_forecast::REQUEST));
         assert!(generated.contains(package_forecast::REQUEST));
         assert!(generated.contains("application renders the verified pending ledger"));
@@ -514,6 +528,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn frozen_v13_preserves_scoped_objections() {
+        assert_eq!(
+            hash(v13().standard.as_bytes()),
+            "950d9169cd5e1f8473b12b2cd907a8ffd7acf58ac68e4fdf098c90b2bd011a04"
+        );
+        assert!(v13().schema.parameters.to_string().contains("objection"));
+        let m = json!({"type":"delivery_plan"});
+        let digest = hash(standard(&v13().standard, &m).as_bytes());
+        assert!(reusable_policy(13, &digest, &m));
+        assert_ne!(digest, current_standard(&m));
+    }
     #[test]
     fn frozen_v12_keeps_receipts_but_does_not_reuse_calculation_authority() {
         assert_eq!(

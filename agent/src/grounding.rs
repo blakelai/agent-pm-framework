@@ -1924,7 +1924,7 @@ impl Packet {
                     text.decision_citation
                 });
         }
-        if matches!(self.authoring_version, Some(12 | STANDARD_VERSION))
+        if matches!(self.authoring_version, Some(12 | 13 | STANDARD_VERSION))
             && meta.get("calculation_proofs").is_some()
         {
             packet["verified_calculations"] = meta["calculation_proofs"].clone();
@@ -2977,7 +2977,7 @@ fn check_decoded(
         finding["claim"] = json!(unit.text);
     }
     let mut review: Review = serde_json::from_value(value)?;
-    if matches!(packet.authoring_version, Some(12 | STANDARD_VERSION)) {
+    if matches!(packet.authoring_version, Some(12 | 13 | STANDARD_VERSION)) {
         review.assessments.extend(packet.retained.iter().cloned());
         if !packet.retained.is_empty() {
             review.assessments.sort_by_key(|a| a.unit_id);
@@ -3009,7 +3009,7 @@ fn check_decoded(
     {
         if matches!(
             packet.authoring_version,
-            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | STANDARD_VERSION)
+            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | STANDARD_VERSION)
         ) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
@@ -3318,7 +3318,7 @@ fn check_decoded(
                 // even if another unit also needs a corrected allocation proof.
                 let calculated = if matches!(
                     packet.authoring_version,
-                    Some(8 | 9 | 10 | 11 | 12 | STANDARD_VERSION)
+                    Some(8 | 9 | 10 | 11 | 12 | 13 | STANDARD_VERSION)
                 ) && !matches!(review.decision, Decision::Supported)
                 {
                     allocation
@@ -3347,7 +3347,7 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | STANDARD_VERSION) => {
+                        Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | STANDARD_VERSION) => {
                             crate::claims::eligible(packet, assessment.unit_id, e)
                                 || packet.original_quote(e)
                                 || packet.authoring_version == Some(6)

@@ -135,6 +135,8 @@ fn description(s: &str) -> bool {
 // Both a draft and a later audit select the physical row. A PBI row always
 // prices that entire PBI. Its role and scope are never supplied by a caller.
 fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
+    let normalized = text.replace("\r\n", "\n");
+    let text = normalized.as_str();
     let row = text
         .lines()
         .nth(line.checked_sub(1).context("line starts at 1")?)
@@ -524,7 +526,10 @@ pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
                     && a.evidence.iter().any(|e| e.path == def["source"]
                         && e.start_line.is_some_and(|n| n <= line)
                         && e.end_line.is_some_and(|n| n >= line)
-                        && packet.original_quote(e)),
+                        && (packet.original_quote(e)
+                            || (packet.authoring_version == Some(STANDARD_VERSION)
+                                && (e.path == PEOPLE
+                                    || crate::claims::eligible(packet, a.unit_id, e))))),
                 "Unit {} must support calculation {} applicability with {} line {}",
                 id - 1,
                 def["name"],

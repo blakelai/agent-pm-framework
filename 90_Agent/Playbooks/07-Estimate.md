@@ -27,4 +27,4 @@ For every scheduled item, show the supplied estimate or evidence-based calculati
 
 For a BRD-only discussion, identify the BRD in `parents` and cite the actual premises for each effort, period and capacity assertion. Leave unsupported inputs pending. Link PBIs only when the work exists.
 
-For a discussion, leave scheduled items and assignment unset. Use planning_refs with a current source_ref and scope for sequencing only. A reference cannot price the work. Keep each separately estimated subset and remaining unknown visible. Use the Document Authoring Standard calculation slots for native results. Review the assumptions and cited source statement immediately above each slot.
+For a discussion, leave scheduled items and assignment unset. Cite the inputs for a proposed sequence. Use optional planning_refs only to identify documents under discussion. A reference cannot price the work. Keep each separately estimated subset and remaining unknown visible. Use the Document Authoring Standard calculation slots for native results. Review the assumptions and cited source statement immediately above each slot.

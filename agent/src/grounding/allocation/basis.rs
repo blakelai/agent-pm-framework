@@ -95,7 +95,7 @@ impl Packet {
         // conclusion. It cannot supply a person-day calculation.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | STANDARD_VERSION)
         ) && !applies
             && !units::has_measure(&unit.text)
             && a.evidence.iter().any(|e| {
@@ -184,7 +184,7 @@ impl Packet {
     ) -> Result<Option<Value>> {
         if !matches!(
             self.authoring_version,
-            Some(9 | 10 | 11 | 12 | STANDARD_VERSION)
+            Some(9 | 10 | 11 | 12 | 13 | STANDARD_VERSION)
         ) {
             return self.historical_units(allocation, a);
         }
@@ -201,7 +201,7 @@ impl Packet {
         let ranges = demand_ranges(self, &a.evidence);
         let mut grants = self.input_grants();
         grants.retain(|id, _| a.applies_decisions.contains(id));
-        if matches!(self.authoring_version, Some(12 | STANDARD_VERSION)) {
+        if matches!(self.authoring_version, Some(12 | 13 | STANDARD_VERSION)) {
             self.check_jurisdiction(&grants)?;
             let meta = parse_note(&self.candidate)?.0;
             if let Some(proof) = calculations::generated(&meta, a.unit_id + 1) {
@@ -215,7 +215,7 @@ impl Packet {
                 // The premise is not a second derivation. The generated
                 // row alone owns the result. Grants are checked above even
                 // though no authored quantity inherits that proof.
-                if self.authoring_version == Some(STANDARD_VERSION) {
+                if matches!(self.authoring_version, Some(13 | STANDARD_VERSION)) {
                     return Ok(None);
                 }
                 let mut result = proof.clone();
@@ -244,7 +244,7 @@ impl Packet {
         // A qualitative choice grounded in the settings is also revision-bound.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | STANDARD_VERSION)
         ) || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()
@@ -256,7 +256,7 @@ impl Packet {
         match basis {
             Basis::Independent | Basis::Demand => Ok(None),
             Basis::Allocation | Basis::Comparison
-                if matches!(self.authoring_version, Some(12 | STANDARD_VERSION)) =>
+                if matches!(self.authoring_version, Some(12 | 13 | STANDARD_VERSION)) =>
             {
                 anyhow::bail!(
                     "Allocation unit {}: use a named calculation with current {PEOPLE}, {PLANNING}, Project and Iterations inputs or cite the independently sourced demand",
