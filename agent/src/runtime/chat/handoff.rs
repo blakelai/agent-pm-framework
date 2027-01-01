@@ -30,13 +30,43 @@ impl State {
 
 impl Session {
     fn outcomes(&self, w: &Workspace) -> Result<BTreeMap<String, Value>> {
-        let mut rows = BTreeMap::new();
-        for (path, saves) in self.draft_history(w, 0, &[])? {
-            let Some(last) = saves.last() else { continue };
-            let result = &last.result;
-            let sha = tools::string(result, "sha256")?;
-            let proof = crate::claims::handoff(w, &path, sha);
-            rows.insert(path,json!({"id":result["document"]["id"],"version":result["document"]["version"],"sha256":sha,"readiness_at_save":result["readiness"],"proof":proof}));
+        let mut rows = BTreeMap::<String, Value>::new();
+        let ids = self
+            .tool_executions
+            .values()
+            .flat_map(|calls| calls.values().map(String::as_str))
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return Ok(rows);
+        }
+        let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
+        for call in store.draft_calls(&self.id, &ids)? {
+            if let Some(save) = draft_history::DraftSave::completed(&call)? {
+                let result = &save.result;
+                let path = tools::string(&result["document"], "path")?;
+                rows.insert(path.into(),json!({"id":result["document"]["id"],"version":result["document"]["version"],"sha256":tools::string(result,"sha256")?,"readiness_at_save":result["readiness"],"latest_submission":"saved"}));
+                continue;
+            }
+            let args: Value = serde_json::from_str(&call.arguments)?;
+            let result: Value = serde_json::from_str(call.result.as_deref().unwrap_or("null"))?;
+            let Some(target) = args["target"].as_str().or(args["path"].as_str()) else {
+                continue;
+            };
+            let path = self
+                .chat
+                .as_ref()
+                .and_then(|c| c.pins.get(target))
+                .map_or(target, |p| p.path.as_str());
+            if let Some(row) = rows.get_mut(path) {
+                row["latest_submission"] = json!(if result["status"] == "unchanged" {
+                    "unchanged"
+                } else {
+                    "not_applied"
+                });
+            }
+        }
+        for (path, row) in &mut rows {
+            row["proof"] = crate::claims::handoff(w, path, tools::string(row, "sha256")?);
         }
         Ok(rows)
     }
@@ -58,16 +88,9 @@ impl Session {
         let history = self.outcomes(w);
         let unavailable = history.is_err();
         let docs = history.unwrap_or_default();
-        if !unavailable
-            && docs.is_empty()
-            && self.questions.is_empty()
-            && chat.plan.is_empty()
-            && chat.declared_outputs.is_empty()
-        {
-            return None;
-        }
         let current = outputs(&chat.plan);
         let expected = &chat.declared_outputs;
+        let unknown = unavailable || expected.is_empty();
         let missing = expected
             .iter()
             .filter(|p| !docs.contains_key(*p))
@@ -85,7 +108,8 @@ impl Session {
         let review = docs
             .values()
             .filter(|d| {
-                d["proof"]["state"] != "current"
+                d["latest_submission"] == "not_applied"
+                    || d["proof"]["state"] != "current"
                     || d["readiness_at_save"] != "ready"
                     || d["proof"]["unknown_count"] != 0
             })
@@ -116,9 +140,10 @@ impl Session {
         let shown = rows.into_iter().take(32).collect::<BTreeMap<_, _>>();
         Some(
             json!({"user_instruction_count":chat.instructions.len(),"check":state,"acceptance":"not_assessed","pending_operation":pending,"unfinished_steps":unfinished,
-        "omitted_unverified":if unavailable {Value::Null}else{json!(omitted.into_iter().take(32).collect::<Vec<_>>())},
-        "missing_output_count":if unavailable {Value::Null}else{json!(missing.len())},
-        "missing_outputs":if unavailable {Value::Null}else{json!(missing.into_iter().take(32).collect::<Vec<_>>())},
+        "output_inventory":if expected.is_empty() {"not_enumerated"} else {"declared_paths"},
+        "omitted_unverified":if unknown {Value::Null}else{json!(omitted.into_iter().take(32).collect::<Vec<_>>())},
+        "missing_output_count":if unknown {Value::Null}else{json!(missing.len())},
+        "missing_outputs":if unknown {Value::Null}else{json!(missing.into_iter().take(32).collect::<Vec<_>>())},
         "documents_to_check":review,"document_count":docs.len(),"documents":shown,"decision_adoption":adoption,"questions":states,"open_or_unverified":open}),
         )
     }

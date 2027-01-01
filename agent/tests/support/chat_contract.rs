@@ -5128,6 +5128,9 @@ async fn native_document_submission_uses_review_and_receipt() {
         let source = w.read(src).unwrap();
         let check = || store.load::<Session>(&id).unwrap().handoff(&w).unwrap();
         assert_eq!(check()["documents"][path]["proof"]["state"], "current");
+        assert_eq!(check()["output_inventory"], "not_enumerated");
+        assert!(check()["missing_output_count"].is_null());
+        assert_eq!(check()["documents"][path]["latest_submission"], "saved");
         atomic_write(&w.path(src).unwrap(), b"Edited source").unwrap();
         assert_eq!(
             check()["documents"][path]["proof"]["state"],
