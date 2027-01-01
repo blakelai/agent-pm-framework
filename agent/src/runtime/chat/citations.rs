@@ -1,0 +1,87 @@
+//! Citation edits are relative to one session read of one exact predecessor.
+//! Only canonical ranges leave this adapter.
+use super::*;
+use contract::{list, object, text};
+use std::collections::BTreeSet;
+
+pub(super) fn schema(item: Value) -> Value {
+    let rows = list(item);
+    let mut delta = object(json!({"add":rows,"remove":list(text())}), &[]);
+    delta["minProperties"] = json!(1);
+    json!({"description":"Create with an array. On revision omit to retain, use {add,remove} to patch (remove citation_ref strings from the base read), or {replace} for a complete replacement. An array always replaces.","anyOf":[rows,delta,object(json!({"replace":rows}),&["replace"])]})
+}
+fn key(base: &str, row: &Value) -> String {
+    format!(
+        "C{}",
+        &hash(json!([base, row]).to_string().as_bytes())[..24]
+    )
+}
+pub(super) fn project(w: &Workspace, meta: &Value, base: &str) -> Vec<Value> {
+    let mut current = BTreeMap::new();
+    meta["evidence_ranges"].as_array().into_iter().flatten().map(|row|{
+ let path=row["path"].as_str().unwrap_or_default();
+ let digest=current.entry(path).or_insert_with(||w.read(path).ok().map(|s|hash(s.as_bytes())));
+ let valid=digest.is_some() && row["sha256"].as_str()==digest.as_deref();
+ json!({"citation_ref":key(base,row),"path":path,"start_line":row["start_line"],"end_line":row["end_line"],"current":valid})
+ }).collect()
+}
+pub(super) fn patch<'a>(
+    wire: &'a Value,
+    prior: Option<&Value>,
+) -> Result<(Vec<Value>, &'a [Value])> {
+    let change = &wire["citations"];
+    if change.is_array() || change.get("replace").is_some() {
+        ensure!(
+            change.is_array() || (prior.is_some() && change.as_object().unwrap().len() == 1),
+            "Use an initial array or replace alone on revision"
+        );
+        return Ok((
+            vec![],
+            change
+                .as_array()
+                .or_else(|| change["replace"].as_array())
+                .context("Expected citation array")?,
+        ));
+    }
+    let base = tools::string(wire, "base_ref").context("Supply citations on creation")?;
+    let mut remove = BTreeSet::new();
+    for r in change["remove"].as_array().into_iter().flatten() {
+        ensure!(
+            remove.insert(r.as_str().context("Expected citation_ref")?),
+            "Duplicate citation_ref"
+        );
+    }
+    let retained = prior.context("Supply citations on creation")?["evidence_ranges"]
+        .as_array()
+        .context("No prior evidence ranges. Replace citations.")?
+        .iter()
+        .filter(|r| !remove.remove(key(base, r).as_str()))
+        .cloned()
+        .collect();
+    ensure!(
+        remove.is_empty(),
+        "Unknown citation_ref for this base. Use existing_citations from the same read."
+    );
+    Ok((
+        retained,
+        change["add"].as_array().map_or(&[], Vec::as_slice),
+    ))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn edits_are_atomic_and_bound_to_the_base() -> Result<()> {
+        let p = json!({"evidence_ranges":[{"path":"a"},{"path":"b"}]});
+        let r = key("base", &p["evidence_ranges"][0]);
+        let mut w = json!({"base_ref":"base","citations":{"remove":[r],"add":[{"path":"c"}]}});
+        let (old, new) = patch(&w, Some(&p))?;
+        assert_eq!(old[0]["path"], "b");
+        assert_eq!(new[0]["path"], "c");
+        w["base_ref"] = json!("other");
+        assert!(patch(&w, Some(&p)).is_err());
+        w["citations"]["replace"] = json!([]);
+        assert!(patch(&w, Some(&p)).is_err());
+        Ok(())
+    }
+}

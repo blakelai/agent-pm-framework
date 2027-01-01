@@ -698,6 +698,11 @@ pub(crate) fn reviewed_estimate(w: &Workspace, path: &str, sha: &str, line: usiz
     Ok(())
 }
 
+// An advisory consumer can cite reviewed work as evidence without
+// scheduling it. Formal design and AC consumers retain typed parent rules.
+fn discussion_source(m: &Value, target: &str, source: &str) -> bool {
+    crate::draft_lifecycle::discussion(m, target) && source.starts_with("05_Backlog/")
+}
 pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     let m = parse_note(&p.candidate)?.0;
     p.bind_planning_revision(w, &m);
@@ -713,7 +718,10 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     let units = lineage::unit_requirements(&mut r, p, &m)?;
     for (index, s) in p.sources.iter().enumerate() {
         let estimates = estimate_units(&m, &s.path);
-        if !lineage.contains(&s.path) && estimates.is_empty() {
+        if !lineage.contains(&s.path)
+            && estimates.is_empty()
+            && !discussion_source(&m, &p.path, &s.path)
+        {
             continue;
         }
         let excluded_units = units
@@ -899,7 +907,8 @@ impl Reference {
                     && (m["type"] != "testcase"
                         || acceptance(w, &records, m, path, &self.path, &page)?
                             .contains(&(self.first as usize)))
-                    && parents(&records, m, path)?.contains(&self.path)
+                    && (parents(&records, m, path)?.contains(&self.path)
+                        || discussion_source(m, path, &self.path))
                     && page
                         .claims
                         .iter()
@@ -959,7 +968,7 @@ pub(crate) fn selected_decisions(
         else {
             continue;
         };
-        if !parents(records, m, target)?.contains(path) {
+        if !parents(records, m, target)?.contains(path) && !discussion_source(m, target, path) {
             continue;
         }
         let sha = crate::tools::string(range, "sha256")?;
@@ -1175,4 +1184,53 @@ mod estimate_tests {
         m["type"] = json!("testcase");
         assert!(estimate_units(&m, path).is_empty());
     }
+}
+
+/// A current, wholly selected set of reviewed assertions does not import
+/// unrelated open choices from the rest of its document. This projection
+/// never grants support to a candidate unit or bypasses a typed edge.
+pub(crate) fn scoped_sources(w: &Workspace, target: &str, m: &Value) -> BTreeSet<String> {
+    let mut by_path = BTreeMap::<&str, Vec<&Value>>::new();
+    for row in m["evidence_ranges"].as_array().into_iter().flatten() {
+        if let Some(path) = row["path"]
+            .as_str()
+            .filter(|p| p.ends_with(".md") && !primary(p))
+        {
+            by_path.entry(path).or_default().push(row);
+        }
+    }
+    by_path
+        .into_iter()
+        .filter_map(|(path, rows)| {
+            let sha = rows[0]["sha256"].as_str()?;
+            let (_, page) = resolve(w, path, sha, &mut BTreeSet::from([target.to_owned()])).ok()?;
+            let mut found = false;
+            let all = rows.into_iter().all(|row| {
+                let (Some(lo), Some(hi)) = (row["start_line"].as_u64(), row["end_line"].as_u64())
+                else {
+                    return false;
+                };
+                if row["sha256"] != sha || lo == 0 || hi < lo {
+                    return false;
+                }
+                let mut selected = false;
+                for c in &page.claims {
+                    if c.line
+                        .is_some_and(|line| (lo..=hi).contains(&(line as u64)))
+                    {
+                        selected = true;
+                        match c.classification {
+                            Classification::Structural => (),
+                            Classification::Supported if c.support.iter().any(original) => {
+                                found = true
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+                selected
+            });
+            (found && all).then(|| path.to_owned())
+        })
+        .collect()
 }

@@ -212,3 +212,9 @@ The same verified decision rows distinguish awaiting an answer, deferred, declin
 Remember distinct paths declared by successful plan updates separately from the replaceable steps. Limit the session inventory to 512 paths and 64 KiB. Reject overflow before replacing the checklist. Rewind rebuilds declarations from retained plan receipts. Compaction keeps the session inventory. A replan may omit paths without losing the record of missing receipts. Show the total and up to 32 paths, with omitted paths separately identified as omitted_unverified. A save satisfies the existence check only. Freshness, readiness and acceptance remain separate.
 
 Only the user's instructions determine current scope. Explicit user withdrawal takes precedence over a historical missing receipt. Keep the observation for audit without scheduling that work, interpreting user prose as a command, or granting the model a way to erase the history. No additional turn is required by the check.
+
+### Revising evidence
+
+A create supplies a citation array. On revision omission keeps exact pins. Use `citations: {"add":[...],"remove":["C…"]}` to change just selected ranges. Each removal key comes from existing_citations in the exact base read and expires with that read. An array or `{"replace":[...]}` replaces the entire basis. Stale retained ranges block the write. Only current canonical pins reach Markdown.
+
+A link or planning_refs entry supplies navigation. A citation selects evidence. A typed parent, item, AC or assignment keeps its own obligations even if the record also supplies evidence. A typed consumer selecting current supported lines need not assume all unresolved choices on an incidental source. Unknown, stale or missing support cannot narrow impact. A discussion can reference evidenced work without scheduling it. Reviewed decisions still require the applicable published scope and unresolved choices remain visible.

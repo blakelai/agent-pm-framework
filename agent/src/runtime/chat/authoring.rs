@@ -140,6 +140,7 @@ pub(super) fn spec(citation: Value, native: bool) -> ToolSpec {
     let mut props = json!({"target":text(),"base_ref":{"type":["null","string"]},"content":text(),"citations":list(citation)});
     let mut required = vec!["target", "base_ref", "content"];
     if !native {
+        props["citations"] = citations::schema(props["citations"]["items"].clone());
         let mut f = fields();
         let removable = f
             .as_object()
@@ -187,7 +188,7 @@ pub(super) fn spec(citation: Value, native: bool) -> ToolSpec {
     );
     if !native {
         spec.parameters["if"] = json!({"properties":{"base_ref":{"type":"null"}}});
-        spec.parameters["then"] = json!({"required":["citations"],"properties":{"metadata":{"required":["type","title"],"properties":{"remove":false}}}});
+        spec.parameters["then"] = json!({"required":["citations"],"properties":{"citations":{"type":"array","minItems":1},"metadata":{"required":["type","title"],"properties":{"remove":false}}}});
     }
     spec
 }

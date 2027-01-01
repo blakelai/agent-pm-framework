@@ -219,6 +219,9 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
         result["document"]["view_id"] = meta["id"].clone();
     }
     authoring::inspect(s.state(), &catalog, text, &mut result);
+    if result.get("editable_content").is_some() {
+        result["existing_citations"] = json!(citations::project(w, &meta, &handle));
+    }
     let session = s.id.clone();
     crate::claims::read_claims(w, &session, &mut s.state().references, &mut result)?;
     let proof_base = crate::claims::base(w, &path)?;

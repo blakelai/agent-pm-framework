@@ -81,28 +81,25 @@ impl Session {
         let mut ranges = BTreeMap::new();
         let mut citations = BTreeMap::new();
         let mut resolved = std::collections::BTreeSet::new();
-        if wire.get("citations").is_none() {
-            ensure!(expected.is_some(), "Supply citations on creation");
-            let prior = parse_note(&w.read(&path)?)?.0;
-            for row in prior["evidence_ranges"]
-                .as_array()
-                .context("Supply citations. No prior evidence ranges.")?
-            {
-                let src = tools::string(row, "path")?.to_string();
-                let digest = tools::string(row, "sha256")?;
-                let lo = row["start_line"]
-                    .as_u64()
-                    .context("Invalid original range")?;
-                let hi = row["end_line"].as_u64().context("Invalid original range")?;
-                ensure!(
-                    hash(w.read(&src)?.as_bytes()) == digest,
-                    "Prior evidence changed at {src}:{lo}-{hi}. Read that source and replace citations."
-                );
-                citations.insert(src.clone(), json!({"path":src,"sha256":digest}));
-                ranges.insert((src, lo, hi), row.clone());
-            }
+        let prior = expected
+            .map(|_| parse_note(&w.read(&path)?).map(|x| x.0))
+            .transpose()?;
+        let (retained, added) = super::citations::patch(wire, prior.as_ref())?;
+        for row in &retained {
+            let src = tools::string(row, "path")?.to_string();
+            let digest = tools::string(row, "sha256")?;
+            let lo = row["start_line"]
+                .as_u64()
+                .context("Invalid original range")?;
+            let hi = row["end_line"].as_u64().context("Invalid original range")?;
+            ensure!(
+                hash(w.read(&src)?.as_bytes()) == digest,
+                "Prior evidence changed at {src}:{lo}-{hi}. Read that source and replace citations."
+            );
+            citations.insert(src.clone(), json!({"path":src,"sha256":digest}));
+            ranges.insert((src, lo, hi), row.clone());
         }
-        for item in wire["citations"].as_array().into_iter().flatten() {
+        for item in added {
             if let Some(key) = item["evidence_ref"]
                 .as_str()
                 .or(item["decision_ref"].as_str())

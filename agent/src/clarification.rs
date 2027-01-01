@@ -871,8 +871,23 @@ pub(crate) fn candidate_scope(
     citations: &[Value],
 ) -> Result<BTreeSet<String>> {
     let mut seeds = BTreeSet::from([path.to_owned()]);
+    let mut scoped = BTreeSet::new();
     if let Some(text) = content {
-        let candidate = records::parse_document(path, text)?;
+        let mut candidate = records::parse_document(path, text)?;
+        if crate::traceability::declares_scope(&candidate) {
+            scoped = crate::claims::scoped_sources(&records.workspace, path, &candidate.metadata);
+            // Strip only evidence projections from the temporary impact graph.
+            // A parent, item, AC or other explicit edge to the same path survives.
+            for key in ["evidence_paths", "sources"] {
+                if let Some(rows) = candidate.metadata[key].as_array_mut() {
+                    rows.retain(|row| {
+                        !row.as_str()
+                            .or_else(|| row["resource"].as_str())
+                            .is_some_and(|p| scoped.contains(p))
+                    });
+                }
+            }
+        }
         seeds.extend(crate::validation::scope_dependencies(records, &candidate)?);
         if let Some(id) = &candidate.id
             && records
@@ -888,6 +903,7 @@ pub(crate) fn candidate_scope(
         citations
             .iter()
             .filter_map(|c| c["path"].as_str())
+            .filter(|p| !scoped.contains(*p))
             .map(str::to_owned),
     );
     dependency_closure(records, seeds)
