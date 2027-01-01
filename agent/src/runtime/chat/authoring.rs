@@ -313,11 +313,10 @@ pub(super) fn compile(
 ) -> Result<(Value, String)> {
     let body = tools::string(wire, "content")?;
     ensure!(
-        !body
-            .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+        body.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
             .lines()
             .next()
-            .is_some_and(|s| s.trim() == "---"),
+            .is_none_or(|s| s.trim() != "---"),
         "content must be Markdown body only. Put editable fields in metadata."
     );
     let patch = wire["metadata"]
